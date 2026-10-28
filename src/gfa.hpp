@@ -23,6 +23,10 @@ using namespace std;
  * This effectively calls write_gfa_header(), write_gfa_nodes(),
  * write_gfa_edges(), and write_gfa_paths() with the given arguments.
  * See the documentation of those functions for further details.
+ *
+ * A path named in rgfa_paths that visits any node in reverse orientation
+ * cannot be written as rGFA tags. It is left out of the set passed on to
+ * those functions, so it is written as an ordinary path line, with a warning.
  */
 void graph_to_gfa(
     const PathHandleGraph* graph, ostream& out,

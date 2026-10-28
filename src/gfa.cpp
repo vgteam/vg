@@ -17,13 +17,46 @@ static bool should_write_as_w_line(const PathHandleGraph* graph, path_handle_t p
 /// subranges on a haplotype, since GFA doesn't support them.
 static void write_w_line(const PathHandleGraph* graph, ostream& out, path_handle_t path_handle, unordered_map<tuple<string, int64_t, string>, size_t>& fake_subrange_end);
 
+/// Return the paths named in requested_rgfa_paths that can be written as rGFA
+/// tags. rGFA puts every segment on the forward strand of its stable
+/// sequence, so a path that visits a node in reverse orientation cannot
+/// provide tags. Such a path is left out, with a warning.
+static set<string> forward_only_rgfa_paths(
+    const PathHandleGraph* graph, const set<string>& requested_rgfa_paths
+) {
+    set<string> rgfa_paths;
+    for (const string& path_name : requested_rgfa_paths) {
+        nid_t reversed_node = 0;
+        graph->for_each_step_in_path(graph->get_path_handle(path_name), [&](step_handle_t step_handle) {
+            handle_t handle = graph->get_handle_of_step(step_handle);
+            if (graph->get_is_reverse(handle)) {
+                reversed_node = graph->get_id(handle);
+                return false;
+            }
+            return true;
+        });
+        if (reversed_node != 0) {
+            cerr << "warning [gfa]: writing path " << path_name << " as a path line instead of rGFA tags, because"
+                 << " node " << reversed_node << " is traversed on its reverse strand. rGFA only supports"
+                 << " the forward strand." << endl;
+        } else {
+            rgfa_paths.insert(path_name);
+        }
+    }
+    return rgfa_paths;
+}
+
 void graph_to_gfa(
     const PathHandleGraph* graph, ostream& out,
-    const set<string>& rgfa_paths, bool include_rgfa_paths,
+    const set<string>& requested_rgfa_paths, bool include_rgfa_paths,
     bool use_w_lines
 ) {
     // TODO: Support sorting nodes, paths, and/or edges for canonical output
     // TODO: Use a NamedNodeBackTranslation (or forward translation?) to properly round-trip GFA that has had to be chopped.
+
+    // A path that visits a node in reverse is left out of the rGFA set; everything below
+    // then writes it as an ordinary path line, so nothing is lost.
+    set<string> rgfa_paths = forward_only_rgfa_paths(graph, requested_rgfa_paths);
 
     write_gfa_header(graph, out, rgfa_paths, include_rgfa_paths);
     write_gfa_nodes(graph, out, rgfa_paths);
