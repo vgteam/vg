@@ -1992,7 +1992,7 @@ void MinimizerMapper::do_alignment_on_chains(const Alignment& aln, const std::ve
                         // Remember the stats' usages
                         stats += alignment_stats;
                     }
-                    best_alignments[0] = compose_supplementaries(aln_pieces);
+                    best_alignments[0] = compose_supplementaries(aln_pieces, chains.at(processed_num).rec_count);
                     alignment_stats.add_annotations(best_alignments[0], "alignment");
 
                     // Remember the stats' usages
@@ -2282,7 +2282,7 @@ size_t MinimizerMapper::find_optimal_overlap_trim(
     return best;
 }
 
-Alignment MinimizerMapper::compose_supplementaries(const vector<Alignment>& aln_pieces) const {
+Alignment MinimizerMapper::compose_supplementaries(const vector<Alignment>& aln_pieces, size_t rec_count) const {
     if (aln_pieces.size() == 0) {
         cerr << "No alignment pieces to compose; this should not happen" << endl;
         exit(1);
@@ -2357,7 +2357,10 @@ Alignment MinimizerMapper::compose_supplementaries(const vector<Alignment>& aln_
     // Rescore all together
     LoggedGapAlignmentScorer scheme(final_aln);
     // Score the alignment
-    final_aln.set_score(scheme.score_alignment(final_aln));
+    int32_t final_score = scheme.score_alignment(final_aln);
+    if (rec_penalty != 0) {
+        final_score -= (rec_penalty_aln == -1 ? rec_penalty : rec_penalty_aln) * rec_count;
+    }
 
     // Add others as supplementaries
     for (size_t i = 1; i < trimmed_pieces.size(); i++) {
@@ -2367,7 +2370,10 @@ Alignment MinimizerMapper::compose_supplementaries(const vector<Alignment>& aln_
         Path* supp_path = supp->mutable_path();
         supp_path->CopyFrom(trimmed_pieces[i].path());
         supp->set_score(scheme.score_alignment(*supp));
+        final_score += supp->score();
     }
+
+    final_aln.set_score(final_score);
 
     return final_aln;
 }

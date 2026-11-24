@@ -960,7 +960,7 @@ protected:
      * Try to maximize overall score. Highest-scoring piece gets to be the final Alignment.
      * Others are saved as supplementary alignments.
      */
-    Alignment compose_supplementaries(const vector<Alignment>& aln_pieces) const;
+    Alignment compose_supplementaries(const vector<Alignment>& aln_pieces, size_t rec_count) const;
 
     /**
      * Select the max_multimaps best alignments from alignments into mappings.
