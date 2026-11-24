@@ -1976,7 +1976,23 @@ void MinimizerMapper::do_alignment_on_chains(const Alignment& aln, const std::ve
 
                     // Collect stats into here
                     aligner_stats_t alignment_stats;
-                    best_alignments[0] = do_base_level_alignment(aln, seed_anchors, chains.at(processed_num), &alignment_stats);
+                    // We have to do supplementaries
+                    // Get alignments for each bit
+                    vector<Alignment> aln_pieces;
+                    // Align up to the start of the next piece
+                    for (size_t i = 0; i < chains.at(processed_num).read_sections.size(); i++) {
+                        size_t read_start = i == 0 ? 0 : chains.at(processed_num).read_sections[i-1].second + 1;
+                        size_t read_end = i == chains.at(processed_num).read_sections.size() - 1 \
+                            ? aln.sequence().length() - 1
+                            : chains.at(processed_num).read_sections[i+1].first - 1;
+                        cerr << "read:" << read_start << "-" << read_end << endl;
+                        aln_pieces.emplace_back(do_base_level_alignment(
+                            aln, read_start, read_end, seed_anchors, chains.at(processed_num), &alignment_stats));
+                        aln_pieces.back().set_sequence(aln.sequence().substr(read_start, read_end - read_start + 1));
+                        // Remember the stats' usages
+                        stats += alignment_stats;
+                    }
+                    best_alignments[0] = compose_supplementaries(aln_pieces);
                     alignment_stats.add_annotations(best_alignments[0], "alignment");
 
                     // Remember the stats' usages
@@ -2127,6 +2143,233 @@ void MinimizerMapper::do_alignment_on_chains(const Alignment& aln, const std::ve
                                       ? ((double)chain_count_by_alignment[i] - (double) alignment_attempts)
                                       : 0.0);
     }
+}
+
+vector<int64_t> MinimizerMapper::cumulative_cigar_scores(
+    const vector<pair<int, char>>& cigar,
+    size_t read_length,
+    bool reverse,
+    int8_t match,
+    int8_t mismatch,
+    int8_t gap_open,
+    int8_t gap_extension
+) const {
+    vector<int64_t> increments;
+    int64_t pending_deletion = 0;
+    // Insertions on the end are free softclips
+    bool on_softclip = true;
+
+    auto process_op = [&](int len, char op) {
+        if (op == 'D') {
+            on_softclip = false;
+            // Deletions consume no read bases. Charge their entire
+            // penalty to the next read base encountered.
+            pending_deletion -= gap_open + (len - 1) * gap_extension;
+        } else if (op == 'M' || op == 'X') {
+            on_softclip = false;
+            int64_t score = (op == 'M') ? match : -mismatch;
+
+            for (int i = 0; i < len; ++i) {
+                increments.push_back(score);
+
+                // Apply any deletion penalty at this boundary.
+                if (pending_deletion != 0.0) {
+                    increments.back() += pending_deletion;
+                    pending_deletion = 0.0;
+                }
+            }
+        } else if (op == 'I') {
+            for (int i = 0; i < len; ++i) {
+                int64_t score = (i == 0)
+                    ? gap_open
+                    : gap_extension;
+                // Softclip override
+                if (on_softclip) {
+                    score = 0;
+                }
+
+                increments.push_back(-score);
+
+                if (pending_deletion != 0.0) {
+                    increments.back() += pending_deletion;
+                    pending_deletion = 0.0;
+                }
+            }
+        } else {
+            throw std::runtime_error("Unexpected CIGAR operation");
+        }
+    };
+
+    if (reverse) {
+        for (auto it = cigar.rbegin(); it != cigar.rend(); ++it) {
+            // Reached the end of the tail
+            if (increments.size() >= read_length) {
+                break;
+            }
+            process_op(it->first, it->second);
+        }
+    } else {
+        for (const auto& [len, op] : cigar) {
+            if (increments.size() >= read_length) {
+                break;
+            }
+            process_op(len, op);
+        }
+    }
+
+    // Handle a deletion at the very end of the traversal.
+    if (pending_deletion != 0.0) {
+        assert(!increments.empty());
+        increments.back() += pending_deletion;
+    }
+
+    // Convert per-base increments into cumulative scores.
+    vector<int64_t> cumulative(read_length + 1, 0);
+
+    for (size_t i = 0; i < read_length; ++i) {
+        cumulative[i + 1] = cumulative[i] + increments[i];
+    }
+
+    return cumulative;
+}
+
+size_t MinimizerMapper::find_optimal_overlap_trim(
+    const vector<pair<int, char>>& left_cigar,
+    const vector<pair<int, char>>& right_cigar,
+    size_t overlap_len,
+    int8_t match,
+    int8_t mismatch,
+    int8_t gap_open,
+    int8_t gap_extension
+) const {
+    // Earlier alignment: walk backwards from its right end.
+    auto left_scores = cumulative_cigar_scores(
+        left_cigar, overlap_len, true,
+        match, mismatch, gap_open, gap_extension
+    );
+
+    // Later alignment: walk forwards from its left end.
+    auto right_scores = cumulative_cigar_scores(
+        right_cigar, overlap_len, false,
+        match, mismatch, gap_open, gap_extension
+    );
+
+    assert(left_scores.size() == overlap_len + 1);
+    assert(right_scores.size() == overlap_len + 1);
+
+    int64_t left_total = left_scores.back();
+    int64_t right_total = right_scores.back();
+
+    int64_t best_score = -std::numeric_limits<int64_t>::max();
+    size_t best = 0;
+
+    for (size_t left_trim = 0; left_trim <= overlap_len; ++left_trim) {
+        size_t right_trim = overlap_len - left_trim;
+
+        double score =
+            (left_total - left_scores[left_trim]) +
+            (right_total - right_scores[right_trim]);
+    
+
+        // Strict comparison deliberately breaks ties in favour
+        // of the right-hand alignment.
+        if (score > best_score) {
+            best_score = score;
+            best = left_trim;
+        }
+    }
+
+    return best;
+}
+
+Alignment MinimizerMapper::compose_supplementaries(const vector<Alignment>& aln_pieces) const {
+    if (aln_pieces.size() == 0) {
+        cerr << "No alignment pieces to compose; this should not happen" << endl;
+        exit(1);
+    } else if (aln_pieces.size() == 1) {
+        // One full piece
+        return aln_pieces.front();
+    }
+
+    // CIGAR strings for each alignment (easier for me to think about than mappings)
+    vector<vector<pair<int, char>>> cigars;
+    for (const auto& cur_aln : aln_pieces) {
+        cigars.emplace_back();
+        for (const auto& mapping : cur_aln.path().mapping()) {
+            mapping_cigar(mapping, cigars.back(), 'X');
+        }
+        cerr << "cigar: ";
+        for (const auto& op : cigars.back()) {
+            cerr << op.first << op.second << " ";
+        }
+        cerr << endl;
+    }
+
+    vector<Alignment> trimmed_pieces;
+    trimmed_pieces.reserve(aln_pieces.size());
+    trimmed_pieces.push_back(aln_pieces.front());
+    // We have to trim tails off the supplementaries
+    for (size_t piece_i = 1; piece_i < aln_pieces.size(); piece_i++) {
+        const google::protobuf::Value* right_tail_annot = \
+            get_annotation<const google::protobuf::Value*>(trimmed_pieces.back(), "right_tail_length");
+        double right_tail_len = value_cast<double>(*right_tail_annot);
+        const google::protobuf::Value* left_tail_annot = \
+            get_annotation<const google::protobuf::Value*>(aln_pieces[piece_i], "left_tail_length");
+        double left_tail_len = value_cast<double>(*left_tail_annot);
+        assert(right_tail_len == left_tail_len);
+
+        size_t left_trim = find_optimal_overlap_trim(
+            cigars[piece_i - 1],
+            cigars[piece_i],
+            (size_t) right_tail_len,
+            this->get_regular_aligner()->scorer->match,
+            this->get_regular_aligner()->scorer->mismatch,
+            this->get_regular_aligner()->scorer->gap_open,
+            this->get_regular_aligner()->scorer->gap_extension
+        );
+        cerr << "strip from end given " << left_trim << endl;
+        trimmed_pieces.back() = strip_from_end(trimmed_pieces.back(), left_trim);
+        cerr << "strip from start given " << right_tail_len - left_trim << endl;
+        trimmed_pieces.push_back(strip_from_start(aln_pieces[piece_i], right_tail_len - left_trim));
+    }
+
+    for (const auto& cur_aln : aln_pieces) {
+        vector<pair<int, char>> cur_cigar;
+        for (const auto& mapping : cur_aln.path().mapping()) {
+            mapping_cigar(mapping, cur_cigar, 'X');
+        }
+        cerr << "cigar: ";
+        for (const auto& op : cur_cigar) {
+            cerr << op.first << op.second << " ";
+        }
+        cerr << endl;
+    }
+
+    // Sort the pieces to get the top-scorer first
+    std::sort(trimmed_pieces.begin(), trimmed_pieces.end(), 
+        [&](const Alignment& a, const Alignment& b) {
+        // Return true if a's score is higher than b's
+        return a.score() > b.score();
+    });
+
+    // Top score is the main alignment
+    Alignment final_aln = trimmed_pieces.front();
+    // Rescore all together
+    LoggedGapAlignmentScorer scheme(final_aln);
+    // Score the alignment
+    final_aln.set_score(scheme.score_alignment(final_aln));
+
+    // Add others as supplementaries
+    for (size_t i = 1; i < trimmed_pieces.size(); i++) {
+        Alignment* supp = final_aln.add_supplementary();
+        supp->set_sequence(trimmed_pieces[i].sequence());
+        supp->set_quality(trimmed_pieces[i].quality());
+        Path* supp_path = supp->mutable_path();
+        supp_path->CopyFrom(trimmed_pieces[i].path());
+        supp->set_score(scheme.score_alignment(*supp));
+    }
+
+    return final_aln;
 }
 
 void MinimizerMapper::pick_mappings_from_alignments(const Alignment& aln, const std::vector<Alignment>& alignments,
@@ -2375,14 +2618,15 @@ MinimizerMapper::ScoredPath MinimizerMapper::find_tail_alignment(
     const Alignment& aln, 
     const algorithms::Anchor& tail_anchor, 
     const WFAExtender& wfa_extender, 
+    size_t read_boundary,
     bool is_left_tail,
     aligner_stats_t* stats
 ) const {
     // Set up alignment parameters
     string tail_side = is_left_tail ? "left" : "right";
-    size_t tail_length = is_left_tail ? tail_anchor.read_start()
-                                      : aln.sequence().size() - tail_anchor.read_end();
-    string tail_seq = is_left_tail ? aln.sequence().substr(0, tail_length)
+    size_t tail_length = is_left_tail ? tail_anchor.read_start() - read_boundary
+                                      : read_boundary + 1 - tail_anchor.read_end();
+    string tail_seq = is_left_tail ? aln.sequence().substr(read_boundary, tail_length)
                                    : aln.sequence().substr(tail_anchor.read_end(), tail_length);
     pos_t anchor_pos = is_left_tail ? tail_anchor.graph_start()
                                     : tail_anchor.graph_end();
@@ -2433,13 +2677,13 @@ MinimizerMapper::ScoredPath MinimizerMapper::find_tail_alignment(
             if (is_left_tail && tail_wfa_aln.seq_offset != 0) {
                 // Prepend softclip
                 softclipped_bases = tail_wfa_aln.seq_offset;
-                WFAAlignment prepend = WFAAlignment::make_unlocalized_insertion(0, softclipped_bases, 0);
+                WFAAlignment prepend = WFAAlignment::make_unlocalized_insertion(read_boundary, softclipped_bases, 0);
                 prepend.join(tail_wfa_aln);
                 tail_wfa_aln = std::move(prepend);
-            } else if (!is_left_tail && tail_wfa_aln.seq_offset + tail_wfa_aln.length != aln.sequence().size()) {
+            } else if (!is_left_tail && tail_wfa_aln.seq_offset + tail_wfa_aln.length != read_boundary) {
                 // Append softclip
                 size_t right_end = tail_wfa_aln.seq_offset + tail_wfa_aln.length;
-                softclipped_bases = aln.sequence().size() - right_end;
+                softclipped_bases = read_boundary - right_end;
                 tail_wfa_aln.join(WFAAlignment::make_unlocalized_insertion(right_end, softclipped_bases, 0));
             }
 
@@ -2466,35 +2710,34 @@ MinimizerMapper::ScoredPath MinimizerMapper::find_tail_alignment(
 
     // ---- Check for early return ----
 
-    // Do we already have an alignment (from GBWT step?)
-    if (tail_wfa_aln) {
-        tail_wfa_aln.check_lengths(this->gbwt_graph);
-            
-        if (show_work) {
+    if (tail_wfa_aln || tail_length > this->max_tail_dp_length) {
+        // Do we already have an alignment (from GBWT step?)
+        if (tail_wfa_aln) {
+            tail_wfa_aln.check_lengths(this->gbwt_graph);
+                
+            if (show_work) {
+                #pragma omp critical (cerr)
+                {
+                    cerr << log_name() << "Add " << tail_side << " tail of "
+                        << tail_wfa_aln.length << "bp with score of " << tail_wfa_aln.score << endl;
+                }
+            }
+        } else {
+            // Is the tail too long to align?
             #pragma omp critical (cerr)
             {
-                cerr << log_name() << "Add " << tail_side << " tail of "
-                     << tail_wfa_aln.length << "bp with score of " << tail_wfa_aln.score << endl;
+                cerr << "warning[MinimizerMapper::find_tail_alignment]: Refusing to align "
+                    << tail_length << " bp " << tail_side << " tail against "
+                    << anchor_pos << " in " << aln.name() << endl;
             }
+                    
+            // Make a softclip for it.
+            tail_wfa_aln = WFAAlignment::make_unlocalized_insertion(
+                is_left_tail ? read_boundary : tail_anchor.read_end(), tail_length, 0);
         }
 
         output.path = tail_wfa_aln.to_path(this->gbwt_graph, aln.sequence());
-        output.score = tail_wfa_aln.score;
-        return output;
-    }
-
-    // Is the tail too long to align?
-    if (tail_length > this->max_tail_dp_length) {
-        #pragma omp critical (cerr)
-        {
-            cerr << "warning[MinimizerMapper::find_tail_alignment]: Refusing to align "
-                 << tail_length << " bp " << tail_side << " tail against "
-                 << anchor_pos << " in " << aln.name() << endl;
-        }
-                
-        // Make a softclip for it.
-        tail_wfa_aln = WFAAlignment::make_unlocalized_insertion(is_left_tail ? 0 : tail_anchor.read_end(), tail_length, 0);
-        output.path = tail_wfa_aln.to_path(this->gbwt_graph, aln.sequence());
+        output.path.set_length(tail_length);
         output.score = tail_wfa_aln.score;
         return output;
     }
@@ -2511,14 +2754,14 @@ MinimizerMapper::ScoredPath MinimizerMapper::find_tail_alignment(
     Alignment tail_fallback_aln;
     tail_fallback_aln.set_sequence(tail_seq);
     if (!aln.quality().empty()) {
-        tail_fallback_aln.set_quality(aln.quality().substr(0, tail_length));
+        tail_fallback_aln.set_quality(aln.quality().substr(read_boundary, tail_length));
     }
                 
     // Work out how far the tail can see
     auto seq_start = is_left_tail ? aln.sequence().begin()
                                   : aln.sequence().begin() + tail_anchor.read_end();
     auto seq_end = is_left_tail ? aln.sequence().begin() + tail_length
-                                : aln.sequence().end();
+                                : aln.sequence().begin() + read_boundary;
     size_t max_gap_length = longest_detectable_gap_in_range(aln, seq_start, seq_end, this->get_regular_aligner());
     max_gap_length = std::min(this->max_tail_gap, max_gap_length);
     size_t graph_horizon = tail_length + max_gap_length;
@@ -2555,6 +2798,7 @@ MinimizerMapper::ScoredPath MinimizerMapper::find_tail_alignment(
     }
 
     output.path = tail_fallback_aln.path();
+    output.path.set_length(tail_length);
     output.score = tail_fallback_aln.score();
         
     if (show_work) {
@@ -2923,6 +3167,8 @@ MinimizerMapper::ScoredPath MinimizerMapper::find_link_alignment(
 
 Alignment MinimizerMapper::do_base_level_alignment(
     const Alignment& aln,
+    size_t read_start,
+    size_t read_end,
     const VectorView<algorithms::Anchor>& to_chain,
     const algorithms::SparseAnchorChain& chain,
     aligner_stats_t* stats
@@ -2932,17 +3178,26 @@ Alignment MinimizerMapper::do_base_level_alignment(
         throw ChainAlignmentFailedError("Cannot find an alignment for an empty chain!");
     }
 
+    // Filter for anchors within the range
+    vector<size_t> kept_anchors;
+    kept_anchors.reserve(chain.anchors.size());
+    for (auto item : chain.anchors) {
+        if (to_chain[item].read_start() >= read_start && to_chain[item].read_end() <= read_end) {
+            kept_anchors.push_back(item);
+        }
+    }
+
     if (show_work) {
         #pragma omp critical (cerr)
         {
             cerr << log_name() << "Align chain of";
-            if (chain.anchors.size() < MANY_LIMIT) {
+            if (kept_anchors.size() < MANY_LIMIT) {
                 cerr << ": ";
-                for (auto item_number : chain.anchors) {
+                for (auto item_number : kept_anchors) {
                     cerr << " " << item_number;
                 }
             } else {
-                cerr << " " << chain.anchors.size() << " items";
+                cerr << " " << kept_anchors.size() << " items";
             }
             cerr << " in " << to_chain.size() << " items" << endl;
         }
@@ -2970,13 +3225,13 @@ Alignment MinimizerMapper::do_base_level_alignment(
     int composed_score;
 
     // Left tail
-    ScoredPath left_tail = find_tail_alignment(aln, to_chain[chain.anchors.front()], wfa_extender, true, stats);
+    ScoredPath left_tail = find_tail_alignment(aln, to_chain[kept_anchors.front()], wfa_extender, read_start, true, stats);
     composed_path = left_tail.path;
     composed_score = left_tail.score;
 
     // Keep a couple cursors in the chain: extension before and after the linking up we need to do.
-    auto here_it = chain.anchors.begin();
-    auto next_it = here_it;
+    vector<size_t>::const_iterator here_it = kept_anchors.begin();
+    vector<size_t>::const_iterator next_it = here_it;
     ++next_it;
     
     // Track the anchor we're at.
@@ -2999,13 +3254,13 @@ Alignment MinimizerMapper::do_base_level_alignment(
 
     size_t longest_attempted_connection = 0;
 
-    while (next_it != chain.anchors.end()) {
+    while (next_it != kept_anchors.end()) {
         // Do each region between successive gapless extensions
         
         // We have to find the next item we can actually connect to
-        find_next_non_overlapping(to_chain, chain.anchors, here, next_it);
+        find_next_non_overlapping(to_chain, kept_anchors, here, next_it);
 
-        if (next_it == chain.anchors.end()) {
+        if (next_it == kept_anchors.end()) {
             // We couldn't find anything to connect to
             break;
         }
@@ -3014,9 +3269,9 @@ Alignment MinimizerMapper::do_base_level_alignment(
         // Since skipping all repetitive seeds would leave too many gaps in the chain,
         // only skip seeds if they are involved in gaps,
         // i.e. the distances in the read and graph are different
-        find_next_to_skip_to(to_chain, chain.anchors, here, next_it);
+        find_next_to_skip_to(to_chain, kept_anchors, here, next_it);
 
-        if (next_it == chain.anchors.end()) {
+        if (next_it == kept_anchors.end()) {
             // We couldn't find anything to connect to
             break;
         }
@@ -3047,7 +3302,7 @@ Alignment MinimizerMapper::do_base_level_alignment(
 #endif
 
         ScoredPath link = find_link_alignment(to_chain, aln, here_it, next_it, wfa_extender, aligner, stats);
-        longest_attempted_connection = std::max(longest_attempted_connection, (size_t) link.path.length());
+        longest_attempted_connection = std::max(longest_attempted_connection, (*next).read_start() - (*here).read_end());
 
         if (link.score == -std::numeric_limits<int32_t>::max()) {
             // We gave up. Jump to right tail.
@@ -3063,7 +3318,7 @@ Alignment MinimizerMapper::do_base_level_alignment(
         here = next;
     }
 
-    if (next_it == chain.anchors.end()) {
+    if (next_it == kept_anchors.end()) {
         // We didn't bail out to treat a too-long connection as a tail. We still need to add the final extension anchor.
     
 #ifdef debug_base_level_alignment
@@ -3094,7 +3349,7 @@ Alignment MinimizerMapper::do_base_level_alignment(
     }
 
     // Right tail
-    ScoredPath right_tail = find_tail_alignment(aln, to_chain[*here_it], wfa_extender, false, stats);
+    ScoredPath right_tail = find_tail_alignment(aln, to_chain[*here_it], wfa_extender, read_end, false, stats);
     append_path(composed_path, right_tail.path);
     composed_score += right_tail.score;
 

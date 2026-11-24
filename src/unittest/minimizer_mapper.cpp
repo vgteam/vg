@@ -38,6 +38,8 @@ public:
     using MinimizerMapper::connect_consistently;
     using MinimizerMapper::to_anchor;
     using MinimizerMapper::fix_dozeu_end_deletions;
+    using MinimizerMapper::cumulative_cigar_scores;
+    using MinimizerMapper::find_optimal_overlap_trim;
 };
 
 TEST_CASE("Fragment length distribution gets reasonable value", "[giraffe][mapping]") {
@@ -1181,6 +1183,229 @@ TEST_CASE("MinimizerMapper can fix up alignments with deletions on the ends", "[
     REQUIRE(aln.path().mapping(0).edit(0).sequence() == "");
 }
 
+TEST_CASE("MinimizerMapper can calculate tail scores from CIGARs in an all-matches case", "[cumulative_cigar_scores]") {
+
+    gbwtgraph::GBWTGraph gbwt_graph;
+    gbwt::GBWT gbwt;
+    gbwt_graph.set_gbwt(gbwt);
+    gbwtgraph::DefaultMinimizerIndex minimizer_index(2);
+    SnarlDistanceIndex distance_index;
+    PathPositionHandleGraph* handle_graph;
+    TestMinimizerMapper test_mapper (gbwt_graph, minimizer_index, &distance_index, handle_graph);
+
+    SECTION("Empty CIGAR") {
+        vector<pair<int, char>> cigar;
+        vector<int64_t> cumulative = test_mapper.cumulative_cigar_scores(cigar, 0, false, 1, 4, 6, 1);
+        REQUIRE(cumulative.size() == 1);
+        REQUIRE(cumulative.front() == 0);
+    }
+
+    SECTION("All-matching CIGAR but use no length") {
+        vector<pair<int, char>> cigar = {make_pair(10, 'M')};
+        vector<int64_t> cumulative = test_mapper.cumulative_cigar_scores(cigar, 0, false, 1, 4, 6, 1);
+        REQUIRE(cumulative.size() == 1);
+        REQUIRE(cumulative.front() == 0);
+    }
+
+    SECTION("All-matching CIGAR but use partial length") {
+        vector<pair<int, char>> cigar = {make_pair(10, 'M')};
+        vector<int64_t> cumulative = test_mapper.cumulative_cigar_scores(cigar, 5, false, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, 2, 3, 4, 5});
+
+        // Reverse
+        cumulative = test_mapper.cumulative_cigar_scores(cigar, 5, true, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, 2, 3, 4, 5});
+    }
+
+    SECTION("All-matching CIGAR for full length") {
+        vector<pair<int, char>> cigar = {make_pair(10, 'M')};
+        vector<int64_t> cumulative = test_mapper.cumulative_cigar_scores(cigar, 10, false, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
+
+        // Reverse
+        cumulative = test_mapper.cumulative_cigar_scores(cigar, 10, true, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
+    }
+}
+
+TEST_CASE("MinimizerMapper can calculate tail scores from CIGARs for simple mismatch cases", "[cumulative_cigar_scores]") {
+
+    gbwtgraph::GBWTGraph gbwt_graph;
+    gbwt::GBWT gbwt;
+    gbwt_graph.set_gbwt(gbwt);
+    gbwtgraph::DefaultMinimizerIndex minimizer_index(2);
+    SnarlDistanceIndex distance_index;
+    PathPositionHandleGraph* handle_graph;
+    TestMinimizerMapper test_mapper (gbwt_graph, minimizer_index, &distance_index, handle_graph);
+
+    SECTION("One mismatch") {
+        vector<pair<int, char>> cigar = {make_pair(8, 'M'), make_pair(1, 'X'), make_pair(1, 'M')};
+        vector<int64_t> cumulative = test_mapper.cumulative_cigar_scores(cigar, 5, false, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, 2, 3, 4, 5});
+
+        // Reverse
+        cumulative = test_mapper.cumulative_cigar_scores(cigar, 5, true, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, -3, -2, -1, 0});
+    }
+
+    SECTION("Two mismatches") {
+        vector<pair<int, char>> cigar = {make_pair(1, 'X'), make_pair(7, 'M'), make_pair(1, 'X'), make_pair(1, 'M')};
+        vector<int64_t> cumulative = test_mapper.cumulative_cigar_scores(cigar, 10, false, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, -4, -3, -2, -1, 0, 1, 2, 3, -1, 0});
+
+        // Reverse
+        cumulative = test_mapper.cumulative_cigar_scores(cigar, 10, true, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, -3, -2, -1, 0, 1, 2, 3, 4, 0});
+    }
+}
+
+TEST_CASE("MinimizerMapper can calculate tail scores from CIGARs for simple insertion cases", "[cumulative_cigar_scores]") {
+
+    gbwtgraph::GBWTGraph gbwt_graph;
+    gbwt::GBWT gbwt;
+    gbwt_graph.set_gbwt(gbwt);
+    gbwtgraph::DefaultMinimizerIndex minimizer_index(2);
+    SnarlDistanceIndex distance_index;
+    PathPositionHandleGraph* handle_graph;
+    TestMinimizerMapper test_mapper (gbwt_graph, minimizer_index, &distance_index, handle_graph);
+
+    SECTION("One-bp insertion") {
+        vector<pair<int, char>> cigar = {make_pair(8, 'M'), make_pair(1, 'I'), make_pair(1, 'M')};
+        vector<int64_t> cumulative = test_mapper.cumulative_cigar_scores(cigar, 9, false, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, 2, 3, 4, 5, 6, 7, 8, 2});
+
+        // Reverse
+        cumulative = test_mapper.cumulative_cigar_scores(cigar, 9, true, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, -5, -4, -3, -2, -1, 0, 1, 2});
+    }
+
+    SECTION("Softclips") {
+        vector<pair<int, char>> cigar = {make_pair(1, 'I'), make_pair(8, 'M')};
+        vector<int64_t> cumulative = test_mapper.cumulative_cigar_scores(cigar, 9, false, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 0, 1, 2, 3, 4, 5, 6, 7, 8});
+
+        // Reverse
+        cigar = {make_pair(8, 'M'), make_pair(1, 'I')};
+        cumulative = test_mapper.cumulative_cigar_scores(cigar, 9, true, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 0, 1, 2, 3, 4, 5, 6, 7, 8});
+    }
+
+    SECTION("Two-bp insertion") {
+        vector<pair<int, char>> cigar = {make_pair(7, 'M'), make_pair(2, 'I'), make_pair(1, 'M')};
+        vector<int64_t> cumulative = test_mapper.cumulative_cigar_scores(cigar, 10, false, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, 2, 3, 4, 5, 6, 7, 1, 0, 1});
+
+        // Reverse
+        cumulative = test_mapper.cumulative_cigar_scores(cigar, 10, true, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, -5, -6, -5, -4, -3, -2, -1, 0, 1});
+    }
+
+    SECTION("Stopping right before insertion") {
+        vector<pair<int, char>> cigar = {make_pair(7, 'M'), make_pair(2, 'I'), make_pair(1, 'M')};
+        vector<int64_t> cumulative = test_mapper.cumulative_cigar_scores(cigar, 7, false, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, 2, 3, 4, 5, 6, 7});
+
+        // Reverse
+        cumulative = test_mapper.cumulative_cigar_scores(cigar, 1, true, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1});
+    }
+}
+
+TEST_CASE("MinimizerMapper can calculate tail scores from CIGARs for simple deletion cases", "[cumulative_cigar_scores]") {
+
+    gbwtgraph::GBWTGraph gbwt_graph;
+    gbwt::GBWT gbwt;
+    gbwt_graph.set_gbwt(gbwt);
+    gbwtgraph::DefaultMinimizerIndex minimizer_index(2);
+    SnarlDistanceIndex distance_index;
+    PathPositionHandleGraph* handle_graph;
+    TestMinimizerMapper test_mapper (gbwt_graph, minimizer_index, &distance_index, handle_graph);
+
+    SECTION("One-bp deletion") {
+        vector<pair<int, char>> cigar = {make_pair(8, 'M'), make_pair(1, 'D'), make_pair(1, 'M')};
+        vector<int64_t> cumulative = test_mapper.cumulative_cigar_scores(cigar, 9, false, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, 2, 3, 4, 5, 6, 7, 8, 3});
+
+        // Reverse
+        cumulative = test_mapper.cumulative_cigar_scores(cigar, 9, true, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, -4, -3, -2, -1, 0, 1, 2, 3});
+    }
+
+    SECTION("Two-bp deletion") {
+        vector<pair<int, char>> cigar = {make_pair(7, 'M'), make_pair(2, 'D'), make_pair(1, 'M')};
+        vector<int64_t> cumulative = test_mapper.cumulative_cigar_scores(cigar, 8, false, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, 2, 3, 4, 5, 6, 7, 1});
+
+        // Reverse
+        cumulative = test_mapper.cumulative_cigar_scores(cigar, 8, true, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, -5, -4, -3, -2, -1, 0, 1});
+    }
+
+    SECTION("Stopping right before deletion") {
+        vector<pair<int, char>> cigar = {make_pair(7, 'M'), make_pair(2, 'D'), make_pair(1, 'M')};
+        vector<int64_t> cumulative = test_mapper.cumulative_cigar_scores(cigar, 7, false, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, 2, 3, 4, 5, 6, 7});
+
+        // Reverse
+        cumulative = test_mapper.cumulative_cigar_scores(cigar, 1, true, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1});
+    }
+}
+
+TEST_CASE("MinimizerMapper can calculate tail scores from CIGARs for complex cases", "[cumulative_cigar_scores]") {
+
+    gbwtgraph::GBWTGraph gbwt_graph;
+    gbwt::GBWT gbwt;
+    gbwt_graph.set_gbwt(gbwt);
+    gbwtgraph::DefaultMinimizerIndex minimizer_index(2);
+    SnarlDistanceIndex distance_index;
+    PathPositionHandleGraph* handle_graph;
+    TestMinimizerMapper test_mapper (gbwt_graph, minimizer_index, &distance_index, handle_graph);
+
+    SECTION("Neighboring insertions/deletions") {
+        vector<pair<int, char>> cigar = {make_pair(2, 'I'), make_pair(1, 'D'), make_pair(8, 'M')};
+        // This has a softclip!
+        vector<int64_t> cumulative = test_mapper.cumulative_cigar_scores(cigar, 10, false, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 0, 0, -5, -4, -3, -2, -1, 0, 1, 2});
+
+        // Reverse
+        cumulative = test_mapper.cumulative_cigar_scores(cigar, 10, true, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, 2, 3, 4, 5, 6, 7, 8, -4, -5});
+    }
+
+    SECTION("Mismatches around indels") {
+        vector<pair<int, char>> cigar = {make_pair(4, 'M'), make_pair(1, 'I'), make_pair(2, 'X'), make_pair(2, 'D'), make_pair(1, 'M')};
+        vector<int64_t> cumulative = test_mapper.cumulative_cigar_scores(cigar, 8, false, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, 2, 3, 4, -2, -6, -10, -16});
+
+        // Reverse
+        cumulative = test_mapper.cumulative_cigar_scores(cigar, 8, true, 1, 4, 6, 1);
+        REQUIRE(cumulative == (vector<int64_t>){0, 1, -10, -14, -20, -19, -18, -17, -16});
+    }
+}
+
+TEST_CASE("MinimizerMapper can find correct tail trimming for simple cases", "[find_optimal_overlap_trim]") {
+
+    gbwtgraph::GBWTGraph gbwt_graph;
+    gbwt::GBWT gbwt;
+    gbwt_graph.set_gbwt(gbwt);
+    gbwtgraph::DefaultMinimizerIndex minimizer_index(2);
+    SnarlDistanceIndex distance_index;
+    PathPositionHandleGraph* handle_graph;
+    TestMinimizerMapper test_mapper (gbwt_graph, minimizer_index, &distance_index, handle_graph);
+
+    SECTION("Onee best spot") {
+        vector<pair<int, char>> left_cigar = {make_pair(5, 'M'), make_pair(1, 'X'), make_pair(4, 'M')};
+        vector<pair<int, char>> right_cigar = {make_pair(4, 'M'), make_pair(1, 'X'), make_pair(5, 'M')};
+        REQUIRE(test_mapper.find_optimal_overlap_trim(left_cigar, right_cigar, 10, 1, 4, 6, 1) == 5);
+    }
+
+    SECTION("Default to not trimming left") {
+        vector<pair<int, char>> left_cigar = {make_pair(10, 'M')};
+        vector<pair<int, char>> right_cigar = {make_pair(10, 'M')};
+        REQUIRE(test_mapper.find_optimal_overlap_trim(left_cigar, right_cigar, 10, 1, 4, 6, 1) == 0);
+    }
+}
 
 }
 

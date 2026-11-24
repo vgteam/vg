@@ -323,7 +323,8 @@ public:
 
     /// Compare for equality
     inline bool operator==(const TracedScore& other) const {
-        return score == other.score && eval_bonus == other.eval_bonus && source == other.source;
+        return score == other.score && eval_bonus == other.eval_bonus \
+               && source == other.source && is_supplementary == other.is_supplementary;
     }
     
     /// Compare for inequality
@@ -380,6 +381,8 @@ public:
     size_t source;
     /// Supported paths
     path_flags_t paths;
+    /// Does this require a supplementary edge?
+    bool is_supplementary = false;
 };
 
 }
@@ -449,6 +452,9 @@ struct ChainScoringScheme {
 struct SparseAnchorChain {
     /// Anchors in order along the chain
     std::vector<size_t> anchors;
+    /// Which sections of the chain are continguous (non-supplementary)?
+    /// Expressed as 0-based coordinates, [read start, read end]
+    std::vector<std::pair<size_t, size_t>> read_sections;
     /// Score of the sparse chain
     int chain_score = 0;
 

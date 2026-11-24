@@ -447,6 +447,9 @@ vector<TracedScore> chain_items_dp(const VectorView<Anchor>& to_chain,
                            to_chain[i].anchor_end_paths()};
     }
 
+    TracedScore best_prev_score = chain_scores[0];
+    best_prev_score.source = 0;
+
     // We will run this over every transition in a good DP order.
     auto iteratee = [&](const transition_info& transition) {
         if (show_work) {
@@ -458,6 +461,12 @@ vector<TracedScore> chain_items_dp(const VectorView<Anchor>& to_chain,
         
         crash_unless(chain_scores.size() > transition.to_anchor);
         crash_unless(chain_scores.size() > transition.from_anchor);
+
+        if (transition.to_anchor > 0 && transition.to_anchor - 1 > best_prev_score.source
+            && chain_scores[transition.to_anchor - 1].score > best_prev_score.score) {
+            // We need to update the best previous anchor to be the immediatley previous
+            best_prev_score = chain_scores[transition.to_anchor - 1];
+        }
         
         // For each item
         auto& here = to_chain[transition.to_anchor];
@@ -468,6 +477,20 @@ vector<TracedScore> chain_items_dp(const VectorView<Anchor>& to_chain,
         std::string here_gvnode;
         if (diagram) {
             here_gvnode = "i" + std::to_string(transition.to_anchor);
+        }
+
+        // If we use a supplementary edge, we get these points
+        // This also has full path conservation (we don't track recombination across supp. edges)
+        /// TODO: the penalty should be a param
+        {
+            TracedScore from_supp = {item_points + best_prev_score.score - 300, 
+                                     scoring_scheme.consistency_bonus,
+                                     best_prev_score.source,
+                                     here.anchor_end_paths(),
+                                     true};
+            if (from_supp > chain_scores[transition.to_anchor]) {
+                chain_scores[transition.to_anchor] = from_supp;
+            }
         }
         
         // For each source we could come from
@@ -687,6 +710,10 @@ vector<SparseAnchorChain> chain_items_traceback(const vector<TracedScore>& chain
                     // TODO: find the edge to nowhere???
                     break;
                 } else {
+                    // If this is supplementary, add our marker to the traceback
+                    if (chain_scores[here].is_supplementary) {
+                        cur_anchors.push_back(TracedScore::nowhere());
+                    }
                     // Add to the traceback
                     cur_anchors.push_back(next);
                 }
@@ -695,8 +722,31 @@ vector<SparseAnchorChain> chain_items_traceback(const vector<TracedScore>& chain
         }
 
         // Make sure to order the steps left to right, and not right to left as we generated them.
-        std::copy(cur_anchors.rbegin(), cur_anchors.rend(),
-                  std::back_inserter(tracebacks.back().anchors));
+        tracebacks.back().anchors.reserve(cur_anchors.size());
+        size_t read_start = to_chain[cur_anchors[cur_anchors.size() - 1]].read_start();
+        for (int i = cur_anchors.size() - 1; i >= 0; i--) {
+            if (cur_anchors[i] == TracedScore::nowhere()) {
+                // Shouldn't have a supplementary break on the edge
+                assert(i > 0 && i < cur_anchors.size() - 1);
+                // Supplementary break marker
+                tracebacks.back().read_sections.emplace_back(read_start, to_chain[cur_anchors[i + 1]].read_end() - 1);
+                read_start = to_chain[cur_anchors[i - 1]].read_start();
+#ifdef debug_chaining
+                cerr << "Added supplementary break after " << tracebacks.back().anchors.back()
+                     << " creating a read section << " 
+                     << tracebacks.back().read_sections.back().first << "-"
+                     << tracebacks.back().read_sections.back().second << endl;
+#endif
+            } else {
+                tracebacks.back().anchors.push_back(cur_anchors[i]);
+            }
+        }
+        tracebacks.back().read_sections.emplace_back(read_start, to_chain[cur_anchors[0]].read_end());
+#ifdef debug_chaining
+        cerr << "Creating a read section << " 
+             << tracebacks.back().read_sections.back().first << "-"
+             << tracebacks.back().read_sections.back().second << endl;
+#endif
     }
     
     // Sort the tracebacks by score

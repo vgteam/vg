@@ -932,6 +932,37 @@ protected:
                                 Funnel& funnel) const;
 
     /**
+     * Calculate cumulative scores for consuming 0, 1, 2, ... read bases.
+     * If reverse is true, walks the CIGAR from right to left.
+     * 
+     * Helper for find_optimal_overlap_trim()
+     */
+    std::vector<int64_t> cumulative_cigar_scores(const vector<pair<int, char>>& cigar, size_t read_length, bool reverse,
+                                                 int8_t match, int8_t mismatch, int8_t gap_open, int8_t gap_extension) const;
+
+    /**
+     * For two CIGARs with overlap between, find optimal point to cut.
+     * Return how many bases to trim off of the left-hand (earlier) tail.
+     * 
+     * Helper for compose_supplementaries()
+     */
+    size_t find_optimal_overlap_trim(const vector<pair<int, char>>& left_cigar,
+                                     const vector<pair<int, char>>& right_cigar,
+                                     size_t overlap_len,
+                                     int8_t match,
+                                     int8_t mismatch,
+                                     int8_t gap_open,
+                                     int8_t gap_extension) const;
+    
+    /**
+     * For supplementary alignment pieces in order, trim tails to be non-overlapping.
+     * 
+     * Try to maximize overall score. Highest-scoring piece gets to be the final Alignment.
+     * Others are saved as supplementary alignments.
+     */
+    Alignment compose_supplementaries(const vector<Alignment>& aln_pieces) const;
+
+    /**
      * Select the max_multimaps best alignments from alignments into mappings.
      *
      * Skips alignments that overlap too much with previous alignments.
@@ -950,11 +981,13 @@ protected:
     };
 
     /**
-     * Convert a SparseAnchorChain to a base-level alignment
+     * Convert anchors within [read_start, read_end] to a base-level alignment
      *
      * If given base processing stats for bases and for time, adds aligned bases and consumed time to them.
      */
     Alignment do_base_level_alignment(const Alignment& aln, 
+                                      size_t read_start,
+                                      size_t read_end,
                                       const VectorView<algorithms::Anchor>& to_chain,
                                       const algorithms::SparseAnchorChain& chain,
                                       aligner_stats_t* stats = nullptr) const;
@@ -972,6 +1005,7 @@ protected:
     ScoredPath find_tail_alignment(const Alignment& aln, 
                                    const algorithms::Anchor& tail_anchor,
                                    const WFAExtender& wfa_extender,
+                                   size_t read_boundary,
                                    bool is_left_tail,
                                    aligner_stats_t* stats = nullptr) const;
 
