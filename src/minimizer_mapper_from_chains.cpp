@@ -1548,6 +1548,7 @@ void MinimizerMapper::do_chaining_on_trees(const Alignment& aln, const ZipCodeFo
                 this->gap_scale,
                 this->rec_penalty,
                 // TODO: Do this once at setup?
+                this->find_supplementaries ? this->supplementary_transition_penalty : std::numeric_limits<size_t>::max(),
                 this->rec_consistency_bonus == -1 ? this->rec_penalty : this->rec_consistency_bonus,
             };
             vector<algorithms::SparseAnchorChain> new_chains = algorithms::find_best_chains(

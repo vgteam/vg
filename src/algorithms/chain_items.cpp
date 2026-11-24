@@ -481,9 +481,8 @@ vector<TracedScore> chain_items_dp(const VectorView<Anchor>& to_chain,
 
         // If we use a supplementary edge, we get these points
         // This also has full path conservation (we don't track recombination across supp. edges)
-        /// TODO: the penalty should be a param
-        {
-            TracedScore from_supp = {item_points + best_prev_score.score - 300, 
+        if (scoring_scheme.supplementary_jump_penalty != numeric_limits<size_t>::max()) {
+            TracedScore from_supp = {item_points + best_prev_score.score - scoring_scheme.supplementary_jump_penalty,
                                      scoring_scheme.consistency_bonus,
                                      best_prev_score.source,
                                      here.anchor_end_paths(),

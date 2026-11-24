@@ -333,6 +333,51 @@ static std::unique_ptr<GroupedOptionGroup> get_options() {
         MinimizerMapper::default_rescue_seed_limit,
         "attempt rescue with at most INT seeds"
     );
+    comp_opts.add_range(
+        "min-supplementary-size",
+        &MinimizerMapper::min_supplementary_size,
+        MinimizerMapper::default_min_supplementary_size,
+        "minimum length of aligned sequence required in order to report a supplementary alignment"
+    );
+    comp_opts.add_range(
+        "min-supplementary-filter-size-proportion",
+        &MinimizerMapper::min_supplementary_filter_size_proportion,
+        MinimizerMapper::default_min_supplementary_filter_size_proportion,
+        "allow clusters to pass through filters if its independent read coverage is this proportion of the min supplementary size",
+        double_is_nonnegative
+    );
+    comp_opts.add_range(
+        "max-supplementary-separation",
+        &MinimizerMapper::max_supplementary_separation,
+        MinimizerMapper::default_max_supplementary_separation,
+        "maximum amount of read separation between supplementary alignment(s) and the primary alignment"
+    );
+    comp_opts.add_range(
+        "max-supplementary-overlap",
+        &MinimizerMapper::max_supplementary_overlap,
+        MinimizerMapper::default_max_supplementary_overlap,
+        "maximum amount of read overlap between supplementary alignment(s) and the primary alignment"
+    );
+    comp_opts.add_range(
+        "max-supplementary-uncovered-end",
+        &MinimizerMapper::max_supplementary_uncovered_end,
+        MinimizerMapper::default_max_supplementary_uncovered_end,
+        "maximum amount of each end of the read that can be left unaligned by the collection of primary and supplementary alignment(s)"
+    );
+    comp_opts.add_range(
+        "min-supplementary-score-fraction",
+        &MinimizerMapper::min_supplementary_score_fraction,
+        MinimizerMapper::default_min_supplementary_score_fraction,
+        "minimum score of a supplementary as a fraction of the primary alignment score",
+        double_is_nonnegative
+    );
+    comp_opts.add_range(
+        "min-supplementary-read-coverage",
+        &MinimizerMapper::min_supplementary_read_coverage,
+        MinimizerMapper::default_min_supplementary_read_coverage,
+        "minimum fraction of the read that the primary and the supplementaries must jointly align",
+        double_is_nonnegative
+    );
     comp_opts.add_flag(
         "explored-cap",
         &MinimizerMapper::use_explored_cap,
@@ -481,6 +526,12 @@ static std::unique_ptr<GroupedOptionGroup> get_options() {
         MinimizerMapper::default_rec_consistency_bonus,
         "untracked bonus for chains staying consistent with haplotypes to avoid recombinations in recombination-aware mode",
         int_is_nonnegative
+    );
+    chaining_opts.add_range(
+        "supplementary-transition-penalty",
+        &MinimizerMapper::supplementary_transition_penalty,
+        MinimizerMapper::default_supplementary_transition_penalty,
+        "penalty to apply for supplementary anchor connections"
     );
     
     chaining_opts.add_range(
@@ -997,6 +1048,13 @@ int main_giraffe(int argc, char** argv) {
         .add_entry<double>("gap-scale", 0.27579)
         .add_entry<int>("rec-penalty", 2)
         .add_entry<int>("rec-consistency-bonus", 12)
+        .add_entry<bool>("find-supplementaries", true)
+        // All long reads are allowed to find supplementary alignments
+        .add_entry<size_t>("min-supplementary-size", 0)
+        .add_entry<double>("min-supplementary-size-filter-size-proportion", 0)
+        .add_entry<size_t>("max-supplementary-separation", std::numeric_limits<size_t>::max())
+        .add_entry<size_t>("max-supplementary-overlap", 0)
+        .add_entry<size_t>("max-supplementary-uncovered-end", std::numeric_limits<size_t>::max())
         .add_entry<size_t>("chain-score-threshold", 234)
         .add_entry<size_t>("target-alignment-attempts", 2)
         .add_entry<double>("min-unique-node-fraction", 0.2)
@@ -1057,6 +1115,13 @@ int main_giraffe(int argc, char** argv) {
         .add_entry<double>("gap-scale", 0.06759721757973396)
         .add_entry<int>("rec-penalty", 2)
         .add_entry<int>("rec-consistency-bonus", 13)
+        .add_entry<bool>("find-supplementaries", true)
+        // All long reads are allowed to find supplementary alignments
+        .add_entry<size_t>("min-supplementary-size", 0)
+        .add_entry<double>("min-supplementary-size-filter-size-proportion", 0)
+        .add_entry<size_t>("max-supplementary-separation", std::numeric_limits<size_t>::max())
+        .add_entry<size_t>("max-supplementary-overlap", 0)
+        .add_entry<size_t>("max-supplementary-uncovered-end", std::numeric_limits<size_t>::max())
         .add_entry<size_t>("chain-score-threshold", 160)
         .add_entry<size_t>("target-alignment-attempts", 2)
         .add_entry<double>("min-unique-node-fraction", 0.2)

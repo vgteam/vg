@@ -441,6 +441,8 @@ struct ChainScoringScheme {
     double gap_scale = 1.0;
     /// Penalize this many points per recombination
     int recombination_penalty = 0;
+    /// All supplementary jumps cost exactly this much
+    size_t supplementary_jump_penalty = 0;
     /// Apply a bonus during alternative selection (but not to actual DP
     /// scores) of this many points when matching haplotype paths are
     /// preserved, scaled by fraction of haplotypes preserved.
