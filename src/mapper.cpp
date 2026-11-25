@@ -2453,7 +2453,7 @@ Alignment Mapper::align_to_graph(const Alignment& aln,
         if (mems.size()) {
             mem_strand = gcsa::Node::rc(mems[0].nodes.front());
             for (size_t i = 1; i < mems.size(); i++) {
-                if (gcsa::Node::rc(mems[0].nodes.front()) != mem_strand) {
+                if (gcsa::Node::rc(mems[i].nodes.front()) != mem_strand) {
                     use_single_stranded = false;
                     break;
                 }
