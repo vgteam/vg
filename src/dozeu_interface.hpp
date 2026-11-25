@@ -238,7 +238,8 @@ protected:
     void calculate_and_save_alignment(Alignment& alignment, const OrderedGraph& graph,
                                       const vector<graph_pos_s>& head_positions,
                                       size_t tail_node_index, bool left_to_right,
-                                      const vector<const dz_forefront_s*>& forefronts);
+                                      const vector<const dz_forefront_s*>& forefronts,
+                                      int8_t head_full_length_bonus);
     
     // void debug_print(Alignment const &alignment, OrderedGraph const &graph, MaximalExactMatch const &seed, bool reverse_complemented);
     // bench_t bench;
@@ -250,7 +251,8 @@ protected:
     void align_downward(Alignment &alignment, const OrderedGraph& graph,
                         const vector<graph_pos_s>& head_positions,
                         bool left_to_right, vector<const dz_forefront_s*>& forefronts,
-                        int8_t full_length_bonus, uint16_t max_gap_length);
+                        int8_t head_full_length_bonus, int8_t tail_full_length_bonus,
+                        uint16_t max_gap_length);
     
     
     /// The core dozeu class, which does the alignments
