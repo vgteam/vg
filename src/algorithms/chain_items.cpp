@@ -740,7 +740,7 @@ vector<SparseAnchorChain> chain_items_traceback(const vector<TracedScore>& chain
                 tracebacks.back().anchors.push_back(cur_anchors[i]);
             }
         }
-        tracebacks.back().read_sections.emplace_back(read_start, to_chain[cur_anchors[0]].read_end());
+        tracebacks.back().read_sections.emplace_back(read_start, to_chain[cur_anchors[0]].read_end() - 1);
 #ifdef debug_chaining
         cerr << "Creating a read section << " 
              << tracebacks.back().read_sections.back().first << "-"

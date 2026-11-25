@@ -909,6 +909,12 @@ protected:
                               vector<double>& multiplicity_by_alignment,
                               LazyRNG& rng,
                               Funnel& funnel) const;
+
+    /**
+     * If applicable, construct chains by joining via supplementary connections,
+     * adding them to the end of "chains".
+     */
+    void add_supplementary_chains(std::vector<algorithms::SparseAnchorChain>& chains) const;
     
     /**
      * Collect stats about the best chains for annotating the final alignment

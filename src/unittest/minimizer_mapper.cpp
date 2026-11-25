@@ -38,6 +38,7 @@ public:
     using MinimizerMapper::connect_consistently;
     using MinimizerMapper::to_anchor;
     using MinimizerMapper::fix_dozeu_end_deletions;
+    using MinimizerMapper::add_supplementary_chains;
     using MinimizerMapper::cumulative_cigar_scores;
     using MinimizerMapper::find_optimal_overlap_trim;
 };
@@ -1181,6 +1182,176 @@ TEST_CASE("MinimizerMapper can fix up alignments with deletions on the ends", "[
     REQUIRE(aln.path().mapping(0).edit(0).from_length() == 1);
     REQUIRE(aln.path().mapping(0).edit(0).to_length() == 1);
     REQUIRE(aln.path().mapping(0).edit(0).sequence() == "");
+}
+
+/// Add a chain to the end of "chains", for testing purposes
+void add_chain(vector<algorithms::SparseAnchorChain>& chains, vector<size_t> anchors, size_t start, size_t end,
+               size_t score, size_t rec_count, size_t multiplicity) {
+    chains.emplace_back();
+    chains.back().anchors = anchors;
+    chains.back().read_sections = {make_pair(start, end)};
+    chains.back().chain_score = score;
+    chains.back().rec_count = rec_count;
+    chains.back().multiplicity = multiplicity;
+}
+
+TEST_CASE("MinimizerMapper doesn't string together supplementary chains when it has <=2", "[add_supplementary_chains]") {
+    gbwtgraph::GBWTGraph gbwt_graph;
+    gbwt::GBWT gbwt;
+    gbwt_graph.set_gbwt(gbwt);
+    gbwtgraph::DefaultMinimizerIndex minimizer_index(2);
+    SnarlDistanceIndex distance_index;
+    PathPositionHandleGraph* handle_graph;
+    TestMinimizerMapper test_mapper (gbwt_graph, minimizer_index, &distance_index, handle_graph);
+    test_mapper.target_alignment_attempts = 4;
+    test_mapper.supplementary_transition_penalty = 1;
+
+    SECTION("No chains") {
+        vector<algorithms::SparseAnchorChain> chains;
+        test_mapper.add_supplementary_chains(chains);
+        REQUIRE(chains.empty());
+    }
+
+    SECTION("One chain") {
+        vector<algorithms::SparseAnchorChain> chains;
+        chains.emplace_back();
+        test_mapper.add_supplementary_chains(chains);
+        REQUIRE(chains.size() == 1);
+    }
+}
+
+TEST_CASE("MinimizerMapper doesn't string together chains when they overlap", "[add_supplementary_chains]") {
+    gbwtgraph::GBWTGraph gbwt_graph;
+    gbwt::GBWT gbwt;
+    gbwt_graph.set_gbwt(gbwt);
+    gbwtgraph::DefaultMinimizerIndex minimizer_index(2);
+    SnarlDistanceIndex distance_index;
+    PathPositionHandleGraph* handle_graph;
+    TestMinimizerMapper test_mapper (gbwt_graph, minimizer_index, &distance_index, handle_graph);
+    test_mapper.target_alignment_attempts = 4;
+    test_mapper.supplementary_transition_penalty = 1;
+
+    SECTION("Identical chains") {
+        vector<algorithms::SparseAnchorChain> chains;
+        add_chain(chains, vector<size_t>(), 1, 10, 5, 0, 0);
+        add_chain(chains, vector<size_t>(), 1, 10, 5, 0, 0);
+        test_mapper.add_supplementary_chains(chains);
+        REQUIRE(chains.size() == 2);
+    }
+
+    SECTION("First overlaps second") {
+        vector<algorithms::SparseAnchorChain> chains;
+        add_chain(chains, vector<size_t>(), 1, 5, 5, 0, 0);
+        add_chain(chains, vector<size_t>(), 5, 10, 5, 0, 0);
+        test_mapper.add_supplementary_chains(chains);
+        REQUIRE(chains.size() == 2);
+    }
+
+    SECTION("Second overlaps first") {
+        vector<algorithms::SparseAnchorChain> chains;
+        add_chain(chains, vector<size_t>(), 5, 10, 5, 0, 0);
+        add_chain(chains, vector<size_t>(), 1, 5, 5, 0, 0);
+        test_mapper.add_supplementary_chains(chains);
+        REQUIRE(chains.size() == 2);
+    }
+}
+
+TEST_CASE("MinimizerMapper strings together things in lines", "[add_supplementary_chains]") {
+    gbwtgraph::GBWTGraph gbwt_graph;
+    gbwt::GBWT gbwt;
+    gbwt_graph.set_gbwt(gbwt);
+    gbwtgraph::DefaultMinimizerIndex minimizer_index(2);
+    SnarlDistanceIndex distance_index;
+    PathPositionHandleGraph* handle_graph;
+    TestMinimizerMapper test_mapper (gbwt_graph, minimizer_index, &distance_index, handle_graph);
+    test_mapper.target_alignment_attempts = 4;
+    test_mapper.supplementary_transition_penalty = 1;
+
+    SECTION("Clean case") {
+        vector<algorithms::SparseAnchorChain> chains;
+        add_chain(chains, {0}, 1, 3, 5, 0, 0);
+        add_chain(chains, {1}, 7, 10, 5, 0, 0);
+        test_mapper.add_supplementary_chains(chains);
+        REQUIRE(chains.size() == 3);
+        REQUIRE(chains.back().anchors == vector<size_t>{0, 1});
+        REQUIRE(chains.back().read_sections == vector<pair<size_t, size_t>>{make_pair(1, 3), make_pair(7, 10)});
+        REQUIRE(chains.back().chain_score == 9); 
+        REQUIRE(chains.back().rec_count == 0);
+        REQUIRE(chains.back().multiplicity == 0);
+        REQUIRE(chains.back().source_tree == std::numeric_limits<size_t>::max());
+    }
+
+    SECTION("Handle rec_count/multiplicity") {
+        vector<algorithms::SparseAnchorChain> chains;
+        add_chain(chains, {0}, 1, 3, 5, 1, 0);
+        add_chain(chains, {1}, 7, 10, 5, 0, 2);
+        test_mapper.add_supplementary_chains(chains);
+        REQUIRE(chains.size() == 3);
+        REQUIRE(chains.back().anchors == vector<size_t>{0, 1});
+        REQUIRE(chains.back().read_sections == vector<pair<size_t, size_t>>{make_pair(1, 3), make_pair(7, 10)});
+        REQUIRE(chains.back().chain_score == 9); 
+        REQUIRE(chains.back().rec_count == 1);
+        REQUIRE(chains.back().multiplicity == 0);
+        REQUIRE(chains.back().source_tree == std::numeric_limits<size_t>::max());
+    }
+
+    SECTION("Just adjacent") {
+        vector<algorithms::SparseAnchorChain> chains;
+        add_chain(chains, {0}, 1, 5, 5, 0, 0);
+        add_chain(chains, {1}, 6, 10, 5, 0, 0);
+        test_mapper.add_supplementary_chains(chains);
+        REQUIRE(chains.size() == 3);
+        REQUIRE(chains.back().anchors == vector<size_t>{0, 1});
+        REQUIRE(chains.back().read_sections == vector<pair<size_t, size_t>>{make_pair(1, 5), make_pair(6, 10)});
+        REQUIRE(chains.back().chain_score == 9); 
+        REQUIRE(chains.back().rec_count == 0);
+        REQUIRE(chains.back().multiplicity == 0);
+        REQUIRE(chains.back().source_tree == std::numeric_limits<size_t>::max());
+    }
+
+    SECTION("Clean case, backwards") {
+        vector<algorithms::SparseAnchorChain> chains;
+        add_chain(chains, {0}, 1, 3, 5, 0, 0);
+        add_chain(chains, {0}, 2, 8, 5, 0, 0);
+        add_chain(chains, {1}, 7, 10, 5, 0, 0);
+        test_mapper.add_supplementary_chains(chains);
+        REQUIRE(chains.size() == 4);
+        REQUIRE(chains.back().anchors == vector<size_t>{0, 1});
+        REQUIRE(chains.back().read_sections == vector<pair<size_t, size_t>>{make_pair(1, 3), make_pair(7, 10)});
+        REQUIRE(chains.back().chain_score == 9); 
+        REQUIRE(chains.back().rec_count == 0);
+        REQUIRE(chains.back().multiplicity == 0);
+        REQUIRE(chains.back().source_tree == std::numeric_limits<size_t>::max());
+    }
+
+    SECTION("Ignore one with overlap") {
+        vector<algorithms::SparseAnchorChain> chains;
+        add_chain(chains, {1}, 7, 10, 5, 0, 0);
+        add_chain(chains, {0}, 1, 3, 5, 0, 0);
+        test_mapper.add_supplementary_chains(chains);
+        REQUIRE(chains.size() == 3);
+        REQUIRE(chains.back().anchors == vector<size_t>{0, 1});
+        REQUIRE(chains.back().read_sections == vector<pair<size_t, size_t>>{make_pair(1, 3), make_pair(7, 10)});
+        REQUIRE(chains.back().chain_score == 9); 
+        REQUIRE(chains.back().rec_count == 0);
+        REQUIRE(chains.back().multiplicity == 0);
+        REQUIRE(chains.back().source_tree == std::numeric_limits<size_t>::max());
+    }
+
+    SECTION("Three in a row") {
+        vector<algorithms::SparseAnchorChain> chains;
+        add_chain(chains, {0}, 1, 3, 5, 0, 0);
+        add_chain(chains, {1}, 7, 10, 5, 0, 0);
+        add_chain(chains, {2}, 21, 30, 5, 0, 0);
+        test_mapper.add_supplementary_chains(chains);
+        REQUIRE(chains.size() == 7);
+        REQUIRE(chains[3].anchors == vector<size_t>{0, 1, 2});
+        REQUIRE(chains[3].read_sections == vector<pair<size_t, size_t>>{make_pair(1, 3), make_pair(7, 10), make_pair(21, 30)});
+        REQUIRE(chains[3].chain_score == 13); 
+        REQUIRE(chains[3].rec_count == 0);
+        REQUIRE(chains[3].multiplicity == 0);
+        REQUIRE(chains[3].source_tree == std::numeric_limits<size_t>::max());
+    }
 }
 
 TEST_CASE("MinimizerMapper can calculate tail scores from CIGARs in an all-matches case", "[cumulative_cigar_scores]") {

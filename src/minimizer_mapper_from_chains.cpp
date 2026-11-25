@@ -203,6 +203,10 @@ void MinimizerMapper::dump_debug_chains(const ZipCodeForest& zip_code_forest,
 
     // Loop through all chains
     for (size_t chain_num = 0; chain_num < chains.size(); chain_num++) {
+        if (chains.at(chain_num).source_tree == std::numeric_limits<size_t>::max()) {
+            // No source tree, i.e. an inter-tree supplement
+            continue;
+        }
         // For each chain, create a separate TSV file
 
         auto& tree_num = chains.at(chain_num).source_tree;
@@ -781,6 +785,10 @@ vector<Alignment> MinimizerMapper::map_from_chains(Alignment& aln) {
                          chains, minimizer_kept_chain_count,
                          alignments, minimizer_explored, multiplicity_by_alignment,
                          rng, funnel);
+
+    if (this->find_supplementaries) {
+        add_supplementary_chains(chains);
+    }
 
     //Fill in chain stats for annotating the final alignment
     bool best_chain_correct = false;
@@ -1747,6 +1755,139 @@ void MinimizerMapper::do_chaining_on_trees(const Alignment& aln, const ZipCodeFo
 
 }
 
+void MinimizerMapper::add_supplementary_chains(std::vector<algorithms::SparseAnchorChain>& chains) const {
+    // We only want to make as many chains as we'd actually align
+    size_t max_chains = this->target_alignment_attempts;
+    if (max_chains == 0 || chains.size() < 2) {
+        return;
+    }
+
+    if (show_work) {
+        #pragma omp critical (cerr)
+        cerr << "Finding supplementaries among " << chains.size() << " chains" << endl;
+    }
+
+    struct Candidate {
+        int64_t score;
+        std::vector<size_t> indices;
+    };
+
+    // Sort chain indices by their ending position.
+    std::vector<size_t> order(chains.size());
+    std::iota(order.begin(), order.end(), 0);
+
+    std::sort(order.begin(), order.end(),
+        [&](size_t a, size_t b) {
+            return chains[a].read_sections.back().second <
+                   chains[b].read_sections.back().second;
+        });
+
+    // Find the last compatible chain for each chain.
+    // Compatibility: previous chain ends <= current chain starts.
+    std::vector<size_t> predecessor(chains.size(), 0);
+
+    for (size_t i = 0; i < chains.size(); ++i) {
+        const size_t start = chains[order[i]].read_sections.front().first;
+
+        size_t lo = 0;
+        size_t hi = i;
+
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo + 1) / 2;
+
+            if (chains[order[mid - 1]].read_sections.back().second < start) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+
+        predecessor[i] = lo;
+    }
+
+    // dp[i] contains the top K solutions using the first i chains.
+    std::vector<std::vector<Candidate>> dp(chains.size() + 1);
+
+    dp[0].push_back({0, {}});
+
+    for (size_t i = 1; i <= chains.size(); ++i) {
+        size_t chain_idx = order[i - 1];
+
+        // Option 1: don't include this chain.
+        std::vector<Candidate> candidates = dp[i - 1];
+
+        // Option 2: append this chain to each compatible solution.
+        for (const Candidate& previous : dp[predecessor[i - 1]]) {
+            Candidate next = previous;
+
+            if (!next.indices.empty()) {
+                next.score -= this->supplementary_transition_penalty;
+            }
+
+            next.score += chains[chain_idx].chain_score;
+            next.indices.push_back(chain_idx);
+
+            candidates.push_back(std::move(next));
+        }
+
+        // Keep only the top K candidates.
+        std::sort(candidates.begin(), candidates.end(),
+            [](const Candidate& a, const Candidate& b) {
+                if (a.score != b.score) {
+                    return a.score > b.score;
+                }
+
+                // Deterministic tie-breaking.
+                return a.indices < b.indices;
+            });
+
+        if (candidates.size() > max_chains) {
+            candidates.resize(max_chains);
+        }
+
+        dp[i] = std::move(candidates);
+    }
+
+    // Materialize the resulting supplementary chains.
+    for (const Candidate& candidate : dp[chains.size()]) {
+        // Single-chain solutions are deliberately discarded.
+        if (candidate.indices.size() < 2) {
+            continue;
+        }
+
+        chains.emplace_back();
+        // Initialize fields from the first chain.
+        chains.back().anchors.clear();
+        chains.back().read_sections.clear();
+
+        chains.back().chain_score = candidate.score;
+        chains.back().rec_count = 0;
+        chains.back().source_tree = std::numeric_limits<size_t>::max();
+        chains.back().multiplicity = std::numeric_limits<size_t>::max();
+
+        for (size_t idx : candidate.indices) {
+            chains.back().anchors.insert(
+                chains.back().anchors.end(),
+                chains[idx].anchors.begin(),
+                chains[idx].anchors.end()
+            );
+
+            chains.back().read_sections.insert(
+                chains.back().read_sections.end(),
+                chains[idx].read_sections.begin(),
+                chains[idx].read_sections.end()
+            );
+
+            chains.back().rec_count += chains[idx].rec_count;
+            chains.back().multiplicity = std::min(chains.back().multiplicity, chains[idx].multiplicity);
+        }
+    }
+    if (show_work) {
+        #pragma omp critical (cerr)
+        cerr << "Now have " << chains.size() << " chains" << endl;
+    }
+}
+
 void MinimizerMapper::get_best_chain_stats(const Alignment& aln, const std::vector<Seed>& seeds,
                                            const VectorView<MinimizerMapper::Minimizer>& minimizers,
                                            const std::vector<algorithms::SparseAnchorChain>& chains,
@@ -2299,11 +2440,6 @@ Alignment MinimizerMapper::compose_supplementaries(const vector<Alignment>& aln_
         for (const auto& mapping : cur_aln.path().mapping()) {
             mapping_cigar(mapping, cigars.back(), 'X');
         }
-        cerr << "cigar: ";
-        for (const auto& op : cigars.back()) {
-            cerr << op.first << op.second << " ";
-        }
-        cerr << endl;
     }
 
     vector<Alignment> trimmed_pieces;
@@ -2328,9 +2464,7 @@ Alignment MinimizerMapper::compose_supplementaries(const vector<Alignment>& aln_
             this->get_regular_aligner()->scorer->gap_open,
             this->get_regular_aligner()->scorer->gap_extension
         );
-        cerr << "strip from end given " << left_trim << endl;
         trimmed_pieces.back() = strip_from_end(trimmed_pieces.back(), left_trim);
-        cerr << "strip from start given " << right_tail_len - left_trim << endl;
         trimmed_pieces.push_back(strip_from_start(aln_pieces[piece_i], right_tail_len - left_trim));
     }
 
@@ -2339,11 +2473,6 @@ Alignment MinimizerMapper::compose_supplementaries(const vector<Alignment>& aln_
         for (const auto& mapping : cur_aln.path().mapping()) {
             mapping_cigar(mapping, cur_cigar, 'X');
         }
-        cerr << "cigar: ";
-        for (const auto& op : cur_cigar) {
-            cerr << op.first << op.second << " ";
-        }
-        cerr << endl;
     }
 
     // Sort the pieces to get the top-scorer first
