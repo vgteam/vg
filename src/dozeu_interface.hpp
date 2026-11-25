@@ -88,9 +88,13 @@ public:
      * begin, end, and nodes fields of the MaximalExactMatch objects. It
      * uses the first occurrence of the last MEM if reverse_complemented is
      * true, and the last occurrence of the first MEM otherwise.
+     *
+     * The full-length bonuses are given separately for the start and the
+     * end of the read, since they depend on the base quality at each end
+     * with quality-adjusted scoring.
      */
     void align(Alignment& alignment, const HandleGraph& graph, const vector<MaximalExactMatch>& mems,
-               bool reverse_complemented, int8_t full_length_bonus,
+               bool reverse_complemented, int8_t left_full_length_bonus, int8_t right_full_length_bonus,
                uint16_t max_gap_length = default_xdrop_max_gap_length);
     
     /**
@@ -100,7 +104,8 @@ public:
      */
     void align(Alignment& alignment, const HandleGraph& graph, const vector<handle_t>& order,
                const vector<MaximalExactMatch>& mems, bool reverse_complemented,
-               int8_t full_length_bonus, uint16_t max_gap_length = default_xdrop_max_gap_length);
+               int8_t left_full_length_bonus, int8_t right_full_length_bonus,
+               uint16_t max_gap_length = default_xdrop_max_gap_length);
     
     /**
      * Compute a pinned alignment, where the start (pin_left=true) or end

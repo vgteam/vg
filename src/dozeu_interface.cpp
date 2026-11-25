@@ -606,15 +606,18 @@ void DozeuInterface::debug_print(const Alignment& alignment, const OrderedGraph&
  * Then we extend the head seed backing-downstream, and trace that back to find the optimal alignment.
  */
 void DozeuInterface::align(Alignment& alignment, const HandleGraph& graph, const vector<MaximalExactMatch>& mems,
-                           bool reverse_complemented, int8_t full_length_bonus, uint16_t max_gap_length)
+                           bool reverse_complemented, int8_t left_full_length_bonus, int8_t right_full_length_bonus,
+                           uint16_t max_gap_length)
 {
     vector<handle_t> topological_order = handlealgs::lazy_topological_order(&graph);
-    return align(alignment, graph, topological_order, mems, reverse_complemented, max_gap_length);
+    return align(alignment, graph, topological_order, mems, reverse_complemented,
+                 left_full_length_bonus, right_full_length_bonus, max_gap_length);
 }
   
 void DozeuInterface::align(Alignment& alignment, const HandleGraph& graph, const vector<handle_t>& order,
                            const vector<MaximalExactMatch>& mems, bool reverse_complemented,
-                           int8_t full_length_bonus, uint16_t max_gap_length)
+                           int8_t left_full_length_bonus, int8_t right_full_length_bonus,
+                           uint16_t max_gap_length)
 {
 
     const OrderedGraph ordered_graph(graph, order);
@@ -623,6 +626,10 @@ void DozeuInterface::align(Alignment& alignment, const HandleGraph& graph, const
 
 	// compute direction (currently just copied), FIXME: direction (and position) may contradict the MEMs when the function is called via the unfold -> dagify path
 	bool direction = reverse_complemented;
+
+    // the upward pass ends at the start of the read if direction is set
+    int8_t head_full_length_bonus = direction ? left_full_length_bonus : right_full_length_bonus;
+    int8_t tail_full_length_bonus = direction ? right_full_length_bonus : left_full_length_bonus;
 
 	// extract query
 	const string& query_seq = alignment.sequence();
@@ -639,7 +646,7 @@ void DozeuInterface::align(Alignment& alignment, const HandleGraph& graph, const
         // scan seed position mems is empty
         bool scan_success;
 		tie(head_pos, scan_success) = scan_seed_position(ordered_graph, alignment, direction, forefronts,
-                                                         full_length_bonus, max_gap_length);
+                                                         head_full_length_bonus, max_gap_length);
         if (!scan_success) {
             // we failed to find a seed, so we will not attempt an alignment
             // clear the path just in case we're realigning a GAM
@@ -661,8 +668,8 @@ void DozeuInterface::align(Alignment& alignment, const HandleGraph& graph, const
         
         // pack query (upward)
 		const dz_query_s* packed_query_seq_up = (direction
-			? pack_query_reverse(pack_seq, pack_qual, full_length_bonus, seed_pos.query_offset)
-			: pack_query_forward(pack_seq, pack_qual, full_length_bonus, query_seq.size() - seed_pos.query_offset)
+			? pack_query_reverse(pack_seq, pack_qual, head_full_length_bonus, seed_pos.query_offset)
+			: pack_query_forward(pack_seq, pack_qual, head_full_length_bonus, query_seq.size() - seed_pos.query_offset)
 		);
 		// upward extension
 		head_pos = calculate_max_position(ordered_graph, seed_pos,
@@ -673,7 +680,8 @@ void DozeuInterface::align(Alignment& alignment, const HandleGraph& graph, const
 	// fprintf(stderr, "head_node_index(%lu), rpos(%lu, %u), qpos(%u), direction(%d)\n", head_pos.node_index, head_pos.node_index, head_pos.ref_offset, head_pos.query_offset, direction);
     
     // Now that we have determined head_pos, do the downward alignment from there, and the traceback.
-    align_downward(alignment, ordered_graph, {head_pos}, reverse_complemented, forefronts, full_length_bonus, max_gap_length);
+    align_downward(alignment, ordered_graph, {head_pos}, reverse_complemented, forefronts, tail_full_length_bonus,
+                   max_gap_length);
     
     #ifdef DEBUG
 		if (mems.empty()) {
