@@ -52,6 +52,20 @@ TEST_CASE("NestedRecordCheck applies lines as written", "[nested_record_check]")
     }
 }
 
+TEST_CASE("NestedRecordCheck gives a line in a shared bound node to the shortest region holding it",
+          "[nested_record_check]") {
+    NestedRecordCheck check;
+    // A site and an edit site in its start bound node, which both start at 100.
+    check.add_region(StrandRegion{.id = "site", .contig = "c", .position = 100, .ref = "ACGTACGTAC",
+                                  .strands = {string("ACGTACGTAC"), string("ACGTACGTAC")}});
+    check.add_region(StrandRegion{.id = "edit", .contig = "c", .position = 100, .ref = "AC",
+                                  .strands = {string("AT"), string("AC")}});
+    check.add_line(WrittenLine{"c", 101, {"C", "T"}, "1|0"});
+    const auto found = check.check();
+    REQUIRE(found.failures.empty());
+    REQUIRE(found.counts.at("regions checked") == 2);
+}
+
 TEST_CASE("parse_written_line reads the fields that place and spell a line", "[nested_record_check]") {
     const optional<WrittenLine> line = parse_written_line("chr1\t7\tid\tAC\tA,ACC\t30\tPASS\tAT=x\tGT:DP\t2|0:5");
     REQUIRE(line);

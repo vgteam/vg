@@ -47,8 +47,9 @@ optional<WrittenLine> parse_written_line(const string& text);
  *
  * For each strand, the lines that give it an allele other than REF must have disjoint REF spans
  * on the contig, each REF must be the reference there, and applying them in order to the bases
- * of a region must give the strand's sequence there. A line is in the region with the last start
- * at or before its position. Each region is counted once, by its first failure.
+ * of a region must give the strand's sequence there. A line is in the shortest region that holds
+ * it among those that start last at or before it. Each region is counted once, by its first
+ * failure.
  */
 class NestedRecordCheck {
 public:
