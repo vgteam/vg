@@ -100,6 +100,7 @@ struct Called {
     vector<string> records;
     string header;
     ReadConsensusCounts counts;
+    CommitCounts committed;
 };
 
 /// Call the chain that `make` builds, whose panel is `panel`, from `reads` with the linkage
@@ -190,6 +191,7 @@ Called call_graph(const function<void(bdsg::HashGraph&)>& make,
 
     Called called;
     called.counts = caller.read_consensus_counts();
+    called.committed = caller.read_consensus_commit_counts();
     for (string line; getline(vcf, line);) {
         if (!line.empty() && line[0] != '#') {
             called.records.push_back(line);
@@ -249,10 +251,10 @@ TEST_CASE("A snarl whose reads on one strand carry 60 bases no walk spells gains
 
     SECTION("with the step on, the snarl is called with the consensus and marked") {
         const Called called = call_chain(reads, true);
-        REQUIRE(called.counts.sites_changed == 1);
-        REQUIRE(called.counts.sites_called == 1);
+        REQUIRE(called.committed.sites_changed == 1);
+        REQUIRE(called.committed.sites_called == 1);
         REQUIRE(called.counts.candidate_strands == 1);
-        REQUIRE(called.counts.runs_treated == 0);
+        REQUIRE(called.committed.runs_treated == 0);
         // Only the snarl with the 60 bases has its reads fetched again.
         REQUIRE(called.counts.tested == 1);
         REQUIRE(called.header.find("##INFO=<ID=RC,") != string::npos);
@@ -284,7 +286,7 @@ TEST_CASE("A snarl whose reads on one strand carry 60 bases no walk spells gains
 
     SECTION("flat records spell the consensus and are marked") {
         const Called called = call_chain(reads, true, true);
-        REQUIRE(called.counts.sites_called == 1);
+        REQUIRE(called.committed.sites_called == 1);
         // The three snarls of the chain are one run of flat records, named by its two outer
         // bound nodes.
         string record;
@@ -306,8 +308,8 @@ TEST_CASE("A snarl whose reads agree with what is called gains no allele",
     const Called with_step = call_chain(reads, true);
     REQUIRE(with_step.counts.sites == 3);
     REQUIRE(with_step.counts.candidate_strands == 0);
-    REQUIRE(with_step.counts.sites_changed == 0);
-    REQUIRE(with_step.counts.sites_called == 0);
+    REQUIRE(with_step.committed.sites_changed == 0);
+    REQUIRE(with_step.committed.sites_called == 0);
     // No read has 15 bases between the bounds of a snarl, and no called allele has, so no
     // snarl's reads are fetched again.
     REQUIRE(with_step.counts.tested == 0);
@@ -477,10 +479,10 @@ TEST_CASE("A run of snarls in a tandem repeat gains an expansion its reads place
         REQUIRE(called.counts.candidate_strands == 0);
         // The run of the first two snarls is treated, and the third snarl then gives it the
         // reads whose expansion the mapper put there. The three become one site.
-        REQUIRE(called.counts.runs_treated == 1);
-        REQUIRE(called.counts.runs_merged == 1);
-        REQUIRE(called.counts.sites_changed == 1);
-        REQUIRE(called.counts.sites_called == 1);
+        REQUIRE(called.committed.runs_treated == 1);
+        REQUIRE(called.committed.runs_merged == 1);
+        REQUIRE(called.committed.sites_changed == 1);
+        REQUIRE(called.committed.sites_called == 1);
         // The reference path takes the first haplotype's walk, as the first read does.
         REQUIRE(!record_of(called.records, ">1>10").empty());
         const string first = spelled_flat(reads[0].sequence(), called.records, 0);
@@ -495,11 +497,11 @@ TEST_CASE("A run of snarls in a tandem repeat gains an expansion its reads place
 /// and `changed`, one on each strand. With `flatten`, the call was made with flat records.
 void require_first_two_merged(const Called& called, const Alignment& plain,
                               const Alignment& changed, bool flatten = false) {
-    REQUIRE(called.counts.runs_treated == 1);
-    REQUIRE(called.counts.runs_merged == 1);
+    REQUIRE(called.committed.runs_treated == 1);
+    REQUIRE(called.committed.runs_merged == 1);
     // The second snarl is removed, and the one site takes the place of the first.
-    REQUIRE(called.counts.sites_changed == 1);
-    REQUIRE(called.counts.sites_called == 1);
+    REQUIRE(called.committed.sites_changed == 1);
+    REQUIRE(called.committed.sites_called == 1);
     REQUIRE(record_of(called.records, ">1>4").empty());
     REQUIRE(record_of(called.records, ">4>7").empty());
     // With flat records, the one site and the third snarl are one run.

@@ -34,7 +34,7 @@
 #include "phase_table.hpp"
 #include "ploidy_regions.hpp"
 #include "read_likelihood_caller.hpp"
-#include "read_consensus_step.hpp"
+#include "proposal_step.hpp"
 #include "read_phaser.hpp"
 #include "read_strand_table.hpp"
 #include "record_renderer.hpp"
@@ -193,6 +193,9 @@ public:
 
     /// Get what the read-consensus step did.
     const ReadConsensusCounts& read_consensus_counts() const { return read_consensus.counts(); }
+
+    /// Get what the commit of the read-consensus step's proposals did.
+    const CommitCounts& read_consensus_commit_counts() const { return proposal_step.counts(); }
 
 private:
 
@@ -663,6 +666,8 @@ private:
     GenotypeRescorer rescorer;
     /// The step that adds alleles built from the reads, if it is on.
     ReadConsensusStep read_consensus;
+    /// Commits the alleles the read-consensus step proposes.
+    ProposalStep proposal_step;
     /// Frees what the read source keeps for fetching reads (see `call`).
     function<void()> release_reads;
 

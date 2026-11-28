@@ -1,0 +1,116 @@
+#ifndef VG_PROPOSAL_STEP_HPP_INCLUDED
+#define VG_PROPOSAL_STEP_HPP_INCLUDED
+
+/** \file
+ * The step of the read-likelihood caller that puts the alleles a proposer builds into the calls.
+ */
+
+#include <functional>
+#include <iostream>
+#include <optional>
+#include <vector>
+
+#include "allele_proposal.hpp"
+#include "read_consensus_step.hpp"
+
+namespace vg::multipass {
+
+using namespace std;
+
+/// Return the walk across `run` that takes the walk `pick` names at each member, of `sites`, or
+/// nothing if it names none at one of them.
+optional<Traversal> join_walks(const vector<StagedSite*>& sites, const SiteRun& run,
+                               const function<optional<int>(const StagedSite&)>& pick);
+
+/// Give `allele` the walk `walk` where that spells its bases between its first and last node,
+/// and `walk` with changes to its steps where it does not. Leave it with no walk where there is
+/// no `walk`, or the bases cannot be aligned to it with `aligner`.
+void place_on_walk(const HandleGraph& graph, const optional<Traversal>& walk,
+                   const StringAlignerParams& aligner, AlleleProposal& allele);
+
+/// What the commit did, for the report.
+struct CommitCounts {
+    /// Runs of several snarls that were treated: each is to become one site.
+    size_t runs_treated = 0;
+    /// Those that became one site.
+    size_t runs_merged = 0;
+    /// Snarls that gained an allele, and sites made of a run.
+    size_t sites_changed = 0;
+    /// Those whose chosen genotype has a proposed allele, after the last linkage pass.
+    size_t sites_called = 0;
+    /// Proposed alleles entered as the walk their strand takes across the site, with changes to
+    /// its steps.
+    size_t threaded = 0;
+    /// Those entered as their bases between the bounds, because the strand has no walk across
+    /// the site.
+    size_t unspelled = 0;
+};
+
+/**
+ * The step that puts proposed alleles into the calls.
+ *
+ * It runs after the first linkage pass and read phasing. Dispatch chooses the staged sites the
+ * proposer is given. The proposer is the read-consensus step (`ReadConsensusStep`), which is
+ * given every staged snarl with a phase and a call, and proposes alleles for runs of them.
+ *
+ * The commit has two parts. While the proposer's thread still holds the reads it fetched for a
+ * run, `build_site` makes the run's one site, with the reference across the run, what each
+ * strand is called as and each proposal as its alleles, and genotypes it. Once every run is
+ * done, `commit` files each site in place of its run's first member, in the order of the first
+ * members, and removes the other members, the sites under them and the edit sites between them.
+ * The caller then runs the linkage pass and read phasing again.
+ */
+class ProposalStep {
+public:
+    using Parts = ReadConsensusStep::Parts;
+
+    /// Return the staged sites the proposer is given: the snarls with a phase and a call.
+    static vector<StagedSite*> dispatch(const Parts& parts);
+
+    /**
+     * Run `proposer` over the dispatched sites, and commit its proposals.
+     *
+     * Never call this inside a parallel region.
+     *
+     * @return The number of sites filed again.
+     */
+    size_t run(ReadConsensusStep& proposer, const Parts& parts);
+
+    /// Count the sites filed again whose chosen genotype has a proposed allele, once the last
+    /// linkage pass has chosen the genotypes.
+    void count_called(const Parts& parts);
+
+    /// Write the one-line report of the read-consensus step, which `proposed` counts, and of the
+    /// commit of its proposals.
+    void report(ostream& out, const ReadConsensusCounts& proposed) const;
+
+    /// Get what the commit did.
+    const CommitCounts& counts() const { return counted; }
+
+private:
+    /// Make the one site that `proposed.run`, of `sites`, becomes, with what each strand is
+    /// called as across the run and each proposal as its alleles, and genotype it, into
+    /// `proposed.site`. Count how each proposal is entered. Leave it without a site if no
+    /// proposal is a new allele, or the site could not be genotyped.
+    static void build_site(const Parts& parts, const AlleleSplicer& splicer,
+                           const vector<StagedSite*>& sites, const StringAlignerParams& aligner,
+                           SiteProposals& proposed);
+
+    /**
+     * File the site of each of `proposed` in place of its run's first member, in the order of
+     * the first members, and then remove what the sites take the place of from the staged sites
+     * and the linkage model.
+     *
+     * @return The number of sites filed.
+     */
+    size_t commit(const Parts& parts, const vector<StagedSite*>& sites,
+                  vector<SiteProposals>& proposed);
+
+    CommitCounts counted;
+    /// The record keys of the sites filed again.
+    vector<size_t> changed;
+};
+
+}
+
+#endif

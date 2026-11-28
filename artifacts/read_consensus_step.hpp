@@ -14,7 +14,6 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "allele_proposal.hpp"
@@ -64,24 +63,10 @@ struct ReadConsensusCounts {
     size_t tested = 0;
     /// Strands at one of those whose consensus differs from what the strand is called as.
     size_t candidate_strands = 0;
-    /// Runs of several snarls that were treated: each is to become one site.
-    size_t runs_treated = 0;
-    /// Those that became one site.
-    size_t runs_merged = 0;
-    /// Snarls that gained an allele, and sites made of a run.
-    size_t sites_changed = 0;
-    /// Those whose chosen genotype has a consensus allele, after the last linkage pass.
-    size_t sites_called = 0;
     /// Snarls left out because a called sequence has more bases between the bounds than the
     /// scorer aligns of a read, and tested snarls where a consensus has, or where the reads and
     /// alleles need more alignments than the scorer makes.
     size_t over_cap = 0;
-    /// Consensus alleles of those sites entered as the walk their strand takes across the site,
-    /// with changes to its steps.
-    size_t threaded = 0;
-    /// Those entered as their bases between the bounds, because the strand has no walk across
-    /// the site.
-    size_t unspelled = 0;
 };
 
 /**
@@ -155,7 +140,8 @@ struct ReadConsensusCounts {
  *
  * ## A run as one site
  *
- * A treated run becomes one site in place of its members: a merged site of the overlay of sites
+ * The step proposes the alleles, and the proposal step (`ProposalStep`) commits them. A treated
+ * run becomes one site in place of its members: a merged site of the overlay of sites
  * (`EditSnarlDecompositionOverlay::add_merged_site`), from the first member's start bound to
  * the last member's end bound. `TreeGenotyper::merged_site` makes and genotypes it. Its
  * alleles are sequences across the run: the walk that takes each member's reference allele,
@@ -209,22 +195,6 @@ public:
     /// Return whether the step runs.
     bool enabled() const { return options.enabled; }
 
-    /**
-     * Run the step over the staged sites.
-     *
-     * Never call this inside a parallel region.
-     *
-     * @return The number of sites that gained an allele and were genotyped again.
-     */
-    size_t run(const Parts& parts);
-
-    /// Count the sites that gained an allele, and the sites made of a run, whose chosen genotype
-    /// has a consensus allele, once the last linkage pass has chosen the genotypes.
-    void count_called(const Parts& parts);
-
-    /// Write the step's one-line report.
-    void report(ostream& out) const;
-
     /// Get what the step did.
     const ReadConsensusCounts& counts() const { return counted; }
 
@@ -258,9 +228,6 @@ private:
         size_t index;
     };
 
-    /// Return the snarls the step looks at: the staged snarls with a phase and a call.
-    vector<StagedSite*> phased_snarls(const Parts& parts) const;
-
     /// Fill `edit_sites_on` from the staged edit sites.
     void index_edit_sites(const Parts& parts);
 
@@ -276,17 +243,6 @@ private:
                                     const vector<StagedSite*>& snarls, const vector<Alone>& alone,
                                     const vector<Run>& tested, const vector<Work>& work,
                                     const BuildSite& build);
-
-    /// File the site each treated run became in place of its first member, in the order of the
-    /// first members, and add to `absorbed` the record keys of what it takes the place of.
-    ///
-    /// @return The number of sites filed.
-    size_t file_runs(const Parts& parts, const vector<StagedSite*>& snarls,
-                     vector<SiteProposals>& proposed, unordered_set<size_t>& absorbed);
-
-    /// Remove the staged sites `absorbed` names, and those nested in them, from the staged sites
-    /// and the linkage model, and from `changed`.
-    void remove_absorbed(const Parts& parts, const unordered_set<size_t>& absorbed);
 
     /// Return the runs of two or more among `snarls` that are to be tested, of each of which
     /// `alone` says what is known on its own.
@@ -350,8 +306,6 @@ private:
 
     ReadConsensusOptions options;
     ReadConsensusCounts counted;
-    /// The record keys of the sites that gained an allele, and of the sites made of a run.
-    vector<size_t> changed;
     /// The staged edit sites inside each node, by node ID, while the step runs.
     unordered_map<nid_t, vector<const StagedSite*>> edit_sites_on;
     /// The most bases between the bounds, and the most alignments at one snarl, that the

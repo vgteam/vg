@@ -957,7 +957,7 @@ void MultiPassCaller::add_read_consensus_alleles() {
         StrandCalibration{std::max(regenotyping.temper, 0.0),
                           regenotyping.ceiling < 0.0 ? 1.0 : regenotyping.ceiling},
         regenotyping);
-    const size_t changed = read_consensus.run(read_consensus_parts());
+    const size_t changed = proposal_step.run(read_consensus, read_consensus_parts());
     // The step fetched reads, which no later pass does.
     release_reads();
     if (changed > 0) {
@@ -985,8 +985,8 @@ void MultiPassCaller::phase_and_regenotype() {
         rescore();
     }
     if (read_consensus.enabled()) {
-        read_consensus.count_called(read_consensus_parts());
-        read_consensus.report(cerr);
+        proposal_step.count_called(read_consensus_parts());
+        proposal_step.report(cerr, read_consensus.counts());
     }
 }
 
