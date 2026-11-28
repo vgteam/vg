@@ -17,6 +17,10 @@ namespace vg::multipass {
 
 using namespace std;
 
+/// Return the bases `sequence` has between its first `before` and its last `after`, or nothing
+/// if it has fewer bases than those.
+optional<string> bases_between(const string& sequence, size_t before, size_t after);
+
 /// Return the walk across `run` that takes the walk `pick` names at each member, of `sites`, or
 /// nothing if it names none at one of them.
 optional<Traversal> join_walks(const vector<StagedSite*>& sites, const SiteRun& run,
@@ -62,7 +66,14 @@ struct CommitCounts {
  */
 class ProposalStep {
 public:
-    using Parts = ReadConsensusStep::Parts;
+    using Parts = ProposalParts;
+
+    /// Fill `called` with what each strand is called as across `run`, of `sites`: its called
+    /// sequence at each member, with the junctions between them, where `crosses` says it
+    /// crosses every member. Clear `crosses` where it does not.
+    static void spell_called(const Parts& parts, const AlleleSplicer& splicer,
+                             const vector<StagedSite*>& sites, const SiteRun& run,
+                             string (&called)[2], bool (&crosses)[2]);
 
     /// Return the staged sites the proposer is given: the snarls with a phase and a call.
     static vector<StagedSite*> dispatch(const Parts& parts);

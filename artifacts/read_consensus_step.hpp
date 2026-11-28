@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "allele_proposal.hpp"
+#include "proposal_parts.hpp"
 #include "allele_splicer.hpp"
 #include "genotype_linker.hpp"
 #include "phase_table.hpp"
@@ -169,22 +170,7 @@ struct ReadConsensusCounts {
 class ReadConsensusStep {
 public:
     /// The objects the step reads and writes. None of them is owned.
-    struct Parts {
-        const PathPositionHandleGraph* graph = nullptr;
-        /// The overlay of sites that the staged sites' net handles are in.
-        const EditSnarlDecompositionOverlay* sites = nullptr;
-        /// The genotyper that called the sites, whose calculator fetches their reads.
-        ReadLikelihoodSnarlCaller* genotyper = nullptr;
-        /// Genotypes a site again with its added alleles.
-        const TreeGenotyper* tree_genotyper = nullptr;
-        /// Files a site in the linkage model again.
-        const GenotypeLinker* linker = nullptr;
-        StagedSiteTable* staged_sites = nullptr;
-        /// The phase of each site. The step fills and then empties its render phases.
-        PhaseTable* phase_table = nullptr;
-        /// The strand of each read, with its sums built (`ReadStrandTable::build_lambda`).
-        const ReadStrandTable* read_strands = nullptr;
-    };
+    using Parts = ProposalParts;
 
     /// Set the step's settings.
     void set_options(const ReadConsensusOptions& new_options) { options = new_options; }
@@ -268,12 +254,6 @@ private:
     /// of the one site that a run of several becomes.
     RunFinding examine_run(const Parts& parts, const AlleleSplicer& splicer,
                            const vector<StagedSite*>& snarls, const Run& run) const;
-
-    /// Fill `called` with what each strand is called as across `run`, where `crosses` says it
-    /// crosses every member, and clear `crosses` where it does not.
-    void spell_called(const Parts& parts, const AlleleSplicer& splicer,
-                      const vector<StagedSite*>& snarls, const Run& run, string (&called)[2],
-                      bool (&crosses)[2]) const;
 
     /// Return the reads that span `run` from its first bound to its last.
     vector<AlleleLikelihoodCalculator::SpanningRead> fetch_spanning(

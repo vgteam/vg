@@ -34,6 +34,9 @@ struct AlleleProposal {
     int strand = 0;
     /// The bases the allele has between the site's two bounds.
     string allele;
+    /// Whether the allele was assembled from the reads of its strand, rather than built as the
+    /// consensus of the reads that span the site.
+    bool assembled = false;
     /// The allele in the graph: a walk from the site's first bound node to its last, and
     /// changes to the bases of its steps so that it spells `allele` between the bounds (see
     /// `CandidateAlleles::edits`). The changes are empty where the walk spells `allele`. There
@@ -61,9 +64,6 @@ struct SiteRun {
 /// The alleles proposed for one run, and the site the commit makes of them.
 struct SiteProposals {
     SiteRun run;
-    /// The bases each strand is called as between the run's two outer bounds, where the strand
-    /// crosses every member.
-    optional<string> called[2];
     /// The record keys of the edit sites inside the nodes between the members, which the site
     /// takes the place of.
     vector<size_t> edits_between;

@@ -12,15 +12,6 @@ namespace vg::multipass {
 
 using namespace std;
 
-/// Return the bases `sequence` has between its first `before` and its last `after`, or nothing
-/// if it has fewer bases than those.
-static optional<string> between(const string& sequence, size_t before, size_t after) {
-    if (sequence.size() < before + after) {
-        return std::nullopt;
-    }
-    return sequence.substr(before, sequence.size() - before - after);
-}
-
 struct ReadConsensusStep::RunFinding {
     /// What the step found on one strand.
     struct Strand {
@@ -35,10 +26,6 @@ struct ReadConsensusStep::RunFinding {
         optional<string> consensus;
     };
     Strand strands[2];
-    /// The bases each strand is called as between the two outer bounds of a run that is
-    /// treated, where the strand crosses every member: at a run of one, where no allele of the
-    /// snarl spells them.
-    optional<string> called[2];
     /// The record keys of the edit sites inside the nodes between the members.
     vector<size_t> edits_between;
     /// Whether the run's reads were fetched and compared with the called sequences.
@@ -86,7 +73,7 @@ ReadConsensusStep::Alone ReadConsensusStep::measure(const Parts& parts,
     for (int strand = 0; strand < 2; ++strand) {
         optional<string> called;
         if (const optional<string> spelled = splicer.strand_sequence(site, strand)) {
-            called = between(*spelled, graph.get_length(start), graph.get_length(end));
+            called = bases_between(*spelled, graph.get_length(start), graph.get_length(end));
         }
         if (called) {
             alone.longest = std::max(alone.longest, called->size());
@@ -132,8 +119,7 @@ ReadConsensusStep::RunFinding ReadConsensusStep::treat_run(const Parts& parts,
 SiteProposals ReadConsensusStep::proposals_of(const Parts& parts, const AlleleSplicer& splicer,
                                               const vector<StagedSite*>& snarls, const Run& run,
                                               const RunFinding& found) const {
-    SiteProposals proposed{.run = run, .called = {found.called[0], found.called[1]},
-                           .edits_between = found.edits_between};
+    SiteProposals proposed{.run = run, .edits_between = found.edits_between};
     for (int strand = 0; strand < 2; ++strand) {
         const optional<string>& consensus = found.strands[strand].consensus;
         if (!consensus) {
@@ -294,36 +280,6 @@ vector<ReadConsensusStep::Run> ReadConsensusStep::find_runs(const Parts& parts,
     return tested;
 }
 
-void ReadConsensusStep::spell_called(const Parts& parts, const AlleleSplicer& splicer,
-                                     const vector<StagedSite*>& snarls, const Run& run,
-                                     string (&called)[2], bool (&crosses)[2]) const {
-    const HandleGraph& graph = *parts.graph;
-    const size_t count = run.members.size();
-    for (size_t m = 0; m < count; ++m) {
-        const StagedSite& site = *snarls[run.members[m]];
-        const size_t before = graph.get_length(parts.sites->get_site_start(site.net));
-        const size_t after = graph.get_length(parts.sites->get_site_end(site.net));
-        string junction;
-        if (m > 0) {
-            for (const handle_t& node : run.junctions[m - 1]) {
-                junction += graph.get_sequence(node);
-            }
-        }
-        for (int strand = 0; strand < 2; ++strand) {
-            optional<string> interior;
-            if (const optional<string> spelled = splicer.strand_sequence(site, strand)) {
-                interior = between(*spelled, before, after);
-            }
-            if (!interior) {
-                crosses[strand] = false;
-            }
-            if (crosses[strand]) {
-                called[strand] += junction + *interior;
-            }
-        }
-    }
-}
-
 vector<AlleleLikelihoodCalculator::SpanningRead> ReadConsensusStep::fetch_spanning(
         const Parts& parts, const vector<StagedSite*>& snarls, const Run& run) const {
     const HandleGraph& graph = *parts.graph;
@@ -444,7 +400,7 @@ void ReadConsensusStep::drop_spelled(const Parts& parts, const StagedSite& site,
     const handle_t end = parts.sites->get_site_end(site.net);
     const CandidateAlleles& own = site.alleles;
     for (size_t a = 0; a < own.walks.size(); ++a) {
-        const optional<string> spelled = between(own.sequence(graph, a),
+        const optional<string> spelled = bases_between(own.sequence(graph, a),
                                                  graph.get_length(start),
                                                  graph.get_length(end));
         for (RunFinding::Strand& on : found.strands) {
@@ -464,7 +420,7 @@ ReadConsensusStep::RunFinding ReadConsensusStep::examine_run(const Parts& parts,
     // the junctions between them.
     string called[2];
     bool crosses[2] = {true, true};
-    spell_called(parts, splicer, snarls, run, called, crosses);
+    ProposalStep::spell_called(parts, splicer, snarls, run, called, crosses);
     if (!crosses[0] && !crosses[1]) {
         return found;
     }
@@ -499,13 +455,6 @@ ReadConsensusStep::RunFinding ReadConsensusStep::examine_run(const Parts& parts,
     if (!found.treats() || !can_merge(parts, snarls, run, found)) {
         leave_alone();
         return found;
-    }
-    // The run becomes one site, whose alleles are the reference across the run, what each
-    // strand is called as, and each consensus.
-    for (int strand = 0; strand < 2; ++strand) {
-        if (crosses[strand]) {
-            found.called[strand] = called[strand];
-        }
     }
     // The alleles the scorer aligns the spanning reads to, besides the consensuses.
     const size_t alleles = 3;

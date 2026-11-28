@@ -10,6 +10,13 @@ namespace vg::multipass {
 
 using namespace std;
 
+optional<string> bases_between(const string& sequence, size_t before, size_t after) {
+    if (sequence.size() < before + after) {
+        return std::nullopt;
+    }
+    return sequence.substr(before, sequence.size() - before - after);
+}
+
 /// Return the bases `walk` has between its first node and its last, or nothing if it has fewer
 /// bases than those two nodes.
 static optional<string> walk_interior(const HandleGraph& graph, const Traversal& walk) {
@@ -112,10 +119,13 @@ void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
     // What each strand is called as, on the walk it takes across the run at the members' level:
     // the sites nested in the members can make what the strand is called as differ from what
     // that walk spells.
+    string called_bases[2];
+    bool crosses[2] = {true, true};
+    spell_called(parts, splicer, sites, run, called_bases, crosses);
     for (int strand = 0; strand < 2; ++strand) {
-        if (proposed.called[strand]) {
+        if (crosses[strand]) {
             AlleleProposal called{.record_key = first.record_key, .strand = strand,
-                                  .allele = *proposed.called[strand]};
+                                  .allele = called_bases[strand]};
             place_on_walk(graph, join_walks(sites, run, [&](const StagedSite& member) {
                               return splicer.strand_traversal(member, strand);
                           }), aligner, called);
@@ -134,9 +144,43 @@ void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
     proposed.site = parts.tree_genotyper->merged_site(first, last, std::move(across),
                                                       first_proposal);
     if (proposed.site) {
-        proposed.site->first_consensus_allele = first_proposal;
+        // The proposals of one site come from one proposer.
+        (proposed.proposals.front().assembled ? proposed.site->first_assembled_allele
+                                              : proposed.site->first_consensus_allele)
+            = first_proposal;
     }
 }
+
+void ProposalStep::spell_called(const Parts& parts, const AlleleSplicer& splicer,
+                                const vector<StagedSite*>& sites, const SiteRun& run,
+                                string (&called)[2], bool (&crosses)[2]) {
+    const HandleGraph& graph = *parts.graph;
+    const size_t count = run.members.size();
+    for (size_t m = 0; m < count; ++m) {
+        const StagedSite& site = *sites[run.members[m]];
+        const size_t before = graph.get_length(parts.sites->get_site_start(site.net));
+        const size_t after = graph.get_length(parts.sites->get_site_end(site.net));
+        string junction;
+        if (m > 0) {
+            for (const handle_t& node : run.junctions[m - 1]) {
+                junction += graph.get_sequence(node);
+            }
+        }
+        for (int strand = 0; strand < 2; ++strand) {
+            optional<string> interior;
+            if (const optional<string> spelled = splicer.strand_sequence(site, strand)) {
+                interior = bases_between(*spelled, before, after);
+            }
+            if (!interior) {
+                crosses[strand] = false;
+            }
+            if (crosses[strand]) {
+                called[strand] += junction + *interior;
+            }
+        }
+    }
+}
+
 
 vector<StagedSite*> ProposalStep::dispatch(const Parts& parts) {
     vector<StagedSite*> sites;

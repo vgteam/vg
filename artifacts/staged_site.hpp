@@ -187,6 +187,11 @@ struct StagedSite {
         return allele >= 0 && (size_t)allele >= first_consensus_allele
                && (size_t)allele < alleles.walks.size();
     }
+
+    /// The index of the first allele that is assembled from the reads of a strand (see
+    /// `AlleleProposal::assembled`), or the largest number where the site has none. Every
+    /// allele from it on is one.
+    size_t first_assembled_allele = std::numeric_limits<size_t>::max();
 };
 
 /// The sources the passes read for what a staged site does not hold.
