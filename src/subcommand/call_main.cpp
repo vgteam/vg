@@ -2064,6 +2064,173 @@ static void build_read_likelihood_genotyper(ReadLikelihoodGenotyper& built, Call
     built.read_likelihood_caller.reset(rl_caller);
 }
 
+/**
+ * Decide the settings of nested calling, re-genotyping, block records, flat records and read
+ * consensus, now that the caller is built, and copy them into the MultiPassCaller's `settings`
+ * where `multipass`. An explicit option that cannot apply is an error, reported and returned as
+ * false; one that a default or a preset turned on is turned off.
+ */
+static bool resolve_call_settings(CallOptions& opts, bool multipass,
+                                  multipass::MultiPassCaller::Settings& settings) {
+    // Nested calling: a called traversal that takes the reference's route through a snarl,
+    // differing only inside nested snarls, is called as the reference allele, and the differences
+    // are called at the nested snarls. It is part of the read-likelihood genotyper, and on by
+    // default there.
+    if (!opts.read_likelihood) {
+        opts.nested_calling = false;
+    }
+    // An explicit --regenotype without read phasing is an error. One set by a preset is turned
+    // off, as with --preset ont --no-read-phasing.
+    if (opts.regenotype && !opts.read_phasing) {
+        if (opts.is_explicit("regenotype")) {
+            cerr << "error [vg call]: --regenotype needs --read-phasing, which gives each read"
+                 << " the strand log-odds it uses" << endl;
+            return false;
+        }
+        opts.regenotype = false;
+    }
+    // Splitting homozygous sites, placing heterozygous reads by phase, and re-genotyping all use
+    // each read's strand log-odds, which read phasing computes.
+    if (opts.anchor_params.hom_split && !opts.read_phasing) {
+        cerr << "error [vg call]: --anchors-hom-split needs --read-phasing, which gives each read"
+             << " the strand log-odds the split uses" << endl;
+        return false;
+    }
+    // Placing heterozygous reads by phase is on by default, and has no effect without read
+    // phasing, so we only refuse it when it was asked for.
+    if (opts.anchor_params.phase_hets && opts.is_explicit("anchors-phase-hets") && !opts.read_phasing) {
+        cerr << "error [vg call]: --anchors-phase-hets needs --read-phasing,"
+             << " which gives each read the strand log-odds it uses" << endl;
+        return false;
+    }
+    // -A already calls every nested snarl as a snarl of its own, so with nested calling each would
+    // be called twice.
+    if (opts.nested_calling && opts.all_snarls) {
+        if (opts.is_explicit("nested")) {
+            cerr << "error [vg call]: -A/--all-snarls calls every snarl independently while"
+                 << " --nested calls children through their parent; they are alternatives, not a"
+                 << " combination" << endl;
+            return false;
+        }
+        opts.nested_calling = false;
+    }
+    if (multipass) {
+        // The linkage model can change a record's GQN, so the caller re-applies the lowconf
+        // filter with the same threshold.
+        settings.linkage_min_confidence = opts.min_confidence;
+    }
+    // --atomize-blocks splits up the records of nested calling, so it needs nested calling. The
+    // checks that depend only on the options were made before the graph was loaded.
+    if (opts.atomize_blocks) {
+        if (!opts.nested_calling) {
+            if (opts.is_explicit("atomize-blocks")) {
+                cerr << "error [vg call]: --atomize-blocks needs nested calling (--nested), which is"
+                     << " on by default under --read-likelihood" << endl;
+                return false;
+            }
+            opts.atomize_blocks = false;
+        }
+        if (opts.atomize_blocks) {
+            settings.atomize_blocks = true;
+        }
+    }
+
+    if (opts.flatten_records && multipass) {
+        settings.flatten_records = true;
+        settings.flatten_distance = opts.flatten_distance;
+    }
+    if (opts.read_consensus.enabled && multipass) {
+        settings.read_consensus = opts.read_consensus;
+    }
+
+    if (opts.nested_calling) {
+        settings.nested_calling = true;
+    }
+    return true;
+}
+
+/**
+ * Decide whether the linkage model runs, and with it phasing, under the haplotypes `gbwt_index`.
+ * Refuse the mosaic, read consensus and flat records without phasing, and turn nested calling off
+ * in `settings` where the linkage model runs without phasing. An explicit option that cannot apply
+ * is an error: some exit, and the others are reported and returned as false.
+ */
+static bool resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_index,
+                                     multipass::MultiPassCaller::Settings& settings,
+                                     const Logger& logger) {
+    // The linkage model compares genotypes with the haplotypes (-z or -g), and uses the
+    // read-likelihood genotyper's likelihoods. If either is missing, the default weight is set
+    // to 0, and an explicit weight is an error. This is decided first because phasing, the mosaic
+    // and nested calling depend on it.
+    if (opts.linkage_weight > 0.0 && !(gbwt_index != nullptr && opts.read_likelihood)) {
+        if (opts.is_explicit("linkage-weight")) {
+            cerr << "error [vg call]: --linkage-weight needs haplotype enumeration (-z or -g) "
+                 << "and --read-likelihood" << endl;
+            return false;
+        }
+        opts.linkage_weight = 0.0;
+    }
+    if (!opts.anchors_out.empty() && !opts.read_likelihood) {
+        // Anchors need the read-likelihood genotyper's per-read allele likelihoods.
+        logger.error() << "--anchors-out needs --read-likelihood, which computes the per-read "
+                       << "allele likelihoods the anchors are built from" << endl;
+    }
+    if (!opts.mosaic_out.empty() && opts.linkage_weight <= 0.0) {
+        // The mosaic is built from the linkage model's phasing.
+        logger.error() << "--mosaic-out needs the linkage model, which needs haplotype "
+                       << "enumeration (-z or -g) and --read-likelihood" << endl;
+    }
+    if (!opts.mosaic_out.empty() && opts.is_explicit("phased") && !opts.phased_output) {
+        // The mosaic is written from the phasing, so it cannot be written without it.
+        logger.error() << "--mosaic-out cannot be combined with --no-phased, because the mosaic "
+                       << "is written from the phasing" << endl;
+    }
+    if (opts.phased_output && opts.linkage_weight <= 0.0) {
+        // Phasing comes from the linkage model. Without it, an explicit --phased is an error,
+        // and the default is turned off.
+        if (opts.is_explicit("phased")) {
+            logger.error() << "--phased needs the linkage model, which needs haplotype "
+                           << "enumeration (-z or -g) and --read-likelihood" << endl;
+        }
+        opts.phased_output = false;
+    }
+    if (opts.read_consensus.enabled && opts.read_consensus.min_gain <= 0.0) {
+        logger.error() << "--consensus-min-gain must be more than 0" << endl;
+    }
+    if (opts.read_consensus.enabled && !opts.phased_output) {
+        // The step compares the reads of a strand with what the phase puts on it.
+        logger.error() << "--read-consensus needs the phase the linkage model gives each "
+                       << "site (--phased), which needs haplotype enumeration (-z or -g)"
+                       << endl;
+    }
+    if (opts.flatten_records && !opts.phased_output) {
+        // A flat record spells a strand, and the phase says which strand carries which
+        // allele at each site.
+        logger.error() << "--flatten-records needs the phase the linkage model gives each "
+                       << "site (--phased), which needs haplotype enumeration (-z or -g)"
+                       << endl;
+    }
+    if (opts.nested_calling && opts.linkage_weight > 0.0 && !opts.phased_output) {
+        // Where the linkage model runs, a nested site's ploidy and strand come from its
+        // parent's phased genotype, so nested calling needs phasing. An explicit --nested is
+        // an error. The default is turned off.
+        if (opts.is_explicit("nested")) {
+            cerr << "error [vg call]: --nested needs --phased where the linkage model runs, "
+                 << "because a nested site's ploidy and strand come from its parent's phased "
+                 << "genotype" << endl;
+            return false;
+        }
+        // Nested calling was turned on in the settings above, so it is turned off there too.
+        opts.nested_calling = false;
+        settings.nested_calling = false;
+        if (opts.show_progress) {
+            logger.info() << "Nested calling is off under --no-phased: a nested site's ploidy "
+                          << "and strand come from its parent's phased genotype" << endl;
+        }
+    }
+    return true;
+}
+
 int main_call(int argc, char** argv) {
     Logger logger("vg call");
 
@@ -2619,79 +2786,8 @@ int main_call(int argc, char** argv) {
         }
     }
 
-    // Nested calling: a called traversal that takes the reference's route through a snarl,
-    // differing only inside nested snarls, is called as the reference allele, and the differences
-    // are called at the nested snarls. It is part of the read-likelihood genotyper, and on by
-    // default there.
-    if (!opts.read_likelihood) {
-        opts.nested_calling = false;
-    }
-    // An explicit --regenotype without read phasing is an error. One set by a preset is turned
-    // off, as with --preset ont --no-read-phasing.
-    if (opts.regenotype && !opts.read_phasing) {
-        if (opts.is_explicit("regenotype")) {
-            cerr << "error [vg call]: --regenotype needs --read-phasing, which gives each read"
-                 << " the strand log-odds it uses" << endl;
-            return 1;
-        }
-        opts.regenotype = false;
-    }
-    // Splitting homozygous sites, placing heterozygous reads by phase, and re-genotyping all use
-    // each read's strand log-odds, which read phasing computes.
-    if (opts.anchor_params.hom_split && !opts.read_phasing) {
-        cerr << "error [vg call]: --anchors-hom-split needs --read-phasing, which gives each read"
-             << " the strand log-odds the split uses" << endl;
+    if (!resolve_call_settings(opts, multipass_caller != nullptr, multipass_settings)) {
         return 1;
-    }
-    // Placing heterozygous reads by phase is on by default, and has no effect without read
-    // phasing, so we only refuse it when it was asked for.
-    if (opts.anchor_params.phase_hets && opts.is_explicit("anchors-phase-hets") && !opts.read_phasing) {
-        cerr << "error [vg call]: --anchors-phase-hets needs --read-phasing,"
-             << " which gives each read the strand log-odds it uses" << endl;
-        return 1;
-    }
-    // -A already calls every nested snarl as a snarl of its own, so with nested calling each would
-    // be called twice.
-    if (opts.nested_calling && opts.all_snarls) {
-        if (opts.is_explicit("nested")) {
-            cerr << "error [vg call]: -A/--all-snarls calls every snarl independently while"
-                 << " --nested calls children through their parent; they are alternatives, not a"
-                 << " combination" << endl;
-            return 1;
-        }
-        opts.nested_calling = false;
-    }
-    if (multipass_caller != nullptr) {
-        // The linkage model can change a record's GQN, so the caller re-applies the lowconf
-        // filter with the same threshold.
-        multipass_settings.linkage_min_confidence = opts.min_confidence;
-    }
-    // --atomize-blocks splits up the records of nested calling, so it needs nested calling. The
-    // checks that depend only on the options were made before the graph was loaded.
-    if (opts.atomize_blocks) {
-        if (!opts.nested_calling) {
-            if (opts.is_explicit("atomize-blocks")) {
-                cerr << "error [vg call]: --atomize-blocks needs nested calling (--nested), which is"
-                     << " on by default under --read-likelihood" << endl;
-                return 1;
-            }
-            opts.atomize_blocks = false;
-        }
-        if (opts.atomize_blocks) {
-            multipass_settings.atomize_blocks = true;
-        }
-    }
-
-    if (opts.flatten_records && multipass_caller != nullptr) {
-        multipass_settings.flatten_records = true;
-        multipass_settings.flatten_distance = opts.flatten_distance;
-    }
-    if (opts.read_consensus.enabled && multipass_caller != nullptr) {
-        multipass_settings.read_consensus = opts.read_consensus;
-    }
-
-    if (opts.nested_calling) {
-        multipass_settings.nested_calling = true;
     }
 
     // Owned here, since the caller holds only a pointer to it.
@@ -2726,75 +2822,8 @@ int main_call(int argc, char** argv) {
         vcf_out->set_gref_levels(std::move(refs.gref_levels));
         vcf_out->set_translation(loaded.translation.get());
 
-        // The linkage model compares genotypes with the haplotypes (-z or -g), and uses the
-        // read-likelihood genotyper's likelihoods. If either is missing, the default weight is set
-        // to 0, and an explicit weight is an error. This is decided first because phasing, the mosaic
-        // and nested calling depend on it.
-        if (opts.linkage_weight > 0.0 && !(gbwt_index != nullptr && opts.read_likelihood)) {
-            if (opts.is_explicit("linkage-weight")) {
-                cerr << "error [vg call]: --linkage-weight needs haplotype enumeration (-z or -g) "
-                     << "and --read-likelihood" << endl;
-                return 1;
-            }
-            opts.linkage_weight = 0.0;
-        }
-        if (!opts.anchors_out.empty() && !opts.read_likelihood) {
-            // Anchors need the read-likelihood genotyper's per-read allele likelihoods.
-            logger.error() << "--anchors-out needs --read-likelihood, which computes the per-read "
-                           << "allele likelihoods the anchors are built from" << endl;
-        }
-        if (!opts.mosaic_out.empty() && opts.linkage_weight <= 0.0) {
-            // The mosaic is built from the linkage model's phasing.
-            logger.error() << "--mosaic-out needs the linkage model, which needs haplotype "
-                           << "enumeration (-z or -g) and --read-likelihood" << endl;
-        }
-        if (!opts.mosaic_out.empty() && opts.is_explicit("phased") && !opts.phased_output) {
-            // The mosaic is written from the phasing, so it cannot be written without it.
-            logger.error() << "--mosaic-out cannot be combined with --no-phased, because the mosaic "
-                           << "is written from the phasing" << endl;
-        }
-        if (opts.phased_output && opts.linkage_weight <= 0.0) {
-            // Phasing comes from the linkage model. Without it, an explicit --phased is an error,
-            // and the default is turned off.
-            if (opts.is_explicit("phased")) {
-                logger.error() << "--phased needs the linkage model, which needs haplotype "
-                               << "enumeration (-z or -g) and --read-likelihood" << endl;
-            }
-            opts.phased_output = false;
-        }
-        if (opts.read_consensus.enabled && opts.read_consensus.min_gain <= 0.0) {
-            logger.error() << "--consensus-min-gain must be more than 0" << endl;
-        }
-        if (opts.read_consensus.enabled && !opts.phased_output) {
-            // The step compares the reads of a strand with what the phase puts on it.
-            logger.error() << "--read-consensus needs the phase the linkage model gives each "
-                           << "site (--phased), which needs haplotype enumeration (-z or -g)"
-                           << endl;
-        }
-        if (opts.flatten_records && !opts.phased_output) {
-            // A flat record spells a strand, and the phase says which strand carries which
-            // allele at each site.
-            logger.error() << "--flatten-records needs the phase the linkage model gives each "
-                           << "site (--phased), which needs haplotype enumeration (-z or -g)"
-                           << endl;
-        }
-        if (opts.nested_calling && opts.linkage_weight > 0.0 && !opts.phased_output) {
-            // Where the linkage model runs, a nested site's ploidy and strand come from its
-            // parent's phased genotype, so nested calling needs phasing. An explicit --nested is
-            // an error. The default is turned off.
-            if (opts.is_explicit("nested")) {
-                cerr << "error [vg call]: --nested needs --phased where the linkage model runs, "
-                     << "because a nested site's ploidy and strand come from its parent's phased "
-                     << "genotype" << endl;
-                return 1;
-            }
-            // Nested calling was turned on in the caller above, so it is turned off there too.
-            opts.nested_calling = false;
-            multipass_settings.nested_calling = false;
-            if (opts.show_progress) {
-                logger.info() << "Nested calling is off under --no-phased: a nested site's ploidy "
-                              << "and strand come from its parent's phased genotype" << endl;
-            }
+        if (!resolve_phasing_settings(opts, gbwt_index, multipass_settings, logger)) {
+            return 1;
         }
         if (opts.linkage_weight > 0.0) {
             const map<PanelHaplotype, size_t> hap_index =
