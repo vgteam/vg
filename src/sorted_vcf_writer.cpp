@@ -125,6 +125,17 @@ bool SortedVCFWriter::add_variant(vcflib::Variant& var, size_t block, bool hidde
     return true;
 }
 
+void SortedVCFWriter::for_each_line(const function<void(const string&)>& visit) const {
+    for (const auto& thread_buf : output_variants) {
+        for (const auto& [key, record] : thread_buf) {
+            string text;
+            int ret = zstdutil::DecompressString(record, text);
+            assert(ret == 0);
+            visit(text);
+        }
+    }
+}
+
 void SortedVCFWriter::write_variants(
     ostream& out_stream, const SnarlDecomposition* sites, const HandleGraph* graph,
     const function<string(const net_handle_t&)>& record_id_of_site) {

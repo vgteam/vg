@@ -1003,6 +1003,10 @@ void MultiPassCaller::render_retained_records() {
     // (`reported_inline` and `no_reference`) and reads the frozen phase to order them. If read
     // phasing ran, the phase table already carries its swaps.
     phase_table.freeze_for_render(emit_phasing);
+    optional<NestedRecordCheck> nested_check;
+    if (nested_calling && getenv("VG_CHECK_NESTED_RECORDS") != nullptr) {
+        nested_check.emplace();
+    }
     record_renderer.render(
         staged_sites,
         [&](StagedSite& site, const vector<int>& genotype) { return write_site(site, genotype); },
@@ -1011,6 +1015,32 @@ void MultiPassCaller::render_retained_records() {
             splicer.index(staged_sites, emit_phasing);
             rendered_sites = staged_sites.by_key();
             plan_flat_records();
+            if (nested_check) {
+                // Each strand at each top-level site, as the splicer spells it, before the sites
+                // are freed as they are rendered.
+                staged_sites.for_each([&](const StagedSite& site) {
+                    if (site.placement.parent_record_key != 0 || site.alleles.ref_allele < 0) {
+                        return;
+                    }
+                    SiteRecord placed{};
+                    place_record(graph,
+                                 CalledSite{.start = sites.get_site_start(site.net),
+                                            .end = sites.get_site_end(site.net),
+                                            .ref_path_name = site.reference.path_name,
+                                            .ref_offset = site.reference.offset,
+                                            .genotype = site.genotype,
+                                            .ref_trav_idx = site.alleles.ref_allele,
+                                            .traversal_count = site.alleles.walks.size(),
+                                            .ploidy = site.ploidy},
+                                 nullptr, placed);
+                    nested_check->add_region(StrandRegion{
+                        .id = site.id,
+                        .contig = placed.variant.sequenceName,
+                        .position = placed.variant.position,
+                        .ref = site.alleles.sequence(graph, site.alleles.ref_allele),
+                        .strands = {splicer.strand_sequence(site, 0), splicer.strand_sequence(site, 1)}});
+                });
+            }
             if (mosaic_writer.is_exact()) {
                 // An exact mosaic needs each strand as the records spell it at every top-level
                 // site, and the sites are freed as they are rendered. The phase is final here.
@@ -1041,6 +1071,9 @@ void MultiPassCaller::render_retained_records() {
                 });
             }
         });
+    if (nested_check) {
+        check_nested_records(*nested_check);
+    }
     rendered_sites.clear();
     flat_withheld.clear();
     staged_sites.for_each([&](StagedSite& site) {
@@ -1050,6 +1083,23 @@ void MultiPassCaller::render_retained_records() {
     });
     splicer.clear();
     staged_sites.release_unrendered();
+}
+
+void MultiPassCaller::check_nested_records(NestedRecordCheck& regions) const {
+    output.for_each_line([&](const string& text) {
+        if (optional<WrittenLine> line = parse_written_line(text)) {
+            regions.add_line(std::move(*line));
+        }
+    });
+    const NestedRecordCheck::Result found = regions.check();
+    cerr << "[vg call] nested check:";
+    for (const auto& [what, n] : found.counts) {
+        cerr << " " << n << " " << what << ";";
+    }
+    cerr << endl;
+    for (const string& failure : found.failures) {
+        cerr << "[vg call] nested check FAILED: " << failure << endl;
+    }
 }
 
 size_t MultiPassCaller::rederive_reported_inline() {

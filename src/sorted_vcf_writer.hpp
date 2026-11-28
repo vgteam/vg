@@ -73,6 +73,9 @@ public:
      */
     bool add_variant(vcflib::Variant& var, size_t block = 0, bool hidden = false);
 
+    /// Call `visit` on the text of each record added and not yet written, in no set order.
+    void for_each_line(const function<void(const string&)>& visit) const;
+
     /// A contig of the reference, for a ##contig line of the header.
     struct ReferenceContig {
         /// The name that the CHROM column of the records gives the contig.

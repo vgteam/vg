@@ -27,6 +27,7 @@
 #include "../src/graph_caller.hpp"
 #include "linkage_model.hpp"
 #include "mosaic_writer.hpp"
+#include "nested_record_check.hpp"
 #include "off_panel_ledger.hpp"
 #include "panel_lookup.hpp"
 #include "phase_table.hpp"
@@ -482,6 +483,11 @@ private:
     /// Build the records of every staged site once, from its chosen genotype, and collect the
     /// site's anchors (see `RecordRenderer`).
     void render_retained_records();
+
+    /// With `VG_CHECK_NESTED_RECORDS` set, check that the lines written apply to each top-level
+    /// site's reference bases to spell each strand there (see `NestedRecordCheck`), and report
+    /// what it found. `regions` holds the sites, noted before their records were rendered.
+    void check_nested_records(NestedRecordCheck& regions) const;
 
     const PathPositionHandleGraph& graph;
 
