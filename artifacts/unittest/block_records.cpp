@@ -46,5 +46,54 @@ TEST_CASE("BlockRecordWriter rejects a genotype entry that names no traversal",
                       std::out_of_range);
 }
 
+TEST_CASE("A cluster over a nested chain that one strand matches is cut per strand", "[block_records]") {
+    // A site 0-7 through a child chain 1-4, a choice of 2 (C) or 3 (G), then 5 (AA) or 6 (CC).
+    // Strand 0 crosses the chain and changes 5 to 6; strand 1 deletes the chain and 5. The
+    // chain's own record reports strand 0's route through it, so strand 0's record must not
+    // cover it.
+    bdsg::HashGraph graph;
+    vector<handle_t> n;
+    for (const char* seq : {"GT", "A", "C", "G", "T", "AA", "CC", "GG"}) {
+        n.push_back(graph.create_handle(seq));
+    }
+    for (auto [a, b] : vector<pair<int, int>>{{0, 1}, {1, 2}, {1, 3}, {2, 4}, {3, 4}, {4, 5}, {4, 6}, {5, 7}, {6, 7}, {0, 7}}) {
+        graph.create_edge(n[a], n[b]);
+    }
+    graph.create_path_handle("ref");
+    for (int i : {0, 1, 2, 4, 5, 7}) {
+        graph.append_step(graph.get_path_handle("ref"), n[i]);
+    }
+    bdsg::PositionOverlay positioned(&graph);
+    const vector<Traversal> travs = {{n[0], n[1], n[2], n[4], n[5], n[7]}, {n[0], n[1], n[2], n[4], n[6], n[7]}, {n[0], n[7]}};
+    SiteChildren children;
+    children.known = true;
+    children.chains.push_back({n[1], n[4]});
+    children.entries.push_back({{graph.get_id(n[1]), false}, 0});
+    SiteRecord record{};
+    record.alleles_merged = false;
+    record.variant.sequenceName = "ref";
+    record.variant.position = 2;
+    record.variant.ref = "TACTAA";
+    record.variant.alleles = {"TACTAA", "TACTCC", "T"};
+    record.variant.alt = {"TACTCC", "T"};
+    record.variant.samples["s"]["GT"] = {"1|2"};
+    record.genotype = {1, 2};
+    record.trav_to_allele = {{0, 0}, {1, 1}, {2, 2}};
+    record.unflattened_position = 1;
+    BlockRecordWriter writer;
+    writer.set_nested(true);
+    writer.set_enabled(true);
+    vector<tuple<int64_t, string, string, string>> lines;
+    writer.write(positioned, children, travs, {1, 2}, 0, "s", nullptr, record, GLLayout::IMajor, false,
+                 [&](vcflib::Variant& line, size_t) {
+                     lines.emplace_back(line.position, line.ref, line.alt.at(0), line.samples["s"]["GT"].at(0));
+                     return true;
+                 });
+    // The chain is bases 3-5. Strand 1's deletion covers it; strand 0's change is past it.
+    REQUIRE(lines.size() == 2);
+    REQUIRE(lines[0] == make_tuple(int64_t{2}, string("TACTAA"), string("T"), string("0|1")));
+    REQUIRE(lines[1] == make_tuple(int64_t{6}, string("AA"), string("CC"), string("1|0")));
+}
+
 }
 }

@@ -189,18 +189,81 @@ public:
     /// Get the offset of visit `v` of the reference traversal from the first base of the site.
     size_t ref_offset(int v) const { return ref_visit_off[v]; }
 
+    /// A cluster of difference blocks, as a range of reference steps, and the slots that spell
+    /// their own alleles over it. The other slots spell the reference there.
+    struct Cluster {
+        int rb = 0;
+        int re = 0;
+        /// Whether each slot spells its own allele; empty where every slot does.
+        vector<bool> own;
+    };
+
     /**
      * Return the clusters of the difference blocks of all slots, as ranges of reference steps.
      *
      * Blocks whose ranges overlap or touch go in one cluster, so that a deletion on one strand
      * next to an insertion on the other is one record. As two records, their alleles would
      * disagree about the same reference span. The clusters are in reference order.
+     *
+     * A cluster that holds a child chain which a slot with blocks in it matches is cut per slot
+     * instead, into the slot's own blocks, joined where they touch, since the chain's own records
+     * report that slot's route through it. Slots with the same range share a cluster.
      */
-    vector<pair<int, int>> difference_clusters() const {
+    vector<Cluster> difference_clusters() const {
+        vector<Cluster> clusters;
+        for (const auto& [rb, re] : joined_blocks()) {
+            if (!holds_matched_chain(rb, re)) {
+                clusters.push_back(Cluster{rb, re, {}});
+                continue;
+            }
+            vector<Cluster> parts;
+            for (size_t s = 0; s < slots.size(); ++s) {
+                for (const auto& [b, e] : joined_blocks(s, rb, re)) {
+                    auto part = std::ranges::find_if(parts, [&](const Cluster& c) { return c.rb == b && c.re == e; });
+                    if (part == parts.end()) {
+                        part = parts.insert(parts.end(), Cluster{b, e, vector<bool>(slots.size(), false)});
+                    }
+                    part->own[s] = true;
+                }
+            }
+            std::ranges::sort(parts, {}, [](const Cluster& c) { return pair(c.rb, c.re); });
+            clusters.insert(clusters.end(), parts.begin(), parts.end());
+        }
+        return clusters;
+    }
+
+    /// Return whether reference steps [rb, re) hold a child chain that a slot with a block among
+    /// them matches outside its blocks.
+    bool holds_matched_chain(int rb, int re) const {
+        return std::ranges::any_of(slots, [&](const StrandAlignment& slot) {
+            auto inside = [&](const DiffBlock& b) { return rb <= b.ref_begin && b.ref_end <= re; };
+            if (std::ranges::none_of(slot.blocks, inside)) {
+                return false;
+            }
+            for (int j = rb; j < re; ++j) {
+                if (sref[j].is_chain() && std::ranges::none_of(slot.blocks, [&](const DiffBlock& b) {
+                        return b.ref_begin <= j && j < b.ref_end;
+                    })) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
+    /**
+     * Return the ranges of reference steps of the difference blocks of slot `s`, or of every slot
+     * if `s` is not given, that lie in steps [rb, re], joined where they overlap or touch, in
+     * reference order.
+     */
+    vector<pair<int, int>> joined_blocks(optional<size_t> s = std::nullopt, int rb = 0,
+                                         int re = std::numeric_limits<int>::max()) const {
         vector<pair<int, int>> ivs;
-        for (const StrandAlignment& slot : slots) {
-            for (const DiffBlock& b : slot.blocks) {
-                ivs.emplace_back(b.ref_begin, b.ref_end);
+        for (size_t k = 0; k < slots.size(); ++k) {
+            for (const DiffBlock& b : slots[k].blocks) {
+                if ((!s || *s == k) && rb <= b.ref_begin && b.ref_end <= re) {
+                    ivs.emplace_back(b.ref_begin, b.ref_end);
+                }
             }
         }
         if (ivs.empty()) {
@@ -227,9 +290,9 @@ public:
      * over the steps it matches. A matched chain step is only the same chain, which the slot may
      * cross by another route, and that route is for the record of the chain to report.
      */
-    ClusterSpelling spell_cluster(const pair<int, int>& cluster) const {
-        const auto rb = (size_t)cluster.first;
-        const auto re = (size_t)cluster.second;
+    ClusterSpelling spell_cluster(const Cluster& cluster) const {
+        const auto rb = (size_t)cluster.rb;
+        const auto re = (size_t)cluster.re;
         ClusterSpelling spelling;
         spelling.vb = ref_visit(rb);
         spelling.ve = ref_visit(re);
@@ -243,7 +306,7 @@ public:
                 continue;
             }
             Traversal& span = spelling.slot_span[s];
-            if (slots[s].trav == ref_trav_idx) {
+            if (slots[s].trav == ref_trav_idx || (!cluster.own.empty() && !cluster.own[s])) {
                 append_visits(span, ref_trav, spelling.vb, spelling.ve);
                 spelling.slot_str[s] = spelling.ref_str;
                 continue;
@@ -1134,7 +1197,7 @@ int BlockRecordWriter::write(const PathPositionHandleGraph& graph, const SiteChi
     if (optional<AtomizeRefusal> refused = alignment.refusal()) {
         return refuse(*refused);
     }
-    const vector<pair<int, int>> clusters = alignment.difference_clusters();
+    const vector<SiteAlignment::Cluster> clusters = alignment.difference_clusters();
     if (clusters.empty()) {
         return refuse(AtomizeRefusal::NoDifferenceBlocks);
     }
