@@ -1,47 +1,22 @@
 #include "nested_record_check.hpp"
+#include "block_records.hpp"
+#include "../src/utility.hpp"
 
 #include <algorithm>
-#include <sstream>
 #include <unordered_map>
 
 namespace vg::multipass {
 
 optional<WrittenLine> parse_written_line(const string& text) {
-    vector<string> fields;
-    stringstream in(text);
-    for (string field; std::getline(in, field, '\t');) {
-        fields.push_back(field);
-    }
+    const vector<string> fields = split_delims(text, "\t", 10);
     if (fields.size() < 5) {
         return std::nullopt;
     }
-    WrittenLine line{fields[0], std::stoll(fields[1]), fields[2], {fields[3]}, "."};
-    stringstream alts(fields[4]);
-    for (string alt; std::getline(alts, alt, ',');) {
-        line.alleles.push_back(alt);
-    }
-    if (fields.size() >= 10) {
-        stringstream keys(fields[8]);
-        stringstream values(fields[9]);
-        for (string key, value; std::getline(keys, key, ':') && std::getline(values, value, ':');) {
-            if (key == "GT") {
-                line.gt = value;
-            }
-        }
+    WrittenLine line{fields[0], std::stoll(fields[1]), fields[2], split_delims(fields[3] + "," + fields[4], ","), "."};
+    if (fields.size() >= 10 && fields[8].starts_with("GT")) {
+        line.gt = fields[9].substr(0, fields[9].find(':'));
     }
     return line;
-}
-
-void NestedRecordCheck::add_region(StrandRegion region) {
-    regions.push_back(std::move(region));
-}
-
-void NestedRecordCheck::add_edit_site(StrandRegion edit_site) {
-    edit_sites.push_back(std::move(edit_site));
-}
-
-void NestedRecordCheck::add_line(WrittenLine line) {
-    lines.push_back(std::move(line));
 }
 
 namespace {
@@ -49,28 +24,12 @@ namespace {
 /// Return the allele that `line` gives strand `strand` of a region with `strands` strands: its
 /// number, 0 where it leaves the strand as it is, or -1 where the GT does not say.
 int allele_on(const WrittenLine& line, int strand, int strands) {
-    vector<string> entries(1);
-    bool unphased = false;
-    for (const char c : line.gt) {
-        if (c == '|' || c == '/') {
-            unphased = unphased || c == '/';
-            entries.emplace_back();
-        } else {
-            entries.back().push_back(c);
-        }
-    }
-    auto number = [&](const string& entry) {
-        if (entry == "." || entry.empty()) {
-            return 0;
-        }
-        const int a = std::stoi(entry);
-        return a >= (int)line.alleles.size() ? -1 : line.alleles[a] == "*" ? 0 : a;
-    };
-    const int mine = (size_t)strand < entries.size() ? number(entries[strand]) : 0;
-    if (entries.size() == 1 && strands == 2 && number(entries[0]) != 0) {
-        return -1;
-    }
-    if (unphased && std::ranges::any_of(entries, [&](const string& e) { return number(e) != mine; })) {
+    const vector<int> alleles = gt_alleles(line.gt);
+    auto number = [&](int a) { return a >= (int)line.alleles.size() ? -1 : a < 0 || line.alleles[a] == "*" ? 0 : a; };
+    const int mine = (size_t)strand < alleles.size() ? number(alleles[strand]) : 0;
+    const bool unphased = line.gt.find('/') != string::npos;
+    if ((alleles.size() == 1 && strands == 2 && number(alleles[0]) != 0)
+        || (unphased && std::ranges::any_of(alleles, [&](int a) { return number(a) != mine; }))) {
         return -1;
     }
     return mine;
@@ -82,8 +41,9 @@ int64_t end_of(const StrandRegion& region) {
 
 }
 
-NestedRecordCheck::Result NestedRecordCheck::check() const {
-    Result result;
+vector<string> NestedRecordCheck::check(size_t& unphased) const {
+    vector<string> failures;
+    unphased = 0;
     // The sites by place, then the edit sites, each a region of its own.
     vector<StrandRegion> all = regions;
     auto by_place = [](const StrandRegion& r) { return pair(r.contig, r.position); };
@@ -113,11 +73,10 @@ NestedRecordCheck::Result NestedRecordCheck::check() const {
         } else if (after != all.begin() && (after - 1)->contig == lines[l].contig) {
             region_of[l] = after - 1 - all.begin();
         } else {
-            result.failures.push_back(lines[l].contig + ":" + std::to_string(lines[l].position) + ": a line in no region");
+            failures.push_back(lines[l].contig + ":" + std::to_string(lines[l].position) + ": a line in no region");
             continue;
         }
         in_region[region_of[l]].push_back(l);
-        ++result.lines;
     }
     for (vector<size_t>& held : in_region) {
         std::ranges::sort(held, {}, [&](size_t l) { return lines[l].position; });
@@ -150,7 +109,7 @@ NestedRecordCheck::Result NestedRecordCheck::check() const {
     for (size_t r = 0; r < all.size(); ++r) {
         const StrandRegion& region = all[r];
         if (!region.strands[0] && !region.strands[1]) {
-            ++result.unphased;
+            ++unphased;
             continue;
         }
         for (int strand = 0; strand < 2; ++strand) {
@@ -178,12 +137,11 @@ NestedRecordCheck::Result NestedRecordCheck::check() const {
                                     + std::to_string(wanted.size()) + " (" + std::to_string(spelled.size()) + " spelled)");
             }
         }
-        ++result.regions;
         if (!failed[r].empty()) {
-            result.failures.push_back(failed[r]);
+            failures.push_back(failed[r]);
         }
     }
-    return result;
+    return failures;
 }
 
 }

@@ -318,8 +318,8 @@ is $(grep -v "^#" nest_hap.vcf | awk '$2 == 51' | cut -f10 | cut -d: -f1) ".|1" 
 # SNP spell both strands of the one top-level site.
 VG_CHECK_NESTED_RECORDS=1 vg call nest.gbz --read-likelihood --gam nest_hap.gam -t 1 -s samp --nested --phased \
     2> nest_check_err.txt > /dev/null
-is "$(grep -o "nested check: 2 lines in 1 regions, 0 FAILED" nest_check_err.txt)" \
-   "nested check: 2 lines in 1 regions, 0 FAILED" "the nested check finds that the lines spell each strand"
+is "$(grep -o "nested check: 2 lines, 0 FAILED" nest_check_err.txt)" \
+   "nested check: 2 lines, 0 FAILED" "the nested check finds that the lines spell each strand"
 # Fill anchors 10 bp apart, each printed as its ID, slot and kind. fill1 is outside the parent, where
 # both strands pass. fill2, fill5 and fill9 are on the chain, where only strand 1 passes.
 vg call nest.gbz --read-likelihood --gam nest_hap.gam -t 1 -s samp --nested --phased \

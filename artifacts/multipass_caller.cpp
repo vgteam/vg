@@ -1064,24 +1064,15 @@ void MultiPassCaller::render_retained_records() {
                     if (site.placement.parent_record_key != 0 || site.alleles.ref_allele < 0) {
                         return;
                     }
+                    // The site is placed as its record is, for its contig and position.
                     SiteRecord placed{};
-                    place_record(graph,
-                                 CalledSite{.start = sites.get_site_start(site.net),
-                                            .end = sites.get_site_end(site.net),
-                                            .ref_path_name = site.reference.path_name,
-                                            .ref_offset = site.reference.offset,
-                                            .genotype = site.genotype,
-                                            .ref_trav_idx = site.alleles.ref_allele,
-                                            .traversal_count = site.alleles.walks.size(),
-                                            .ploidy = site.ploidy},
+                    place_record(graph, CalledSite{sites.get_site_start(site.net), sites.get_site_end(site.net),
+                                                   site.reference.path_name, site.reference.offset, site.genotype, 0, 0, 0},
                                  nullptr, placed);
-                    StrandRegion region{.id = site.id,
-                                        .contig = placed.variant.sequenceName,
-                                        .position = placed.variant.position,
-                                        .ref = site.alleles.sequence(graph, site.alleles.ref_allele),
-                                        .strands = {splicer.strand_sequence(site, 0), splicer.strand_sequence(site, 1)}};
-                    sites.is_edit(site.net) ? nested_check->add_edit_site(std::move(region))
-                                            : nested_check->add_region(std::move(region));
+                    (sites.is_edit(site.net) ? nested_check->edit_sites : nested_check->regions)
+                        .push_back({site.id, placed.variant.sequenceName, placed.variant.position,
+                                    site.alleles.sequence(graph, site.alleles.ref_allele),
+                                    {splicer.strand_sequence(site, 0), splicer.strand_sequence(site, 1)}});
                 });
             }
             if (mosaic_writer.is_exact()) {
@@ -1142,13 +1133,14 @@ void MultiPassCaller::render_retained_records() {
 void MultiPassCaller::check_nested_records(NestedRecordCheck& regions) const {
     output.for_each_line([&](const string& text) {
         if (optional<WrittenLine> line = parse_written_line(text)) {
-            regions.add_line(std::move(*line));
+            regions.lines.push_back(std::move(*line));
         }
     });
-    const NestedRecordCheck::Result found = regions.check();
-    cerr << "[vg call] nested check: " << found.lines << " lines in " << found.regions << " regions, "
-         << found.failures.size() << " FAILED; " << found.unphased << " regions with no phase not checked" << endl;
-    for (const string& failure : found.failures) {
+    size_t unphased = 0;
+    const vector<string> failures = regions.check(unphased);
+    cerr << "[vg call] nested check: " << regions.lines.size() << " lines, " << failures.size() << " FAILED; "
+         << unphased << " regions with no phase not checked" << endl;
+    for (const string& failure : failures) {
         cerr << "[vg call] nested check FAILED: " << failure << endl;
     }
 }
