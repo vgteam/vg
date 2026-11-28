@@ -115,9 +115,6 @@ public:
                                   const vector<StagedSite*>& top_level,
                                   const vector<StagedSite*>& sites);
 
-    /// Write the one-line report of the proposer.
-    void report(ostream& out) const;
-
 private:
     /// The strands' walks across the top-level sites of a contig.
     struct StrandWalks;

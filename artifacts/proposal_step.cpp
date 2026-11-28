@@ -120,10 +120,44 @@ void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
     // What each strand is called as, on the walk it takes across the run at the members' level:
     // the sites nested in the members can make what the strand is called as differ from what
     // that walk spells.
+    const bool assembled = !proposed.proposals.empty() && proposed.proposals.front().assembled;
+    if (assembled) {
+        // An assembled site is a top-level site on its own, and each strand is called as the
+        // walk it takes across it, with the bases of its steps.
+        for (int strand = 0; strand < 2; ++strand) {
+            AlleleProposal called{.record_key = first.record_key, .strand = strand};
+            StepSequences steps;
+            called.walk.emplace();
+            if (!splicer.strand_walk(first, strand, *called.walk, steps)
+                || called.walk->size() < 2) {
+                continue;
+            }
+            string spelled;
+            for (size_t i = 0; i < called.walk->size(); ++i) {
+                const string node = graph.get_sequence((*called.walk)[i]);
+                const string& step = steps.empty() ? node : steps[i];
+                if (step != node) {
+                    called.edits.push_back(AlleleEdit{.step = i, .at = 0,
+                                                      .removed = node.size(), .added = step});
+                }
+                spelled += step;
+            }
+            const size_t before = steps.empty() ? graph.get_length(called.walk->front())
+                                                : steps.front().size();
+            const size_t after = steps.empty() ? graph.get_length(called.walk->back())
+                                               : steps.back().size();
+            if (const optional<string> interior = bases_between(spelled, before, after)) {
+                called.allele = *interior;
+                enter(called, false);
+            }
+        }
+    }
     string called_bases[2];
     bool crosses[2] = {true, true};
-    spell_called(parts, splicer, sites, run, called_bases, crosses);
-    for (int strand = 0; strand < 2; ++strand) {
+    if (!assembled) {
+        spell_called(parts, splicer, sites, run, called_bases, crosses);
+    }
+    for (int strand = 0; strand < 2 && !assembled; ++strand) {
         if (crosses[strand]) {
             AlleleProposal called{.record_key = first.record_key, .strand = strand,
                                   .allele = called_bases[strand]};
@@ -196,6 +230,9 @@ ProposalStep::Dispatched ProposalStep::dispatch(const Parts& parts, const Allele
         }
     });
     Dispatched dispatched;
+    for (size_t i = 0; i < phased.size(); ++i) {
+        dispatched.order[phased[i]] = i;
+    }
     if (!assembly.enabled()) {
         dispatched.consensus = std::move(phased);
         return dispatched;
@@ -241,6 +278,7 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
                          const Parts& parts) {
     counted = CommitCounts();
     changed.clear();
+    changed_assembled.clear();
     if ((!consensus.enabled() && !assembly.enabled()) || parts.linker == nullptr
         || !parts.linker->enabled()) {
         return 0;
@@ -260,10 +298,43 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
         });
     }
     if (assembly.enabled()) {
-        // The assembled alleles are proposed and logged, and not yet committed: they have no
-        // walk in the graph to genotype them by.
-        const vector<SiteProposals> assembled =
+        vector<SiteProposals> assembled =
             assembly.propose(parts, splicer, dispatched.top_level, dispatched.assembled);
+        if (!assembled.empty()) {
+            // Each assembled site is made and genotyped from its reads, fetched again.
+            AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
+            calculator.set_counted_fetches(false);
+            const StringAlignerParams& aligner = consensus.get_options().consensus.aligner;
+            for (SiteProposals& one : assembled) {
+                build_site(parts, splicer, dispatched.assembled, aligner, one);
+            }
+            calculator.set_counted_fetches(true);
+            // One commit takes both proposers' sites, in the order of the snarls dispatch
+            // visited, so the members are renumbered as indices of both lists together.
+            vector<StagedSite*> both = dispatched.consensus;
+            both.insert(both.end(), dispatched.assembled.begin(), dispatched.assembled.end());
+            std::ranges::sort(both, {}, [&](StagedSite* site) {
+                return dispatched.order.at(site);
+            });
+            unordered_map<const StagedSite*, size_t> index_of;
+            for (size_t i = 0; i < both.size(); ++i) {
+                index_of[both[i]] = i;
+            }
+            auto renumber = [&](vector<SiteProposals>& runs, const vector<StagedSite*>& from) {
+                for (SiteProposals& run : runs) {
+                    for (size_t& member : run.run.members) {
+                        member = index_of.at(from[member]);
+                    }
+                }
+            };
+            renumber(proposed, dispatched.consensus);
+            renumber(assembled, dispatched.assembled);
+            proposed.insert(proposed.end(), std::make_move_iterator(assembled.begin()),
+                            std::make_move_iterator(assembled.end()));
+            const size_t filed = commit(parts, both, proposed);
+            parts.phase_table->freeze_for_render(false);
+            return filed;
+        }
     }
     const size_t filed = commit(parts, sites, proposed);
 
@@ -274,10 +345,22 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
 
 void ProposalStep::count_called(const Parts& parts) {
     counted.sites_called = 0;
-    if (changed.empty()) {
+    counted.assembled_called = 0;
+    if (changed.empty() && changed_assembled.empty()) {
         return;
     }
     const unordered_map<size_t, StagedSite*> by_key = parts.staged_sites->by_key();
+    for (const size_t key : changed_assembled) {
+        const auto found = by_key.find(key);
+        if (found == by_key.end() || found->second->dropped) {
+            continue;
+        }
+        const StagedSite& site = *found->second;
+        const vector<int> genotype = parts.linker->chosen_genotype(site);
+        counted.assembled_called += std::ranges::any_of(genotype, [&](int allele) {
+            return site.is_assembled_allele(allele);
+        }) ? 1 : 0;
+    }
     for (const size_t key : changed) {
         const auto found = by_key.find(key);
         if (found == by_key.end() || found->second->dropped) {
@@ -289,6 +372,13 @@ void ProposalStep::count_called(const Parts& parts) {
             return site.is_consensus_allele(allele);
         }) ? 1 : 0;
     }
+}
+
+void ProposalStep::report_assembly(ostream& out, const AssemblyCounts& proposed) const {
+    out << "[vg call] assembly: " << proposed.sites << " top-level sites, " << proposed.read_sets
+        << " read sets, " << proposed.alleles << " alleles placed, " << proposed.refused
+        << " strands refused, " << counted.assembled_filed << " sites filed again, "
+        << counted.assembled_called << " of them called with an assembled allele" << endl;
 }
 
 void ProposalStep::report(ostream& out, const ReadConsensusCounts& proposed) const {
@@ -326,8 +416,13 @@ size_t ProposalStep::commit(const Parts& parts, const vector<StagedSite*>& sites
             continue;
         }
         ++filed;
-        counted.threaded += treated.threaded;
-        counted.unspelled += treated.unspelled;
+        const bool assembled = treated.proposals.front().assembled;
+        if (assembled) {
+            ++counted.assembled_filed;
+        } else {
+            counted.threaded += treated.threaded;
+            counted.unspelled += treated.unspelled;
+        }
         // The one site takes the place of the run's first member. The other members, the sites
         // under any member and the edit sites between them are removed below. A run of one
         // keeps its member's key, so only the sites under it are named.
@@ -344,7 +439,7 @@ size_t ProposalStep::commit(const Parts& parts, const vector<StagedSite*>& sites
         absorbed.insert(treated.edits_between.begin(), treated.edits_between.end());
         model->retract(site.record_key);
         site = std::move(*treated.site);
-        changed.push_back(site.record_key);
+        (assembled ? changed_assembled : changed).push_back(site.record_key);
         parts.linker->file(site, site.placement.level > 0 ? site.ploidy == 1
                                                           : site.placement.one_copy);
     }
@@ -359,6 +454,7 @@ size_t ProposalStep::commit(const Parts& parts, const vector<StagedSite*>& sites
             removed.insert(gone.record_key);
         });
         std::erase_if(changed, [&](size_t key) { return removed.contains(key); });
+        std::erase_if(changed_assembled, [&](size_t key) { return removed.contains(key); });
     }
     counted.sites_changed = changed.size();
     return filed;

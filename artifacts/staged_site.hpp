@@ -192,6 +192,12 @@ struct StagedSite {
     /// `AlleleProposal::assembled`), or the largest number where the site has none. Every
     /// allele from it on is one.
     size_t first_assembled_allele = std::numeric_limits<size_t>::max();
+
+    /// Return whether allele `allele` is assembled from the reads of a strand.
+    bool is_assembled_allele(int allele) const {
+        return allele >= 0 && (size_t)allele >= first_assembled_allele
+               && (size_t)allele < alleles.walks.size();
+    }
 };
 
 /// The sources the passes read for what a staged site does not hold.

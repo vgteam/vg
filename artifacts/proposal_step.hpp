@@ -8,6 +8,7 @@
 #include <functional>
 #include <iostream>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "allele_proposal.hpp"
@@ -49,6 +50,10 @@ struct CommitCounts {
     /// Those entered as their bases between the bounds, because the strand has no walk across
     /// the site.
     size_t unspelled = 0;
+    /// Assembled sites filed again, and those whose chosen genotype has an assembled allele,
+    /// after the last linkage pass.
+    size_t assembled_filed = 0;
+    size_t assembled_called = 0;
 };
 
 /**
@@ -91,6 +96,8 @@ public:
         vector<StagedSite*> assembled;
         /// The top-level sites with a phase and a call, where assembly is on.
         vector<StagedSite*> top_level;
+        /// The place of each snarl with a phase and a call in the order dispatch visits them.
+        unordered_map<const StagedSite*, size_t> order;
     };
 
     /// Return the staged sites each proposer is given. Only `consensus` is filled where
@@ -116,6 +123,10 @@ public:
     /// commit of its proposals.
     void report(ostream& out, const ReadConsensusCounts& proposed) const;
 
+    /// Write the one-line report of the assembly proposer, which `proposed` counts, and of the
+    /// commit of its proposals.
+    void report_assembly(ostream& out, const AssemblyCounts& proposed) const;
+
     /// Get what the commit did.
     const CommitCounts& counts() const { return counted; }
 
@@ -139,8 +150,10 @@ private:
                   vector<SiteProposals>& proposed);
 
     CommitCounts counted;
-    /// The record keys of the sites filed again.
+    /// The record keys of the sites filed again with read consensus's proposals, and with
+    /// assembly's.
     vector<size_t> changed;
+    vector<size_t> changed_assembled;
 };
 
 }

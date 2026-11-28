@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 
 #include "assembly_proposer.hpp"
+#include "allele_placement.hpp"
 #include "external_program.hpp"
 #include "proposal_step.hpp"
 #include "../src/utility.hpp"
@@ -540,30 +541,44 @@ void AssemblyProposer::assemble(const Parts& parts, const AlleleSplicer& splicer
                     allele.reset();
                 }
             }
+            // The allele is placed as changes to the steps of the strand's called walk.
+            optional<Placement> placed;
+            double placing = 0.0;
+            if (allele) {
+                ofstream(directory + "/allele.s" + std::to_string(strand) + ".fa")
+                    << ">s" << strand << '\n' << *allele << '\n';
+                const auto placing_began = std::chrono::steady_clock::now();
+                placed = place_on_called_walk(graph, windows[strand]->walk,
+                                              parts.sites->get_site_start(site.net),
+                                              parts.sites->get_site_end(site.net), *allele);
+                placing = std::chrono::duration<double>(std::chrono::steady_clock::now()
+                                                        - placing_began).count();
+                if (!placed) {
+                    why = "placement on the called walk refused";
+                }
+            }
             cerr << "[vg call] assembly: site " << site.id << " strand " << strand << ": "
                  << names.size() << " reads, " << contigs.size() << " primary contigs of "
                  << contig_bases << " bases, ";
             if (allele) {
-                cerr << "allele of " << allele->size() << " bases";
-                ofstream(directory + "/allele.s" + std::to_string(strand) + ".fa")
-                    << ">s" << strand << '\n' << *allele << '\n';
+                cerr << "allele of " << allele->size() << " bases, ";
+            }
+            if (placed) {
+                cerr << placed->edits.size() << " changes to the called walk";
                 proposals.push_back(AlleleProposal{.record_key = site.record_key,
                                                    .strand = strand, .allele = *allele,
-                                                   .assembled = true});
+                                                   .assembled = true,
+                                                   .walk = windows[strand]->walk,
+                                                   .edits = std::move(placed->edits)});
                 ++counted.alleles;
             } else {
                 cerr << "refused: " << why;
                 ++counted.refused;
             }
-            cerr << ", " << seconds << " seconds" << endl;
+            cerr << ", " << seconds << " seconds to assemble, " << placing
+                 << " seconds to place" << endl;
         }
     }
-}
-
-void AssemblyProposer::report(ostream& out) const {
-    out << "[vg call] assembly: " << counted.sites << " top-level sites, " << counted.read_sets
-        << " read sets, " << counted.alleles << " alleles, " << counted.refused
-        << " strands refused" << endl;
 }
 
 }

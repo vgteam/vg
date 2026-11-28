@@ -580,10 +580,15 @@ bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refus
     // Whether the called genotype of a site of the run, or of a site under one, has an allele
     // built from the reads.
     auto note_consensus = [&](const StagedSite& at) {
+        const vector<int> genotype = linker.chosen_genotype(at);
         run->consensus_called =
             run->consensus_called
-            || std::ranges::any_of(linker.chosen_genotype(at),
+            || std::ranges::any_of(genotype,
                                    [&](int allele) { return at.is_consensus_allele(allele); });
+        run->assembled_called =
+            run->assembled_called
+            || std::ranges::any_of(genotype,
+                                   [&](int allele) { return at.is_assembled_allele(allele); });
     };
     for (const StagedSite* site : on_walk) {
         note_consensus(*site);
@@ -701,6 +706,12 @@ RecordRenderer::WrittenAlleles MultiPassCaller::write_site(StagedSite& site,
         && (std::ranges::any_of(genotype,
                                 [&](int allele) { return site.is_consensus_allele(allele); })
             || (site.flat && site.flat->run->consensus_called));
+    // Likewise for an allele assembled from the reads of a strand.
+    const bool assembled_called =
+        assembly.enabled()
+        && (std::ranges::any_of(genotype,
+                                [&](int allele) { return site.is_assembled_allele(allele); })
+            || (site.flat && site.flat->run->assembled_called));
     RecordRenderer::WrittenAlleles written;
     const SiteEmitter::Outcome outcome = site_emitter.emit(
         graph,
@@ -733,6 +744,9 @@ RecordRenderer::WrittenAlleles MultiPassCaller::write_site(StagedSite& site,
             if (consensus_called) {
                 record.infoFlags["RC"] = true;
             }
+            if (assembled_called) {
+                record.infoFlags["AS"] = true;
+            }
         });
     site.spliced.reset();
     site.flat.reset();
@@ -763,6 +777,13 @@ static const char* const OP_HEADER_LINE =
     "##INFO=<ID=OP,Number=0,Type=Flag,Description=\"Off-panel variant (--off-panel): "
     "the ALT is a change recurring in the reads that no walk of the graph spells, "
     "called at an edit site. Its ID starts with op\">";
+
+/// The header line of INFO/AS.
+static const char* const AS_HEADER_LINE =
+    "##INFO=<ID=AS,Number=0,Type=Flag,Description=\"Assembled allele (--assemble-alleles): the "
+    "called genotype of the record's snarl, or of a snarl in its run of flat records, has an "
+    "allele assembled from the reads of one called haplotype. Its AT is the walk the strand is "
+    "called as, whose bases the allele changes.\">";
 
 /// The header line of INFO/RC.
 static const char* const RC_HEADER_LINE =
@@ -827,6 +848,9 @@ void MultiPassCaller::add_header_lines() {
     }
     if (read_consensus.enabled()) {
         output.add_info_line(RC_HEADER_LINE);
+    }
+    if (assembly.enabled()) {
+        output.add_info_line(AS_HEADER_LINE);
     }
     if (block_records.is_enabled() || flatten_records) {
         output.add_info_line(SB_HEADER_LINE);
@@ -985,12 +1009,14 @@ void MultiPassCaller::phase_and_regenotype() {
         // With one pass, compute and report the correction, and keep nothing.
         rescore();
     }
-    if (read_consensus.enabled()) {
+    if (read_consensus.enabled() || assembly.enabled()) {
         proposal_step.count_called(read_consensus_parts());
+    }
+    if (read_consensus.enabled()) {
         proposal_step.report(cerr, read_consensus.counts());
     }
     if (assembly.enabled()) {
-        assembly.report(cerr);
+        proposal_step.report_assembly(cerr, assembly.counts());
     }
 }
 
