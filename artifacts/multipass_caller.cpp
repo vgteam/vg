@@ -536,14 +536,27 @@ bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refus
     }
     vector<const StagedSite*> on_walk(plan.sites.begin(), plan.sites.end());
     on_walk.insert(on_walk.end(), plan.between.begin(), plan.between.end());
-    const size_t ploidy = phase_table.rendered(plan.sites.front()->record_key)->ploidy;
+    const LinkageCollector::PhaseCall& phase = *phase_table.rendered(plan.sites.front()->record_key);
+    const size_t ploidy = phase.ploidy;
+    // Where each step of a walk starts, from the bases each step spells.
+    auto starts_of = [](const vector<size_t>& lengths) {
+        vector<size_t> starts(1, 0);
+        for (const size_t length : lengths) {
+            starts.push_back(starts.back() + length);
+        }
+        return starts;
+    };
     vector<string> strands;
+    vector<SpelledWalk> walks(ploidy);
     for (int strand = 0; strand < (int)ploidy; ++strand) {
-        optional<string> sequence = splicer.sequence_along(along, on_walk, strand, ploidy == 1);
+        vector<size_t> lengths;
+        optional<string> sequence = splicer.sequence_along(along, on_walk, strand, ploidy == 1,
+                                                           &walks[strand].steps, &lengths);
         if (!sequence) {
             refused = FlatRefusal::Unspelled;
             return false;
         }
+        walks[strand].starts = starts_of(lengths);
         strands.push_back(std::move(*sequence));
     }
     // Guide each strand's alignment by the sites: the strand reaches the first and the last base
@@ -600,6 +613,10 @@ bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refus
                                    + " ends off its strand's end");
         }
     }
+    vector<size_t> reference_lengths;
+    for (const handle_t& step : along) {
+        reference_lengths.push_back(graph.get_length(step));
+    }
     const shared_ptr<FlatRun> run = block_records.align_flat(
         std::move(reference), std::move(strands), refused, guides);
     if (!run) {
@@ -609,7 +626,12 @@ bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refus
                   ? plan.sites.front()->id
                   : site_name(graph, sites.get_site_start(plan.sites.front()->net),
                               sites.get_site_end(plan.sites.back()->net), output.translation());
-    run->check_waiting = plan.sites.size();
+    run->reference_walk = SpelledWalk{along, starts_of(reference_lengths)};
+    for (size_t strand = 0; strand < ploidy; ++strand) {
+        run->strands[strand].walk = std::move(walks[strand]);
+    }
+    // The records are phased as the record of the run's first site is.
+    run->phase_set = emit_phasing && orders_strands(phase) ? (int64_t)phase.phase_set : -1;
     // Whether the called genotype of a site of the run, or of a site under one, has an allele
     // built from the reads.
     auto note_consensus = [&](const StagedSite& at) {
@@ -622,23 +644,116 @@ bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refus
         note_consensus(*site);
         splicer.for_each_under(site->record_key, note_consensus);
     }
-    // A site writes the records from its first base up to that of the next site.
-    size_t cut = 0;
+    // Each record is written by the site that owns it. Every site of the run gets a part, so
+    // that its own lines are left out, even where it owns no record.
+    vector<pair<StagedSite*, size_t>> owners = flat_owners(plan, *run, ploidy);
+    map<StagedSite*, FlatSite> parts;
     for (size_t m = 0; m < plan.sites.size(); ++m) {
-        FlatSite flat{run, origins[m], {}, cut, 0};
-        while (cut < run->cuts.size()
-               && (m + 1 == plan.sites.size()
-                   || (size_t)run->cuts[cut].begin() < origins[m + 1])) {
-            ++cut;
-        }
-        flat.cut_count = cut - flat.first_cut;
+        parts.try_emplace(plan.sites[m], FlatSite{run, origins[m], {}, {}});
+    }
+    for (size_t cut = 0; cut < run->cuts.size(); ++cut) {
+        const auto& [owner, origin] = owners[cut];
+        parts.try_emplace(owner, FlatSite{run, origin, {}, {}}).first->second.cuts.push_back(cut);
+    }
+    run->check_waiting = parts.size();
+    for (auto& [site, flat] : parts) {
         for (int strand = 0; strand < (int)ploidy; ++strand) {
-            flat.travs.push_back(*splicer.strand_traversal(*plan.sites[m], strand));
+            flat.travs.push_back(*splicer.strand_traversal(*site, strand));
         }
-        plan.sites[m]->flat = std::move(flat);
+        site->flat = std::move(flat);
     }
     block_records.count_flat_run(*run, plan.sites.size());
     return true;
+}
+
+vector<pair<StagedSite*, size_t>> MultiPassCaller::flat_owners(const FlatRunPlan& plan,
+                                                                const FlatRun& run,
+                                                                size_t ploidy) const {
+    StagedSite& first = *plan.sites.front();
+    const string& path = first.reference.path_name;
+    // Where the first base of a site's reference allele is on the path.
+    auto start_on_path = [&](const StagedSite& site) -> optional<int64_t> {
+        if (site.reference.no_reference || site.reference.path_name != path) {
+            return std::nullopt;
+        }
+        const auto interval = get_ref_interval(graph, sites.get_site_start(site.net),
+                                               sites.get_site_end(site.net), path);
+        if (get<0>(interval) < 0 || get<2>(interval)) {
+            return std::nullopt;
+        }
+        return get<0>(interval) + site.reference.offset;
+    };
+    // A site and the offsets in the run's reference where its reference allele starts and ends.
+    struct Span {
+        StagedSite* site;
+        size_t begin;
+        size_t end;
+    };
+    const optional<int64_t> zero = start_on_path(first);
+    // The span of a site that can own a record: one that is rendered, with a genotype, and that
+    // each strand crosses, so that its record gives each strand an allele.
+    auto span_of = [&](const StagedSite& site) -> optional<Span> {
+        const auto rendered = rendered_sites.find(site.record_key);
+        const optional<int64_t> at = start_on_path(site);
+        if (rendered == rendered_sites.end() || !zero || !at || *at < *zero
+            || site.alleles.ref_allele < 0 || linker.chosen_genotype(site).empty()) {
+            return std::nullopt;
+        }
+        for (int strand = 0; strand < (int)ploidy; ++strand) {
+            if (!splicer.strand_traversal(site, strand)) {
+                return std::nullopt;
+            }
+        }
+        const auto begin = (size_t)(*at - *zero);
+        return Span{rendered->second, begin,
+                    begin + site.alleles.sequence(graph, site.alleles.ref_allele).size()};
+    };
+    // The spans of the top-level sites of the run, and of the sites under each site.
+    vector<Span> top;
+    unordered_map<size_t, vector<Span>> under;
+    for (const vector<StagedSite*>* level : {&plan.sites, &plan.between}) {
+        for (const StagedSite* site : *level) {
+            if (optional<Span> span = span_of(*site)) {
+                top.push_back(*span);
+            }
+            splicer.for_each_under(site->record_key, [&](const StagedSite& nested) {
+                if (optional<Span> span = span_of(nested)) {
+                    under[nested.placement.parent_record_key].push_back(*span);
+                }
+            });
+        }
+    }
+    vector<pair<StagedSite*, size_t>> owners;
+    for (const FlatCut& cut : run.cuts) {
+        // The record's reference bases, which are the base before an insertion.
+        const auto begin = (size_t)cut.begin();
+        const size_t end = std::max(cut.difference.ref_end, begin + 1);
+        auto holds = [&](const Span& span) { return span.begin <= begin && end <= span.end; };
+        // The smallest top-level site that holds the record, if it lies in every other that does.
+        const Span* at = nullptr;
+        for (const Span& span : top) {
+            if (holds(span) && (at == nullptr || span.end - span.begin < at->end - at->begin)) {
+                at = &span;
+            }
+        }
+        if (at == nullptr || !std::ranges::all_of(top, [&](const Span& span) {
+                return !holds(span) || (span.begin <= at->begin && at->end <= span.end);
+            })) {
+            owners.emplace_back(&first, 0);
+            continue;
+        }
+        // Go down while exactly one site under the site holds the record. A merged site has no
+        // child chains, so the sites under it do not spell its strands.
+        while (!sites.is_merged_site(at->site->net)) {
+            const auto found = under.find(at->site->record_key);
+            if (found == under.end() || std::ranges::count_if(found->second, holds) != 1) {
+                break;
+            }
+            at = &*std::ranges::find_if(found->second, holds);
+        }
+        owners.emplace_back(at->site, at->begin);
+    }
+    return owners;
 }
 
 void MultiPassCaller::plan_flat_records() {
@@ -807,7 +922,7 @@ static const char* const RC_HEADER_LINE =
     "spanning the snarl. Its AT is the walk the strand is called as, whose bases the allele "
     "changes, or the snarl's two bound nodes alone where the allele is given as its bases. The "
     "record's site can be a run of neighbouring snarls of one chain made one site, which is "
-    "named by the run's two outer bound nodes. On a flat record (--flatten-records), the called "
+    "named by the run's two outer bound nodes. On a flat record (INFO/FL), the called "
     "genotype of a top-level snarl of the record's run, or of a snarl nested in one, has such "
     "an allele\">";
 
@@ -829,21 +944,23 @@ static const char* const SB_HEADER_LINE =
 
 /// The header line of INFO/FL.
 static const char* const FL_HEADER_LINE =
-    "##INFO=<ID=FL,Number=0,Type=Flag,Description=\"Flat record (--flatten-records): a "
+    "##INFO=<ID=FL,Number=0,Type=Flag,Description=\"Flat record: a "
     "base-level difference between the strands and the reference over a run of neighbouring "
     "top-level sites of one chain, or over one top-level site, where each strand is spelled "
     "with the called alleles of the sites of the run, of the sites nested in them and of the "
-    "edit sites between them, which have no records of their own. Each strand is aligned to "
-    "the reference by itself. A run of mismatches is one record, and so is a gap, with the "
+    "edit sites between them, which have no other records. Each strand is aligned to the "
+    "reference by itself. A run of mismatches is one record, and so is a gap, with the "
     "reference base before it. A difference both strands have is one record with GT 1|1, and "
     "any other is a record of its own strand with GT 1|0 or 0|1, where 0 says only that the "
     "other strand lacks this difference: two records can cover the same reference bases, one "
-    "for each strand. The ID is that of the one site, or names the start bound node of the "
-    "run's first site and the end bound node of its last, with _ and the record's index among "
-    "the run's records (INFO/SB) appended. AT is . for each allele, since no walk of the "
-    "graph spells them. QUAL and the FORMAT fields other than GT are those of the site of "
-    "the run that the record starts in, or after, with AD and GL taken through the site "
-    "allele each strand carries\">";
+    "for each strand. The record belongs to the innermost of those sites whose reference "
+    "allele holds its REF and whose genotype gives each strand an allele; to the site they "
+    "are nested in where several side by side hold it; and to the run's first site where "
+    "none does. The ID is that site's ID with _ and the record's index among its records "
+    "(INFO/SB) appended. QUAL and the FORMAT fields other than GT and PS are those of that "
+    "site, with AD and GL taken through its allele each strand carries. AT is the walk of "
+    "the reference, or of a strand with the allele, that spells exactly the allele's bases, "
+    "or . where no walk of whole nodes does\">";
 
 void MultiPassCaller::add_header_lines() {
     if (emit_phasing) {

@@ -489,8 +489,12 @@ public:
     size_t ref_offset(int v) const { return (size_t)v - flat.origin; }
 
     /// Return the records the site writes.
-    std::span<const FlatCut> difference_clusters() const {
-        return std::span(run.cuts).subspan(flat.first_cut, flat.cut_count);
+    vector<FlatCut> difference_clusters() const {
+        vector<FlatCut> cuts;
+        for (const size_t cut : flat.cuts) {
+            cuts.push_back(run.cuts[cut]);
+        }
+        return cuts;
     }
 
     /// Return what the reference and each strand spell for the record `cut`: its difference on
@@ -1314,6 +1318,16 @@ static vector<FlatDifference> differences_of(const string& sequence,
     return differences;
 }
 
+Traversal SpelledWalk::steps_spelling(size_t begin, size_t end) const {
+    const auto first = std::ranges::lower_bound(starts, begin);
+    const auto last = std::ranges::lower_bound(starts, end);
+    if (steps.empty() || first == starts.end() || *first != begin || last == starts.end()
+        || *last != end || last <= first) {
+        return Traversal();
+    }
+    return Traversal(steps.begin() + (first - starts.begin()), steps.begin() + (last - starts.begin()));
+}
+
 void FlatRun::cut_differences() {
     cuts.clear();
     // The strands that have each difference.
@@ -1409,17 +1423,51 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
     vector<vector<pair<nid_t, int>>> built_spelled;
     const BlockCutter cutter(graph, alignment, record, sample_name, translation, gl_layout);
     if (cutter.cut(alignment.difference_clusters(), built, built_one_to_one, built_spelled)
-        || built.size() != flat.cut_count) {
+        || built.size() != flat.cuts.size()) {
         // Every record holds a difference, and the base before a difference that needs one, so
         // the cutter has no anchor base to look for and leaves no record out.
         throw std::logic_error("a flat record of " + run.id + " has an empty allele");
     }
+    // The position of the run's first base.
+    const int64_t first_position = record.unflattened_position - (int64_t)flat.origin;
     for (size_t i = 0; i < built.size(); ++i) {
-        // The records are numbered along the run.
-        built[i].info["SB"] = {std::to_string(flat.first_cut + i),
-                               std::to_string(run.cuts.size())};
-        built[i].id = run.id + "_" + built[i].info["SB"][0];
-        built[i].infoFlags["FL"] = true;
+        vcflib::Variant& line = built[i];
+        // The records are numbered among the site's.
+        line.info["SB"] = {std::to_string(i), std::to_string(built.size())};
+        line.id = record.variant.id + "_" + line.info["SB"][0];
+        line.infoFlags["FL"] = true;
+        // The strands are those of the run, so the run says whether they are ordered.
+        auto& fields = line.samples[sample_name];
+        string& gt = fields["GT"].front();
+        std::ranges::replace(gt, run.phase_set >= 0 ? '/' : '|', run.phase_set >= 0 ? '|' : '/');
+        fields.erase("PS");
+        std::erase(line.format, "PS");
+        if (run.phase_set >= 0) {
+            line.format.emplace_back("PS");
+            fields["PS"] = {std::to_string(run.phase_set)};
+        }
+        // The walk that spells each allele, where whole steps do.
+        const FlatCut& cut = run.cuts[flat.cuts[i]];
+        const auto begin = (size_t)(line.position - first_position);
+        line.info["AT"].assign(2, "");
+        add_allele_path_to_info(line, 0, visits_of(graph, run.reference_walk.steps_spelling(begin, begin + line.ref.size())),
+                                false, translation);
+        const auto s = (size_t)(std::ranges::find(cut.on_strand, true) - cut.on_strand.begin());
+        // The strand's bases before the record, which match the reference's up to the record's
+        // difference.
+        int64_t moved = 0;
+        for (const FlatDifference& before : run.strands[s].differences) {
+            if (before.ref_begin >= cut.difference.ref_begin) {
+                break;
+            }
+            moved += (int64_t)before.alt.size() - (int64_t)(before.ref_end - before.ref_begin);
+        }
+        Traversal spelling;
+        if (begin <= cut.difference.ref_begin) {
+            const auto at = (size_t)((int64_t)begin + moved);
+            spelling = run.strands[s].walk.steps_spelling(at, at + line.alt.front().size());
+        }
+        add_allele_path_to_info(line, 1, visits_of(graph, spelling), false, translation);
     }
     if (flat_check) {
         std::scoped_lock lock(run.check_lock);
@@ -1437,7 +1485,7 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
     }
     int added = 0;
     for (size_t i = 0; i < built.size(); ++i) {
-        if (add_line(built[i], flat.first_cut + i)) {
+        if (add_line(built[i], i)) {
             ++added;
         }
     }

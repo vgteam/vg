@@ -121,12 +121,15 @@ public:
      * end bound node, and the changes of an edit site's allele in the nodes of its walk.
      *
      * @param haploid Whether there is one strand, which every site of `on_walk` is on.
+     * @param walk If not null, set to the strand's walk, whose steps spell the sequence in order.
+     * @param step_lengths If not null, set to the number of bases each step of the walk spells.
      * @return Nothing if a site of `on_walk` has no allele on the strand, or its allele cannot
      * be put on the walk.
      */
     optional<string> sequence_along(const Traversal& along,
                                     const vector<const StagedSite*>& on_walk, int strand,
-                                    bool haploid) const;
+                                    bool haploid, Traversal* walk = nullptr,
+                                    vector<size_t>* step_lengths = nullptr) const;
 
     /**
      * Return the sequence of the reference allele of `site`, with every site staged under it

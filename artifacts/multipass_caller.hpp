@@ -373,7 +373,8 @@ private:
 
     /**
      * Spell each strand along the run of `plan`, align it to the run's reference, and give each
-     * site of the run its part of the run's records, in `StagedSite::flat`.
+     * site of the run, and each site that owns a record (see `flat_owners`), its part of the
+     * run's records, in `StagedSite::flat`.
      *
      * A strand is spelled by the splicer, from the first site's start bound to the last site's
      * end bound, with every site of the run in it.
@@ -382,6 +383,19 @@ private:
      * @return False, giving no site anything, if a strand cannot be spelled or aligned.
      */
     bool align_flat_run(const FlatRunPlan& plan, FlatRefusal& refused) const;
+
+    /**
+     * Return the site that writes each record of `run`, the flat run of `plan`, with the
+     * offset in the run's reference of the first base of the site's reference allele.
+     *
+     * It is the innermost site at or under the run's sites whose reference allele holds the
+     * record's REF, on the run's path, and whose record gives each of the `ploidy` strands an
+     * allele. Where several sites side by side hold it, it is the site they are under. Where
+     * no site holds it, or only top-level sites side by side do, it is the run's first site.
+     * The record takes its quality, ID and evidence from that site's record.
+     */
+    vector<pair<StagedSite*, size_t>> flat_owners(const FlatRunPlan& plan, const FlatRun& run,
+                                                  size_t ploidy) const;
 
     /// Return the objects the read-consensus step works with.
     ReadConsensusStep::Parts read_consensus_parts();

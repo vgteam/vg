@@ -175,9 +175,9 @@ struct StagedSite {
     /// frees them.
     optional<SplicedAlleles> spliced;
 
-    /// The site's part of the flat records of its run, if the site is written as flat records
-    /// (`--flatten-records`). The render sets it before it writes any record, and frees it once
-    /// the site's records are written.
+    /// The site's part of the flat records of its run (`--flatten-records`), if it is a
+    /// top-level site of the run or owns a record of it. The render sets it before it writes any
+    /// record, and frees it once the site's records are written.
     optional<FlatSite> flat;
 
     /// The index of the first allele that is a consensus of the site's reads (see

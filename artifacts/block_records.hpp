@@ -89,12 +89,25 @@ struct FlatCut {
     }
 };
 
+/// A walk of the graph that spells a sequence, with where each step starts in it.
+struct SpelledWalk {
+    Traversal steps;
+    /// The offset in the sequence of the first base of each step, then the sequence's length.
+    vector<size_t> starts;
+
+    /// Return the steps that spell bases [begin, end) of the sequence, or none where `begin` or
+    /// `end` falls inside a step.
+    Traversal steps_spelling(size_t begin, size_t end) const;
+};
+
 /// One strand of a run of sites, aligned base by base to the run's reference.
 struct FlatStrand {
     /// The strand's sequence over the run (see `AlleleSplicer::sequence_along`).
     string sequence;
     /// Where the strand differs from the reference, in reference order. No two touch.
     vector<FlatDifference> differences;
+    /// The strand's walk along the run, if it is known.
+    SpelledWalk walk;
 };
 
 /**
@@ -109,8 +122,12 @@ struct FlatRun {
     /// The reference: what the reference allele of each site and the nodes between the sites
     /// spell, from the first base of the first site's reference allele.
     string reference;
+    /// The walk the reference spells, if it is known.
+    SpelledWalk reference_walk;
     /// The strands, strand 0 first.
     vector<FlatStrand> strands;
+    /// The phase set the strands are ordered in, or -1 where their order is not known.
+    int64_t phase_set = -1;
     /// The run's records, in reference order (see `cut_differences`).
     vector<FlatCut> cuts;
     /// Whether the called genotype of a site of the run, or of a site nested in one, has an
@@ -133,8 +150,8 @@ struct FlatRun {
     mutable size_t check_waiting = 0;
 };
 
-/// The part of the flat records of a run that one site of the run writes: the records that
-/// start in its reference allele, or after it and before the next site of the run.
+/// The part of the flat records of a run that one site writes: the records it owns (see
+/// `MultiPassCaller::flat_owners`).
 struct FlatSite {
     /// The run. Its sites share it.
     shared_ptr<const FlatRun> run;
@@ -144,9 +161,8 @@ struct FlatSite {
     /// The traversal of the site that each strand carries. A flat record that the site writes
     /// takes its AD and GL from the site allele of the traversal of each strand.
     vector<int> travs;
-    /// The index in `run->cuts` of the first record the site writes, and their number.
-    size_t first_cut = 0;
-    size_t cut_count = 0;
+    /// The indices in `run->cuts` of the records the site writes, in order.
+    vector<size_t> cuts;
 };
 
 /// Why a site is not written as flat records, so that it and the sites nested in it are written
@@ -399,11 +415,12 @@ public:
      *
      * A record is placed by its offset in the reference from the site's first base, which is
      * at `record.unflattened_position`. It copies every field of `record`, the finished record
-     * of the site, that it does not redefine, as a block record does: it takes the ID of the
-     * run with its index among the run's records appended, INFO/SB with that index and the
-     * number of the run's records, the site's PS where the site's GT is phased, and AD and GL
-     * through the site allele of each strand's traversal. It has INFO/FL, and "." as the AT of
-     * each allele, since no walk spells its alleles.
+     * of the site, that it does not redefine, as a block record does: it takes the site's ID
+     * with its index among the site's records appended, INFO/SB with that index and the number
+     * of the site's records, and AD and GL through the site allele of each strand's traversal.
+     * Its GT is phased, with the run's phase set as PS, where the run's strands are ordered. It
+     * has INFO/FL. The AT of an allele is the walk of the reference, or of the first strand
+     * with the allele, that spells exactly its bases, and "." where no whole steps do.
      */
     int write_flat(const PathPositionHandleGraph& graph, const FlatSite& flat,
                    const string& sample_name, const NodeTranslation* translation,

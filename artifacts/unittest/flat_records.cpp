@@ -3,6 +3,7 @@
 /// Unit tests for writing a site as flat records: the base-level differences of its strands,
 /// with the sites nested in it spliced in, from its resolved reference.
 
+#include <numeric>
 #include <set>
 
 #include <bdsg/overlays/path_position_overlays.hpp>
@@ -51,7 +52,10 @@ static TopSiteFlatRecords flatten_top_site(StagedNestedSites& fixture,
         return out;
     }
     run->id = top.id;
-    out.flat = FlatSite{run, 0, travs, 0, run->cuts.size()};
+    run->phase_set = 7;
+    vector<size_t> cuts(run->cuts.size());
+    std::iota(cuts.begin(), cuts.end(), 0);
+    out.flat = FlatSite{run, 0, travs, cuts};
     SiteRecord record{};
     record.variant.sequenceName = "ref";
     record.variant.position = 101;
@@ -223,9 +227,11 @@ TEST_CASE("Flat records of a run of two sites are cut from one alignment of each
         return true;
     };
 
+    run->phase_set = 7;
+
     SECTION("One site writes every record of its run, under its own ID") {
         run->id = ">1>2";
-        const FlatSite flat{run, 0, {1, 2}, 0, 3};
+        const FlatSite flat{run, 0, {1, 2}, {0, 1, 2}};
         REQUIRE(writer.write_flat(positioned, flat, "sample", nullptr,
                                   site_record(">1>2", 1, "1|2"), GLLayout::IMajor, keep)
                 == 3);
@@ -247,12 +253,12 @@ TEST_CASE("Flat records of a run of two sites are cut from one alignment of each
         REQUIRE(records[2].id == ">1>2_2");
         REQUIRE(records[2].info.at("SB") == vector<string>{"2", "3"});
     }
-    SECTION("Each site of a run writes the records that start in it, numbered along the run") {
+    SECTION("Each site writes the records it owns, under its own ID, numbered among its own") {
         // The second site's first base is the reference's base 13, at position 13, and each
         // record is placed from the first base of the site that writes it.
         run->id = ">1>3";
-        const FlatSite before{run, 0, {1, 2}, 0, 2};
-        const FlatSite after{run, 12, {0, 1}, 2, 1};
+        const FlatSite before{run, 0, {1, 2}, {0, 1}};
+        const FlatSite after{run, 12, {0, 1}, {2}};
         REQUIRE(writer.write_flat(positioned, after, "sample", nullptr,
                                   site_record(">2>3", 13, "0|1"), GLLayout::IMajor, keep)
                 == 1);
@@ -265,10 +271,12 @@ TEST_CASE("Flat records of a run of two sites are cut from one alignment of each
         REQUIRE(records[1].position == 9);
         REQUIRE(records[2].ref.size() == 4);
         REQUIRE(records[2].samples.at("sample").at("GT") == vector<string>{"0|1"});
-        for (size_t i = 0; i < records.size(); ++i) {
-            REQUIRE(records[i].id == ">1>3_" + std::to_string(i));
-            REQUIRE(records[i].info.at("SB") == vector<string>{std::to_string(i), "3"});
+        for (size_t i = 0; i < 2; ++i) {
+            REQUIRE(records[i].id == ">1>2_" + std::to_string(i));
+            REQUIRE(records[i].info.at("SB") == vector<string>{std::to_string(i), "2"});
         }
+        REQUIRE(records[2].id == ">2>3_0");
+        REQUIRE(records[2].info.at("SB") == vector<string>{"0", "1"});
         // One site's records alone do not spell the strands.
         records.pop_back();
         REQUIRE(!BlockRecordWriter::flat_records_spell(*run, records, 1, "sample"));

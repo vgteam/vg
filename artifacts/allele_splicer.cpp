@@ -163,7 +163,8 @@ bool AlleleSplicer::strand_walk(const StagedSite& site, int strand, Traversal& w
 
 optional<string> AlleleSplicer::sequence_along(const Traversal& along,
                                                const vector<const StagedSite*>& on_walk,
-                                               int strand, bool haploid) const {
+                                               int strand, bool haploid, Traversal* walk_out,
+                                               vector<size_t>* step_lengths) const {
     Traversal walk;
     StepSequences steps;
     size_t skipped = 0;
@@ -172,15 +173,26 @@ optional<string> AlleleSplicer::sequence_along(const Traversal& along,
     if (skipped > 0) {
         return std::nullopt;
     }
-    string sequence;
     if (!changed) {
         // The strand carries what `along` spells at every site.
+        walk = along;
+        steps.clear();
         for (const handle_t& step : along) {
-            sequence += graph.get_sequence(step);
+            steps.push_back(graph.get_sequence(step));
         }
     }
+    string sequence;
     for (const string& step : steps) {
         sequence += step;
+    }
+    if (step_lengths != nullptr) {
+        step_lengths->clear();
+        for (const string& step : steps) {
+            step_lengths->push_back(step.size());
+        }
+    }
+    if (walk_out != nullptr) {
+        *walk_out = std::move(walk);
     }
     return sequence;
 }
