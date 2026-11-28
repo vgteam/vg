@@ -1587,8 +1587,11 @@ struct CallGraph {
     unique_ptr<PathHandleGraph> path_handle_graph;
     /// The graph as read, when it is a GBZ.
     unique_ptr<GBZGraph> gbz_graph;
-    /// The haplotypes that candidate alleles are taken from, or null.
+    /// The haplotypes that candidate alleles are taken from, or null. They are the GBZ's own
+    /// (`use_gbz_haplotypes`) or `owned_gbwt` (`load_gbwt`).
     gbwt::GBWT* gbwt_index = nullptr;
+    /// The haplotypes read from a GBWT file (-g), or null.
+    unique_ptr<gbwt::GBWT> owned_gbwt;
     /// The graph as the callers see it, through whichever overlay gives it what they need.
     PathHandleGraph* graph = nullptr;
     /// The original name and offset of each node, by node ID, from -N or -O, or null.
@@ -1602,6 +1605,24 @@ struct CallGraph {
     CallGraph() = default;
     CallGraph(const CallGraph&) = delete;
     CallGraph& operator=(const CallGraph&) = delete;
+
+    /// Take the candidate alleles from the haplotypes of the GBZ.
+    void use_gbz_haplotypes() { gbwt_index = &gbz_graph->gbz.index; }
+
+    /// Read the haplotypes that candidate alleles are taken from from a GBWT file. A file that
+    /// cannot be read is a user error, which exits.
+    void load_gbwt(const string& filename, const Logger& logger) {
+        owned_gbwt = vg::io::VPKG::load_one<gbwt::GBWT>(filename);
+        gbwt_index = owned_gbwt.get();
+        if (gbwt_index == nullptr) {
+            logger.error() << "unable to load GBWT index from file: " << filename << endl;
+        }
+    }
+
+    /// See the paths named in `paths`, which may be HAPLOTYPE paths, as REFERENCE paths.
+    void apply_reference_overlay(const unordered_set<string>& paths) {
+        graph = ref_overlay_helper.apply(graph, paths);
+    }
 };
 
 /**
@@ -1622,7 +1643,7 @@ static void load_call_graph(CallGraph& loaded, const CallOptions& opts, int argc
         if (opts.show_progress) logger.info() << "GBZ input detected" << endl;
         if (opts.gbz_paths) {
             if (opts.show_progress) logger.info() << "Restricting search to GBZ haplotypes" << endl;
-            loaded.gbwt_index = &loaded.gbz_graph->gbz.index;
+            loaded.use_gbz_haplotypes();
         } else if (!opts.read_likelihood) {
             // Under --read-likelihood, haplotype enumeration is chosen automatically below.
             logger.info() << "You can restrict the search to GBZ haplotypes, "
@@ -1702,8 +1723,8 @@ struct ReferenceSelection {
  */
 static ReferenceSelection select_reference_paths(CallOptions& opts, CallGraph& loaded,
                                                  const Logger& logger) {
-    // Re-pointed by the overlay at the end.
-    PathHandleGraph*& graph = loaded.graph;
+    // The graph the paths are selected in, before the overlay at the end.
+    PathHandleGraph* graph = loaded.graph;
     ReferenceSelection refs;
 
 
@@ -1929,7 +1950,7 @@ static ReferenceSelection select_reference_paths(CallOptions& opts, CallGraph& l
     // Use an overlay so that all ref paths are treated as refs
     if (!pretend_ref_paths.empty()) {
         if (opts.show_progress) logger.info() << "Applying overlay to treat HAPLOTYPE paths as REFERENCE" << endl;
-        graph = loaded.ref_overlay_helper.apply(graph, pretend_ref_paths);
+        loaded.apply_reference_overlay(pretend_ref_paths);
     }
     return refs;
 }
@@ -2355,12 +2376,9 @@ int main_call(int argc, char** argv) {
 
     check_cluster_options(opts, logger);
 
-    // Read the graph. `graph` and `gbwt_index` are re-pointed below, through further overlays
-    // and to the haplotypes, so they refer to the members of `loaded`.
+    // Read the graph.
     CallGraph loaded;
     load_call_graph(loaded, opts, argc, argv, logger);
-    PathHandleGraph*& graph = loaded.graph;
-    gbwt::GBWT*& gbwt_index = loaded.gbwt_index;
     
     // Check our offsets
     if (opts.ref_path_offsets.size() != 0 && opts.ref_path_offsets.size() != opts.ref_paths.size()) {
@@ -2492,7 +2510,7 @@ int main_call(int argc, char** argv) {
         size_t panel = count_panel_haplotypes(*loaded.gbz_graph);
         if (panel >= 2) {
             opts.gbz_paths = true;
-            gbwt_index = &loaded.gbz_graph->gbz.index;
+            loaded.use_gbz_haplotypes();
             if (opts.show_progress) {
                 logger.info() << "Enumerating alleles from the " << panel
                               << " GBZ panel haplotypes (default under --read-likelihood; "
@@ -2524,7 +2542,7 @@ int main_call(int argc, char** argv) {
     // and a positive --linkage-weight. We check this before the likelihood calculator is built,
     // so that the calculator does not collect read-phasing evidence that nothing will use. A GBWT
     // with too few haplotypes is found only once it is loaded, below.
-    if (const bool haplotypes_given = gbwt_index != nullptr || !opts.gbwt_filename.empty();
+    if (const bool haplotypes_given = loaded.gbwt_index != nullptr || !opts.gbwt_filename.empty();
         !(opts.read_likelihood && haplotypes_given && opts.linkage_weight > 0.0)) {
         refuse_phase_dependents("and the linkage model needs --read-likelihood, haplotype "
                                 "enumeration (-z or -g) and a --linkage-weight above 0");
@@ -2575,7 +2593,7 @@ int main_call(int argc, char** argv) {
     ReferenceSelection refs = select_reference_paths(opts, loaded, logger);
 
     // Load or compute the snarls
-    unique_ptr<SnarlManager> snarl_manager = find_call_snarls(opts, graph, logger);
+    unique_ptr<SnarlManager> snarl_manager = find_call_snarls(opts, loaded.graph, logger);
 
     // Make a Packed Support Caller
     unique_ptr<SnarlCaller> snarl_caller;
@@ -2595,7 +2613,7 @@ int main_call(int argc, char** argv) {
     if (!opts.pack_filename.empty() || support_free) {
         if (!support_free) {
             // Load our packed supports (they must have come from vg pack on graph)
-            packer = unique_ptr<Packer>(new Packer(graph));
+            packer = unique_ptr<Packer>(new Packer(loaded.graph));
             if (opts.show_progress) logger.info() << "Loading pack file " << opts.pack_filename << endl;
             packer->load_from_file(opts.pack_filename);
             if (opts.show_progress) logger.info() << "Loaded pack file" << endl;
@@ -2623,7 +2641,7 @@ int main_call(int argc, char** argv) {
         SupportBasedSnarlCaller* packed_caller = nullptr;
 
         if (opts.read_likelihood) {
-            build_read_likelihood_genotyper(genotyper, opts, graph, anchor_run_counters, logger);
+            build_read_likelihood_genotyper(genotyper, opts, loaded.graph, anchor_run_counters, logger);
         } else if (opts.ratio_caller == false) {
             // Make a depth index
             if (opts.show_progress) logger.info() << "Computing coverage statistics" << endl;
@@ -2631,7 +2649,7 @@ int main_call(int argc, char** argv) {
                                                                 depth_scale_fac, 0, true, true);
             if (opts.show_progress) logger.info() << "Computed coverage statistics" << endl;
             // Make a new-stype probablistic caller
-            auto poisson_caller = new PoissonSupportSnarlCaller(*graph, *snarl_manager, *support_finder, depth_index,
+            auto poisson_caller = new PoissonSupportSnarlCaller(*loaded.graph, *snarl_manager, *support_finder, depth_index,
                                                                 //todo: qualities need to be used better in conjunction with
                                                                 //expected depth.
                                                                 //packer->has_qualities());
@@ -2643,7 +2661,7 @@ int main_call(int argc, char** argv) {
             packed_caller = poisson_caller;
         } else {
             // Make an old-style ratio support caller
-            auto ratio_caller = new RatioSupportSnarlCaller(*graph, *snarl_manager, *support_finder);
+            auto ratio_caller = new RatioSupportSnarlCaller(*loaded.graph, *snarl_manager, *support_finder);
             if (thresholds.het_bias >= 0) {
                 ratio_caller->set_het_bias(thresholds.het_bias, thresholds.ref_het_bias);
             }
@@ -2670,7 +2688,7 @@ int main_call(int argc, char** argv) {
 
     unique_ptr<AlignmentEmitter> alignment_emitter;
     if (opts.gaf_output) {
-        alignment_emitter = vg::io::get_non_hts_alignment_emitter("-", "GAF", {}, vg::get_thread_count(), graph);
+        alignment_emitter = vg::io::get_non_hts_alignment_emitter("-", "GAF", {}, vg::get_thread_count(), loaded.graph);
         // TODO: There should be a general function for emitting headers. See giraffe_main.cpp.
         io::GafAlignmentEmitter* gaf_emitter = dynamic_cast<io::GafAlignmentEmitter*>(alignment_emitter.get());
         if (loaded.gbz_graph.get() != nullptr && gaf_emitter != nullptr) {
@@ -2689,7 +2707,6 @@ int main_call(int argc, char** argv) {
     // What the MultiPassCaller does besides genotyping, which it is given once it is all decided.
     multipass::MultiPassCaller::Settings multipass_settings;
     unique_ptr<TraversalFinder> traversal_finder;
-    unique_ptr<gbwt::GBWT> gbwt_index_up;
 
     vcflib::VariantCallFile variant_file;
     unique_ptr<FastaReference> ref_fasta;
@@ -2712,7 +2729,7 @@ int main_call(int argc, char** argv) {
             ins_fasta->open(opts.ins_fasta_filename);
         }
         
-        VCFGenotyper* vcf_genotyper = new VCFGenotyper(*graph, *snarl_caller,
+        VCFGenotyper* vcf_genotyper = new VCFGenotyper(*loaded.graph, *snarl_caller,
                                                        *snarl_manager, variant_file,
                                                        opts.sample_name, opts.ref_paths, refs.ref_path_ploidies,
                                                        ref_fasta.get(),
@@ -2724,7 +2741,7 @@ int main_call(int argc, char** argv) {
         graph_caller = unique_ptr<GraphCaller>(vcf_genotyper);
     } else if (opts.legacy) {
         // de-novo caller (port of the old vg call code, which requires a support based caller)
-        LegacyCaller* legacy_caller = new LegacyCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
+        LegacyCaller* legacy_caller = new LegacyCaller(*dynamic_cast<PathPositionHandleGraph*>(loaded.graph),
                                                        *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller.get()),
                                                        *snarl_manager,
                                                        opts.sample_name, opts.ref_paths, opts.ref_path_offsets, refs.ref_path_ploidies);
@@ -2735,13 +2752,9 @@ int main_call(int argc, char** argv) {
         if (!opts.gbwt_filename.empty() || opts.gbz_paths) {
             // GBWT traversals
             if (!opts.gbz_paths) {
-                gbwt_index_up = vg::io::VPKG::load_one<gbwt::GBWT>(opts.gbwt_filename);
-                gbwt_index = gbwt_index_up.get();
-                if (gbwt_index == nullptr) {
-                    logger.error() << "unable to load GBWT index from file: " << opts.gbwt_filename << endl;
-                }
+                loaded.load_gbwt(opts.gbwt_filename, logger);
             }
-            GBWTTraversalFinder* gbwt_traversal_finder = new GBWTTraversalFinder(*graph, *gbwt_index);
+            GBWTTraversalFinder* gbwt_traversal_finder = new GBWTTraversalFinder(*loaded.graph, *loaded.gbwt_index);
             traversal_finder = unique_ptr<TraversalFinder>(gbwt_traversal_finder);
         } else {
             // Flow traversals (Yen's algorithm)
@@ -2752,7 +2765,7 @@ int main_call(int argc, char** argv) {
             
             // todo: do we ever want to toggle in min-support?
             function<double(handle_t)> node_support = [&] (handle_t h) {
-                return support_finder->support_val(support_finder->get_avg_node_support(graph->get_id(h)));
+                return support_finder->support_val(support_finder->get_avg_node_support(loaded.graph->get_id(h)));
             };
             
             function<double(edge_t)> edge_support = [&] (edge_t e) {
@@ -2761,7 +2774,7 @@ int main_call(int argc, char** argv) {
 
             // create the flow traversal finder
             // A site longer than the average support threshold is searched by average flow too.
-            traversal_finder = make_unique<FlowTraversalFinder>(*graph, max_yens_traversals, node_support, edge_support,
+            traversal_finder = make_unique<FlowTraversalFinder>(*loaded.graph, max_yens_traversals, node_support, edge_support,
                                                                 opts.max_allele_len, avg_trav_threshold);
         }
 
@@ -2769,7 +2782,7 @@ int main_call(int argc, char** argv) {
             // The caller reads the sites through the SnarlDecomposition interface. The adapter over
             // the loaded snarls gives it the same sites as every other caller.
             try {
-                multipass_sites.reset(new SnarlManagerDecomposition(*snarl_manager, *graph));
+                multipass_sites.reset(new SnarlManagerDecomposition(*snarl_manager, *loaded.graph));
             } catch (const std::invalid_argument&) {
                 // The view throws only on a unary snarl, which only the cactus snarl finder makes.
                 logger.error() << "the snarls include a unary snarl, which --read-likelihood cannot "
@@ -2777,7 +2790,7 @@ int main_call(int argc, char** argv) {
                                << endl;
             }
             multipass_output.reset(new SortedVCFWriter(opts.sample_name));
-            multipass_caller.reset(new multipass::MultiPassCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
+            multipass_caller.reset(new multipass::MultiPassCaller(*dynamic_cast<PathPositionHandleGraph*>(loaded.graph),
                                                        *genotyper.read_likelihood_caller, *multipass_sites,
                                                        *multipass_output, opts.sample_name,
                                                        dynamic_cast<SiteTraversalFinder&>(*traversal_finder),
@@ -2787,7 +2800,7 @@ int main_call(int argc, char** argv) {
                                                        opts.genotype_snarls,
                                                        make_pair(opts.min_allele_len, opts.max_allele_len)));
         } else {
-            graph_caller = make_flow_caller(opts, graph, snarl_caller.get(), *snarl_manager,
+            graph_caller = make_flow_caller(opts, loaded.graph, snarl_caller.get(), *snarl_manager,
                                             *traversal_finder, refs, alignment_emitter.get());
         }
     }
@@ -2846,7 +2859,7 @@ int main_call(int argc, char** argv) {
     unique_ptr<SnarlManagerDecomposition> nesting_sites;
     if (nesting_tags && !opts.gaf_output && multipass_caller == nullptr) {
         try {
-            nesting_sites.reset(new SnarlManagerDecomposition(*snarl_manager, *graph));
+            nesting_sites.reset(new SnarlManagerDecomposition(*snarl_manager, *loaded.graph));
         } catch (const std::invalid_argument&) {
             // The view throws only on a unary snarl, which only the cactus snarl finder makes.
             logger.error() << "the snarls include a unary snarl, which the nesting INFO tags "
@@ -2865,12 +2878,12 @@ int main_call(int argc, char** argv) {
         vcf_out->set_gref_levels(std::move(refs.gref_levels));
         vcf_out->set_translation(loaded.translation.get());
 
-        if (!resolve_phasing_settings(opts, gbwt_index, multipass_settings, logger)) {
+        if (!resolve_phasing_settings(opts, loaded.gbwt_index, multipass_settings, logger)) {
             return 1;
         }
         if (opts.linkage_weight > 0.0) {
             const map<PanelHaplotype, size_t> hap_index =
-                number_panel_haplotypes(*gbwt_index, linkage_sequence_to_haplotype);
+                number_panel_haplotypes(*loaded.gbwt_index, linkage_sequence_to_haplotype);
             // The model's states are pairs of haplotypes, so it needs at least two.
             if (hap_index.size() < 2) {
                 cerr << "warning [vg call]: linkage disabled -- the GBWT carries "
@@ -2895,10 +2908,10 @@ int main_call(int argc, char** argv) {
                 linkage_params.hp_prior_run = (size_t)opts.hp_prior_run;
                 linkage_collector.reset(new LinkageCollector(linkage_params, hap_index.size()));
                 multipass_settings.linkage = linkage_collector.get();
-                multipass_settings.gbwt = gbwt_index;
+                multipass_settings.gbwt = loaded.gbwt_index;
                 multipass_settings.sequence_to_haplotype = &linkage_sequence_to_haplotype;
                 multipass_settings.emit_phasing = opts.phased_output;
-                vector<string> hap_names = panel_haplotype_names(gbwt_index->metadata, hap_index);
+                vector<string> hap_names = panel_haplotype_names(loaded.gbwt_index->metadata, hap_index);
                 // The mosaic's rows name only the contig, so it also records the full names of
                 // the reference paths.
                 multipass_settings.mosaic = multipass::MosaicParams{
@@ -2914,7 +2927,7 @@ int main_call(int argc, char** argv) {
             }
             if (opts.show_progress) {
                 logger.info() << "Linkage: " << hap_index.size() << " panel haplotypes over "
-                              << gbwt_index->sequences() << " GBWT sequences" << endl;
+                              << loaded.gbwt_index->sequences() << " GBWT sequences" << endl;
             }
         }
         if (!opts.anchors_out.empty()) {
@@ -2936,7 +2949,7 @@ int main_call(int argc, char** argv) {
                 // The reads are counted as they are fetched, from the first site on.
                 EditCountParams count_params;
                 count_params.bar = &opts.off_panel_bar;
-                genotyper.read_source->count_edits(graph, count_params);
+                genotyper.read_source->count_edits(loaded.graph, count_params);
                 multipass_settings.off_panel_reads = genotyper.read_source.get();
                 multipass_settings.off_panel_bar = opts.off_panel_bar;
             }
@@ -3044,12 +3057,12 @@ int main_call(int argc, char** argv) {
     } else if (!opts.call_chains) {
         // Call each snarl
         if (opts.show_progress) logger.info() << "Calling top-level snarls" << endl;
-        graph_caller->call_top_level_snarls(*graph, recurse_type);
+        graph_caller->call_top_level_snarls(*loaded.graph, recurse_type);
     } else {
         // Attempt to call chains instead of snarls so that the output traversals are longer
         // Todo: this could probably help in some cases when making VCFs too
         if (opts.show_progress) logger.info() << "Calling top-level chains" << endl;
-        graph_caller->call_top_level_chains(*graph, max_chain_edges, max_chain_trivial_travs, recurse_type);
+        graph_caller->call_top_level_chains(*loaded.graph, max_chain_edges, max_chain_trivial_travs, recurse_type);
     }
 
     if (opts.show_progress) {
@@ -3078,12 +3091,12 @@ int main_call(int argc, char** argv) {
             // The read-likelihood caller places each record among the sites it called, which
             // include its edit sites.
             vcf_out->write_variants(
-                cout, &multipass_caller->site_decomposition(), graph,
+                cout, &multipass_caller->site_decomposition(), loaded.graph,
                 [&](const net_handle_t& site) {
                     return multipass_caller->record_id_of_site(site);
                 });
         } else {
-            vcf_out->write_variants(cout, nesting_sites.get(), graph);
+            vcf_out->write_variants(cout, nesting_sites.get(), loaded.graph);
         }
         if (opts.show_progress) logger.info() << "VCF complete" << endl;        
     }
