@@ -1017,9 +1017,10 @@ void MultiPassCaller::render_retained_records() {
             plan_flat_records();
             if (nested_check) {
                 // Each strand at each top-level site, as the splicer spells it, before the sites
-                // are freed as they are rendered.
+                // are freed as they are rendered. An edit site lies in a bound node of a site,
+                // whose strands spell it.
                 staged_sites.for_each([&](const StagedSite& site) {
-                    if (site.placement.parent_record_key != 0 || site.alleles.ref_allele < 0) {
+                    if (site.placement.parent_record_key != 0 || site.alleles.ref_allele < 0 || sites.is_edit(site.net)) {
                         return;
                     }
                     SiteRecord placed{};

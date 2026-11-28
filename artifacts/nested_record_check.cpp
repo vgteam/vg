@@ -118,21 +118,12 @@ NestedRecordCheck::Result NestedRecordCheck::check() const {
             ++result.counts["lines not checked: before the first region"];
             continue;
         }
-        // A top-level edit site starts with the site whose bound node holds it, so of the regions
-        // that start last, the line goes to the shortest that holds it.
-        auto end_of = [&](size_t r) { return regions[r].position + (int64_t)regions[r].ref.size(); };
+        const size_t r = *(after - 1);
         const int64_t line_end = line.position + (int64_t)line.alleles[0].size();
-        size_t r = *(after - 1);
-        for (auto it = after - 1; it != list.begin() && regions[*(it - 1)].position == regions[r].position;) {
-            const size_t c = *--it;
-            if (line_end <= end_of(c) && (line_end > end_of(r) || regions[c].ref.size() < regions[r].ref.size())) {
-                r = c;
-            }
-        }
         region_of[l] = r;
         in_region[r].push_back(l);
         ++result.counts["lines checked"];
-        if (line_end > end_of(r)) {
+        if (line_end > regions[r].position + (int64_t)regions[r].ref.size()) {
             fail(r, 0, "a line at " + std::to_string(line.position) + " runs past the region's end");
         }
     }
