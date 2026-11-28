@@ -313,13 +313,23 @@ private:
     RecordRenderer::WrittenAlleles write_site(StagedSite& site, const vector<int>& genotype);
 
     /// Return whether the records `site` has without `--flatten-records` are kept out of the
-    /// output: those of a site written as flat records, of a site nested in one, and of an edit
-    /// site between two sites of a run.
+    /// output: those of a site written as flat records, of a site nested in one, of an edit
+    /// site between two sites of a run, and of a site under a merged site, which has no child
+    /// chains and so spells its whole run.
     ///
     /// Such a site is still rendered, with its lines dropped, so that the linkage model, the
     /// anchors and the mosaic are told what they are told without `--flatten-records`.
     bool withholds_lines(const StagedSite& site) const {
-        return site.flat.has_value() || flat_withheld.contains(site.record_key);
+        if (site.flat.has_value() || flat_withheld.contains(site.record_key)) {
+            return true;
+        }
+        for (auto up = rendered_sites.find(site.placement.parent_record_key); up != rendered_sites.end();
+             up = rendered_sites.find(up->second->placement.parent_record_key)) {
+            if (sites.is_merged_site(up->second->net)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// A run of sites that `--flatten-records` writes together, before its strands are spelled.

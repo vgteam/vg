@@ -230,7 +230,10 @@ int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGra
             caller.finish_moved_record(line);
             return withheld || output.add_variant(line, block);
         },
-        staged.spliced ? &staged.spliced->sequences : &own_steps, !staged.spliced);
+        // A merged site's spliced steps are all its own changes, as no child chain is left to
+        // the sites under it.
+        staged.spliced ? &staged.spliced->sequences : &own_steps,
+        !staged.spliced || caller.sites.is_merged_site(staged.net));
 }
 
 bool MultiPassCaller::StagedSiteEmitter::withholds_record(const CalledSite& site) {
