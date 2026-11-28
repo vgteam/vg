@@ -494,15 +494,11 @@ private:
     /// site's anchors (see `RecordRenderer`).
     void render_retained_records();
 
-    /// Note that the records of a site enclosing `site` spell it, and every site under it, on the
-    /// strand of GT field `field`.
+    /// Note that an enclosing record spells `site` and every site under it on GT field `field`.
     void spelled_above(const StagedSite& site, int field) const;
     /// Give `line` of `site` "." in each GT field whose strand an enclosing record spells, and
     /// return whether it still gives some strand an ALT.
     bool leave_spelled_strands(const StagedSite& site, vcflib::Variant& line) const;
-    /// The level of each site under the top-level sites, by record key, so that the render writes
-    /// a site's records before those of the sites under it.
-    unordered_map<size_t, size_t> render_level;
 
     /// With `VG_CHECK_NESTED_RECORDS` set, check that the lines written apply to each top-level
     /// site's reference bases to spell each strand there (see `NestedRecordCheck`), and report

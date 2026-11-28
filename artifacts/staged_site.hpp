@@ -121,9 +121,8 @@ struct StagedSite {
     bool is_leaf() const { return children.entries.empty(); }
     /// Where the site is on the reference.
     ReferencePlacement reference;
-    /// The GT fields, one bit each, whose strands an enclosing record spells here by the strand's
-    /// own route, so that the site's lines give those strands no allele. Set when the enclosing
-    /// site is written, which is before this one.
+    /// The GT fields, one bit each, whose strands an enclosing record spells here, so that the
+    /// site's lines give them no allele. Set when the enclosing site is written, before this one.
     mutable uint8_t spelled_above = 0;
 
     // The call of the direct pass, and what the linkage pass decided about it.

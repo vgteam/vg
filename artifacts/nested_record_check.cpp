@@ -3,6 +3,7 @@
 #include "../src/utility.hpp"
 
 #include <algorithm>
+#include <numeric>
 #include <unordered_map>
 
 namespace vg::multipass {
@@ -61,10 +62,14 @@ vector<string> NestedRecordCheck::check(size_t& unphased) const {
                         + std::to_string(strand) + ": " + why;
         }
     };
-    // Each line's region: its edit site's, or else the site that starts last at or before it.
+    // Each line's region, in order: its edit site's, or else the site that starts last at or
+    // before it.
+    vector<size_t> order(lines.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::ranges::sort(order, {}, [&](size_t l) { return pair(lines[l].contig, lines[l].position); });
     vector<size_t> region_of(lines.size(), all.size());
     vector<vector<size_t>> in_region(all.size());
-    for (size_t l = 0; l < lines.size(); ++l) {
+    for (size_t l : order) {
         const auto edit = edit_of.find(lines[l].id);
         const auto after = std::upper_bound(all.begin(), all.begin() + sites_end, pair(lines[l].contig, lines[l].position),
                                             [&](const auto& place, const StrandRegion& r) { return place < by_place(r); });
@@ -78,24 +83,17 @@ vector<string> NestedRecordCheck::check(size_t& unphased) const {
         }
         in_region[region_of[l]].push_back(l);
     }
-    for (vector<size_t>& held : in_region) {
-        std::ranges::sort(held, {}, [&](size_t l) { return lines[l].position; });
-    }
     // Two lines that change one base of a strand, in one region or in two.
     for (int strand = 0; strand < 2; ++strand) {
         vector<size_t> changing;
-        for (size_t l = 0; l < lines.size(); ++l) {
-            if (region_of[l] < all.size() && allele_on(lines[l], strand, all[region_of[l]].strands[1] ? 2 : 1) > 0) {
-                changing.push_back(l);
-            }
-        }
-        std::ranges::sort(changing, {}, [&](size_t l) { return pair(lines[l].contig, lines[l].position); });
+        std::ranges::copy_if(order, std::back_inserter(changing), [&](size_t l) {
+            return region_of[l] < all.size() && allele_on(lines[l], strand, all[region_of[l]].strands[1] ? 2 : 1) > 0;
+        });
         for (size_t k = 1, last = 0; k < changing.size(); ++k) {
             const WrittenLine& before = lines[changing[last]];
             const WrittenLine& line = lines[changing[k]];
             if (before.contig == line.contig && line.position < before.position + (int64_t)before.alleles[0].size()) {
-                const string why = "lines at " + std::to_string(before.position) + " and "
-                                   + std::to_string(line.position) + " change one base";
+                const string why = "lines at " + std::to_string(before.position) + " and " + std::to_string(line.position) + " change one base";
                 fail(region_of[changing[last]], strand, why);
                 fail(region_of[changing[k]], strand, why);
             }

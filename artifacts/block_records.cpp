@@ -240,18 +240,15 @@ public:
     /// chain's own records change that slot there.
     bool holds_matched_chain(int rb, int re) const {
         return std::ranges::any_of(slots, [&](const StrandAlignment& slot) {
-            if (std::ranges::none_of(slot.blocks, [&](const DiffBlock& b) { return rb <= b.ref_begin && b.ref_end <= re; })) {
-                return false;
-            }
-            const StepSequences* own = own_sequences(sequences, slot.trav);
-            for (int j = rb; j < re; ++j) {
+            auto blocked = [&](int a, int b) {
+                return std::ranges::any_of(slot.blocks, [&](const DiffBlock& d) { return d.ref_begin <= a && b <= d.ref_end; });
+            };
+            for (int j = rb; j < re && std::ranges::any_of(slot.blocks, [&](const DiffBlock& d) { return rb <= d.ref_begin && d.ref_end <= re; }); ++j) {
                 const auto k = std::ranges::find_if(slot.sym, [&](const SymbolicStep& step) {
                     return sref[j].is_chain() && is_chain_step(step, sref[j].id, sref[j].end_id);
-                });
-                if (k != slot.sym.end()
-                    && std::ranges::none_of(slot.blocks, [&](const DiffBlock& b) { return b.ref_begin <= j && j < b.ref_end; })
-                    && spell(called_traversals[slot.trav], slot.ranges[k - slot.sym.begin()].first,
-                             slot.ranges[k - slot.sym.begin()].second, own)
+                }) - slot.sym.begin();
+                if ((size_t)k < slot.sym.size() && !blocked(j, j + 1)
+                    && spell(called_traversals[slot.trav], slot.ranges[k].first, slot.ranges[k].second, own_sequences(sequences, slot.trav))
                            != spell(ref_trav, ref_ranges[j].first, ref_ranges[j].second)) {
                     return true;
                 }
@@ -853,14 +850,10 @@ public:
             one_to_one.push_back(block.one_to_one());
             spelled.emplace_back();
             const vector<int> fields = gt_alleles(built.back().samples[sample_name]["GT"].front());
-            for (int f = 0; f < (int)fields.size(); ++f) {
-                for (size_t s = 0; s < spelling.slot_chains.size(); ++s) {
-                    if (fields[f] > 0 && block.block_gt[s] == fields[f]) {
-                        for (const nid_t chain : spelling.slot_chains[s]) {
-                            spelled.back().emplace_back(chain, f);
-                        }
-                        break;
-                    }
+            for (int f = 0; f < (int)fields.size() && !spelling.slot_chains.empty(); ++f) {
+                const auto s = std::ranges::find(block.block_gt, fields[f]) - block.block_gt.begin();
+                for (size_t k = 0; fields[f] > 0 && k < spelling.slot_chains[s].size(); ++k) {
+                    spelled.back().emplace_back(spelling.slot_chains[s][k], f);
                 }
             }
         }

@@ -14,16 +14,13 @@ namespace vg::multipass {
 
 using namespace std;
 
-/// A top-level site, with the sequence each strand of its phase spells over it.
+/// A top-level site at 1-based `position`: its reference bases from the start bound node through
+/// the end bound node, and what each strand of its phase spells there, if it crosses the site.
 struct StrandRegion {
     string id;
     string contig;
-    /// The 1-based position of the first base of the site's start bound node.
     int64_t position = 0;
-    /// The reference bases of the site, from the start bound node through the end bound node.
     string ref;
-    /// What each strand spells over the same bases, or nothing where the strand does not cross
-    /// the site or the site has no phase.
     array<optional<string>, 2> strands;
 };
 

@@ -268,12 +268,8 @@ void MultiPassCaller::StagedSiteEmitter::finish_record(const CalledSite& site, v
     }
     const vector<int> alleles = gt_alleles(record.samples[output.sample_name()]["GT"].front());
     for (int f = 0; f < (int)alleles.size(); ++f) {
-        if (alleles[f] > 0 && (f == 0 || phase->trav_second != phase->trav_first)) {
-            caller.splicer.for_each_under(staged.record_key, [&](const StagedSite& nested) {
-                if (nested.placement.parent_record_key == staged.record_key) {
-                    caller.spelled_above(nested, f);
-                }
-            });
+        if (alleles[f] > 0 && (f == 0 || phase->trav_second != phase->trav_first) && !caller.flatten_records) {
+            caller.splicer.for_each_under(staged.record_key, [&](const StagedSite& nested) { nested.spelled_above |= 1 << f; });
         }
     }
 }
@@ -1104,18 +1100,17 @@ void MultiPassCaller::render_retained_records() {
                     }
                 });
             }
-            // A site is written after the sites above it, whose records say which of its strands
-            // they spell (`StagedSite::spelled_above`).
-            staged_sites.for_each([&](const StagedSite& site) {
-                size_t& level = render_level[site.record_key];
-                for (auto up = rendered_sites.find(site.placement.parent_record_key); up != rendered_sites.end();
-                     up = rendered_sites.find(up->second->placement.parent_record_key)) {
-                    ++level;
-                }
-            });
         },
-        [&](const StagedSite& site) { return render_level.at(site.record_key); });
-    render_level.clear();
+        // A site is written after the sites above it, whose records say which of its strands
+        // they spell (`StagedSite::spelled_above`).
+        [&](const StagedSite& site) {
+            size_t level = 0;
+            for (auto up = rendered_sites.find(site.placement.parent_record_key); up != rendered_sites.end();
+                 up = rendered_sites.find(up->second->placement.parent_record_key)) {
+                ++level;
+            }
+            return level;
+        });
     if (nested_check) {
         check_nested_records(*nested_check);
     }
