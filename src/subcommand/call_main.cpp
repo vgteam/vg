@@ -1596,6 +1596,8 @@ struct CallGraph {
     bdsg::ReferencePathOverlayHelper pp_overlay_helper;
     bdsg::ReferencePathVectorizableOverlayHelper ppv_overlay_helper;
     bdsg::PathVectorizableOverlayHelper pv_overlay_helper;
+    /// The overlay that makes the selected HAPLOTYPE paths reference paths.
+    bdsg::ReferencePathOverlayHelper ref_overlay_helper;
 
     CallGraph() = default;
     CallGraph(const CallGraph&) = delete;
@@ -1675,6 +1677,292 @@ static void load_call_graph(CallGraph& loaded, const CallOptions& opts, int argc
         loaded.graph = dynamic_cast<PathHandleGraph*>(loaded.pv_overlay_helper.apply(loaded.graph));
     }
     if (opts.show_progress) logger.info() << "Applied overlays" << endl;
+}
+
+/// The reference paths that vg call reports variants against, and what is known about them.
+struct ReferenceSelection {
+    // in order to add subpath support, we let all ref_paths be subpaths and then convert coordinates
+    // on VCF export.  the exception is writing the header where we need base paths. we keep
+    // track of them the best we can here (just for writing the ##contigs)
+    unordered_map<string, size_t> basepath_length_map;
+    // The gRef nesting level of each selected gRef contig, for INFO/CH, by the contig name the VCF
+    // uses.
+    map<string, int> gref_levels;
+    /// The ploidy of each reference path, in the order of the selected paths.
+    vector<int> ref_path_ploidies;
+};
+
+/**
+ * Select the reference paths, from -p, -P or -S or else from the graph's reference paths, and
+ * replace `opts.ref_paths` with the paths of the graph that they name. Turn on off-reference
+ * nesting where a gRef fragment is selected or --anchors-out is given, and apply an overlay to
+ * `loaded` that makes the selected HAPLOTYPE paths reference paths.
+ *
+ * A selection that names no usable path is a user error, which exits.
+ */
+static ReferenceSelection select_reference_paths(CallOptions& opts, CallGraph& loaded,
+                                                 const Logger& logger) {
+    // Re-pointed by the overlay at the end.
+    PathHandleGraph*& graph = loaded.graph;
+    ReferenceSelection refs;
+
+
+    // call doesn't always require path positions .. .don't change that now
+    function<size_t(path_handle_t)> compute_path_length = [&] (path_handle_t path_handle) {
+        PathPositionHandleGraph* pp_graph = dynamic_cast<PathPositionHandleGraph*>(graph);
+        if (pp_graph) {
+            return pp_graph->get_path_length(path_handle);
+        } else {
+            size_t len = 0;
+            graph->for_each_step_in_path(path_handle, [&] (step_handle_t step) {
+                    len += graph->get_length(graph->get_handle_of_step(step));
+                });
+            return len;
+        }
+    };
+
+    // Add each base path name that -P or -S selects to ref_paths, once. The paths of the graph are
+    // matched to ref_paths by base name below, so the name of a subpath, such as NAME[offset] for a
+    // gref fragment that vg haplotypes clipped, would never match.
+    unordered_set<string> selected_base_paths(opts.ref_paths.begin(), opts.ref_paths.end());
+    auto select_base_path = [&](const string& path_name) {
+        string base_name = Paths::strip_subrange(path_name);
+        if (selected_base_paths.insert(base_name).second) {
+            opts.ref_paths.push_back(base_name);
+        }
+    };
+
+    // Prefix given: find all paths matching it
+    if (!opts.ref_path_prefixes.empty()) {
+        graph->for_each_path_of_sense({PathSense::REFERENCE, PathSense::GENERIC, PathSense::HAPLOTYPE}, [&](const path_handle_t& path_handle) {
+            string path_name = graph->get_path_name(path_handle);
+            // Never include alt paths in reference paths
+            if (Paths::is_alt(path_name)) {
+                return;
+            }
+            for (const auto& prefix : opts.ref_path_prefixes) {
+                if (path_name.compare(0, prefix.size(), prefix) == 0) {
+                    select_base_path(path_name);
+                    break;
+                }
+            }
+        });
+        if (opts.ref_paths.empty()) {
+            logger.error() << "No non-alt paths found matching prefix(es) (see vg paths --list)" << endl;
+        }
+    }
+
+    // Sample given: find all non-alt paths matching it
+    if (!opts.ref_sample.empty()) {
+        graph->for_each_path_of_sample({opts.ref_sample}, [&](path_handle_t path_handle) {
+            const string& name = graph->get_path_name(path_handle);
+            if (!Paths::is_alt(name)) {
+                select_base_path(name);
+            }
+        });
+        if (opts.ref_paths.empty()) {
+            logger.error() << "No REFERENCE or HAPLOTYPE paths for sample \"" << opts.ref_sample << "\" found.\n"
+                           << "Use vg paths -M to check which paths exist in this graph\n" 
+                           << "Also see: https://github.com/vgteam/vg/wiki/Changing-References" << endl;
+        }
+    }
+
+    // No paths specified: use all reference/generic
+    if (opts.ref_paths.empty()) {
+        unordered_set<string> ref_sample_names;
+        graph->for_each_path_of_sense({PathSense::REFERENCE, PathSense::GENERIC}, [&](path_handle_t path_handle) {
+                const string& name = graph->get_path_name(path_handle);
+                if (!Paths::is_alt(name)) {
+                    string sample_name = graph->get_sample_name(path_handle);                   
+                    opts.ref_paths.push_back(name);
+                    // keep track of length best we can using maximum coordinate in event of subpaths
+                    
+                    // TODO: We can get the subrange from the graph but not
+                    // the base path name yet, so we do this from the path
+                    // name.
+                    subrange_t subrange;
+                    string base_name = Paths::strip_subrange(name, &subrange);
+                    size_t offset = subrange == PathMetadata::NO_SUBRANGE ? 0 : subrange.first;
+                    size_t& cur_len = refs.basepath_length_map[base_name];
+                    cur_len = max(cur_len, compute_path_length(path_handle) + offset);
+                    if (sample_name != PathMetadata::NO_SAMPLE_NAME) {
+                        ref_sample_names.insert(sample_name);
+                    }
+                }
+            });
+        if (ref_sample_names.size() > 1) {
+            auto err_msg = logger.error();
+            err_msg << "Multiple reference samples detected: [";
+            size_t count = 0;
+            for (const string& n : ref_sample_names) {                
+                err_msg << n;
+                if (++count >= std::min(ref_sample_names.size(), (size_t)5)) {
+                    if (ref_sample_names.size() > 5) {
+                        err_msg << ", ...";
+                    }
+                    break;
+                } else {
+                    err_msg << ", ";
+                }
+            }
+            err_msg << "]. Please use -S to specify a single reference sample "
+                    << "or use -p to specify reference paths" << endl;
+        }                
+    } else {
+        // if paths are given, we convert them to subpaths so that ref paths list corresponds
+        // to path names in graph.  subpath handling will only be handled when writing the vcf
+        // (this way, we add subpath support without changing anything in between)
+        vector<string> ref_subpaths;
+        unordered_map<string, bool> ref_path_set;
+        for (const string& ref_path : opts.ref_paths) {
+            ref_path_set[ref_path] = false;
+        }
+        graph->for_each_path_of_sense({PathSense::REFERENCE, PathSense::GENERIC, PathSense::HAPLOTYPE}, [&](path_handle_t path_handle) {
+                const string& name = graph->get_path_name(path_handle);
+                subrange_t subrange;
+                string base_name = Paths::strip_subrange(name, &subrange);
+                size_t offset = subrange == PathMetadata::NO_SUBRANGE ? 0 : subrange.first;
+                if (ref_path_set.count(base_name)) {
+                    ref_subpaths.push_back(name);
+                    // keep track of length best we can
+                    if (opts.ref_path_lengths.empty()) {
+                        size_t& cur_len = refs.basepath_length_map[base_name];
+                        cur_len = max(cur_len, compute_path_length(path_handle) + offset);
+                    }
+                    ref_path_set[base_name] = true;
+                }
+            });
+
+        // if we have reference lengths, great!
+        // this will be the only way to get a correct header in the presence of supbpaths
+        if (!opts.ref_path_lengths.empty()) {
+            assert(opts.ref_path_lengths.size() == opts.ref_paths.size());
+            for (size_t i = 0; i < opts.ref_paths.size(); ++i) {
+                refs.basepath_length_map[opts.ref_paths[i]] = opts.ref_path_lengths[i];
+            }
+        }
+
+        // Check our paths
+        for (const auto& ref_path_used : ref_path_set) {
+            if (!ref_path_used.second) {
+                logger.error() << "Path \"" << ref_path_used.first 
+                               << "\" not found in graph as a non-alt sense (see vg paths -M)\n"
+                               << "Also see: https://github.com/vgteam/vg/wiki/Changing-References" << endl;
+            }
+        }
+        
+        swap(opts.ref_paths, ref_subpaths);
+    }
+
+    // make sure we have some ref paths
+    if (opts.ref_paths.empty()) {
+        logger.error() << "No reference paths found. "
+                       << "Paths must be REFERENCE or GENERIC sense (see vg paths -M)\n"
+                       << "Alternatively, use --ref-path, --path-prefix, or --ref-sample to force a HAPLOTYPE path to be treated as a reference\n"
+                       << "Also see: https://github.com/vgteam/vg/wiki/Changing-References" << endl;
+    }
+
+    for (const string& ref_path : opts.ref_paths) {
+        // Only a fragment counts. The gref copy of a base contig is the reference under another
+        // name, and gives no chain a contig of its own. A clipped fragment is a subpath, so its
+        // name ends in [offset].
+        if (GrefCover::is_gref_name(Paths::strip_subrange(ref_path))) {
+            opts.off_ref_nesting = true;
+            if (opts.show_progress) {
+                logger.info() << "gref reference selected: descending into chains the reference "
+                              << "does not cross, and reporting them against their gref contig"
+                              << endl;
+            }
+            break;
+        }
+    }
+
+    // Off-reference chains have anchors even without VCF records, so --anchors-out turns their
+    // genotyping on unless --no-off-ref-nesting is given.
+    if (!opts.anchors_out.empty() && !opts.is_explicit("off-ref-nesting")) {
+        opts.off_ref_nesting = true;
+        if (opts.show_progress) {
+            logger.info() << "anchors requested: descending into chains the reference does not "
+                          << "cross, which have no VCF record but do have anchors" << endl;
+        }
+    }
+
+    if (opts.off_ref_nesting && graph != nullptr) {
+        refs.gref_levels = gref_contig_levels(*graph, opts.ref_paths);
+        if (opts.show_progress && !refs.gref_levels.empty()) {
+            map<int, size_t> hist;
+            for (const auto& [contig, level] : refs.gref_levels) {
+                ++hist[level];
+            }
+            auto& l = logger.info() << "gref nesting levels:";
+            for (const auto& [level, count] : hist) {
+                l << " " << level << ":" << count;
+            }
+            l << endl;
+        }
+    }
+
+    // build table of ploidys
+    // Paths which aren't REFERENCE/GENERIC sense that we want to call against
+    unordered_set<string> pretend_ref_paths;
+    for (const string& ref_path : opts.ref_paths) {
+        int path_ploidy = opts.ploidy;
+        for (auto& rule : opts.ploidy_rules) {
+            if (std::regex_match(ref_path, rule.first)) {
+                path_ploidy = rule.second;
+                break;
+            }
+        }
+        // The callers only implement ploidy 1 and 2. We check -d for this above, and each -R rule
+        // here, since an unsupported ploidy would abort in the caller.
+        if (path_ploidy != 1 && path_ploidy != 2) {
+            logger.error() << "ploidy " << path_ploidy << " assigned to path \"" << ref_path
+                           << "\" by -R/--ploidy-regex must be 1 or 2" << endl;
+        }
+        refs.ref_path_ploidies.push_back(path_ploidy);
+
+        if (graph->get_sense(graph->get_path_handle(ref_path)) == PathSense::HAPLOTYPE) {
+            pretend_ref_paths.emplace(ref_path);
+        }
+    }
+
+    // Use an overlay so that all ref paths are treated as refs
+    if (!pretend_ref_paths.empty()) {
+        if (opts.show_progress) logger.info() << "Applying overlay to treat HAPLOTYPE paths as REFERENCE" << endl;
+        graph = loaded.ref_overlay_helper.apply(graph, pretend_ref_paths);
+    }
+    return refs;
+}
+
+/// Load the snarls from -r, or else find them in `graph`, with the ends of the reference paths
+/// other than gRef fragments weighted to be snarl boundaries.
+static unique_ptr<SnarlManager> find_call_snarls(const CallOptions& opts, PathHandleGraph* graph,
+                                                const Logger& logger) {
+    unique_ptr<SnarlManager> snarl_manager;
+    if (!opts.snarl_filename.empty()) {
+        ifstream snarl_file(opts.snarl_filename.c_str());
+        if (opts.show_progress) logger.info() << "Loading snarls from " << opts.snarl_filename << endl;
+        snarl_manager = vg::io::VPKG::load_one<SnarlManager>(snarl_file);
+        if (opts.show_progress) logger.info() << "Loaded snarls" << endl;
+    } else {
+        if (opts.show_progress) logger.info() << "Computing snarls" << endl;
+        std::unordered_map<nid_t, size_t> extra_node_weight;
+        constexpr size_t EXTRA_WEIGHT = 10000000000;
+        for (const string& refpath_name : opts.ref_paths) {
+            // Skip gref fragments, clipped or not (they shouldn't influence snarl decomposition)
+            if (GrefCover::is_gref_name(Paths::strip_subrange(refpath_name))) {
+                continue;
+            }
+            path_handle_t refpath_handle = graph->get_path_handle(refpath_name);
+            extra_node_weight[graph->get_id(graph->get_handle_of_step(graph->path_begin(refpath_handle)))] += EXTRA_WEIGHT;
+            extra_node_weight[graph->get_id(graph->get_handle_of_step(graph->path_back(refpath_handle)))] += EXTRA_WEIGHT;
+        }        
+        IntegratedSnarlFinder finder(*graph, extra_node_weight);
+        // The decomposition happens in find_snarls_parallel(), so we report after it.
+        snarl_manager = unique_ptr<SnarlManager>(new SnarlManager(std::move(finder.find_snarls_parallel())));
+        if (opts.show_progress) logger.info() << "Computed snarls" << endl;
+    }
+    return snarl_manager;
 }
 
 int main_call(int argc, char** argv) {
@@ -1939,267 +2227,11 @@ int main_call(int argc, char** argv) {
         logger.error() << "-Y/--star-allele cannot be used with --bottom-up mode" << endl;
     }
 
-    // in order to add subpath support, we let all ref_paths be subpaths and then convert coordinates
-    // on VCF export.  the exception is writing the header where we need base paths. we keep
-    // track of them the best we can here (just for writing the ##contigs)
-    unordered_map<string, size_t> basepath_length_map;
-
-    // call doesn't always require path positions .. .don't change that now
-    function<size_t(path_handle_t)> compute_path_length = [&] (path_handle_t path_handle) {
-        PathPositionHandleGraph* pp_graph = dynamic_cast<PathPositionHandleGraph*>(graph);
-        if (pp_graph) {
-            return pp_graph->get_path_length(path_handle);
-        } else {
-            size_t len = 0;
-            graph->for_each_step_in_path(path_handle, [&] (step_handle_t step) {
-                    len += graph->get_length(graph->get_handle_of_step(step));
-                });
-            return len;
-        }
-    };
-
-    // Add each base path name that -P or -S selects to ref_paths, once. The paths of the graph are
-    // matched to ref_paths by base name below, so the name of a subpath, such as NAME[offset] for a
-    // gref fragment that vg haplotypes clipped, would never match.
-    unordered_set<string> selected_base_paths(opts.ref_paths.begin(), opts.ref_paths.end());
-    auto select_base_path = [&](const string& path_name) {
-        string base_name = Paths::strip_subrange(path_name);
-        if (selected_base_paths.insert(base_name).second) {
-            opts.ref_paths.push_back(base_name);
-        }
-    };
-
-    // Prefix given: find all paths matching it
-    if (!opts.ref_path_prefixes.empty()) {
-        graph->for_each_path_of_sense({PathSense::REFERENCE, PathSense::GENERIC, PathSense::HAPLOTYPE}, [&](const path_handle_t& path_handle) {
-            string path_name = graph->get_path_name(path_handle);
-            // Never include alt paths in reference paths
-            if (Paths::is_alt(path_name)) {
-                return;
-            }
-            for (const auto& prefix : opts.ref_path_prefixes) {
-                if (path_name.compare(0, prefix.size(), prefix) == 0) {
-                    select_base_path(path_name);
-                    break;
-                }
-            }
-        });
-        if (opts.ref_paths.empty()) {
-            logger.error() << "No non-alt paths found matching prefix(es) (see vg paths --list)" << endl;
-        }
-    }
-
-    // Sample given: find all non-alt paths matching it
-    if (!opts.ref_sample.empty()) {
-        graph->for_each_path_of_sample({opts.ref_sample}, [&](path_handle_t path_handle) {
-            const string& name = graph->get_path_name(path_handle);
-            if (!Paths::is_alt(name)) {
-                select_base_path(name);
-            }
-        });
-        if (opts.ref_paths.empty()) {
-            logger.error() << "No REFERENCE or HAPLOTYPE paths for sample \"" << opts.ref_sample << "\" found.\n"
-                           << "Use vg paths -M to check which paths exist in this graph\n" 
-                           << "Also see: https://github.com/vgteam/vg/wiki/Changing-References" << endl;
-        }
-    }
-
-    // No paths specified: use all reference/generic
-    if (opts.ref_paths.empty()) {
-        unordered_set<string> ref_sample_names;
-        graph->for_each_path_of_sense({PathSense::REFERENCE, PathSense::GENERIC}, [&](path_handle_t path_handle) {
-                const string& name = graph->get_path_name(path_handle);
-                if (!Paths::is_alt(name)) {
-                    string sample_name = graph->get_sample_name(path_handle);                   
-                    opts.ref_paths.push_back(name);
-                    // keep track of length best we can using maximum coordinate in event of subpaths
-                    
-                    // TODO: We can get the subrange from the graph but not
-                    // the base path name yet, so we do this from the path
-                    // name.
-                    subrange_t subrange;
-                    string base_name = Paths::strip_subrange(name, &subrange);
-                    size_t offset = subrange == PathMetadata::NO_SUBRANGE ? 0 : subrange.first;
-                    size_t& cur_len = basepath_length_map[base_name];
-                    cur_len = max(cur_len, compute_path_length(path_handle) + offset);
-                    if (sample_name != PathMetadata::NO_SAMPLE_NAME) {
-                        ref_sample_names.insert(sample_name);
-                    }
-                }
-            });
-        if (ref_sample_names.size() > 1) {
-            auto err_msg = logger.error();
-            err_msg << "Multiple reference samples detected: [";
-            size_t count = 0;
-            for (const string& n : ref_sample_names) {                
-                err_msg << n;
-                if (++count >= std::min(ref_sample_names.size(), (size_t)5)) {
-                    if (ref_sample_names.size() > 5) {
-                        err_msg << ", ...";
-                    }
-                    break;
-                } else {
-                    err_msg << ", ";
-                }
-            }
-            err_msg << "]. Please use -S to specify a single reference sample "
-                    << "or use -p to specify reference paths" << endl;
-        }                
-    } else {
-        // if paths are given, we convert them to subpaths so that ref paths list corresponds
-        // to path names in graph.  subpath handling will only be handled when writing the vcf
-        // (this way, we add subpath support without changing anything in between)
-        vector<string> ref_subpaths;
-        unordered_map<string, bool> ref_path_set;
-        for (const string& ref_path : opts.ref_paths) {
-            ref_path_set[ref_path] = false;
-        }
-        graph->for_each_path_of_sense({PathSense::REFERENCE, PathSense::GENERIC, PathSense::HAPLOTYPE}, [&](path_handle_t path_handle) {
-                const string& name = graph->get_path_name(path_handle);
-                subrange_t subrange;
-                string base_name = Paths::strip_subrange(name, &subrange);
-                size_t offset = subrange == PathMetadata::NO_SUBRANGE ? 0 : subrange.first;
-                if (ref_path_set.count(base_name)) {
-                    ref_subpaths.push_back(name);
-                    // keep track of length best we can
-                    if (opts.ref_path_lengths.empty()) {
-                        size_t& cur_len = basepath_length_map[base_name];
-                        cur_len = max(cur_len, compute_path_length(path_handle) + offset);
-                    }
-                    ref_path_set[base_name] = true;
-                }
-            });
-
-        // if we have reference lengths, great!
-        // this will be the only way to get a correct header in the presence of supbpaths
-        if (!opts.ref_path_lengths.empty()) {
-            assert(opts.ref_path_lengths.size() == opts.ref_paths.size());
-            for (size_t i = 0; i < opts.ref_paths.size(); ++i) {
-                basepath_length_map[opts.ref_paths[i]] = opts.ref_path_lengths[i];
-            }
-        }
-
-        // Check our paths
-        for (const auto& ref_path_used : ref_path_set) {
-            if (!ref_path_used.second) {
-                logger.error() << "Path \"" << ref_path_used.first 
-                               << "\" not found in graph as a non-alt sense (see vg paths -M)\n"
-                               << "Also see: https://github.com/vgteam/vg/wiki/Changing-References" << endl;
-            }
-        }
-        
-        swap(opts.ref_paths, ref_subpaths);
-    }
-
-    // make sure we have some ref paths
-    if (opts.ref_paths.empty()) {
-        logger.error() << "No reference paths found. "
-                       << "Paths must be REFERENCE or GENERIC sense (see vg paths -M)\n"
-                       << "Alternatively, use --ref-path, --path-prefix, or --ref-sample to force a HAPLOTYPE path to be treated as a reference\n"
-                       << "Also see: https://github.com/vgteam/vg/wiki/Changing-References" << endl;
-    }
-
-    for (const string& ref_path : opts.ref_paths) {
-        // Only a fragment counts. The gref copy of a base contig is the reference under another
-        // name, and gives no chain a contig of its own. A clipped fragment is a subpath, so its
-        // name ends in [offset].
-        if (GrefCover::is_gref_name(Paths::strip_subrange(ref_path))) {
-            opts.off_ref_nesting = true;
-            if (opts.show_progress) {
-                logger.info() << "gref reference selected: descending into chains the reference "
-                              << "does not cross, and reporting them against their gref contig"
-                              << endl;
-            }
-            break;
-        }
-    }
-
-    // Off-reference chains have anchors even without VCF records, so --anchors-out turns their
-    // genotyping on unless --no-off-ref-nesting is given.
-    if (!opts.anchors_out.empty() && !opts.is_explicit("off-ref-nesting")) {
-        opts.off_ref_nesting = true;
-        if (opts.show_progress) {
-            logger.info() << "anchors requested: descending into chains the reference does not "
-                          << "cross, which have no VCF record but do have anchors" << endl;
-        }
-    }
-
-    // The gRef nesting level of each selected gRef contig, for INFO/CH, by the contig name the VCF
-    // uses.
-    map<string, int> gref_levels;
-    if (opts.off_ref_nesting && graph != nullptr) {
-        gref_levels = gref_contig_levels(*graph, opts.ref_paths);
-        if (opts.show_progress && !gref_levels.empty()) {
-            map<int, size_t> hist;
-            for (const auto& [contig, level] : gref_levels) {
-                ++hist[level];
-            }
-            auto& l = logger.info() << "gref nesting levels:";
-            for (const auto& [level, count] : hist) {
-                l << " " << level << ":" << count;
-            }
-            l << endl;
-        }
-    }
-
-    // build table of ploidys
-    vector<int> ref_path_ploidies;
-    // Paths which aren't REFERENCE/GENERIC sense that we want to call against
-    unordered_set<string> pretend_ref_paths;
-    for (const string& ref_path : opts.ref_paths) {
-        int path_ploidy = opts.ploidy;
-        for (auto& rule : opts.ploidy_rules) {
-            if (std::regex_match(ref_path, rule.first)) {
-                path_ploidy = rule.second;
-                break;
-            }
-        }
-        // The callers only implement ploidy 1 and 2. We check -d for this above, and each -R rule
-        // here, since an unsupported ploidy would abort in the caller.
-        if (path_ploidy != 1 && path_ploidy != 2) {
-            logger.error() << "ploidy " << path_ploidy << " assigned to path \"" << ref_path
-                           << "\" by -R/--ploidy-regex must be 1 or 2" << endl;
-        }
-        ref_path_ploidies.push_back(path_ploidy);
-
-        if (graph->get_sense(graph->get_path_handle(ref_path)) == PathSense::HAPLOTYPE) {
-            pretend_ref_paths.emplace(ref_path);
-        }
-    }
-
-    // Use an overlay so that all ref paths are treated as refs
-    bdsg::ReferencePathOverlayHelper overlay_helper;
-    if (!pretend_ref_paths.empty()) {
-        if (opts.show_progress) logger.info() << "Applying overlay to treat HAPLOTYPE paths as REFERENCE" << endl;
-        graph = overlay_helper.apply(graph, pretend_ref_paths);
-    }
+    ReferenceSelection refs = select_reference_paths(opts, loaded, logger);
 
     // Load or compute the snarls
-    unique_ptr<SnarlManager> snarl_manager;    
-    if (!opts.snarl_filename.empty()) {
-        ifstream snarl_file(opts.snarl_filename.c_str());
-        if (opts.show_progress) logger.info() << "Loading snarls from " << opts.snarl_filename << endl;
-        snarl_manager = vg::io::VPKG::load_one<SnarlManager>(snarl_file);
-        if (opts.show_progress) logger.info() << "Loaded snarls" << endl;
-    } else {
-        if (opts.show_progress) logger.info() << "Computing snarls" << endl;
-        std::unordered_map<nid_t, size_t> extra_node_weight;
-        constexpr size_t EXTRA_WEIGHT = 10000000000;
-        for (const string& refpath_name : opts.ref_paths) {
-            // Skip gref fragments, clipped or not (they shouldn't influence snarl decomposition)
-            if (GrefCover::is_gref_name(Paths::strip_subrange(refpath_name))) {
-                continue;
-            }
-            path_handle_t refpath_handle = graph->get_path_handle(refpath_name);
-            extra_node_weight[graph->get_id(graph->get_handle_of_step(graph->path_begin(refpath_handle)))] += EXTRA_WEIGHT;
-            extra_node_weight[graph->get_id(graph->get_handle_of_step(graph->path_back(refpath_handle)))] += EXTRA_WEIGHT;
-        }        
-        IntegratedSnarlFinder finder(*graph, extra_node_weight);
-        // The decomposition happens in find_snarls_parallel(), so we report after it.
-        snarl_manager = unique_ptr<SnarlManager>(new SnarlManager(std::move(finder.find_snarls_parallel())));
-        if (opts.show_progress) logger.info() << "Computed snarls" << endl;
-    }
-    
+    unique_ptr<SnarlManager> snarl_manager = find_call_snarls(opts, graph, logger);
+
     // Make a Packed Support Caller
     unique_ptr<SnarlCaller> snarl_caller;
     // The read-likelihood genotyper.
@@ -2410,7 +2442,7 @@ int main_call(int argc, char** argv) {
         
         VCFGenotyper* vcf_genotyper = new VCFGenotyper(*graph, *snarl_caller,
                                                        *snarl_manager, variant_file,
-                                                       opts.sample_name, opts.ref_paths, ref_path_ploidies,
+                                                       opts.sample_name, opts.ref_paths, refs.ref_path_ploidies,
                                                        ref_fasta.get(),
                                                        ins_fasta.get(),
                                                        alignment_emitter.get(),
@@ -2423,7 +2455,7 @@ int main_call(int argc, char** argv) {
         LegacyCaller* legacy_caller = new LegacyCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
                                                        *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller.get()),
                                                        *snarl_manager,
-                                                       opts.sample_name, opts.ref_paths, opts.ref_path_offsets, ref_path_ploidies);
+                                                       opts.sample_name, opts.ref_paths, opts.ref_path_offsets, refs.ref_path_ploidies);
         graph_caller = unique_ptr<GraphCaller>(legacy_caller);
     } else {
         // flow caller can take any kind of traversal finder.  two are supported for now:
@@ -2479,7 +2511,7 @@ int main_call(int argc, char** argv) {
                                                        dynamic_cast<SiteTraversalFinder&>(*traversal_finder),
                                                        multipass::ReferencePathTable(
                                                            opts.ref_paths, opts.ref_path_offsets,
-                                                           ref_path_ploidies),
+                                                           refs.ref_path_ploidies),
                                                        opts.genotype_snarls,
                                                        make_pair(opts.min_allele_len, opts.max_allele_len)));
         } else if (opts.top_down) {
@@ -2488,7 +2520,7 @@ int main_call(int argc, char** argv) {
                                               *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller.get()),
                                               *snarl_manager,
                                               opts.sample_name, *traversal_finder, opts.ref_paths, opts.ref_path_offsets,
-                                              ref_path_ploidies,
+                                              refs.ref_path_ploidies,
                                               alignment_emitter.get(),
                                               opts.traversals_only,
                                               opts.gaf_output,
@@ -2503,7 +2535,7 @@ int main_call(int argc, char** argv) {
                                                     *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller.get()),
                                                     *snarl_manager,
                                                     opts.sample_name, *traversal_finder, opts.ref_paths, opts.ref_path_offsets,
-                                                    ref_path_ploidies,
+                                                    refs.ref_path_ploidies,
                                                     alignment_emitter.get(),
                                                     opts.traversals_only,
                                                     opts.gaf_output,
@@ -2514,7 +2546,7 @@ int main_call(int argc, char** argv) {
                                               *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller.get()),
                                               *snarl_manager,
                                               opts.sample_name, *traversal_finder, opts.ref_paths, opts.ref_path_offsets,
-                                              ref_path_ploidies,
+                                              refs.ref_path_ploidies,
                                               alignment_emitter.get(),
                                               opts.traversals_only,
                                               opts.gaf_output,
@@ -2665,7 +2697,7 @@ int main_call(int argc, char** argv) {
         if (multipass_caller != nullptr) {
             multipass_caller->set_off_reference_nesting(opts.off_ref_nesting);
         }
-        vcf_out->set_gref_levels(std::move(gref_levels));
+        vcf_out->set_gref_levels(std::move(refs.gref_levels));
         vcf_out->set_translation(loaded.translation.get());
 
         // The linkage model compares genotypes with the haplotypes (-z or -g), and uses the
@@ -2847,7 +2879,7 @@ int main_call(int argc, char** argv) {
         auto* vcf_genotyper = dynamic_cast<VCFGenotyper*>(graph_caller.get());
         vector<string> contig_names;
         vector<size_t> contig_lengths;
-        for (const auto& [path_name, length] : basepath_length_map) {
+        for (const auto& [path_name, length] : refs.basepath_length_map) {
             // Use the locus name (eg "chrI") to match what SiteEmitter::emit()
             // writes to the CHROM column in data lines
             string contig_name = PathMetadata::parse_locus_name(path_name);
