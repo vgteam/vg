@@ -60,10 +60,13 @@ TEST_CASE("NestedRecordCheck gives a line in a shared bound node to the shortest
                                   .strands = {string("ACGTACGTAC"), string("ACGTACGTAC")}});
     check.add_region(StrandRegion{.id = "edit", .contig = "c", .position = 100, .ref = "AC",
                                   .strands = {string("AT"), string("AC")}});
+    // A site before them, whose end bound node is the same node.
+    check.add_region(StrandRegion{.id = "before", .contig = "c", .position = 92, .ref = "TTTTTTTTAC",
+                                  .strands = {string("TTTTTTTTAC"), string("TTTTTTTTAC")}});
     check.add_line(WrittenLine{"c", 101, {"C", "T"}, "1|0"});
     const auto found = check.check();
     REQUIRE(found.failures.empty());
-    REQUIRE(found.counts.at("regions checked") == 2);
+    REQUIRE(found.counts.at("regions checked") == 3);
 }
 
 TEST_CASE("parse_written_line reads the fields that place and spell a line", "[nested_record_check]") {
