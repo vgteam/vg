@@ -32,6 +32,7 @@ struct StrandRegion {
 struct WrittenLine {
     string contig;
     int64_t position = 0;
+    string id;
     /// The REF allele, then each ALT allele.
     vector<string> alleles;
     /// The first sample's GT, or "." if the line has none.
@@ -46,11 +47,11 @@ optional<WrittenLine> parse_written_line(const string& text);
  *
  * For each strand, no two lines that give it an allele other than REF may change one base of the
  * contig. Applying the lines of a region in order to its reference bases must give the strand's
- * sequence there, and each line's REF must be the reference where it lies. A line is in the
- * region that starts last at or before it.
+ * sequence there, and each line's REF must be the reference where it lies.
  *
- * A top-level edit site lies inside one node. Where that node is a bound node of a region, the
- * edit site's strands are spelled into the region's; elsewhere the edit site is a region itself.
+ * A top-level edit site is a region of its own, which holds its line. The sites spell the nodes
+ * that hold edit sites as the reference, and any other line is in the site that starts last at
+ * or before it.
  */
 class NestedRecordCheck {
 public:
