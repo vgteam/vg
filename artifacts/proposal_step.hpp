@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "allele_proposal.hpp"
+#include "assembly_proposer.hpp"
 #include "read_consensus_step.hpp"
 
 namespace vg::multipass {
@@ -53,9 +54,16 @@ struct CommitCounts {
 /**
  * The step that puts proposed alleles into the calls.
  *
- * It runs after the first linkage pass and read phasing. Dispatch chooses the staged sites the
- * proposer is given. The proposer is the read-consensus step (`ReadConsensusStep`), which is
- * given every staged snarl with a phase and a call, and proposes alleles for runs of them.
+ * It runs after the first linkage pass and read phasing. Dispatch chooses the staged sites each
+ * proposer is given, once, before either runs. There are two proposers: the read-consensus step
+ * (`ReadConsensusStep`), which proposes alleles for runs of snarls, and the assembly proposer
+ * (`AssemblyProposer`), which proposes alleles for top-level sites.
+ *
+ * A top-level site goes to assembly where too few reads span it for read consensus
+ * (`ReadConsensusStep::spanned`) and a strand is called as `AssemblyOptions::min_called` bases
+ * or more. Read consensus is given every other snarl with a phase and a call, except the sites
+ * under a site that goes to assembly and the snarls that share a bound node with one, so that no
+ * run of read consensus touches it.
  *
  * The commit has two parts. While the proposer's thread still holds the reads it fetched for a
  * run, `build_site` makes the run's one site, with the reference across the run, what each
@@ -75,17 +83,30 @@ public:
                              const vector<StagedSite*>& sites, const SiteRun& run,
                              string (&called)[2], bool (&crosses)[2]);
 
-    /// Return the staged sites the proposer is given: the snarls with a phase and a call.
-    static vector<StagedSite*> dispatch(const Parts& parts);
+    /// The staged sites each proposer is given.
+    struct Dispatched {
+        /// The snarls read consensus is given.
+        vector<StagedSite*> consensus;
+        /// The top-level sites assembly is given.
+        vector<StagedSite*> assembled;
+        /// The top-level sites with a phase and a call, where assembly is on.
+        vector<StagedSite*> top_level;
+    };
+
+    /// Return the staged sites each proposer is given. Only `consensus` is filled where
+    /// `assembly` is off.
+    static Dispatched dispatch(const Parts& parts, const AlleleSplicer& splicer,
+                               ReadConsensusStep& consensus, const AssemblyProposer& assembly);
 
     /**
-     * Run `proposer` over the dispatched sites, and commit its proposals.
+     * Run each proposer that is on over the sites dispatched to it, and commit the proposals of
+     * read consensus.
      *
      * Never call this inside a parallel region.
      *
      * @return The number of sites filed again.
      */
-    size_t run(ReadConsensusStep& proposer, const Parts& parts);
+    size_t run(ReadConsensusStep& consensus, AssemblyProposer& assembly, const Parts& parts);
 
     /// Count the sites filed again whose chosen genotype has a proposed allele, once the last
     /// linkage pass has chosen the genotypes.

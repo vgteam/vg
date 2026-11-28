@@ -17,6 +17,7 @@
 #include "../graph_caller.hpp"
 #include "../flow_caller.hpp"
 #include "../legacy_caller.hpp"
+#include "../../artifacts/external_program.hpp"
 #include "../../artifacts/multipass_caller.hpp"
 #include "../snarl_manager_decomposition.hpp"
 #include "../nested_flow_caller.hpp"
@@ -102,6 +103,8 @@ struct CallOptions {
     size_t flatten_distance = 500;
     // The step that adds alleles built from the reads to snarls.
     vg::multipass::ReadConsensusOptions read_consensus;
+    // The proposer that assembles the reads of each strand of a large site.
+    vg::multipass::AssemblyOptions assembly;
     string translation_file_name;
     bool   gbz_translation = false;
     string ref_fasta_filename;
@@ -398,6 +401,11 @@ void help_call(char** argv) {
          << "                            that --mismap-min leaves one read; test a snarl" << endl
          << "                            where its spanning reads lose N nats in all under" << endl
          << "                            the call, counted the same way [9]" << endl
+         << "  allele assembly:" << endl
+         << "      --assemble-alleles    assemble the reads of each called haplotype at a" << endl
+         << "                            large top-level snarl that too few reads span;" << endl
+         << "                            needs --phased" << endl
+         << "      --hifiasm PATH        the hifiasm program to run [hifiasm on PATH]" << endl
          << "  read scoring:" << endl
          << "      --gap-open N          gap-open penalty for scoring reads [6]" << endl
          << "      --gap-extend N        gap-extension penalty for scoring reads [1]" << endl
@@ -712,6 +720,8 @@ constexpr int OPT_FLATTEN_RECORDS = 1125;
 constexpr int OPT_READ_CONSENSUS = 1126;
 constexpr int OPT_CONSENSUS_MIN_GAIN = 1127;
 constexpr int OPT_FLATTEN_DISTANCE = 1132;
+constexpr int OPT_ASSEMBLE_ALLELES = 1133;
+constexpr int OPT_HIFIASM = 1134;
 
 /// Return the long options of vg call, grouped by the subsystem they configure, by its name.
 /// Every subsystem with a switch is part of the read-likelihood genotyper.
@@ -768,6 +778,7 @@ static map<string, OptionGroup> call_option_groups() {
         {"the read-likelihood genotyper", {"--read-likelihood", nullptr,
          [](const CallOptions& opts) { return opts.read_likelihood; }, {
             {"read-consensus", no_argument, nullptr, OPT_READ_CONSENSUS},
+            {"assemble-alleles", no_argument, nullptr, OPT_ASSEMBLE_ALLELES},
             {"no-phased", no_argument, nullptr, OPT_NO_PHASED},
             {"gam", required_argument, nullptr, OPT_GAM},
             {"gaf-reads", required_argument, nullptr, OPT_GAF},
@@ -863,6 +874,10 @@ static map<string, OptionGroup> call_option_groups() {
         {"read consensus", {"--read-consensus", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.read_consensus.enabled; }, {
             {"consensus-min-gain", required_argument, nullptr, OPT_CONSENSUS_MIN_GAIN},
+        }}},
+        {"allele assembly", {"--assemble-alleles", "the read-likelihood genotyper",
+         [](const CallOptions& opts) { return opts.assembly.enabled; }, {
+            {"hifiasm", required_argument, nullptr, OPT_HIFIASM},
         }}},
         {"re-genotyping", {"--regenotype", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.regenotype && opts.read_phasing; }, {
@@ -1064,6 +1079,12 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_CONSENSUS_MIN_GAIN:
         opts.read_consensus.min_gain = parse<double>(optarg);
+        break;
+    case OPT_ASSEMBLE_ALLELES:
+        opts.assembly.enabled = true;
+        break;
+    case OPT_HIFIASM:
+        opts.assembly.assembler = optarg;
         break;
     case OPT_BOTTOM_UP:
         opts.bottom_up = true;
@@ -2065,11 +2086,12 @@ static void build_read_likelihood_genotyper(ReadLikelihoodGenotyper& built, Call
     likelihood_params.anchor_counters = &anchor_run_counters;
     opts.anchor_params.counters = &anchor_run_counters;
     likelihood_params.collect_read_phasing = opts.read_phasing;
-    if (opts.read_consensus.enabled) {
-        // The read-consensus step tests the snarls whose reads lose enough under the
-        // call. The direct pass sums what each spanning read loses, up to one read's
-        // say, and keeps the gaps around the bounds of as many reads as can gain the
-        // step's least gain.
+    if (opts.read_consensus.enabled || opts.assembly.enabled) {
+        // Dispatch gives the assembly proposer the sites too few reads span, as these
+        // summaries count them. The read-consensus step tests the snarls whose reads lose
+        // enough under the call. The direct pass sums what each spanning read loses, up to
+        // one read's say, and keeps the gaps around the bounds of as many reads as can gain
+        // the step's least gain.
         likelihood_params.span_rank =
             opts.read_consensus.reads_needed(-std::log(opts.min_mismap_prob));
         likelihood_params.span_loss_cap = -std::log(opts.min_mismap_prob);
@@ -2175,6 +2197,9 @@ static void resolve_call_settings(CallOptions& opts,
     if (opts.read_consensus.enabled && settings != nullptr) {
         settings->read_consensus = opts.read_consensus;
     }
+    if (opts.assembly.enabled && settings != nullptr) {
+        settings->assembly = opts.assembly;
+    }
 
     if (opts.nested_calling && settings != nullptr) {
         settings->nested_calling = true;
@@ -2233,6 +2258,16 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
         logger.error() << "--read-consensus needs the phase the linkage model gives each "
                        << "site (--phased), which needs haplotype enumeration (-z or -g)"
                        << endl;
+    }
+    if (opts.assembly.enabled && !opts.phased_output) {
+        // Each strand's reads are assembled, and the phase says which strand is which.
+        logger.error() << "--assemble-alleles needs the phase the linkage model gives each "
+                       << "site (--phased), which needs haplotype enumeration (-z or -g)"
+                       << endl;
+    }
+    if (opts.assembly.enabled && !vg::find_program(opts.assembly.assembler)) {
+        logger.error() << "--assemble-alleles cannot find the assembler "
+                       << opts.assembly.assembler << endl;
     }
     if (opts.flatten_records && !opts.phased_output) {
         // A flat record spells a strand, and the phase says which strand carries which

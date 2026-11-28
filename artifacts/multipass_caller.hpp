@@ -144,6 +144,8 @@ public:
         size_t flatten_distance = 500;
         /// The read-consensus step, which runs where `read_consensus.enabled`.
         ReadConsensusOptions read_consensus;
+        /// The assembly proposer, which runs where `assembly.enabled`.
+        AssemblyOptions assembly;
         /// See `set_nested_calling`.
         bool nested_calling = false;
         /// See `set_off_reference_nesting`.
@@ -318,6 +320,9 @@ private:
     void set_read_consensus(const ReadConsensusOptions& options) {
         read_consensus.set_options(options);
     }
+
+    /// Set the assembly proposer (see `AssemblyProposer`), which runs where `options.enabled`.
+    void set_assembly(const AssemblyOptions& options) { assembly.set_options(options); }
 
     /// Set the source the reads of the sites come from.
     ///
@@ -666,7 +671,9 @@ private:
     GenotypeRescorer rescorer;
     /// The step that adds alleles built from the reads, if it is on.
     ReadConsensusStep read_consensus;
-    /// Commits the alleles the read-consensus step proposes.
+    /// The proposer that assembles the reads of a strand, if it is on.
+    AssemblyProposer assembly;
+    /// Commits the alleles the proposers propose.
     ProposalStep proposal_step;
     /// Frees what the read source keeps for fetching reads (see `call`).
     function<void()> release_reads;

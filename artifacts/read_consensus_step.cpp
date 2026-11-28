@@ -611,6 +611,22 @@ vector<SiteProposals> ReadConsensusStep::treat_all(const Parts& parts,
     return proposed;
 }
 
+void ReadConsensusStep::set_limits(const Parts& parts) {
+    const AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
+    const AlleleLikelihoodCalculator::SequenceAlleleLimits limits =
+        calculator.sequence_allele_limits();
+    max_bases = limits.max_bases;
+    max_alignments = limits.max_alignments;
+    clamp = calculator.read_clamp();
+}
+
+bool ReadConsensusStep::spanned(const Parts& parts, const AlleleSplicer& splicer,
+                                const StagedSite& site) {
+    set_limits(parts);
+    const Alone alone = measure(parts, splicer, site);
+    return alone.measured && alone.longest <= max_bases;
+}
+
 vector<SiteProposals> ReadConsensusStep::propose(const Parts& parts, const AlleleSplicer& splicer,
                                                  const vector<StagedSite*>& snarls,
                                                  const BuildSite& build) {
@@ -620,12 +636,8 @@ vector<SiteProposals> ReadConsensusStep::propose(const Parts& parts, const Allel
     // is called at one.
     index_edit_sites(parts);
 
+    set_limits(parts);
     AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
-    const AlleleLikelihoodCalculator::SequenceAlleleLimits limits =
-        calculator.sequence_allele_limits();
-    max_bases = limits.max_bases;
-    max_alignments = limits.max_alignments;
-    clamp = calculator.read_clamp();
     calculator.set_counted_fetches(false);
     // What each site's span summary says of it on its own.
     vector<Alone> alone(snarls.size());

@@ -1,0 +1,121 @@
+#ifndef VG_ASSEMBLY_PROPOSER_HPP_INCLUDED
+#define VG_ASSEMBLY_PROPOSER_HPP_INCLUDED
+
+/** \file
+ * The proposer that assembles the reads of each strand of a large top-level site that too few
+ * reads span.
+ */
+
+#include <cstddef>
+#include <iostream>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+#include "allele_proposal.hpp"
+#include "allele_splicer.hpp"
+#include "proposal_parts.hpp"
+
+namespace vg::multipass {
+
+using namespace std;
+
+/// The settings of the assembly proposer.
+struct AssemblyOptions {
+    /// Whether the proposer runs.
+    bool enabled = false;
+    /// The assembler: a path, or a name looked up on PATH.
+    string assembler = "hifiasm";
+
+    /// A top-level site is assembled where a strand is called as this many bases or more
+    /// between its bounds, and too few reads span it for read consensus.
+    static constexpr size_t min_called = 8000;
+    /// A strand's reads are those with a record that has `min_window_bases` bases or more on
+    /// the nodes the strand's walk takes within `flank` bases of the site, on either strand.
+    static constexpr size_t flank = 300000;
+    static constexpr size_t min_window_bases = 1000;
+};
+
+/// What the assembly proposer did, for its report.
+struct AssemblyCounts {
+    /// Top-level sites given to the proposer.
+    size_t sites = 0;
+    /// Read sets written: one per strand, or one for both strands of a site whose strands take
+    /// one walk.
+    size_t read_sets = 0;
+};
+
+/**
+ * The proposer that builds a new allele for each strand of a top-level site by assembling the
+ * strand's reads.
+ *
+ * It is given the top-level sites that too few reads span for read consensus and that have a
+ * strand called as `AssemblyOptions::min_called` bases or more.
+ *
+ * ## The reads of a strand
+ *
+ * A strand's whole called walk is the walk it takes across every top-level site of its contig.
+ * A node is the strand's own where the strand's whole walk visits it and the other strand's
+ * does not. The window of a strand is the nodes its walk takes from `flank` bases before the
+ * site's start bound ends to `flank` bases after its end bound starts, counted along that walk:
+ * along the reference path between top-level sites, and along the strand's walk across each.
+ *
+ * A read is taken where one of its records has `min_window_bases` bases or more on the nodes of
+ * the two strands' windows, each node counted once with all its bases. It goes to the strand
+ * that has more bases of the read's own nodes, summed over the records that take it; with none,
+ * or a tie, it goes to both. Where the two strands take one walk across the site, both strands
+ * have one set: every read taken. A read is written whole, with the bases its alignment leaves
+ * unaligned at either end.
+ */
+class AssemblyProposer {
+public:
+    using Parts = ProposalParts;
+
+    /// Set the proposer's settings.
+    void set_options(const AssemblyOptions& new_options) { options = new_options; }
+
+    /// Get the proposer's settings.
+    const AssemblyOptions& get_options() const { return options; }
+
+    /// Return whether the proposer runs.
+    bool enabled() const { return options.enabled; }
+
+    /// Get what the proposer did.
+    const AssemblyCounts& counts() const { return counted; }
+
+    /// Return whether a strand of the top-level site `site` is called as
+    /// `AssemblyOptions::min_called` bases or more between its bounds.
+    bool long_enough(const Parts& parts, const AlleleSplicer& splicer,
+                     const StagedSite& site) const;
+
+    /**
+     * Write the reads of each strand of each of `sites` to a directory of its own.
+     *
+     * @param top_level The top-level sites with a phase and a call, whose strand walks make up
+     * the strands' whole walks.
+     */
+    void propose(const Parts& parts, const AlleleSplicer& splicer,
+                 const vector<StagedSite*>& top_level, const vector<StagedSite*>& sites);
+
+    /// Write the one-line report of the proposer.
+    void report(ostream& out) const;
+
+private:
+    /// The strands' walks across the top-level sites of a contig.
+    struct StrandWalks;
+    /// One strand's walk through and around a site.
+    struct Window;
+
+    /// Return the window of strand `strand` at `site`, or nothing where the strand does not
+    /// cross the site.
+    optional<Window> window_of(const Parts& parts, const AlleleSplicer& splicer,
+                               const StrandWalks& walks, const StagedSite& site,
+                               int strand) const;
+
+    AssemblyOptions options;
+    AssemblyCounts counted;
+};
+
+}
+
+#endif

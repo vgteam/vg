@@ -11,6 +11,7 @@
 #include "phase_table.hpp"
 #include "read_likelihood_caller.hpp"
 #include "read_strand_table.hpp"
+#include "site_read_source.hpp"
 #include "staged_site.hpp"
 #include "tree_genotyper.hpp"
 
@@ -33,6 +34,8 @@ struct ProposalParts {
     PhaseTable* phase_table = nullptr;
     /// The strand of each read, with its sums built (`ReadStrandTable::build_lambda`).
     const ReadStrandTable* read_strands = nullptr;
+    /// The reads, as the genotyper fetches them.
+    const SiteReadSource* read_source = nullptr;
 };
 
 }

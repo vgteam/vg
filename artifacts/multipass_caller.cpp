@@ -940,11 +940,12 @@ ReadConsensusStep::Parts MultiPassCaller::read_consensus_parts() {
         .staged_sites = &staged_sites,
         .phase_table = &phase_table,
         .read_strands = &read_strands,
+        .read_source = read_source,
     };
 }
 
 void MultiPassCaller::add_read_consensus_alleles() {
-    if (!read_consensus.enabled() || !linker.enabled()) {
+    if ((!read_consensus.enabled() && !assembly.enabled()) || !linker.enabled()) {
         return;
     }
     // The step asks which strand each read is on, so the read strand table needs its sums, as
@@ -957,7 +958,7 @@ void MultiPassCaller::add_read_consensus_alleles() {
         StrandCalibration{std::max(regenotyping.temper, 0.0),
                           regenotyping.ceiling < 0.0 ? 1.0 : regenotyping.ceiling},
         regenotyping);
-    const size_t changed = proposal_step.run(read_consensus, read_consensus_parts());
+    const size_t changed = proposal_step.run(read_consensus, assembly, read_consensus_parts());
     // The step fetched reads, which no later pass does.
     release_reads();
     if (changed > 0) {
@@ -987,6 +988,9 @@ void MultiPassCaller::phase_and_regenotype() {
     if (read_consensus.enabled()) {
         proposal_step.count_called(read_consensus_parts());
         proposal_step.report(cerr, read_consensus.counts());
+    }
+    if (assembly.enabled()) {
+        assembly.report(cerr);
     }
 }
 
@@ -1347,6 +1351,9 @@ void MultiPassCaller::configure(const Settings& settings) {
     }
     if (settings.read_consensus.enabled) {
         set_read_consensus(settings.read_consensus);
+    }
+    if (settings.assembly.enabled) {
+        set_assembly(settings.assembly);
     }
     if (settings.nested_calling) {
         set_nested_calling(true);

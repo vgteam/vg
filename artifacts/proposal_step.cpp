@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <numeric>
+#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -182,22 +183,66 @@ void ProposalStep::spell_called(const Parts& parts, const AlleleSplicer& splicer
 }
 
 
-vector<StagedSite*> ProposalStep::dispatch(const Parts& parts) {
-    vector<StagedSite*> sites;
+ProposalStep::Dispatched ProposalStep::dispatch(const Parts& parts, const AlleleSplicer& splicer,
+                                                ReadConsensusStep& consensus,
+                                                const AssemblyProposer& assembly) {
+    // The snarls with a phase and a call.
+    vector<StagedSite*> phased;
     parts.staged_sites->for_each([&](StagedSite& site) {
         if (!site.dropped && site.score != nullptr && !site.genotype.empty()
             && !parts.sites->is_edit(site.net) && site.alleles.walks.size() > 0
             && parts.phase_table->rendered(site.record_key) != nullptr) {
-            sites.push_back(&site);
+            phased.push_back(&site);
         }
     });
-    return sites;
+    Dispatched dispatched;
+    if (!assembly.enabled()) {
+        dispatched.consensus = std::move(phased);
+        return dispatched;
+    }
+    const HandleGraph& graph = *parts.graph;
+    // The record keys of the sites assembled and of the sites under them, and the bound nodes
+    // of the sites assembled.
+    unordered_set<size_t> assembled_keys;
+    unordered_set<nid_t> assembled_bounds;
+    for (StagedSite* site : phased) {
+        if (site->placement.level != 0) {
+            continue;
+        }
+        dispatched.top_level.push_back(site);
+        if (!consensus.spanned(parts, splicer, *site)
+            && assembly.long_enough(parts, splicer, *site)) {
+            dispatched.assembled.push_back(site);
+            assembled_keys.insert(site->record_key);
+            splicer.for_each_under(site->record_key, [&](const StagedSite& under) {
+                assembled_keys.insert(under.record_key);
+            });
+            assembled_bounds.insert(graph.get_id(parts.sites->get_site_start(site->net)));
+            assembled_bounds.insert(graph.get_id(parts.sites->get_site_end(site->net)));
+        }
+    }
+    for (StagedSite* site : phased) {
+        if (!assembled_keys.contains(site->record_key)
+            && !assembled_bounds.contains(graph.get_id(parts.sites->get_site_start(site->net)))
+            && !assembled_bounds.contains(graph.get_id(parts.sites->get_site_end(site->net)))) {
+            dispatched.consensus.push_back(site);
+        }
+    }
+    // No site is given to both proposers.
+    for (const StagedSite* site : dispatched.consensus) {
+        if (assembled_keys.contains(site->record_key)) {
+            throw std::logic_error("a site was dispatched to both read consensus and assembly");
+        }
+    }
+    return dispatched;
 }
 
-size_t ProposalStep::run(ReadConsensusStep& proposer, const Parts& parts) {
+size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembly,
+                         const Parts& parts) {
     counted = CommitCounts();
     changed.clear();
-    if (!proposer.enabled() || parts.linker == nullptr || !parts.linker->enabled()) {
+    if ((!consensus.enabled() && !assembly.enabled()) || parts.linker == nullptr
+        || !parts.linker->enabled()) {
         return 0;
     }
     // The strands are those of the phase as it is now. The splicer reads the render phases.
@@ -205,12 +250,18 @@ size_t ProposalStep::run(ReadConsensusStep& proposer, const Parts& parts) {
     AlleleSplicer splicer(*parts.graph, *parts.sites, *parts.phase_table);
     splicer.index_before_hand_off(*parts.staged_sites);
 
-    const vector<StagedSite*> sites = dispatch(parts);
-    const StringAlignerParams& aligner = proposer.get_options().consensus.aligner;
-    vector<SiteProposals> proposed = proposer.propose(parts, splicer, sites,
-                                                      [&](SiteProposals& run) {
-        build_site(parts, splicer, sites, aligner, run);
-    });
+    const Dispatched dispatched = dispatch(parts, splicer, consensus, assembly);
+    const vector<StagedSite*>& sites = dispatched.consensus;
+    vector<SiteProposals> proposed;
+    if (consensus.enabled()) {
+        const StringAlignerParams& aligner = consensus.get_options().consensus.aligner;
+        proposed = consensus.propose(parts, splicer, sites, [&](SiteProposals& run) {
+            build_site(parts, splicer, sites, aligner, run);
+        });
+    }
+    if (assembly.enabled()) {
+        assembly.propose(parts, splicer, dispatched.top_level, dispatched.assembled);
+    }
     const size_t filed = commit(parts, sites, proposed);
 
     // The phase is frozen again before the render, once it is final.

@@ -184,6 +184,10 @@ public:
     /// Get what the step did.
     const ReadConsensusCounts& counts() const { return counted; }
 
+    /// Return whether enough reads span `site` for the step to test it, and no strand is called
+    /// as more bases between its bounds than the scorer aligns of a read.
+    bool spanned(const Parts& parts, const AlleleSplicer& splicer, const StagedSite& site);
+
     /// Makes the site of a run's proposals, while this thread holds the reads fetched for them.
     using BuildSite = function<void(SiteProposals&)>;
 
@@ -213,6 +217,9 @@ private:
         /// The index of the tested run, or of the site.
         size_t index;
     };
+
+    /// Set `max_bases`, `max_alignments` and `clamp` from the genotyper's calculator.
+    void set_limits(const Parts& parts);
 
     /// Fill `edit_sites_on` from the staged edit sites.
     void index_edit_sites(const Parts& parts);
