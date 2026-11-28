@@ -1965,6 +1965,105 @@ static unique_ptr<SnarlManager> find_call_snarls(const CallOptions& opts, PathHa
     return snarl_manager;
 }
 
+/// The read-likelihood genotyper, and what it reads from. Each part holds references to the ones
+/// before it, so the parts must not be replaced.
+struct ReadLikelihoodGenotyper {
+    /// Where the reads of each site come from.
+    unique_ptr<SiteReadSource> read_source;
+    /// The scorers of reads with base qualities, and of reads without.
+    unique_ptr<EditAlignmentScorer> qual_scorer;
+    unique_ptr<EditAlignmentScorer> plain_scorer;
+    /// The likelihood of each read given each allele.
+    unique_ptr<AlleleLikelihoodCalculator> likelihood_calculator;
+    /// The genotyper.
+    unique_ptr<ReadLikelihoodSnarlCaller> read_likelihood_caller;
+};
+
+/**
+ * Build the read-likelihood genotyper into `built`, which is empty: open the read source and make
+ * the scorers, the likelihood calculator and the genotyper on `graph`.
+ *
+ * It sets the default --read-window, and points the anchor parameters at `anchor_run_counters`,
+ * which the likelihood calculator counts into too. A read source that cannot be opened is a user
+ * error, which exits.
+ */
+static void build_read_likelihood_genotyper(ReadLikelihoodGenotyper& built, CallOptions& opts,
+                                            PathHandleGraph* graph,
+                                            AnchorCounters& anchor_run_counters,
+                                            const Logger& logger) {
+    // Read-likelihood genotyping. Support from a pack file, if given, is only used to
+    // enumerate candidate alleles.
+    if (opts.show_progress) logger.info() << "Loading reads for read-level genotyping" << endl;
+
+    SiteReadFilter read_filter;
+    read_filter.min_mapq = opts.read_min_mapq;
+
+    if (opts.reads.window_size == 0) {
+        opts.reads.window_size = default_read_window(opts.reads);
+    }
+    built.read_source = open_site_read_source(*graph, opts.reads, read_filter, opts.show_progress, logger);
+
+    // Two scorers: quality-adjusted for reads that have base qualities, and plain for
+    // reads that do not. We pick one per read, so we neither invent qualities for a read
+    // nor ignore the ones it has.
+    built.qual_scorer.reset(new QualAdjAlignmentScorer(default_score_matrix,
+                                                (int8_t)opts.gap_open,
+                                                (int8_t)opts.gap_extend));
+    built.plain_scorer.reset(new MatrixAlignmentScorer(default_score_matrix,
+                                                (int8_t)opts.gap_open,
+                                                (int8_t)opts.gap_extend));
+
+    AlleleLikelihoodParams likelihood_params;
+    likelihood_params.use_mismap_term = !opts.no_mismap_term;
+    likelihood_params.length_weighted_mixture = !opts.flat_mixture;
+    likelihood_params.depth_weight = opts.depth_weight;
+    likelihood_params.depth_effective_reads = !opts.depth_count_raw;
+    likelihood_params.max_mismap_prob = opts.max_mismap_prob;
+    likelihood_params.min_mismap_prob = opts.min_mismap_prob;
+    likelihood_params.insertion_gap_nats = opts.insertion_gap_nats;
+    likelihood_params.optimal_pairing = opts.optimal_pairing;
+    likelihood_params.collect_anchors = opts.anchor_params.enabled;
+    // The likelihood calculator and the anchor writer count into the same counters.
+    likelihood_params.anchor_counters = &anchor_run_counters;
+    opts.anchor_params.counters = &anchor_run_counters;
+    likelihood_params.collect_read_phasing = opts.read_phasing;
+    if (opts.read_consensus.enabled) {
+        // The read-consensus step tests the snarls whose reads lose enough under the
+        // call. The direct pass sums what each spanning read loses, up to one read's
+        // say, and keeps the gaps around the bounds of as many reads as can gain the
+        // step's least gain.
+        likelihood_params.span_rank =
+            opts.read_consensus.reads_needed(-std::log(opts.min_mismap_prob));
+        likelihood_params.span_loss_cap = -std::log(opts.min_mismap_prob);
+        likelihood_params.span_gap_reach = opts.read_consensus.run_max_junction;
+    }
+
+    auto owned_calculator = make_unique<GraphAlignedAlleleLikelihoodCalculator>(
+        *graph, *built.read_source, *built.qual_scorer, *built.plain_scorer,
+        likelihood_params);
+    GraphAlignedAlleleLikelihoodCalculator* graph_calculator = owned_calculator.get();
+    built.likelihood_calculator = std::move(owned_calculator);
+    // Place the depth-rate windows on the reference paths, so that they do not depend
+    // on the node numbering. A graph without positions keeps node-ID windows.
+    if (const auto* position_graph = dynamic_cast<const PathPositionHandleGraph*>(graph)) {
+        vector<path_handle_t> rate_paths;
+        for (const string& ref_path : opts.ref_paths) {
+            if (position_graph->has_path(ref_path)) {
+                rate_paths.push_back(position_graph->get_path_handle(ref_path));
+            }
+        }
+        graph_calculator->set_rate_reference(position_graph, rate_paths);
+    }
+
+    auto rl_caller = new ReadLikelihoodSnarlCaller(*graph, *built.likelihood_calculator);
+
+    rl_caller->set_share_discount(!opts.no_share_quality);
+    rl_caller->set_depth_quality(opts.depth_quality);
+    rl_caller->set_min_confidence(opts.min_confidence);
+
+    built.read_likelihood_caller.reset(rl_caller);
+}
+
 int main_call(int argc, char** argv) {
     Logger logger("vg call");
 
@@ -2234,18 +2333,13 @@ int main_call(int argc, char** argv) {
 
     // Make a Packed Support Caller
     unique_ptr<SnarlCaller> snarl_caller;
-    // The read-likelihood genotyper.
-    unique_ptr<ReadLikelihoodSnarlCaller> read_likelihood_caller;
+    // The read-likelihood genotyper, under --read-likelihood. Declared out here so that it
+    // outlives the caller, which holds references to it.
+    ReadLikelihoodGenotyper genotyper;
     vg::algorithms::BinnedDepthIndex depth_index;
 
     unique_ptr<Packer> packer;
     unique_ptr<TraversalSupportFinder> support_finder;
-    // Only used by --read-likelihood, but declared out here so they outlive the
-    // caller, which holds references to them.
-    unique_ptr<SiteReadSource> read_source;
-    unique_ptr<EditAlignmentScorer> qual_scorer;
-    unique_ptr<EditAlignmentScorer> plain_scorer;
-    unique_ptr<AlleleLikelihoodCalculator> likelihood_calculator;
     // The read-likelihood genotyper can run without a pack file if allele enumeration needs no
     // support either. GBWTTraversalFinder enumerates from haplotypes, while FlowTraversalFinder
     // needs node and edge support.
@@ -2283,77 +2377,7 @@ int main_call(int argc, char** argv) {
         SupportBasedSnarlCaller* packed_caller = nullptr;
 
         if (opts.read_likelihood) {
-            // Read-likelihood genotyping. Support from a pack file, if given, is only used to
-            // enumerate candidate alleles.
-            if (opts.show_progress) logger.info() << "Loading reads for read-level genotyping" << endl;
-
-            SiteReadFilter read_filter;
-            read_filter.min_mapq = opts.read_min_mapq;
-
-            if (opts.reads.window_size == 0) {
-                opts.reads.window_size = default_read_window(opts.reads);
-            }
-            read_source = open_site_read_source(*graph, opts.reads, read_filter, opts.show_progress, logger);
-
-            // Two scorers: quality-adjusted for reads that have base qualities, and plain for
-            // reads that do not. We pick one per read, so we neither invent qualities for a read
-            // nor ignore the ones it has.
-            qual_scorer.reset(new QualAdjAlignmentScorer(default_score_matrix,
-                                                        (int8_t)opts.gap_open,
-                                                        (int8_t)opts.gap_extend));
-            plain_scorer.reset(new MatrixAlignmentScorer(default_score_matrix,
-                                                        (int8_t)opts.gap_open,
-                                                        (int8_t)opts.gap_extend));
-
-            AlleleLikelihoodParams likelihood_params;
-            likelihood_params.use_mismap_term = !opts.no_mismap_term;
-            likelihood_params.length_weighted_mixture = !opts.flat_mixture;
-            likelihood_params.depth_weight = opts.depth_weight;
-            likelihood_params.depth_effective_reads = !opts.depth_count_raw;
-            likelihood_params.max_mismap_prob = opts.max_mismap_prob;
-            likelihood_params.min_mismap_prob = opts.min_mismap_prob;
-            likelihood_params.insertion_gap_nats = opts.insertion_gap_nats;
-            likelihood_params.optimal_pairing = opts.optimal_pairing;
-            likelihood_params.collect_anchors = opts.anchor_params.enabled;
-            // The likelihood calculator and the anchor writer count into the same counters.
-            likelihood_params.anchor_counters = &anchor_run_counters;
-            opts.anchor_params.counters = &anchor_run_counters;
-            likelihood_params.collect_read_phasing = opts.read_phasing;
-            if (opts.read_consensus.enabled) {
-                // The read-consensus step tests the snarls whose reads lose enough under the
-                // call. The direct pass sums what each spanning read loses, up to one read's
-                // say, and keeps the gaps around the bounds of as many reads as can gain the
-                // step's least gain.
-                likelihood_params.span_rank =
-                    opts.read_consensus.reads_needed(-std::log(opts.min_mismap_prob));
-                likelihood_params.span_loss_cap = -std::log(opts.min_mismap_prob);
-                likelihood_params.span_gap_reach = opts.read_consensus.run_max_junction;
-            }
-
-            auto owned_calculator = make_unique<GraphAlignedAlleleLikelihoodCalculator>(
-                *graph, *read_source, *qual_scorer, *plain_scorer,
-                likelihood_params);
-            GraphAlignedAlleleLikelihoodCalculator* graph_calculator = owned_calculator.get();
-            likelihood_calculator = std::move(owned_calculator);
-            // Place the depth-rate windows on the reference paths, so that they do not depend
-            // on the node numbering. A graph without positions keeps node-ID windows.
-            if (const auto* position_graph = dynamic_cast<const PathPositionHandleGraph*>(graph)) {
-                vector<path_handle_t> rate_paths;
-                for (const string& ref_path : opts.ref_paths) {
-                    if (position_graph->has_path(ref_path)) {
-                        rate_paths.push_back(position_graph->get_path_handle(ref_path));
-                    }
-                }
-                graph_calculator->set_rate_reference(position_graph, rate_paths);
-            }
-
-            auto rl_caller = new ReadLikelihoodSnarlCaller(*graph, *likelihood_calculator);
-
-            rl_caller->set_share_discount(!opts.no_share_quality);
-            rl_caller->set_depth_quality(opts.depth_quality);
-            rl_caller->set_min_confidence(opts.min_confidence);
-
-            read_likelihood_caller.reset(rl_caller);
+            build_read_likelihood_genotyper(genotyper, opts, graph, anchor_run_counters, logger);
         } else if (opts.ratio_caller == false) {
             // Make a depth index
             if (opts.show_progress) logger.info() << "Computing coverage statistics" << endl;
@@ -2387,7 +2411,7 @@ int main_call(int argc, char** argv) {
         }
     }
 
-    if (!snarl_caller && !read_likelihood_caller) {
+    if (!snarl_caller && !genotyper.read_likelihood_caller) {
         logger.error() << "pack file (-k) is required" << endl;
     }
 
@@ -2508,7 +2532,7 @@ int main_call(int argc, char** argv) {
             }
             multipass_output.reset(new SortedVCFWriter(opts.sample_name));
             multipass_caller.reset(new multipass::MultiPassCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
-                                                       *read_likelihood_caller, *multipass_sites,
+                                                       *genotyper.read_likelihood_caller, *multipass_sites,
                                                        *multipass_output, opts.sample_name,
                                                        dynamic_cast<SiteTraversalFinder&>(*traversal_finder),
                                                        multipass::ReferencePathTable(
@@ -2840,11 +2864,11 @@ int main_call(int argc, char** argv) {
                 // The reads are counted as they are fetched, from the first site on.
                 EditCountParams count_params;
                 count_params.bar = &opts.off_panel_bar;
-                read_source->count_edits(graph, count_params);
-                multipass_settings.off_panel_reads = read_source.get();
+                genotyper.read_source->count_edits(graph, count_params);
+                multipass_settings.off_panel_reads = genotyper.read_source.get();
                 multipass_settings.off_panel_bar = opts.off_panel_bar;
             }
-            multipass_settings.read_source = read_source.get();
+            multipass_settings.read_source = genotyper.read_source.get();
             multipass_settings.regenotype = opts.regenotype;
             multipass_settings.regenotype_params = opts.regenotype_params;
             multipass_settings.regenotype_passes = opts.regenotype_passes;
@@ -2853,7 +2877,7 @@ int main_call(int argc, char** argv) {
             // A read source that fetches reads by node-ID window works best when snarls are called
             // in node-ID order, batched by its window, so that each fetched window serves many
             // sites in a row.
-            if (dynamic_cast<WindowedSiteReadSource*>(read_source.get()) != nullptr) {
+            if (dynamic_cast<WindowedSiteReadSource*>(genotyper.read_source.get()) != nullptr) {
                 multipass_settings.snarl_batch_window = opts.reads.window_size;
             }
         }
@@ -2889,7 +2913,7 @@ int main_call(int argc, char** argv) {
                 "child records the precise one, so they disagree by design.\">");
         }
         if (multipass_caller != nullptr) {
-            read_likelihood_caller->add_header_lines(*vcf_out);
+            genotyper.read_likelihood_caller->add_header_lines(*vcf_out);
         } else {
             snarl_caller->add_header_lines(*vcf_out);
         }
@@ -2936,7 +2960,7 @@ int main_call(int argc, char** argv) {
     }
 
     // The MultiPassCaller batches the snarls by the window of a windowed read source.
-    if (dynamic_cast<WindowedSiteReadSource*>(read_source.get()) != nullptr) {
+    if (dynamic_cast<WindowedSiteReadSource*>(genotyper.read_source.get()) != nullptr) {
         if (opts.show_progress) {
             logger.info() << "Visiting snarls in node-ID order, window " << opts.reads.window_size << endl;
         }
@@ -2949,14 +2973,14 @@ int main_call(int argc, char** argv) {
             // The passes after the first use the read likelihoods that the first pass stored, and
             // read no more reads. So we free the read source's cached windows, which use the most
             // memory, before those passes run.
-            if (auto* windowed = dynamic_cast<WindowedSiteReadSource*>(read_source.get())) {
+            if (auto* windowed = dynamic_cast<WindowedSiteReadSource*>(genotyper.read_source.get())) {
                 size_t freed = windowed->drop_cached_windows();
                 if (opts.show_progress) {
                     logger.info() << "Freed the read cache: " << freed << " reads" << endl;
                 }
             }
             // The gaf-base processes hold caches of their own, and no more reads are needed.
-            if (auto* gaf_base = dynamic_cast<GafBaseSiteReadSource*>(read_source.get())) {
+            if (auto* gaf_base = dynamic_cast<GafBaseSiteReadSource*>(genotyper.read_source.get())) {
                 gaf_base->stop_processes();
                 if (opts.show_progress) {
                     logger.info() << "Stopped the gaf-base processes" << endl;
@@ -2975,14 +2999,14 @@ int main_call(int argc, char** argv) {
     }
 
     if (opts.show_progress) {
-        if (const auto* windowed = dynamic_cast<const WindowedSiteReadSource*>(read_source.get())) {
+        if (const auto* windowed = dynamic_cast<const WindowedSiteReadSource*>(genotyper.read_source.get())) {
             log_windowed_read_source_stats(logger, *windowed, opts.off_panel);
         }
     }
 
     if (opts.show_progress) {
         const auto* graph_calculator =
-            dynamic_cast<const GraphAlignedAlleleLikelihoodCalculator*>(likelihood_calculator.get());
+            dynamic_cast<const GraphAlignedAlleleLikelihoodCalculator*>(genotyper.likelihood_calculator.get());
         if (graph_calculator != nullptr && graph_calculator->rate_id_fallbacks() > 0) {
             logger.info() << graph_calculator->rate_id_fallbacks() << " sites had no reference "
                           << "position for their depth-rate window and used a node-ID window"
