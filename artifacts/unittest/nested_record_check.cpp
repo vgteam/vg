@@ -24,7 +24,8 @@ static NestedRecordCheck::Result check_lines(const vector<WrittenLine>& lines, c
 
 TEST_CASE("NestedRecordCheck applies lines as written", "[nested_record_check]") {
     SECTION("Disjoint lines that spell each strand pass") {
-        const auto found = check_lines({{"c", 101, {"C", "T"}, "1|0"}, {"c", 103, {"TA", "T"}, "0|1"}},
+        // Lines come from the writer in no set order.
+        const auto found = check_lines({{"c", 103, {"TA", "T"}, "0|1"}, {"c", 101, {"C", "T"}, "1|0"}},
                                        "ATGTACGTAC", "ACGTCGTAC");
         REQUIRE(found.regions == 1);
         REQUIRE(found.failures.empty());

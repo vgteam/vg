@@ -133,6 +133,9 @@ NestedRecordCheck::Result NestedRecordCheck::check() const {
             result.failures.push_back(lines[l].contig + ":" + std::to_string(lines[l].position) + ": a line in no region");
         }
     }
+    for (vector<size_t>& held : in_region) {
+        std::ranges::sort(held, {}, [&](size_t l) { return lines[l].position; });
+    }
     // Two lines that change one base of a strand, in one region or in two.
     for (int strand = 0; strand < 2; ++strand) {
         int64_t end = 0;
