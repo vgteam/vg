@@ -389,8 +389,9 @@ private:
      * offset in the run's reference of the first base of the site's reference allele.
      *
      * It is the innermost site at or under the run's sites whose reference allele holds the
-     * record's REF, on the run's path, and whose record gives each of the `ploidy` strands an
-     * allele. Where several sites side by side hold it, it is the site they are under. Where
+     * record's difference, on the run's path, and whose record gives each of the `ploidy`
+     * strands an allele. A difference is held where the site's reference allele has the bases
+     * it replaces, or for an insertion the bases on either side of it. Where several sites side by side hold it, it is the site they are under. Where
      * no site holds it, or only top-level sites side by side do, it is the run's first site.
      * The record takes its quality, ID and evidence from that site's record.
      */

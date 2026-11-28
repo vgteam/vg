@@ -727,9 +727,13 @@ vector<pair<StagedSite*, size_t>> MultiPassCaller::flat_owners(const FlatRunPlan
     }
     vector<pair<StagedSite*, size_t>> owners;
     for (const FlatCut& cut : run.cuts) {
-        // The record's reference bases, which are the base before an insertion.
-        const auto begin = (size_t)cut.begin();
-        const size_t end = std::max(cut.difference.ref_end, begin + 1);
+        // The reference bases the record changes, or for an insertion the bases on either side
+        // of it. The base before a deletion is left out, since it can be the last base of a
+        // boundary node that the site before shares.
+        const FlatDifference& difference = cut.difference;
+        const bool insertion = difference.ref_begin == difference.ref_end;
+        const size_t begin = difference.ref_begin - (insertion ? 1 : 0);
+        const size_t end = insertion ? difference.ref_begin + 1 : difference.ref_end;
         auto holds = [&](const Span& span) { return span.begin <= begin && end <= span.end; };
         // The smallest top-level site that holds the record, if it lies in every other that does.
         const Span* at = nullptr;
@@ -956,7 +960,8 @@ static const char* const FL_HEADER_LINE =
     "any other is a record of its own strand with GT 1|0 or 0|1, where 0 says only that the "
     "other strand lacks this difference: two records can cover the same reference bases, one "
     "for each strand. The record belongs to the innermost of those sites whose reference "
-    "allele holds its REF and whose genotype gives each strand an allele; to the site they "
+    "allele holds the bases it replaces, or those on either side of an insertion, and whose "
+    "genotype gives each strand an allele; to the site they "
     "are nested in where several side by side hold it; and to the run's first site where "
     "none does. The ID is that site's ID with _ and the record's index among its records "
     "(INFO/SB) appended. QUAL and the FORMAT fields other than GT and PS are those of that "
