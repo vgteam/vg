@@ -50,6 +50,158 @@ static string join_with_commas(const vector<string>& items) {
     return joined.str();
 }
 
+/// The settings of vg call, one per option, each with its default. The options the command line
+/// gave are recorded too, since a setting the command line did not give may be changed where it
+/// cannot apply, while an explicit one is an error there.
+struct CallOptions {
+    string pack_filename;
+    string vcf_filename;
+    string sample_name = DEFAULT_SAMPLE_NAME;
+    string snarl_filename;
+    string gbwt_filename;
+    bool   gbz_paths = false;
+    bool   enumerate_support = false;
+    // Phasing comes from the linkage model. Where the model cannot run, an explicit --phased is
+    // an error, and the default is turned off.
+    bool   phased_output = true;
+    string mosaic_out;
+    string anchors_out;
+    // Whether to genotype off-reference chains: nested chains that the reference paths do not
+    // pass through. Their variants have no position on the reference, so they only get VCF records
+    // when a gref fragment path (see gref.hpp) gives them a contig of their own. Selecting such a
+    // path as a reference turns this on, as does --anchors-out. VG_CALL_OFF_REF_NESTING turns it
+    // on without either, for testing.
+    bool off_ref_nesting = getenv("VG_CALL_OFF_REF_NESTING") != nullptr;
+    AnchorParams anchor_params;
+    // The spacing of the fill anchors in bp, from --anchors-fill.
+    int64_t anchors_fill = 1000;
+    // Mosaic settings. Where no haplotype can be followed, fill the gap with the reference.
+    bool mosaic_patch_gaps = true;
+    // Whether a strand can switch haplotypes inside nested snarls. If not, it follows its
+    // enclosing site's haplotype through them.
+    bool mosaic_keep_nested = true;
+    // Where no haplotype explains a stretch, continue the flanking haplotype through it.
+    bool mosaic_connect_unexplained = true;
+    // Whether the mosaic also gives the called allele wherever a strand's haplotype spells another.
+    bool mosaic_exact = false;
+    // Whether each top-level snarl is written as the base-level differences of its called
+    // haplotypes from its reference allele.
+    bool flatten_records = false;
+    size_t flatten_distance = 500;
+    // The step that adds alleles built from the reads to snarls.
+    vg::multipass::ReadConsensusOptions read_consensus;
+    string translation_file_name;
+    bool   gbz_translation = false;
+    string ref_fasta_filename;
+    string ins_fasta_filename;
+    vector<string> ref_paths;
+    vector<string> ref_path_prefixes;
+    string ref_sample;
+    vector<size_t> ref_path_offsets;
+    vector<size_t> ref_path_lengths;
+    string min_support_string;
+    string baseline_error_string;
+    string bias_string;
+    // require at least some support for all breakpoint edges
+    // inceases sv precision, but at some recall cost.
+    // think this is worth leaving on by default and not adding an option (famouse last words)
+    bool expect_bp_edges = true;
+    bool ratio_caller = false;
+    bool legacy = false;
+    int ploidy = 2;
+    // copied over from vg sim
+    std::vector<std::pair<std::regex, size_t>> ploidy_rules;
+    string ploidy_bed_filename;
+    optional<string> ploidy_preset;
+
+    bool traversals_only = false;
+    bool gaf_output = false;
+    size_t trav_padding = 0;
+    bool genotype_snarls = false;
+    bool top_down = false;
+    bool bottom_up = false;
+    // Both on by default, and turned off below where they cannot apply.
+    bool atomize_blocks = true;
+    bool nested_calling = true;
+    bool group_candidates = true;
+    bool call_chains = false;
+    bool all_snarls = false;
+    size_t min_allele_len = 0;
+    size_t max_allele_len = numeric_limits<size_t>::max();
+    bool show_progress = false;
+
+    // Nested calling option (for use with --top-down)
+    bool star_allele = false;
+
+    // -L: after genotyping, merge called ALT alleles whose similarity is at least this.
+    double cluster_threshold = 1.0;
+    // --cluster-min-len: the shortest site at which -L merges alleles. The similarity counts
+    // sequence that all alleles share, so at a short site almost any two alleles look alike. The
+    // default is the usual size of a structural variant.
+    int64_t cluster_min_allele_len = 50;
+    bool cluster_min_len_set = false;
+
+    // Options for the read-likelihood genotyper (--read-likelihood).
+    bool read_likelihood = false;
+    ReadInputOptions reads;
+    bool no_mismap_term = false;
+    bool no_share_quality = false;
+    double depth_quality = 0.0;
+    // Gap penalties for scoring reads against alleles.
+    int gap_open = default_gap_open;
+    int gap_extend = default_gap_extension;
+    // Phase heterozygous sites with the reads, as well as with the haplotypes.
+    bool read_phasing = false;
+    bool regenotype = false;
+    RegenotypeParams regenotype_params;
+    // The number of linkage passes under --regenotype. The first pass chooses the genotypes. Each
+    // later pass applies a correction from the read phasing and chooses them again.
+    size_t regenotype_passes = 2;
+    // Off-panel detection.
+    bool off_panel = true;
+    EditCallBar off_panel_bar;
+    ReadPhasingParams read_phasing_params;
+    // The preset, which sets the options the command line does not give.
+    string preset;
+    double insertion_gap_nats = 0.0;
+    bool optimal_pairing = false;
+    double min_confidence = 0.0;
+    double linkage_weight = 2.0;
+    double linkage_scale = 10000.0;
+    double linkage_freq_prior = 5.0;
+    double linkage_mutation = LinkageModel::Params().mutation;
+    double hp_prior = 0.0;
+    int hp_prior_run = 11;
+    bool flat_mixture = false;
+    double depth_weight = 0.1;
+    bool depth_count_raw = false;
+    double max_mismap_prob = 0.95;
+    double min_mismap_prob = 0.02;
+    // 0 keeps reads from aligners that give every read MAPQ 0.
+    int read_min_mapq = 0;
+    // If not given, set after parsing, since the default depends on the traversal finder.
+    size_t max_snarl_edges_opt = 0;
+
+    /// The option number of each option given on the command line.
+    unordered_set<int> options_seen;
+    /// The long name of each option, by its option number.
+    unordered_map<int, string> option_name;
+    /// The subsystem each option configures, by its option number.
+    unordered_map<int, string> option_subsystem;
+    /// The option number of each option, by its long name.
+    unordered_map<string, int> option_number;
+
+    // Return whether the command line gave the option `name`, or its "no-" form, which sets the
+    // same thing. A setting the command line did not give has its default, or the preset's value.
+    bool is_explicit(const string& name) const {
+        auto given = [&](const string& option) {
+            auto number = option_number.find(option);
+            return number != option_number.end() && options_seen.contains(number->second);
+        };
+        return given(name) || given("no-" + name);
+    }
+};
+
 /// The long options that configure one subsystem of vg call, and the option that turns the
 /// subsystem on. Options of a subsystem that is off would have no effect, so we refuse them.
 struct OptionGroup {
@@ -58,8 +210,8 @@ struct OptionGroup {
     /// The name of the subsystem that contains this one, or null. A subsystem can only be on when
     /// the one containing it is.
     const char* within;
-    /// Whether the subsystem is on, once all the options are parsed.
-    function<bool()> on;
+    /// Whether the subsystem is on, given the options once they are parsed.
+    function<bool(const CallOptions&)> on;
     vector<struct option> options;
 };
 
@@ -70,12 +222,14 @@ struct OptionGroup {
  * the one to turn on first. Only the first such subsystem is reported, since logger.error() exits.
  *
  * @param groups The option group of each subsystem, by the subsystem's name.
+ * @param opts The parsed options, which say which subsystems are on.
  * @param options The option numbers of the options given.
  * @param option_name The long name of each option, by its option number.
  * @param option_subsystem The subsystem each option configures, by its option number.
  */
 static void refuse_inactive_subsystem_options(const Logger& logger,
                                               const map<string, OptionGroup>& groups,
+                                              const CallOptions& opts,
                                               const unordered_set<int>& options,
                                               const unordered_map<int, string>& option_name,
                                               const unordered_map<int, string>& option_subsystem) {
@@ -85,7 +239,7 @@ static void refuse_inactive_subsystem_options(const Logger& logger,
         const char* outermost_off = nullptr;
         for (const char* subsystem = option_subsystem.at(number).c_str(); subsystem != nullptr;
              subsystem = groups.at(subsystem).within) {
-            if (!groups.at(subsystem).on()) {
+            if (!groups.at(subsystem).on(opts)) {
                 outermost_off = subsystem;
             }
         }
@@ -450,250 +604,108 @@ void help_call(char** argv) {
          << "  -h, --help                print this help message to stderr and exit" << endl;
 }
 
-int main_call(int argc, char** argv) {
-    Logger logger("vg call");
+/// The option number, getopt_long's `val`, of each long option without a short form.
+constexpr int OPT_PROGRESS = 1000;
+constexpr int OPT_CLUSTER_MIN_LEN = 1002;
+constexpr int OPT_CLUSTER_POST = 1003;
+constexpr int OPT_LEGACY = 1004;
+constexpr int OPT_BOTTOM_UP = 1005;
+constexpr int OPT_ATOMIZE_BLOCKS = 1047;
+constexpr int OPT_NO_ATOMIZE_BLOCKS = 1048;
+constexpr int OPT_TOP_DOWN = 1006;
+constexpr int OPT_READ_LIKELIHOOD = 1007;
+constexpr int OPT_GAM = 1008;
+constexpr int OPT_GAF = 1009;
+constexpr int OPT_NO_MISMAP_TERM = 1011;
+constexpr int OPT_READ_MIN_MAPQ = 1012;
+constexpr int OPT_GAM_INDEX = 1013;
+constexpr int OPT_READ_WINDOW = 1014;
+constexpr int OPT_GAF_BASE = 1015;
+constexpr int OPT_GAF_BASE_BINARY = 1017;
+constexpr int OPT_GAF_INDEX = 1112;
+constexpr int OPT_MISMAP_MAX = 1019;
+constexpr int OPT_MISMAP_MIN = 1020;
+constexpr int OPT_INSERTION_GAP_NATS = 1091;
+constexpr int OPT_OPTIMAL_PAIRING = 1092;
+constexpr int OPT_ANCHORS_HOM_SPLIT = 1094;
+constexpr int OPT_ANCHORS_PHASE_HETS = 1102;
+constexpr int OPT_NO_ANCHORS_PHASE_HETS = 1103;
+constexpr int OPT_ANCHORS_PHASE_MIN = 1095;
+constexpr int OPT_ANCHORS_PHASE_MIN_SIDE = 1096;
+constexpr int OPT_NO_OPTIMAL_PAIRING = 1093;
+constexpr int OPT_NO_SHARE_QUALITY = 1021;
+constexpr int OPT_FLAT_MIXTURE = 1023;
+constexpr int OPT_MAX_SNARL_EDGES = 1109;
+constexpr int OPT_HP_PRIOR = 1110;
+constexpr int OPT_HP_PRIOR_RUN = 1111;
+constexpr int OPT_LINKAGE_MUTATION = 1113;
+constexpr int OPT_OFF_PANEL = 1114;
+constexpr int OPT_OFF_PANEL_BAR = 1116;
+constexpr int OPT_OFF_PANEL_INDELS = 1117;
+constexpr int OPT_NO_OFF_PANEL = 1119;
+constexpr int OPT_GROUP_CANDIDATES = 1121;
+constexpr int OPT_NO_GROUP_CANDIDATES = 1122;
+constexpr int OPT_DEPTH_TERM = 1025;
+constexpr int OPT_DEPTH_COUNT_RAW = 1026;
+constexpr int OPT_DEPTH_QUALITY = 1027;
+constexpr int OPT_PRESET = 1072;
+constexpr int OPT_GAP_OPEN = 1070;
+constexpr int OPT_GAP_EXTEND = 1071;
+constexpr int OPT_READ_PHASING = 1074;
+constexpr int OPT_NO_READ_PHASING = 1081;
+constexpr int OPT_PHASE_MIN_Q = 1075;
+constexpr int OPT_PHASE_BREAK = 1076;
+constexpr int OPT_PHASE_RELINK = 1077;
+constexpr int OPT_PHASE_HANG = 1078;
+constexpr int OPT_PHASE_PRIOR = 1079;
+constexpr int OPT_PHASE_CAP = 1080;
+constexpr int OPT_PHASE_COHERENCE = 1107;
+constexpr int OPT_PHASE_COH_ROUNDS = 1108;
+constexpr int OPT_REGENOTYPE = 1082;
+constexpr int OPT_NO_REGENOTYPE = 1087;
+constexpr int OPT_REGENO_CEILING = 1088;
+constexpr int OPT_REGENO_HAPLOID = 1089;
+constexpr int OPT_NO_REGENO_HAPLOID = 1090;
+constexpr int OPT_REGENO_TEMPER = 1083;
+constexpr int OPT_REGENO_PASSES = 1084;
+constexpr int OPT_MIN_CONFIDENCE = 1042;
+constexpr int OPT_PLOIDY_BED = 1043;
+constexpr int OPT_PLOIDY_PRESET = 1120;
+constexpr int OPT_NESTED = 1044;
+constexpr int OPT_NO_NESTED = 1045;
+constexpr int OPT_NO_OFF_REF_NESTING = 1101;
+constexpr int OPT_NO_PHASED = 1046;
+constexpr int OPT_LINKAGE_WEIGHT = 1028;
+constexpr int OPT_LINKAGE_SCALE = 1030;
+constexpr int OPT_LINKAGE_FREQ_PRIOR = 1031;
+constexpr int OPT_ENUMERATE_SUPPORT = 1032;
+constexpr int OPT_PHASED = 1033;
+constexpr int OPT_MOSAIC_OUT = 1034;
+constexpr int OPT_ANCHORS_OUT = 1060;
+constexpr int OPT_ANCHORS_HET_ONLY = 1061;
+constexpr int OPT_ANCHORS_LEAF_ONLY = 1062;
+constexpr int OPT_ANCHORS_MIN_READS = 1063;
+constexpr int OPT_ANCHORS_MIN_GQN = 1064;
+constexpr int OPT_ANCHORS_MIN_SCORE = 1065;
+constexpr int OPT_ANCHORS_KEEP_OFF_CALL = 1066;
+constexpr int OPT_ANCHORS_END_PIN_MIN_NEW = 1067;
+constexpr int OPT_ANCHORS_FILL = 1123;
+constexpr int OPT_NO_MOSAIC_PATCH = 1053;
+constexpr int OPT_MOSAIC_PATCH = 1054;
+constexpr int OPT_NO_MOSAIC_NESTED = 1055;
+constexpr int OPT_MOSAIC_BREAK_UNEXPL = 1056;
+constexpr int OPT_MOSAIC_EXACT = 1124;
+constexpr int OPT_FLATTEN_RECORDS = 1125;
+constexpr int OPT_READ_CONSENSUS = 1126;
+constexpr int OPT_CONSENSUS_MIN_GAIN = 1127;
+constexpr int OPT_FLATTEN_DISTANCE = 1132;
 
-    string pack_filename;
-    string vcf_filename;
-    string sample_name = DEFAULT_SAMPLE_NAME;
-    string snarl_filename;
-    string gbwt_filename;
-    bool   gbz_paths = false;
-    bool   enumerate_support = false;
-    // Phasing comes from the linkage model. Where the model cannot run, an explicit --phased is
-    // an error, and the default is turned off.
-    bool   phased_output = true;
-    string mosaic_out;
-    string anchors_out;
-    // Whether to genotype off-reference chains: nested chains that the reference paths do not
-    // pass through. Their variants have no position on the reference, so they only get VCF records
-    // when a gref fragment path (see gref.hpp) gives them a contig of their own. Selecting such a
-    // path as a reference turns this on, as does --anchors-out. VG_CALL_OFF_REF_NESTING turns it
-    // on without either, for testing.
-    bool off_ref_nesting = getenv("VG_CALL_OFF_REF_NESTING") != nullptr;
-    AnchorParams anchor_params;
-    // The spacing of the fill anchors in bp, from --anchors-fill.
-    int64_t anchors_fill = 1000;
-    /// Counts of how the anchor code placed reads in this run.
-    AnchorCounters anchor_run_counters;
-    // Mosaic settings. Where no haplotype can be followed, fill the gap with the reference.
-    bool mosaic_patch_gaps = true;
-    // Whether a strand can switch haplotypes inside nested snarls. If not, it follows its
-    // enclosing site's haplotype through them.
-    bool mosaic_keep_nested = true;
-    // Where no haplotype explains a stretch, continue the flanking haplotype through it.
-    bool mosaic_connect_unexplained = true;
-    // Whether the mosaic also gives the called allele wherever a strand's haplotype spells another.
-    bool mosaic_exact = false;
-    // Whether each top-level snarl is written as the base-level differences of its called
-    // haplotypes from its reference allele.
-    bool flatten_records = false;
-    size_t flatten_distance = 500;
-    // The step that adds alleles built from the reads to snarls.
-    vg::multipass::ReadConsensusOptions read_consensus;
-    string translation_file_name;
-    bool   gbz_translation = false;
-    string ref_fasta_filename;
-    string ins_fasta_filename;
-    vector<string> ref_paths;
-    vector<string> ref_path_prefixes;
-    string ref_sample;
-    vector<size_t> ref_path_offsets;
-    vector<size_t> ref_path_lengths;
-    string min_support_string;
-    string baseline_error_string;
-    string bias_string;
-    // require at least some support for all breakpoint edges
-    // inceases sv precision, but at some recall cost.
-    // think this is worth leaving on by default and not adding an option (famouse last words)
-    bool expect_bp_edges = true;
-    bool ratio_caller = false;
-    bool legacy = false;
-    int ploidy = 2;
-    // copied over from vg sim
-    std::vector<std::pair<std::regex, size_t>> ploidy_rules;
-    string ploidy_bed_filename;
-    optional<string> ploidy_preset;
-
-    bool traversals_only = false;
-    bool gaf_output = false;
-    size_t trav_padding = 0;
-    bool genotype_snarls = false;
-    bool top_down = false;
-    bool bottom_up = false;
-    // Both on by default, and turned off below where they cannot apply.
-    bool atomize_blocks = true;
-    bool nested_calling = true;
-    bool group_candidates = true;
-    bool call_chains = false;
-    bool all_snarls = false;
-    size_t min_allele_len = 0;
-    size_t max_allele_len = numeric_limits<size_t>::max();
-    bool show_progress = false;
-
-    // Nested calling option (for use with --top-down)
-    bool star_allele = false;
-
-    // -L: after genotyping, merge called ALT alleles whose similarity is at least this.
-    double cluster_threshold = 1.0;
-    // --cluster-min-len: the shortest site at which -L merges alleles. The similarity counts
-    // sequence that all alleles share, so at a short site almost any two alleles look alike. The
-    // default is the usual size of a structural variant.
-    int64_t cluster_min_allele_len = 50;
-    bool cluster_min_len_set = false;
-
-    // Options for the read-likelihood genotyper (--read-likelihood).
-    bool read_likelihood = false;
-    ReadInputOptions reads;
-    bool no_mismap_term = false;
-    bool no_share_quality = false;
-    double depth_quality = 0.0;
-    // Gap penalties for scoring reads against alleles.
-    int gap_open = default_gap_open;
-    int gap_extend = default_gap_extension;
-    // Phase heterozygous sites with the reads, as well as with the haplotypes.
-    bool read_phasing = false;
-    bool regenotype = false;
-    RegenotypeParams regenotype_params;
-    // The number of linkage passes under --regenotype. The first pass chooses the genotypes. Each
-    // later pass applies a correction from the read phasing and chooses them again.
-    size_t regenotype_passes = 2;
-    // Off-panel detection.
-    bool off_panel = true;
-    EditCallBar off_panel_bar;
-    ReadPhasingParams read_phasing_params;
-    // The preset, which sets the options the command line does not give.
-    string preset;
-    double insertion_gap_nats = 0.0;
-    bool optimal_pairing = false;
-    double min_confidence = 0.0;
-    double linkage_weight = 2.0;
-    double linkage_scale = 10000.0;
-    double linkage_freq_prior = 5.0;
-    double linkage_mutation = LinkageModel::Params().mutation;
-    double hp_prior = 0.0;
-    int hp_prior_run = 11;
-    bool flat_mixture = false;
-    double depth_weight = 0.1;
-    bool depth_count_raw = false;
-    double max_mismap_prob = 0.95;
-    double min_mismap_prob = 0.02;
-    // 0 keeps reads from aligners that give every read MAPQ 0.
-    int read_min_mapq = 0;
-
-    // constants
-    const size_t avg_trav_threshold = 50;
-    const size_t avg_node_threshold = 50;
-    const size_t min_depth_bin_width = 50;
-    const size_t max_depth_bin_width = 50000000;
-    const double depth_scale_fac = 1.5;
-    // Set after parsing, since it depends on -T.
-    size_t max_yens_traversals = 50;
-    // If not given, set after parsing, since the default depends on the traversal finder.
-    size_t max_snarl_edges_opt = 0;
-    // used to merge up snarls from chains when generating traversals
-    const size_t max_chain_edges = 1000; 
-    const size_t max_chain_trivial_travs = 5;
-    constexpr int OPT_PROGRESS = 1000;
-    constexpr int OPT_CLUSTER_MIN_LEN = 1002;
-    constexpr int OPT_CLUSTER_POST = 1003;
-    constexpr int OPT_LEGACY = 1004;
-    constexpr int OPT_BOTTOM_UP = 1005;
-    constexpr int OPT_ATOMIZE_BLOCKS = 1047;
-    constexpr int OPT_NO_ATOMIZE_BLOCKS = 1048;
-    constexpr int OPT_TOP_DOWN = 1006;
-    constexpr int OPT_READ_LIKELIHOOD = 1007;
-    constexpr int OPT_GAM = 1008;
-    constexpr int OPT_GAF = 1009;
-    constexpr int OPT_NO_MISMAP_TERM = 1011;
-    constexpr int OPT_READ_MIN_MAPQ = 1012;
-    constexpr int OPT_GAM_INDEX = 1013;
-    constexpr int OPT_READ_WINDOW = 1014;
-    constexpr int OPT_GAF_BASE = 1015;
-    constexpr int OPT_GAF_BASE_BINARY = 1017;
-    constexpr int OPT_GAF_INDEX = 1112;
-    constexpr int OPT_MISMAP_MAX = 1019;
-    constexpr int OPT_MISMAP_MIN = 1020;
-    constexpr int OPT_INSERTION_GAP_NATS = 1091;
-    constexpr int OPT_OPTIMAL_PAIRING = 1092;
-    constexpr int OPT_ANCHORS_HOM_SPLIT = 1094;
-    constexpr int OPT_ANCHORS_PHASE_HETS = 1102;
-    constexpr int OPT_NO_ANCHORS_PHASE_HETS = 1103;
-    constexpr int OPT_ANCHORS_PHASE_MIN = 1095;
-    constexpr int OPT_ANCHORS_PHASE_MIN_SIDE = 1096;
-    constexpr int OPT_NO_OPTIMAL_PAIRING = 1093;
-    constexpr int OPT_NO_SHARE_QUALITY = 1021;
-    constexpr int OPT_FLAT_MIXTURE = 1023;
-    constexpr int OPT_MAX_SNARL_EDGES = 1109;
-    constexpr int OPT_HP_PRIOR = 1110;
-    constexpr int OPT_HP_PRIOR_RUN = 1111;
-    constexpr int OPT_LINKAGE_MUTATION = 1113;
-    constexpr int OPT_OFF_PANEL = 1114;
-    constexpr int OPT_OFF_PANEL_BAR = 1116;
-    constexpr int OPT_OFF_PANEL_INDELS = 1117;
-    constexpr int OPT_NO_OFF_PANEL = 1119;
-    constexpr int OPT_GROUP_CANDIDATES = 1121;
-    constexpr int OPT_NO_GROUP_CANDIDATES = 1122;
-    constexpr int OPT_DEPTH_TERM = 1025;
-    constexpr int OPT_DEPTH_COUNT_RAW = 1026;
-    constexpr int OPT_DEPTH_QUALITY = 1027;
-    constexpr int OPT_PRESET = 1072;
-    constexpr int OPT_GAP_OPEN = 1070;
-    constexpr int OPT_GAP_EXTEND = 1071;
-    constexpr int OPT_READ_PHASING = 1074;
-    constexpr int OPT_NO_READ_PHASING = 1081;
-    constexpr int OPT_PHASE_MIN_Q = 1075;
-    constexpr int OPT_PHASE_BREAK = 1076;
-    constexpr int OPT_PHASE_RELINK = 1077;
-    constexpr int OPT_PHASE_HANG = 1078;
-    constexpr int OPT_PHASE_PRIOR = 1079;
-    constexpr int OPT_PHASE_CAP = 1080;
-    constexpr int OPT_PHASE_COHERENCE = 1107;
-    constexpr int OPT_PHASE_COH_ROUNDS = 1108;
-    constexpr int OPT_REGENOTYPE = 1082;
-    constexpr int OPT_NO_REGENOTYPE = 1087;
-    constexpr int OPT_REGENO_CEILING = 1088;
-    constexpr int OPT_REGENO_HAPLOID = 1089;
-    constexpr int OPT_NO_REGENO_HAPLOID = 1090;
-    constexpr int OPT_REGENO_TEMPER = 1083;
-    constexpr int OPT_REGENO_PASSES = 1084;
-    constexpr int OPT_MIN_CONFIDENCE = 1042;
-    constexpr int OPT_PLOIDY_BED = 1043;
-    constexpr int OPT_PLOIDY_PRESET = 1120;
-    constexpr int OPT_NESTED = 1044;
-    constexpr int OPT_NO_NESTED = 1045;
-    constexpr int OPT_NO_OFF_REF_NESTING = 1101;
-    constexpr int OPT_NO_PHASED = 1046;
-    constexpr int OPT_LINKAGE_WEIGHT = 1028;
-    constexpr int OPT_LINKAGE_SCALE = 1030;
-    constexpr int OPT_LINKAGE_FREQ_PRIOR = 1031;
-    constexpr int OPT_ENUMERATE_SUPPORT = 1032;
-    constexpr int OPT_PHASED = 1033;
-    constexpr int OPT_MOSAIC_OUT = 1034;
-    constexpr int OPT_ANCHORS_OUT = 1060;
-    constexpr int OPT_ANCHORS_HET_ONLY = 1061;
-    constexpr int OPT_ANCHORS_LEAF_ONLY = 1062;
-    constexpr int OPT_ANCHORS_MIN_READS = 1063;
-    constexpr int OPT_ANCHORS_MIN_GQN = 1064;
-    constexpr int OPT_ANCHORS_MIN_SCORE = 1065;
-    constexpr int OPT_ANCHORS_KEEP_OFF_CALL = 1066;
-    constexpr int OPT_ANCHORS_END_PIN_MIN_NEW = 1067;
-    constexpr int OPT_ANCHORS_FILL = 1123;
-    constexpr int OPT_NO_MOSAIC_PATCH = 1053;
-    constexpr int OPT_MOSAIC_PATCH = 1054;
-    constexpr int OPT_NO_MOSAIC_NESTED = 1055;
-    constexpr int OPT_MOSAIC_BREAK_UNEXPL = 1056;
-    constexpr int OPT_MOSAIC_EXACT = 1124;
-    constexpr int OPT_FLATTEN_RECORDS = 1125;
-    constexpr int OPT_READ_CONSENSUS = 1126;
-    constexpr int OPT_CONSENSUS_MIN_GAIN = 1127;
-    constexpr int OPT_FLATTEN_DISTANCE = 1132;
-    optind = 2; // force optind past command positional argument
-    // The long options, grouped by the subsystem they configure, by its name. Every subsystem with
-    // a switch is part of the read-likelihood genotyper.
+/// Return the long options of vg call, grouped by the subsystem they configure, by its name.
+/// Every subsystem with a switch is part of the read-likelihood genotyper.
+static map<string, OptionGroup> call_option_groups() {
     map<string, OptionGroup> long_option_groups = {
         {"vg call", {nullptr, nullptr,
-         [] { return true; }, {
+         [](const CallOptions&) { return true; }, {
             {"pack", required_argument, nullptr, 'k'},
             {"bias-mode", no_argument, nullptr, 'B'},
             {"baseline-error", required_argument, nullptr, 'e'},
@@ -741,7 +753,7 @@ int main_call(int argc, char** argv) {
             {"help", no_argument, nullptr, 'h'},
         }}},
         {"the read-likelihood genotyper", {"--read-likelihood", nullptr,
-         [&] { return read_likelihood; }, {
+         [](const CallOptions& opts) { return opts.read_likelihood; }, {
             {"read-consensus", no_argument, nullptr, OPT_READ_CONSENSUS},
             {"no-phased", no_argument, nullptr, OPT_NO_PHASED},
             {"gam", required_argument, nullptr, OPT_GAM},
@@ -800,12 +812,12 @@ int main_call(int argc, char** argv) {
             {"read-window", required_argument, nullptr, OPT_READ_WINDOW},
         }}},
         {"off-panel variant calling", {"--off-panel", "the read-likelihood genotyper",
-         [&] { return off_panel; }, {
+         [](const CallOptions& opts) { return opts.off_panel; }, {
             {"off-panel-bar", required_argument, nullptr, OPT_OFF_PANEL_BAR},
             {"off-panel-indels", required_argument, nullptr, OPT_OFF_PANEL_INDELS},
         }}},
         {"the anchor file", {"--anchors-out", "the read-likelihood genotyper",
-         [&] { return !anchors_out.empty(); }, {
+         [](const CallOptions& opts) { return !opts.anchors_out.empty(); }, {
             {"no-off-ref-nesting", no_argument, nullptr, OPT_NO_OFF_REF_NESTING},
             {"anchors-hom-split", no_argument, nullptr, OPT_ANCHORS_HOM_SPLIT},
             {"anchors-phase-hets", no_argument, nullptr, OPT_ANCHORS_PHASE_HETS},
@@ -822,7 +834,7 @@ int main_call(int argc, char** argv) {
             {"anchors-fill", required_argument, nullptr, OPT_ANCHORS_FILL},
         }}},
         {"the mosaic", {"--mosaic-out", "the read-likelihood genotyper",
-         [&] { return !mosaic_out.empty(); }, {
+         [](const CallOptions& opts) { return !opts.mosaic_out.empty(); }, {
             {"mosaic-patch-gaps", no_argument, nullptr, OPT_MOSAIC_PATCH},
             {"no-mosaic-patch-gaps", no_argument, nullptr, OPT_NO_MOSAIC_PATCH},
             {"no-mosaic-nested", no_argument, nullptr, OPT_NO_MOSAIC_NESTED},
@@ -832,15 +844,15 @@ int main_call(int argc, char** argv) {
         // Re-genotyping needs read phasing, so it is off without it, even where a preset turned it
         // on.
         {"flat records", {"--flatten-records", "the read-likelihood genotyper",
-         [&] { return flatten_records; }, {
+         [](const CallOptions& opts) { return opts.flatten_records; }, {
             {"flatten-distance", required_argument, nullptr, OPT_FLATTEN_DISTANCE},
         }}},
         {"read consensus", {"--read-consensus", "the read-likelihood genotyper",
-         [&] { return read_consensus.enabled; }, {
+         [](const CallOptions& opts) { return opts.read_consensus.enabled; }, {
             {"consensus-min-gain", required_argument, nullptr, OPT_CONSENSUS_MIN_GAIN},
         }}},
         {"re-genotyping", {"--regenotype", "the read-likelihood genotyper",
-         [&] { return regenotype && read_phasing; }, {
+         [](const CallOptions& opts) { return opts.regenotype && opts.read_phasing; }, {
             {"regeno-ceiling", required_argument, nullptr, OPT_REGENO_CEILING},
             {"regeno-haploid", no_argument, nullptr, OPT_REGENO_HAPLOID},
             {"no-regeno-haploid", no_argument, nullptr, OPT_NO_REGENO_HAPLOID},
@@ -848,537 +860,557 @@ int main_call(int argc, char** argv) {
             {"regeno-passes", required_argument, nullptr, OPT_REGENO_PASSES},
         }}},
     };
+    return long_option_groups;
+}
+
+// Set the option with option number `c`, with its argument `optarg`, or null for a switch. The
+// argument has the name of getopt's, so that the cases read as in other subcommands.
+static void apply_call_option(CallOptions& opts, int c, const char* optarg,
+                              const Logger& logger, char** argv) {
+    switch (c)
+    {
+    case 'k':
+        opts.pack_filename = require_exists(logger, optarg);
+        break;
+    case 'B':
+        opts.ratio_caller = true;
+        break;
+    case 'b':
+        opts.bias_string = optarg;
+        break;
+    case 'm':
+        opts.min_support_string = optarg;
+        break;
+    case 'e':
+        opts.baseline_error_string = optarg;
+        break;            
+    case 'v':
+        opts.vcf_filename = require_exists(logger, optarg);
+        break;
+    case 'a':
+        opts.genotype_snarls = true;
+        break;
+    case 'A':
+        opts.all_snarls = true;
+        break;
+    case 'c':
+        opts.min_allele_len = parse<size_t>(optarg);
+        break;
+    case 'C':
+        opts.max_allele_len = parse<size_t>(optarg);
+        break;
+    case 'f':
+        opts.ref_fasta_filename = require_exists(logger, optarg);
+        break;
+    case 'i':
+        opts.ins_fasta_filename = require_exists(logger, optarg);
+        break;
+    case 's':
+        opts.sample_name = optarg;
+        break;
+    case 'r':
+        opts.snarl_filename = require_exists(logger, optarg);
+        break;
+    case 'g':
+        opts.gbwt_filename = require_exists(logger, optarg);
+        break;
+    case 'z':
+        opts.gbz_paths = true;
+        break;
+    case OPT_ENUMERATE_SUPPORT:
+        opts.enumerate_support = true;
+        break;
+    case OPT_PHASED:
+        opts.phased_output = true;
+        break;
+    case OPT_MOSAIC_BREAK_UNEXPL:
+        opts.mosaic_connect_unexplained = false;
+        break;
+    case OPT_NO_MOSAIC_NESTED:
+        opts.mosaic_keep_nested = false;
+        break;
+    case OPT_MOSAIC_EXACT:
+        opts.mosaic_exact = true;
+        break;
+    case OPT_MOSAIC_PATCH:
+        opts.mosaic_patch_gaps = true;
+        break;
+    case OPT_NO_MOSAIC_PATCH:
+        opts.mosaic_patch_gaps = false;
+        break;
+    case OPT_ANCHORS_OUT:
+        opts.anchors_out = optarg;
+        opts.anchor_params.enabled = true;
+        break;
+    case OPT_ANCHORS_HET_ONLY:
+        opts.anchor_params.het_only = true;
+        break;
+    case OPT_ANCHORS_LEAF_ONLY:
+        opts.anchor_params.leaf_only = true;
+        break;
+    case OPT_ANCHORS_MIN_READS:
+        opts.anchor_params.min_reads = parse<size_t>(optarg);
+        break;
+    case OPT_ANCHORS_MIN_GQN:
+        opts.anchor_params.min_gqn = parse<double>(optarg);
+        break;
+    case OPT_ANCHORS_MIN_SCORE:
+        opts.anchor_params.min_read_score = parse<double>(optarg);
+        break;
+    case OPT_ANCHORS_END_PIN_MIN_NEW:
+        opts.anchor_params.end_pin_min_new = parse<size_t>(optarg);
+        break;
+    case OPT_ANCHORS_KEEP_OFF_CALL:
+        opts.anchor_params.keep_off_call = true;
+        break;
+    case OPT_ANCHORS_FILL:
+        opts.anchors_fill = parse<int64_t>(optarg);
+        if (opts.anchors_fill < 0) {
+            logger.error() << "--anchors-fill must be at least 0" << endl;
+        }
+        break;
+    case OPT_MOSAIC_OUT:
+        opts.mosaic_out = optarg;
+        break;
+    case 'N':
+        opts.translation_file_name = require_exists(logger, optarg);
+        break;
+    case 'O':
+        opts.gbz_translation = true;
+        break;            
+    case 'p':
+        opts.ref_paths.push_back(optarg);
+        break;
+    case 'P':
+        opts.ref_path_prefixes.push_back(optarg);
+        break;
+    case 'S':
+        opts.ref_sample = optarg;
+        break;            
+    case 'o':
+        opts.ref_path_offsets.push_back(parse<int>(optarg));
+        break;
+    case 'l':
+        opts.ref_path_lengths.push_back(parse<int>(optarg));
+        break;
+    case 'd':
+        opts.ploidy = parse<int>(optarg);
+        break;
+    case 'R':
+        for (auto& rule : split_delims(optarg, ",")) {
+            // For each comma-separated rule
+            auto parts = split_delims(rule, ":");
+            if (parts.size() != 2) {
+                logger.error() << "ploidy rules must be REGEX:PLOIDY" << endl;
+            }
+            try {
+                // Parse the regex
+                std::regex match(parts[0]);
+                size_t weight = parse<size_t>(parts[1]);
+                // Save the rule.  The {1,2} restriction the callers impose is checked where the
+                // rule is applied, not here: a rule that matches none of the called contigs
+                // never reaches a caller, and rejecting it would break command lines that work.
+                opts.ploidy_rules.emplace_back(match, weight);
+            } catch (const std::regex_error& e) {
+                // This is not a good regex
+                logger.error() << "unacceptable regular expression \""
+                               << parts[0] << "\": " << e.what() << endl;
+            }
+        }
+        break;            
+    case 'G':
+        opts.gaf_output = true;
+        break;
+    case 'T':
+        opts.traversals_only = true;
+        opts.gaf_output = true;
+        break;
+    case 'M':
+        opts.trav_padding = parse<size_t>(optarg);
+        break;
+    case 'L':
+        opts.cluster_threshold = parse<double>(optarg);
+        break;
+    case OPT_TOP_DOWN:
+        opts.top_down = true;
+        break;
+    case OPT_ATOMIZE_BLOCKS:
+        opts.atomize_blocks = true;
+        break;
+    case OPT_NO_ATOMIZE_BLOCKS:
+        opts.atomize_blocks = false;
+        break;
+    case OPT_FLATTEN_RECORDS:
+        opts.flatten_records = true;
+        break;
+    case OPT_FLATTEN_DISTANCE:
+        opts.flatten_distance = parse<size_t>(optarg);
+        break;
+    case OPT_READ_CONSENSUS:
+        opts.read_consensus.enabled = true;
+        break;
+    case OPT_CONSENSUS_MIN_GAIN:
+        opts.read_consensus.min_gain = parse<double>(optarg);
+        break;
+    case OPT_BOTTOM_UP:
+        opts.bottom_up = true;
+        break;
+    case OPT_READ_LIKELIHOOD:
+        opts.read_likelihood = true;
+        break;
+    case OPT_GAM:
+        opts.reads.gam = require_exists(logger, optarg);
+        break;
+    case OPT_GAF:
+        opts.reads.gaf = require_exists(logger, optarg);
+        break;
+    case OPT_NO_MISMAP_TERM:
+        opts.no_mismap_term = true;
+        break;
+    case OPT_FLAT_MIXTURE:
+        opts.flat_mixture = true;
+        break;
+    case OPT_MAX_SNARL_EDGES:
+        opts.max_snarl_edges_opt = parse<size_t>(optarg);
+        break;
+    case OPT_DEPTH_TERM:
+        opts.depth_weight = parse<double>(optarg);
+        break;
+    case OPT_DEPTH_COUNT_RAW:
+        opts.depth_count_raw = true;
+        break;
+    case OPT_PRESET:
+        opts.preset = optarg;
+        break;
+    case OPT_GAP_OPEN:
+        opts.gap_open = parse<int>(optarg);
+        if (opts.gap_open < 1 || opts.gap_open > 127) {
+            logger.error() << "--gap-open must be between 1 and 127" << endl;
+        }
+        break;
+    case OPT_READ_PHASING:
+        opts.read_phasing = true;
+        break;
+    case OPT_NO_READ_PHASING:
+        opts.read_phasing = false;
+        break;
+    case OPT_PHASE_MIN_Q:
+        opts.read_phasing_params.reliability = parse<double>(optarg);
+        break;
+    case OPT_PHASE_BREAK:
+        opts.read_phasing_params.break_threshold = parse<double>(optarg);
+        break;
+    case OPT_PHASE_RELINK:
+        opts.read_phasing_params.relink = parse<size_t>(optarg);
+        break;
+    case OPT_PHASE_HANG:
+        opts.read_phasing_params.hang = parse<size_t>(optarg);
+        break;
+    case OPT_PHASE_PRIOR:
+        opts.read_phasing_params.panel_weight = parse<double>(optarg);
+        break;
+    case OPT_PHASE_CAP:
+        opts.read_phasing_params.cap = parse<double>(optarg);
+        break;
+    case OPT_PHASE_COHERENCE:
+        opts.read_phasing_params.coherence_min = parse<double>(optarg);
+        if (opts.read_phasing_params.coherence_min < 0.0
+            || opts.read_phasing_params.coherence_min > 1.0) {
+            logger.error() << "--phase-coherence is a fraction in [0,1]" << endl;
+        }
+        break;
+    case OPT_PHASE_COH_ROUNDS:
+        opts.read_phasing_params.coherence_rounds = parse<size_t>(optarg);
+        if (opts.read_phasing_params.coherence_rounds < 1) {
+            logger.error() << "--phase-coh-rounds must be >= 1" << endl;
+        }
+        break;
+    case OPT_REGENOTYPE:
+        opts.regenotype = true;
+        break;
+    case OPT_NO_REGENOTYPE:
+        opts.regenotype = false;
+        break;
+    case OPT_REGENO_TEMPER:
+        opts.regenotype_params.temper = parse<double>(optarg);
+        if (opts.regenotype_params.temper < 0) {
+            logger.error() << "--regeno-temper must be >= 0 (0 leaves the genotypes unchanged)"
+                           << endl;
+        }
+        break;
+    case OPT_REGENO_PASSES:
+        opts.regenotype_passes = parse<size_t>(optarg);
+        if (opts.regenotype_passes < 1 || opts.regenotype_passes > 20) {
+            logger.error() << "--regeno-passes must be between 1 and 20" << endl;
+        }
+        break;
+    case OPT_REGENO_CEILING:
+        opts.regenotype_params.ceiling = parse<double>(optarg);
+        if (opts.regenotype_params.ceiling <= 0.0 || opts.regenotype_params.ceiling > 1.0) {
+            logger.error() << "--regeno-ceiling must be in (0, 1]; 1 means no limit" << endl;
+        }
+        break;
+    case OPT_REGENO_HAPLOID:
+        opts.regenotype_params.haploid_include = true;
+        break;
+    case OPT_NO_REGENO_HAPLOID:
+        opts.regenotype_params.haploid_include = false;
+        break;
+    case OPT_OFF_PANEL:
+        opts.off_panel = true;
+        break;
+    case OPT_NO_OFF_PANEL:
+        opts.off_panel = false;
+        break;
+    case OPT_OFF_PANEL_BAR: {
+        vector<string> parts = split_delims(optarg, ",");
+        if (parts.size() != 3 && parts.size() != 4) {
+            logger.error() << "--off-panel-bar takes K,F,G[,D]" << endl;
+        }
+        opts.off_panel_bar.min_alt_fragments = parse<size_t>(parts[0]);
+        opts.off_panel_bar.min_fraction = parse<double>(parts[1]);
+        opts.off_panel_bar.min_gq = parse<double>(parts[2]);
+        if (parts.size() == 4) {
+            opts.off_panel_bar.max_depth_ratio = parse<double>(parts[3]);
+        }
+        break;
+    }
+    case OPT_OFF_PANEL_INDELS: {
+        vector<string> parts = split_delims(optarg, ",");
+        if (parts.size() != 3) {
+            logger.error() << "--off-panel-indels takes K,F,H" << endl;
+        }
+        opts.off_panel_bar.indel_min_alt_fragments = parse<size_t>(parts[0]);
+        opts.off_panel_bar.indel_min_fraction = parse<double>(parts[1]);
+        opts.off_panel_bar.indel_max_homopolymer = parse<uint32_t>(parts[2]);
+        break;
+    }
+    case OPT_GAP_EXTEND:
+        opts.gap_extend = parse<int>(optarg);
+        if (opts.gap_extend < 1 || opts.gap_extend > 127) {
+            logger.error() << "--gap-extend must be between 1 and 127" << endl;
+        }
+        break;
+    case OPT_DEPTH_QUALITY:
+        opts.depth_quality = parse<double>(optarg);
+        break;
+    case OPT_MIN_CONFIDENCE:
+        opts.min_confidence = parse<double>(optarg);
+        break;
+    case OPT_PLOIDY_BED:
+        opts.ploidy_bed_filename = require_exists(logger, optarg);
+        break;
+    case OPT_PLOIDY_PRESET:
+        opts.ploidy_preset = optarg;
+        break;
+    case OPT_NESTED:
+        opts.nested_calling = true;
+        break;
+    case OPT_NO_OFF_REF_NESTING:
+        opts.off_ref_nesting = false;
+        break;
+    case OPT_NO_NESTED:
+        opts.nested_calling = false;
+
+        break;
+    case OPT_GROUP_CANDIDATES:
+        opts.group_candidates = true;
+        break;
+    case OPT_NO_GROUP_CANDIDATES:
+        opts.group_candidates = false;
+        break;
+    case OPT_NO_PHASED:
+        opts.phased_output = false;
+        break;
+    case OPT_LINKAGE_WEIGHT:
+        opts.linkage_weight = parse<double>(optarg);
+        break;
+    case OPT_LINKAGE_SCALE:
+        opts.linkage_scale = parse<double>(optarg);
+        break;
+    case OPT_LINKAGE_FREQ_PRIOR:
+        opts.linkage_freq_prior = parse<double>(optarg);
+        break;
+    case OPT_LINKAGE_MUTATION:
+        opts.linkage_mutation = parse<double>(optarg);
+        break;
+    case OPT_HP_PRIOR:
+        opts.hp_prior = parse<double>(optarg);
+        break;
+    case OPT_HP_PRIOR_RUN:
+        opts.hp_prior_run = parse<int>(optarg);
+        break;
+    case OPT_NO_SHARE_QUALITY:
+        opts.no_share_quality = true;
+        break;
+    case OPT_MISMAP_MAX:
+        opts.max_mismap_prob = parse<double>(optarg);
+        break;
+    case OPT_MISMAP_MIN:
+        opts.min_mismap_prob = parse<double>(optarg);
+        break;
+    case OPT_INSERTION_GAP_NATS:
+        opts.insertion_gap_nats = parse<double>(optarg);
+        break;
+    case OPT_OPTIMAL_PAIRING:
+        opts.optimal_pairing = true;
+        break;
+    case OPT_ANCHORS_HOM_SPLIT:
+        opts.anchor_params.hom_split = true;
+        break;
+    case OPT_ANCHORS_PHASE_HETS:
+        opts.anchor_params.phase_hets = true;
+        break;
+    case OPT_NO_ANCHORS_PHASE_HETS:
+        opts.anchor_params.phase_hets = false;
+        break;
+    case OPT_ANCHORS_PHASE_MIN:
+        opts.anchor_params.phase_min = parse<double>(optarg);
+        if (opts.anchor_params.phase_min < 0) {
+            logger.error() << "--split-min-q must be at least 0" << endl;
+        }
+        break;
+    case OPT_ANCHORS_PHASE_MIN_SIDE:
+        opts.anchor_params.phase_min_side = parse<size_t>(optarg);
+        if (opts.anchor_params.phase_min_side < 1) {
+            logger.error() << "--split-min-side must be at least 1" << endl;
+        }
+        break;
+    case OPT_NO_OPTIMAL_PAIRING:
+        opts.optimal_pairing = false;
+        break;
+    case OPT_READ_MIN_MAPQ:
+        opts.read_min_mapq = parse<int>(optarg);
+        break;
+    case OPT_GAM_INDEX:
+        opts.reads.gam_index = require_exists(logger, optarg);
+        break;
+    case OPT_GAF_INDEX:
+        opts.reads.gaf_index = require_exists(logger, optarg);
+        break;
+    case OPT_GAF_BASE:
+        opts.reads.gaf_base = require_exists(logger, optarg);
+        break;
+    case OPT_GAF_BASE_BINARY:
+        opts.reads.gaf_base_binary = optarg;
+        break;
+    case OPT_READ_WINDOW:
+        opts.reads.window_size = parse<size_t>(optarg);
+        break;
+    case 'I':
+        opts.call_chains = true;
+        break;
+    case OPT_CLUSTER_POST:
+        logger.warn() << "--cluster-post is deprecated and ignored: -L/--cluster now always "
+                      << "merges after genotyping" << endl;
+        break;
+    case OPT_CLUSTER_MIN_LEN:
+        opts.cluster_min_allele_len = parse<int64_t>(optarg);
+        opts.cluster_min_len_set = true;
+        if (opts.cluster_min_allele_len < 0) {
+            logger.error() << "--cluster-min-len must be >= 0" << endl;
+        }
+        break;
+    case 'Y':
+        opts.star_allele = true;
+        break;
+    case OPT_LEGACY:
+        opts.legacy = true;
+        break;
+    case OPT_PROGRESS:
+        opts.show_progress = true;
+        break;
+    case 't':
+        set_thread_count(logger, optarg);
+        break;
+    case 'h':
+    case '?':
+        /* getopt_long already printed an error message. */
+        help_call(argv);
+        exit(1);
+        break;
+    default:
+        abort ();
+    }
+}
+
+/**
+ * Parse the command line of vg call, and apply the --preset to the options it does not give.
+ *
+ * A malformed option is a user error, which exits.
+ */
+static CallOptions parse_call_options(int argc, char** argv, const Logger& logger) {
+    CallOptions opts;
+    optind = 2; // force optind past command positional argument
 
     // getopt_long takes a single array ending in an all-zero entry. Each option has a unique
     // option number, its `val`, which getopt_long returns for it. We record each option's name and
     // subsystem by its number, and its number by its name.
     vector<struct option> long_options;
-    unordered_map<int, string> option_name;
-    unordered_map<int, string> option_subsystem;
-    unordered_map<string, int> option_number;
-    for (const auto& [subsystem, group] : long_option_groups) {
+    for (const auto& [subsystem, group] : call_option_groups()) {
         for (const struct option& o : group.options) {
             long_options.emplace_back(o);
-            option_name[o.val] = o.name;
-            option_subsystem[o.val] = subsystem;
-            option_number[o.name] = o.val;
+            opts.option_name[o.val] = o.name;
+            opts.option_subsystem[o.val] = subsystem;
+            opts.option_number[o.name] = o.val;
         }
     }
     long_options.push_back({nullptr, 0, nullptr, 0});
 
     const char* short_options = "k:Be:b:m:v:aAc:C:f:i:s:r:g:zN:Op:P:S:o:l:d:R:GTM:IL:Yt:h?";
 
-    // Set the option with option number `c`, with its argument `optarg`, or null for a switch. The
-    // argument has the name of getopt's, so that the cases read as in other subcommands.
-    auto apply_option = [&](int c, const char* optarg) {
-        switch (c)
-        {
-        case 'k':
-            pack_filename = require_exists(logger, optarg);
-            break;
-        case 'B':
-            ratio_caller = true;
-            break;
-        case 'b':
-            bias_string = optarg;
-            break;
-        case 'm':
-            min_support_string = optarg;
-            break;
-        case 'e':
-            baseline_error_string = optarg;
-            break;            
-        case 'v':
-            vcf_filename = require_exists(logger, optarg);
-            break;
-        case 'a':
-            genotype_snarls = true;
-            break;
-        case 'A':
-            all_snarls = true;
-            break;
-        case 'c':
-            min_allele_len = parse<size_t>(optarg);
-            break;
-        case 'C':
-            max_allele_len = parse<size_t>(optarg);
-            break;
-        case 'f':
-            ref_fasta_filename = require_exists(logger, optarg);
-            break;
-        case 'i':
-            ins_fasta_filename = require_exists(logger, optarg);
-            break;
-        case 's':
-            sample_name = optarg;
-            break;
-        case 'r':
-            snarl_filename = require_exists(logger, optarg);
-            break;
-        case 'g':
-            gbwt_filename = require_exists(logger, optarg);
-            break;
-        case 'z':
-            gbz_paths = true;
-            break;
-        case OPT_ENUMERATE_SUPPORT:
-            enumerate_support = true;
-            break;
-        case OPT_PHASED:
-            phased_output = true;
-            break;
-        case OPT_MOSAIC_BREAK_UNEXPL:
-            mosaic_connect_unexplained = false;
-            break;
-        case OPT_NO_MOSAIC_NESTED:
-            mosaic_keep_nested = false;
-            break;
-        case OPT_MOSAIC_EXACT:
-            mosaic_exact = true;
-            break;
-        case OPT_MOSAIC_PATCH:
-            mosaic_patch_gaps = true;
-            break;
-        case OPT_NO_MOSAIC_PATCH:
-            mosaic_patch_gaps = false;
-            break;
-        case OPT_ANCHORS_OUT:
-            anchors_out = optarg;
-            anchor_params.enabled = true;
-            break;
-        case OPT_ANCHORS_HET_ONLY:
-            anchor_params.het_only = true;
-            break;
-        case OPT_ANCHORS_LEAF_ONLY:
-            anchor_params.leaf_only = true;
-            break;
-        case OPT_ANCHORS_MIN_READS:
-            anchor_params.min_reads = parse<size_t>(optarg);
-            break;
-        case OPT_ANCHORS_MIN_GQN:
-            anchor_params.min_gqn = parse<double>(optarg);
-            break;
-        case OPT_ANCHORS_MIN_SCORE:
-            anchor_params.min_read_score = parse<double>(optarg);
-            break;
-        case OPT_ANCHORS_END_PIN_MIN_NEW:
-            anchor_params.end_pin_min_new = parse<size_t>(optarg);
-            break;
-        case OPT_ANCHORS_KEEP_OFF_CALL:
-            anchor_params.keep_off_call = true;
-            break;
-        case OPT_ANCHORS_FILL:
-            anchors_fill = parse<int64_t>(optarg);
-            if (anchors_fill < 0) {
-                logger.error() << "--anchors-fill must be at least 0" << endl;
-            }
-            break;
-        case OPT_MOSAIC_OUT:
-            mosaic_out = optarg;
-            break;
-        case 'N':
-            translation_file_name = require_exists(logger, optarg);
-            break;
-        case 'O':
-            gbz_translation = true;
-            break;            
-        case 'p':
-            ref_paths.push_back(optarg);
-            break;
-        case 'P':
-            ref_path_prefixes.push_back(optarg);
-            break;
-        case 'S':
-            ref_sample = optarg;
-            break;            
-        case 'o':
-            ref_path_offsets.push_back(parse<int>(optarg));
-            break;
-        case 'l':
-            ref_path_lengths.push_back(parse<int>(optarg));
-            break;
-        case 'd':
-            ploidy = parse<int>(optarg);
-            break;
-        case 'R':
-            for (auto& rule : split_delims(optarg, ",")) {
-                // For each comma-separated rule
-                auto parts = split_delims(rule, ":");
-                if (parts.size() != 2) {
-                    logger.error() << "ploidy rules must be REGEX:PLOIDY" << endl;
-                }
-                try {
-                    // Parse the regex
-                    std::regex match(parts[0]);
-                    size_t weight = parse<size_t>(parts[1]);
-                    // Save the rule.  The {1,2} restriction the callers impose is checked where the
-                    // rule is applied, not here: a rule that matches none of the called contigs
-                    // never reaches a caller, and rejecting it would break command lines that work.
-                    ploidy_rules.emplace_back(match, weight);
-                } catch (const std::regex_error& e) {
-                    // This is not a good regex
-                    logger.error() << "unacceptable regular expression \""
-                                   << parts[0] << "\": " << e.what() << endl;
-                }
-            }
-            break;            
-        case 'G':
-            gaf_output = true;
-            break;
-        case 'T':
-            traversals_only = true;
-            gaf_output = true;
-            break;
-        case 'M':
-            trav_padding = parse<size_t>(optarg);
-            break;
-        case 'L':
-            cluster_threshold = parse<double>(optarg);
-            break;
-        case OPT_TOP_DOWN:
-            top_down = true;
-            break;
-        case OPT_ATOMIZE_BLOCKS:
-            atomize_blocks = true;
-            break;
-        case OPT_NO_ATOMIZE_BLOCKS:
-            atomize_blocks = false;
-            break;
-        case OPT_FLATTEN_RECORDS:
-            flatten_records = true;
-            break;
-        case OPT_FLATTEN_DISTANCE:
-            flatten_distance = parse<size_t>(optarg);
-            break;
-        case OPT_READ_CONSENSUS:
-            read_consensus.enabled = true;
-            break;
-        case OPT_CONSENSUS_MIN_GAIN:
-            read_consensus.min_gain = parse<double>(optarg);
-            break;
-        case OPT_BOTTOM_UP:
-            bottom_up = true;
-            break;
-        case OPT_READ_LIKELIHOOD:
-            read_likelihood = true;
-            break;
-        case OPT_GAM:
-            reads.gam = require_exists(logger, optarg);
-            break;
-        case OPT_GAF:
-            reads.gaf = require_exists(logger, optarg);
-            break;
-        case OPT_NO_MISMAP_TERM:
-            no_mismap_term = true;
-            break;
-        case OPT_FLAT_MIXTURE:
-            flat_mixture = true;
-            break;
-        case OPT_MAX_SNARL_EDGES:
-            max_snarl_edges_opt = parse<size_t>(optarg);
-            break;
-        case OPT_DEPTH_TERM:
-            depth_weight = parse<double>(optarg);
-            break;
-        case OPT_DEPTH_COUNT_RAW:
-            depth_count_raw = true;
-            break;
-        case OPT_PRESET:
-            preset = optarg;
-            break;
-        case OPT_GAP_OPEN:
-            gap_open = parse<int>(optarg);
-            if (gap_open < 1 || gap_open > 127) {
-                logger.error() << "--gap-open must be between 1 and 127" << endl;
-            }
-            break;
-        case OPT_READ_PHASING:
-            read_phasing = true;
-            break;
-        case OPT_NO_READ_PHASING:
-            read_phasing = false;
-            break;
-        case OPT_PHASE_MIN_Q:
-            read_phasing_params.reliability = parse<double>(optarg);
-            break;
-        case OPT_PHASE_BREAK:
-            read_phasing_params.break_threshold = parse<double>(optarg);
-            break;
-        case OPT_PHASE_RELINK:
-            read_phasing_params.relink = parse<size_t>(optarg);
-            break;
-        case OPT_PHASE_HANG:
-            read_phasing_params.hang = parse<size_t>(optarg);
-            break;
-        case OPT_PHASE_PRIOR:
-            read_phasing_params.panel_weight = parse<double>(optarg);
-            break;
-        case OPT_PHASE_CAP:
-            read_phasing_params.cap = parse<double>(optarg);
-            break;
-        case OPT_PHASE_COHERENCE:
-            read_phasing_params.coherence_min = parse<double>(optarg);
-            if (read_phasing_params.coherence_min < 0.0
-                || read_phasing_params.coherence_min > 1.0) {
-                logger.error() << "--phase-coherence is a fraction in [0,1]" << endl;
-            }
-            break;
-        case OPT_PHASE_COH_ROUNDS:
-            read_phasing_params.coherence_rounds = parse<size_t>(optarg);
-            if (read_phasing_params.coherence_rounds < 1) {
-                logger.error() << "--phase-coh-rounds must be >= 1" << endl;
-            }
-            break;
-        case OPT_REGENOTYPE:
-            regenotype = true;
-            break;
-        case OPT_NO_REGENOTYPE:
-            regenotype = false;
-            break;
-        case OPT_REGENO_TEMPER:
-            regenotype_params.temper = parse<double>(optarg);
-            if (regenotype_params.temper < 0) {
-                logger.error() << "--regeno-temper must be >= 0 (0 leaves the genotypes unchanged)"
-                               << endl;
-            }
-            break;
-        case OPT_REGENO_PASSES:
-            regenotype_passes = parse<size_t>(optarg);
-            if (regenotype_passes < 1 || regenotype_passes > 20) {
-                logger.error() << "--regeno-passes must be between 1 and 20" << endl;
-            }
-            break;
-        case OPT_REGENO_CEILING:
-            regenotype_params.ceiling = parse<double>(optarg);
-            if (regenotype_params.ceiling <= 0.0 || regenotype_params.ceiling > 1.0) {
-                logger.error() << "--regeno-ceiling must be in (0, 1]; 1 means no limit" << endl;
-            }
-            break;
-        case OPT_REGENO_HAPLOID:
-            regenotype_params.haploid_include = true;
-            break;
-        case OPT_NO_REGENO_HAPLOID:
-            regenotype_params.haploid_include = false;
-            break;
-        case OPT_OFF_PANEL:
-            off_panel = true;
-            break;
-        case OPT_NO_OFF_PANEL:
-            off_panel = false;
-            break;
-        case OPT_OFF_PANEL_BAR: {
-            vector<string> parts = split_delims(optarg, ",");
-            if (parts.size() != 3 && parts.size() != 4) {
-                logger.error() << "--off-panel-bar takes K,F,G[,D]" << endl;
-            }
-            off_panel_bar.min_alt_fragments = parse<size_t>(parts[0]);
-            off_panel_bar.min_fraction = parse<double>(parts[1]);
-            off_panel_bar.min_gq = parse<double>(parts[2]);
-            if (parts.size() == 4) {
-                off_panel_bar.max_depth_ratio = parse<double>(parts[3]);
-            }
-            break;
-        }
-        case OPT_OFF_PANEL_INDELS: {
-            vector<string> parts = split_delims(optarg, ",");
-            if (parts.size() != 3) {
-                logger.error() << "--off-panel-indels takes K,F,H" << endl;
-            }
-            off_panel_bar.indel_min_alt_fragments = parse<size_t>(parts[0]);
-            off_panel_bar.indel_min_fraction = parse<double>(parts[1]);
-            off_panel_bar.indel_max_homopolymer = parse<uint32_t>(parts[2]);
-            break;
-        }
-        case OPT_GAP_EXTEND:
-            gap_extend = parse<int>(optarg);
-            if (gap_extend < 1 || gap_extend > 127) {
-                logger.error() << "--gap-extend must be between 1 and 127" << endl;
-            }
-            break;
-        case OPT_DEPTH_QUALITY:
-            depth_quality = parse<double>(optarg);
-            break;
-        case OPT_MIN_CONFIDENCE:
-            min_confidence = parse<double>(optarg);
-            break;
-        case OPT_PLOIDY_BED:
-            ploidy_bed_filename = require_exists(logger, optarg);
-            break;
-        case OPT_PLOIDY_PRESET:
-            ploidy_preset = optarg;
-            break;
-        case OPT_NESTED:
-            nested_calling = true;
-            break;
-        case OPT_NO_OFF_REF_NESTING:
-            off_ref_nesting = false;
-            break;
-        case OPT_NO_NESTED:
-            nested_calling = false;
-
-            break;
-        case OPT_GROUP_CANDIDATES:
-            group_candidates = true;
-            break;
-        case OPT_NO_GROUP_CANDIDATES:
-            group_candidates = false;
-            break;
-        case OPT_NO_PHASED:
-            phased_output = false;
-            break;
-        case OPT_LINKAGE_WEIGHT:
-            linkage_weight = parse<double>(optarg);
-            break;
-        case OPT_LINKAGE_SCALE:
-            linkage_scale = parse<double>(optarg);
-            break;
-        case OPT_LINKAGE_FREQ_PRIOR:
-            linkage_freq_prior = parse<double>(optarg);
-            break;
-        case OPT_LINKAGE_MUTATION:
-            linkage_mutation = parse<double>(optarg);
-            break;
-        case OPT_HP_PRIOR:
-            hp_prior = parse<double>(optarg);
-            break;
-        case OPT_HP_PRIOR_RUN:
-            hp_prior_run = parse<int>(optarg);
-            break;
-        case OPT_NO_SHARE_QUALITY:
-            no_share_quality = true;
-            break;
-        case OPT_MISMAP_MAX:
-            max_mismap_prob = parse<double>(optarg);
-            break;
-        case OPT_MISMAP_MIN:
-            min_mismap_prob = parse<double>(optarg);
-            break;
-        case OPT_INSERTION_GAP_NATS:
-            insertion_gap_nats = parse<double>(optarg);
-            break;
-        case OPT_OPTIMAL_PAIRING:
-            optimal_pairing = true;
-            break;
-        case OPT_ANCHORS_HOM_SPLIT:
-            anchor_params.hom_split = true;
-            break;
-        case OPT_ANCHORS_PHASE_HETS:
-            anchor_params.phase_hets = true;
-            break;
-        case OPT_NO_ANCHORS_PHASE_HETS:
-            anchor_params.phase_hets = false;
-            break;
-        case OPT_ANCHORS_PHASE_MIN:
-            anchor_params.phase_min = parse<double>(optarg);
-            if (anchor_params.phase_min < 0) {
-                logger.error() << "--split-min-q must be at least 0" << endl;
-            }
-            break;
-        case OPT_ANCHORS_PHASE_MIN_SIDE:
-            anchor_params.phase_min_side = parse<size_t>(optarg);
-            if (anchor_params.phase_min_side < 1) {
-                logger.error() << "--split-min-side must be at least 1" << endl;
-            }
-            break;
-        case OPT_NO_OPTIMAL_PAIRING:
-            optimal_pairing = false;
-            break;
-        case OPT_READ_MIN_MAPQ:
-            read_min_mapq = parse<int>(optarg);
-            break;
-        case OPT_GAM_INDEX:
-            reads.gam_index = require_exists(logger, optarg);
-            break;
-        case OPT_GAF_INDEX:
-            reads.gaf_index = require_exists(logger, optarg);
-            break;
-        case OPT_GAF_BASE:
-            reads.gaf_base = require_exists(logger, optarg);
-            break;
-        case OPT_GAF_BASE_BINARY:
-            reads.gaf_base_binary = optarg;
-            break;
-        case OPT_READ_WINDOW:
-            reads.window_size = parse<size_t>(optarg);
-            break;
-        case 'I':
-            call_chains = true;
-            break;
-        case OPT_CLUSTER_POST:
-            logger.warn() << "--cluster-post is deprecated and ignored: -L/--cluster now always "
-                          << "merges after genotyping" << endl;
-            break;
-        case OPT_CLUSTER_MIN_LEN:
-            cluster_min_allele_len = parse<int64_t>(optarg);
-            cluster_min_len_set = true;
-            if (cluster_min_allele_len < 0) {
-                logger.error() << "--cluster-min-len must be >= 0" << endl;
-            }
-            break;
-        case 'Y':
-            star_allele = true;
-            break;
-        case OPT_LEGACY:
-            legacy = true;
-            break;
-        case OPT_PROGRESS:
-            show_progress = true;
-            break;
-        case 't':
-            set_thread_count(logger, optarg);
-            break;
-        case 'h':
-        case '?':
-            /* getopt_long already printed an error message. */
-            help_call(argv);
-            exit(1);
-            break;
-        default:
-            abort ();
-        }
-    };
-
-    // The option number of each option given on the command line.
-    unordered_set<int> options_seen;
     while (true) {
         int option_index = 0;
         int c = getopt_long(argc, argv, short_options, long_options.data(), &option_index);
         if (c == -1) {
             break;
         }
-        options_seen.insert(c);
-        apply_option(c, optarg);
+        opts.options_seen.insert(c);
+        apply_call_option(opts, c, optarg, logger, argv);
     }
 
-    // Return whether the command line gave the option `name`, or its "no-" form, which sets the
-    // same thing. A setting the command line did not give has its default, or the preset's value.
-    auto is_explicit = [&](const string& name) {
-        auto given = [&](const string& option) {
-            auto number = option_number.find(option);
-            return number != option_number.end() && options_seen.contains(number->second);
-        };
-        return given(name) || given("no-" + name);
-    };
-
     // Apply the preset to the settings the command line did not give.
-    if (!preset.empty()) {
+    if (!opts.preset.empty()) {
         auto chosen = std::ranges::find_if(PRESETS, [&](const pair<string, vector<PresetSetting>>& p) {
-            return p.first == preset;
+            return p.first == opts.preset;
         });
         if (chosen == PRESETS.end()) {
             vector<string> names;
             for (const auto& known : PRESETS) {
                 names.push_back(known.first);
             }
-            logger.error() << "unknown --preset '" << preset << "'; known presets: "
+            logger.error() << "unknown --preset '" << opts.preset << "'; known presets: "
                            << join_with_commas(names) << endl;
         }
         for (const PresetSetting& setting : chosen->second) {
-            if (!is_explicit(setting.option)) {
-                apply_option(option_number.at(setting.option), setting.value);
+            if (!opts.is_explicit(setting.option)) {
+                apply_call_option(opts, opts.option_number.at(setting.option), setting.value,
+                                  logger, argv);
             }
         }
     }
+    return opts;
+}
+
+int main_call(int argc, char** argv) {
+    Logger logger("vg call");
+
+    CallOptions opts = parse_call_options(argc, argv, logger);
+
+    /// Counts of how the anchor code placed reads in this run.
+    AnchorCounters anchor_run_counters;
+
+    // constants
+    const size_t avg_trav_threshold = 50;
+    const size_t avg_node_threshold = 50;
+    const size_t min_depth_bin_width = 50;
+    const size_t max_depth_bin_width = 50000000;
+    const double depth_scale_fac = 1.5;
+    // Set after parsing, since it depends on -T.
+    size_t max_yens_traversals = 50;
+    // used to merge up snarls from chains when generating traversals
+    const size_t max_chain_edges = 1000; 
+    const size_t max_chain_trivial_travs = 5;
 
     if (argc <= 2) {
         help_call(argv);
@@ -1386,7 +1418,7 @@ int main_call(int argc, char** argv) {
     }
 
     // parse the supports (stick together to keep number of options down)
-    vector<string> support_toks = split_delims(min_support_string, ",");
+    vector<string> support_toks = split_delims(opts.min_support_string, ",");
     double min_allele_support = -1;
     double min_site_support = -1;
     if (support_toks.size() >= 1) {
@@ -1399,7 +1431,7 @@ int main_call(int argc, char** argv) {
         logger.error() << "-m option expects at most two comma separated numbers M,N" << endl;
     }
     // parse the biases
-    vector<string> bias_toks = split_delims(bias_string, ",");
+    vector<string> bias_toks = split_delims(opts.bias_string, ",");
     double het_bias = -1;
     double ref_het_bias = -1;
     if (bias_toks.size() >= 1) {
@@ -1412,7 +1444,7 @@ int main_call(int argc, char** argv) {
         logger.error() << "-b option expects at most two comma separated numbers M,N" << endl;
     }
     // parse the baseline errors (defaults are in snarl_caller.hpp)
-    vector<string> error_toks = split_delims(baseline_error_string, ",");
+    vector<string> error_toks = split_delims(opts.baseline_error_string, ",");
     double baseline_error_large = -1;
     double baseline_error_small = -1;
     if (error_toks.size() == 2) {
@@ -1426,20 +1458,20 @@ int main_call(int argc, char** argv) {
         logger.error() << "-e option expects exactly two comma-separated numbers X,Y" << endl;
     }
 
-    if (trav_padding > 0 && traversals_only == false) {
+    if (opts.trav_padding > 0 && opts.traversals_only == false) {
         logger.error() << "-M option can only be used in conjunction with -T" << endl;
     }
 
     // With -T the candidate traversals are themselves the output, and none of them has to be
     // genotyped, so we can afford to look for more of them.
-    max_yens_traversals = traversals_only ? 100 : 50;
+    max_yens_traversals = opts.traversals_only ? 100 : 50;
 
-    if (!(linkage_mutation > 0.0 && linkage_mutation <= 0.5)) {
+    if (!(opts.linkage_mutation > 0.0 && opts.linkage_mutation <= 0.5)) {
         cerr << "error [vg call]: --linkage-mutation takes a probability above 0 and at most 0.5"
              << endl;
         return 1;
     }
-    if (hp_prior < 0.0 || hp_prior_run < 1) {
+    if (opts.hp_prior < 0.0 || opts.hp_prior_run < 1) {
         cerr << "error [vg call]: --hp-prior takes a value >= 0, and --hp-prior-run a run of at least 1"
              << endl;
         return 1;
@@ -1447,81 +1479,81 @@ int main_call(int argc, char** argv) {
     // --atomize-blocks is on by default, so where it cannot apply we turn it off, and only an
     // explicit --atomize-blocks is an error. These checks depend only on the options, so they run
     // before the graph is loaded.
-    if (atomize_blocks && genotype_snarls) {
+    if (opts.atomize_blocks && opts.genotype_snarls) {
         // -a writes the same records, one per snarl, whatever the sample, but block emission
         // writes one record per difference in the called haplotypes.
-        if (is_explicit("atomize-blocks")) {
+        if (opts.is_explicit("atomize-blocks")) {
             logger.error() << "--atomize-blocks cannot be combined with -a/--genotype-snarls: "
                            << "a block list depends on the called haplotypes, so the record set "
                            << "would stop being sample-independent" << endl;
         }
-        atomize_blocks = false;
+        opts.atomize_blocks = false;
     }
 
-    if (flatten_records && genotype_snarls) {
+    if (opts.flatten_records && opts.genotype_snarls) {
         logger.error() << "--flatten-records cannot be combined with -a/--genotype-snarls: its "
                        << "records depend on the called haplotypes, so the record set would stop "
                        << "being sample-independent" << endl;
     }
 
-    if (!vcf_filename.empty() && genotype_snarls) {
+    if (!opts.vcf_filename.empty() && opts.genotype_snarls) {
         logger.error() << "-v and -a options cannot be used together" << endl;
     }
 
-    if ((min_allele_len > 0 || max_allele_len < numeric_limits<size_t>::max())
-        && (legacy || !vcf_filename.empty() || bottom_up)) {
+    if ((opts.min_allele_len > 0 || opts.max_allele_len < numeric_limits<size_t>::max())
+        && (opts.legacy || !opts.vcf_filename.empty() || opts.bottom_up)) {
         logger.error() << "-c/-C not supported with -v, --legacy, or --bottom-up" << endl;
     }
-    if (!ref_paths.empty() && !ref_sample.empty()) {
+    if (!opts.ref_paths.empty() && !opts.ref_sample.empty()) {
         logger.error() << "-S cannot be used with -p" << endl;
     }
-    if (!ref_path_prefixes.empty() && !ref_sample.empty()) {
+    if (!opts.ref_path_prefixes.empty() && !opts.ref_sample.empty()) {
         logger.error() << "-S cannot be used with -P" << endl;
     }
-    if (!ref_path_prefixes.empty() && !ref_paths.empty()) {
+    if (!opts.ref_path_prefixes.empty() && !opts.ref_paths.empty()) {
         logger.error() << "-P cannot be used with -p" << endl;
     }
-    if (!ploidy_bed_filename.empty() && ploidy_preset.has_value()) {
+    if (!opts.ploidy_bed_filename.empty() && opts.ploidy_preset.has_value()) {
         logger.error() << "--ploidy-bed cannot be used with --ploidy-preset" << endl;
     }
 
     // The sample's ploidy by region, if --ploidy-preset or --ploidy-bed gives it. We read it before
     // loading the graph, so that a misspelled preset name or a malformed BED fails quickly.
     optional<PloidyRegions> ploidy_regions;
-    if (ploidy_preset.has_value()) {
-        ploidy_regions = PloidyRegions::preset(*ploidy_preset);
-    } else if (!ploidy_bed_filename.empty()) {
-        ploidy_regions = PloidyRegions(ploidy_bed_filename);
+    if (opts.ploidy_preset.has_value()) {
+        ploidy_regions = PloidyRegions::preset(*opts.ploidy_preset);
+    } else if (!opts.ploidy_bed_filename.empty()) {
+        ploidy_regions = PloidyRegions(opts.ploidy_bed_filename);
     }
 
     // Check -L/--cluster before loading the graph, so that a mistake fails quickly. We reject a
     // threshold outside [0, 1] rather than clamping it, since "-L 5" is probably a typo for
     // "-L 0.5".
-    if (cluster_threshold < 0.0 || cluster_threshold > 1.0 || std::isnan(cluster_threshold)) {
+    if (opts.cluster_threshold < 0.0 || opts.cluster_threshold > 1.0 || std::isnan(opts.cluster_threshold)) {
         logger.error() << "-L/--cluster threshold must be in range [0.0, 1.0]" << endl;
     }
     // Warn only when --cluster-min-len was given: its default is nonzero, so otherwise every run
     // without -L would warn.
-    if (cluster_min_len_set && cluster_min_allele_len > 0 && cluster_threshold >= 1.0) {
+    if (opts.cluster_min_len_set && opts.cluster_min_allele_len > 0 && opts.cluster_threshold >= 1.0) {
         logger.warn() << "--cluster-min-len has no effect without -L (cluster threshold < 1.0)" << endl;
     }
     // -L merges alleles as a SiteEmitter builds each record, and neither the VCF genotyper (-v) nor
     // GAF output builds records with one.
-    if (cluster_threshold < 1.0 && !vcf_filename.empty()) {
+    if (opts.cluster_threshold < 1.0 && !opts.vcf_filename.empty()) {
         logger.error() << "-L/--cluster cannot be used when genotyping a VCF (-v)" << endl;
     }
-    if (cluster_threshold < 1.0 && (gaf_output || traversals_only)) {
+    if (opts.cluster_threshold < 1.0 && (opts.gaf_output || opts.traversals_only)) {
         logger.error() << "-L/--cluster cannot be used with GAF output (-G/-T)" << endl;
     }
     // The ratio caller's QUAL and lowxadl filter describe a heterozygous genotype that the merge
     // would remove.
-    if (cluster_threshold < 1.0 && ratio_caller) {
+    if (opts.cluster_threshold < 1.0 && opts.ratio_caller) {
         logger.error() << "-L/--cluster cannot be used with the ratio caller (-B)" << endl;
     }
     // --bottom-up's NestedFlowCaller writes a child snarl into its parent's allele as a Visit to the
     // snarl rather than to a node. The merge cannot compare such alleles, so it would do nothing at
     // nested sites.
-    if (cluster_threshold < 1.0 && bottom_up) {
+    if (opts.cluster_threshold < 1.0 && opts.bottom_up) {
         logger.error() << "-L/--cluster cannot be used with --bottom-up mode" << endl;
     }
     // -Y writes "*" in a child record when a deletion in the parent's allele spans the child. If the
@@ -1529,20 +1561,20 @@ int main_call(int argc, char** argv) {
     // -Y, a merged parent record may disagree with its children's records, which we allow: the
     // parent gives an approximate view of a large variant and the children the exact one, and
     // INFO/MAT records the merge.
-    if (cluster_threshold < 1.0 && star_allele) {
+    if (opts.cluster_threshold < 1.0 && opts.star_allele) {
         logger.error() << "-L/--cluster cannot be used with -Y/--star-allele" << endl;
     }
     // -L is not supported by LegacyCaller, which has its own traversal finder and support model.
-    if (cluster_threshold < 1.0 && legacy) {
+    if (opts.cluster_threshold < 1.0 && opts.legacy) {
         logger.error() << "-L/--cluster cannot be used with the legacy caller (--legacy)" << endl;
     }
     // A merge needs two different called ALT alleles, which a haploid genotype cannot have. We warn
     // only for -d 1, since we cannot tell here which contigs -R/--ploidy-regex makes haploid.
-    if (cluster_threshold < 1.0 && ploidy == 1) {
+    if (opts.cluster_threshold < 1.0 && opts.ploidy == 1) {
         logger.warn() << "-L/--cluster has no effect at ploidy 1 (-d 1)" << endl;
     }
     // The GAF writers (-G/-T) cannot write NestedFlowCaller's Visits to snarls either.
-    if (bottom_up && (gaf_output || traversals_only)) {
+    if (opts.bottom_up && (opts.gaf_output || opts.traversals_only)) {
         logger.error() << "--bottom-up cannot be used with GAF output (-G/-T)" << endl;
     }
 
@@ -1552,17 +1584,17 @@ int main_call(int argc, char** argv) {
     gbwt::GBWT* gbwt_index = nullptr;
     PathHandleGraph* graph = nullptr;
     string graph_filename = get_input_file_name(optind, argc, argv);
-    if (show_progress) logger.info() << "Loading graph " << graph_filename << endl;
+    if (opts.show_progress) logger.info() << "Loading graph " << graph_filename << endl;
     auto input = vg::io::VPKG::try_load_first<GBZGraph, PathHandleGraph>(graph_filename);
-    if (show_progress) logger.info() << "Loaded graph" << endl;
+    if (opts.show_progress) logger.info() << "Loaded graph" << endl;
     if (get<0>(input)) {        
         gbz_graph = std::move(get<0>(input));
         graph = gbz_graph.get();
-        if (show_progress) logger.info() << "GBZ input detected" << endl;
-        if (gbz_paths) {
-            if (show_progress) logger.info() << "Restricting search to GBZ haplotypes" << endl;
+        if (opts.show_progress) logger.info() << "GBZ input detected" << endl;
+        if (opts.gbz_paths) {
+            if (opts.show_progress) logger.info() << "Restricting search to GBZ haplotypes" << endl;
             gbwt_index = &gbz_graph->gbz.index;
-        } else if (!read_likelihood) {
+        } else if (!opts.read_likelihood) {
             // Under --read-likelihood, haplotype enumeration is chosen automatically below.
             logger.info() << "You can restrict the search to GBZ haplotypes, "
                           << "often to the benefict of speed and accuracy, with the -z option" << endl;
@@ -1573,16 +1605,16 @@ int main_call(int argc, char** argv) {
     } else {
         logger.error() << "Input graph is not a GBZ or path handle graph" << endl;
     }
-    if (gbz_paths && !gbz_graph) {
+    if (opts.gbz_paths && !gbz_graph) {
         logger.error() << "-z can only be used when input graph is in GBZ format" << endl;
     }
-    if (gbz_translation && !gbz_graph) {
+    if (opts.gbz_translation && !gbz_graph) {
         logger.error() << "-O can only be used when input graph is in GBZ format" << endl;
     }
     
     // Read the translation
     unique_ptr<unordered_map<nid_t, pair<string, size_t>>> translation;
-    if (gbz_graph.get() != nullptr && gbz_translation) {
+    if (gbz_graph.get() != nullptr && opts.gbz_translation) {
         // try to get the translation from the graph
         translation = make_unique<unordered_map<nid_t, pair<string, size_t>>>();
         *translation = load_translation_back_map(gbz_graph->gbz.graph);
@@ -1591,25 +1623,25 @@ int main_call(int argc, char** argv) {
             translation = nullptr;
         }
     }
-    if (!translation_file_name.empty()) {
+    if (!opts.translation_file_name.empty()) {
         if (!translation->empty()) {
             logger.warn() << "Using translation from -N overrides that in input GBZ "
                           << "(you probably don't want to use -N)" << endl;
         }        
-        ifstream translation_file(translation_file_name.c_str());
+        ifstream translation_file(opts.translation_file_name.c_str());
         translation = make_unique<unordered_map<nid_t, pair<string, size_t>>>();
         *translation = load_translation_back_map(*graph, translation_file);
     }    
     
     // Apply overlays as necessary
-    bool need_path_positions = vcf_filename.empty();
-    bool need_vectorizable = !pack_filename.empty();
+    bool need_path_positions = opts.vcf_filename.empty();
+    bool need_vectorizable = !opts.pack_filename.empty();
     // When not using GBWT/GBZ, embedded HAPLOTYPE paths are the sample alleles
-    bool embedded_haplotype_paths = gbwt_filename.empty() && !gbz_graph;
+    bool embedded_haplotype_paths = opts.gbwt_filename.empty() && !gbz_graph;
     bdsg::ReferencePathOverlayHelper pp_overlay_helper;
     bdsg::ReferencePathVectorizableOverlayHelper ppv_overlay_helper;
     bdsg::PathVectorizableOverlayHelper pv_overlay_helper;
-    if (show_progress) {
+    if (opts.show_progress) {
         logger.info() << "Applying overlays if necessary (i.e. input not in XG format)" << endl;
     }
     if (need_path_positions && need_vectorizable) {
@@ -1619,54 +1651,54 @@ int main_call(int argc, char** argv) {
     } else if (!need_path_positions && need_vectorizable) {
         graph = dynamic_cast<PathHandleGraph*>(pv_overlay_helper.apply(graph));
     }
-    if (show_progress) logger.info() << "Applied overlays" << endl;
+    if (opts.show_progress) logger.info() << "Applied overlays" << endl;
     
     // Check our offsets
-    if (ref_path_offsets.size() != 0 && ref_path_offsets.size() != ref_paths.size()) {
+    if (opts.ref_path_offsets.size() != 0 && opts.ref_path_offsets.size() != opts.ref_paths.size()) {
         logger.error() << "when using -o, the same number of paths must be given with -p" << endl;
     }
-    if (!ref_path_offsets.empty() && !vcf_filename.empty()) {
+    if (!opts.ref_path_offsets.empty() && !opts.vcf_filename.empty()) {
         logger.error() << "-o cannot be used with -v" << endl;
     }
     // Check our ref lengths
-    if (ref_path_lengths.size() != 0 && ref_path_lengths.size() != ref_paths.size()) {
+    if (opts.ref_path_lengths.size() != 0 && opts.ref_path_lengths.size() != opts.ref_paths.size()) {
         logger.error() << "when using -l, the same number of paths must be given with -p" << endl;
     }
     // Check bias option
-    if (!bias_string.empty() && !ratio_caller) {
+    if (!opts.bias_string.empty() && !opts.ratio_caller) {
         logger.error() << "-b can only be used with -B" << endl;
     }
     // Check ploidy option
-    if (ploidy < 1 || ploidy > 2) {
+    if (opts.ploidy < 1 || opts.ploidy > 2) {
         logger.error() << "ploidy (-d) must be either 1 or 2" << endl;
     }
-    if (ratio_caller == true && ploidy != 2) {
+    if (opts.ratio_caller == true && opts.ploidy != 2) {
         logger.error() << "ploidy (-d) must be 2 when using ratio caller (-B)" << endl;
     }
-    if (legacy == true && ploidy != 2) {
+    if (opts.legacy == true && opts.ploidy != 2) {
         logger.error() << "ploidy (-d) must be 2 when using legacy caller (--legacy)" << endl;
     }
-    if (!vcf_filename.empty() && !gbwt_filename.empty()) {
+    if (!opts.vcf_filename.empty() && !opts.gbwt_filename.empty()) {
         logger.error() << "GBWT (-g) cannot be used when genotyping VCF (-v)" << endl;
     }
-    if (legacy == true && !gbwt_filename.empty()) {
+    if (opts.legacy == true && !opts.gbwt_filename.empty()) {
         logger.error() << "GBWT (-g) cannot be used with legacy caller (--legacy)" << endl;
     }
-    if (gbz_paths && !gbwt_filename.empty()) {
+    if (opts.gbz_paths && !opts.gbwt_filename.empty()) {
         logger.error() << "GBWT (-g) cannot be used with GBZ graph (-z): choose one or the other" << endl;
     }
 
     // An index is useless without the reads it indexes, whatever else is given.
-    if (!reads.gam_index.empty() && reads.gam.empty()) {
+    if (!opts.reads.gam_index.empty() && opts.reads.gam.empty()) {
         logger.error() << "--gam-index requires --gam" << endl;
     }
-    if (!reads.gaf_index.empty() && reads.gaf.empty()) {
+    if (!opts.reads.gaf_index.empty() && opts.reads.gaf.empty()) {
         logger.error() << "--gaf-index requires --gaf-reads" << endl;
     }
 
     // Refuse options for a subsystem that is off.
-    refuse_inactive_subsystem_options(logger, long_option_groups, options_seen, option_name,
-                                      option_subsystem);
+    refuse_inactive_subsystem_options(logger, call_option_groups(), opts, opts.options_seen,
+                                      opts.option_name, opts.option_subsystem);
 
     // Refuse or turn off the options that start from the phase the linkage model gives each site:
     // read phasing, re-genotyping and hom splitting. An option given explicitly is an error, and
@@ -1674,13 +1706,13 @@ int main_call(int argc, char** argv) {
     // phase.
     auto refuse_phase_dependents = [&](const string& why) {
         vector<string> offenders;
-        if (read_phasing && is_explicit("read-phasing")) {
+        if (opts.read_phasing && opts.is_explicit("read-phasing")) {
             offenders.emplace_back("--read-phasing");
         }
-        if (regenotype && is_explicit("regenotype")) {
+        if (opts.regenotype && opts.is_explicit("regenotype")) {
             offenders.emplace_back("--regenotype");
         }
-        if (anchor_params.hom_split) {
+        if (opts.anchor_params.hom_split) {
             offenders.emplace_back("--anchors-hom-split");
         }
         if (!offenders.empty()) {
@@ -1688,18 +1720,18 @@ int main_call(int argc, char** argv) {
                            << " from the phase the linkage model gives each site, " << why
                            << endl;
         }
-        read_phasing = false;
-        regenotype = false;
+        opts.read_phasing = false;
+        opts.regenotype = false;
     };
-    if (is_explicit("phased") && !phased_output) {
+    if (opts.is_explicit("phased") && !opts.phased_output) {
         refuse_phase_dependents("which --no-phased turns off");
     }
 
     // --read-likelihood needs exactly one read source, and cannot be combined with the ratio
     // support caller or with the calling modes the read-likelihood caller does not have.
-    if (read_likelihood) {
-        int read_source_count = (reads.gam.empty() ? 0 : 1) + (reads.gaf.empty() ? 0 : 1) +
-                                (reads.gaf_base.empty() ? 0 : 1);
+    if (opts.read_likelihood) {
+        int read_source_count = (opts.reads.gam.empty() ? 0 : 1) + (opts.reads.gaf.empty() ? 0 : 1) +
+                                (opts.reads.gaf_base.empty() ? 0 : 1);
         if (read_source_count == 0) {
             logger.error() << "--read-likelihood requires reads: pass --gam, --gaf-reads, "
                            << "or --gaf-base" << endl;
@@ -1707,32 +1739,32 @@ int main_call(int argc, char** argv) {
         if (read_source_count > 1) {
             logger.error() << "--gam, --gaf-reads, and --gaf-base are mutually exclusive" << endl;
         }
-        if (ratio_caller) {
+        if (opts.ratio_caller) {
             logger.error() << "--read-likelihood and -B/--bias-mode are mutually exclusive" << endl;
         }
         vector<string> modes;
-        if (legacy) {
+        if (opts.legacy) {
             modes.emplace_back("--legacy");
         }
-        if (bottom_up) {
+        if (opts.bottom_up) {
             modes.emplace_back("--bottom-up");
         }
-        if (top_down) {
+        if (opts.top_down) {
             modes.emplace_back("--top-down");
         }
-        if (star_allele) {
+        if (opts.star_allele) {
             modes.emplace_back("-Y/--star-allele");
         }
-        if (call_chains) {
+        if (opts.call_chains) {
             modes.emplace_back("-I/--chains");
         }
-        if (gaf_output && !traversals_only) {
+        if (opts.gaf_output && !opts.traversals_only) {
             modes.emplace_back("-G/--gaf");
         }
-        if (traversals_only) {
+        if (opts.traversals_only) {
             modes.emplace_back("-T/--traversals");
         }
-        if (!vcf_filename.empty()) {
+        if (!opts.vcf_filename.empty()) {
             modes.emplace_back("-v/--vcf");
         }
         if (!modes.empty()) {
@@ -1743,22 +1775,22 @@ int main_call(int argc, char** argv) {
     // Under --read-likelihood on a GBZ, take candidate alleles from the GBZ's haplotypes by default,
     // as -z does, rather than from read support. This needs no pack file, but it can only offer
     // alleles that some haplotype carries. --enumerate-support turns it off.
-    if (read_likelihood && !gbz_paths && !enumerate_support && gbz_graph &&
-        gbwt_filename.empty()) {
+    if (opts.read_likelihood && !opts.gbz_paths && !opts.enumerate_support && gbz_graph &&
+        opts.gbwt_filename.empty()) {
         // A GBZ may carry only reference paths, which would offer nothing but the reference
         // allele, so we only choose this automatically with at least two haplotypes. An
         // explicit -z uses the haplotypes regardless.
         size_t panel = count_panel_haplotypes(*gbz_graph);
         if (panel >= 2) {
-            gbz_paths = true;
+            opts.gbz_paths = true;
             gbwt_index = &gbz_graph->gbz.index;
-            if (show_progress) {
+            if (opts.show_progress) {
                 logger.info() << "Enumerating alleles from the " << panel
                               << " GBZ panel haplotypes (default under --read-likelihood; "
                               << "--enumerate-support to enumerate from read support instead)"
                               << endl;
             }
-            if (!pack_filename.empty()) {
+            if (!opts.pack_filename.empty()) {
                 // Only support-based enumeration uses the pack file.
                 logger.warn() << "-k/--pack is unused when alleles come from the haplotype "
                               << "panel; pass --enumerate-support to enumerate from read "
@@ -1770,11 +1802,11 @@ int main_call(int argc, char** argv) {
                              << "enumeration, which needs -k/--pack" << endl;
         }
     }
-    if (enumerate_support && is_explicit("gbz")) {
+    if (opts.enumerate_support && opts.is_explicit("gbz")) {
         logger.error() << "--enumerate-support and -z/--gbz select different allele "
                        << "enumeration strategies: choose one or the other" << endl;
     }
-    if (enumerate_support && !gbwt_filename.empty()) {
+    if (opts.enumerate_support && !opts.gbwt_filename.empty()) {
         logger.error() << "--enumerate-support and -g/--gbwt select different allele "
                        << "enumeration strategies: choose one or the other" << endl;
     }
@@ -1783,51 +1815,51 @@ int main_call(int argc, char** argv) {
     // and a positive --linkage-weight. We check this before the likelihood calculator is built,
     // so that the calculator does not collect read-phasing evidence that nothing will use. A GBWT
     // with too few haplotypes is found only once it is loaded, below.
-    if (const bool haplotypes_given = gbwt_index != nullptr || !gbwt_filename.empty();
-        !(read_likelihood && haplotypes_given && linkage_weight > 0.0)) {
+    if (const bool haplotypes_given = gbwt_index != nullptr || !opts.gbwt_filename.empty();
+        !(opts.read_likelihood && haplotypes_given && opts.linkage_weight > 0.0)) {
         refuse_phase_dependents("and the linkage model needs --read-likelihood, haplotype "
                                 "enumeration (-z or -g) and a --linkage-weight above 0");
     }
 
-    if (max_mismap_prob <= 0.0 || max_mismap_prob >= 1.0) {
+    if (opts.max_mismap_prob <= 0.0 || opts.max_mismap_prob >= 1.0) {
         logger.error() << "--mismap-max must be in (0, 1)" << endl;
     }
-    if (min_mismap_prob <= 0.0 || min_mismap_prob > max_mismap_prob) {
+    if (opts.min_mismap_prob <= 0.0 || opts.min_mismap_prob > opts.max_mismap_prob) {
         logger.error() << "--mismap-min must be in (0, --mismap-max]" << endl;
     }
     // --optimal-pairing also finds good pairings for the alleles a read did not come from, which
     // lowers reads' confidence at heterozygous sites, so --phase-min-q has a lower default with it.
-    if (optimal_pairing && !is_explicit("phase-min-q")) {
-        read_phasing_params.reliability = 8.5;
+    if (opts.optimal_pairing && !opts.is_explicit("phase-min-q")) {
+        opts.read_phasing_params.reliability = 8.5;
     }
     // Under read phasing, refuse a --phase-min-q above the heterozygous score ceiling. The ceiling
     // is the confidence of a read that fits one of two equal-length alleles perfectly and the other
     // not at all, phred(e / (e + (1 - e) / 2)) for e = --mismap-min. Sites whose alleles are of
     // similar length cannot reach it, so read phasing would do almost nothing.
-    if (read_phasing) {
+    if (opts.read_phasing) {
         const double het_ceiling =
-            -10.0 * log10(min_mismap_prob / (min_mismap_prob + (1.0 - min_mismap_prob) / 2.0));
-        if (read_phasing_params.reliability > het_ceiling) {
-            logger.error() << "--phase-min-q " << read_phasing_params.reliability
+            -10.0 * log10(opts.min_mismap_prob / (opts.min_mismap_prob + (1.0 - opts.min_mismap_prob) / 2.0));
+        if (opts.read_phasing_params.reliability > het_ceiling) {
+            logger.error() << "--phase-min-q " << opts.read_phasing_params.reliability
                            << " is above the heterozygous score ceiling of " << het_ceiling
-                           << " implied by --mismap-min " << min_mismap_prob
+                           << " implied by --mismap-min " << opts.min_mismap_prob
                            << "; no site could be reliable" << endl;
         }
     }
 
     // Validation: -A, --top-down, and --bottom-up are mutually exclusive
-    if (int nested_mode_count = (all_snarls ? 1 : 0) + (top_down ? 1 : 0) + (bottom_up ? 1 : 0);
+    if (int nested_mode_count = (opts.all_snarls ? 1 : 0) + (opts.top_down ? 1 : 0) + (opts.bottom_up ? 1 : 0);
         nested_mode_count > 1) {
         logger.error() << "-A, --top-down, and --bottom-up are mutually exclusive" << endl;
     }
 
     // Validation for nested calling options
-    if (star_allele && !top_down) {
+    if (opts.star_allele && !opts.top_down) {
         logger.error() << "-Y/--star-allele requires --top-down mode" << endl;
     }
 
     // Validation for bottom-up mode
-    if (bottom_up && star_allele) {
+    if (opts.bottom_up && opts.star_allele) {
         logger.error() << "-Y/--star-allele cannot be used with --bottom-up mode" << endl;
     }
 
@@ -1853,57 +1885,57 @@ int main_call(int argc, char** argv) {
     // Add each base path name that -P or -S selects to ref_paths, once. The paths of the graph are
     // matched to ref_paths by base name below, so the name of a subpath, such as NAME[offset] for a
     // gref fragment that vg haplotypes clipped, would never match.
-    unordered_set<string> selected_base_paths(ref_paths.begin(), ref_paths.end());
+    unordered_set<string> selected_base_paths(opts.ref_paths.begin(), opts.ref_paths.end());
     auto select_base_path = [&](const string& path_name) {
         string base_name = Paths::strip_subrange(path_name);
         if (selected_base_paths.insert(base_name).second) {
-            ref_paths.push_back(base_name);
+            opts.ref_paths.push_back(base_name);
         }
     };
 
     // Prefix given: find all paths matching it
-    if (!ref_path_prefixes.empty()) {
+    if (!opts.ref_path_prefixes.empty()) {
         graph->for_each_path_of_sense({PathSense::REFERENCE, PathSense::GENERIC, PathSense::HAPLOTYPE}, [&](const path_handle_t& path_handle) {
             string path_name = graph->get_path_name(path_handle);
             // Never include alt paths in reference paths
             if (Paths::is_alt(path_name)) {
                 return;
             }
-            for (const auto& prefix : ref_path_prefixes) {
+            for (const auto& prefix : opts.ref_path_prefixes) {
                 if (path_name.compare(0, prefix.size(), prefix) == 0) {
                     select_base_path(path_name);
                     break;
                 }
             }
         });
-        if (ref_paths.empty()) {
+        if (opts.ref_paths.empty()) {
             logger.error() << "No non-alt paths found matching prefix(es) (see vg paths --list)" << endl;
         }
     }
 
     // Sample given: find all non-alt paths matching it
-    if (!ref_sample.empty()) {
-        graph->for_each_path_of_sample({ref_sample}, [&](path_handle_t path_handle) {
+    if (!opts.ref_sample.empty()) {
+        graph->for_each_path_of_sample({opts.ref_sample}, [&](path_handle_t path_handle) {
             const string& name = graph->get_path_name(path_handle);
             if (!Paths::is_alt(name)) {
                 select_base_path(name);
             }
         });
-        if (ref_paths.empty()) {
-            logger.error() << "No REFERENCE or HAPLOTYPE paths for sample \"" << ref_sample << "\" found.\n"
+        if (opts.ref_paths.empty()) {
+            logger.error() << "No REFERENCE or HAPLOTYPE paths for sample \"" << opts.ref_sample << "\" found.\n"
                            << "Use vg paths -M to check which paths exist in this graph\n" 
                            << "Also see: https://github.com/vgteam/vg/wiki/Changing-References" << endl;
         }
     }
 
     // No paths specified: use all reference/generic
-    if (ref_paths.empty()) {
+    if (opts.ref_paths.empty()) {
         unordered_set<string> ref_sample_names;
         graph->for_each_path_of_sense({PathSense::REFERENCE, PathSense::GENERIC}, [&](path_handle_t path_handle) {
                 const string& name = graph->get_path_name(path_handle);
                 if (!Paths::is_alt(name)) {
                     string sample_name = graph->get_sample_name(path_handle);                   
-                    ref_paths.push_back(name);
+                    opts.ref_paths.push_back(name);
                     // keep track of length best we can using maximum coordinate in event of subpaths
                     
                     // TODO: We can get the subrange from the graph but not
@@ -1943,7 +1975,7 @@ int main_call(int argc, char** argv) {
         // (this way, we add subpath support without changing anything in between)
         vector<string> ref_subpaths;
         unordered_map<string, bool> ref_path_set;
-        for (const string& ref_path : ref_paths) {
+        for (const string& ref_path : opts.ref_paths) {
             ref_path_set[ref_path] = false;
         }
         graph->for_each_path_of_sense({PathSense::REFERENCE, PathSense::GENERIC, PathSense::HAPLOTYPE}, [&](path_handle_t path_handle) {
@@ -1954,7 +1986,7 @@ int main_call(int argc, char** argv) {
                 if (ref_path_set.count(base_name)) {
                     ref_subpaths.push_back(name);
                     // keep track of length best we can
-                    if (ref_path_lengths.empty()) {
+                    if (opts.ref_path_lengths.empty()) {
                         size_t& cur_len = basepath_length_map[base_name];
                         cur_len = max(cur_len, compute_path_length(path_handle) + offset);
                     }
@@ -1964,10 +1996,10 @@ int main_call(int argc, char** argv) {
 
         // if we have reference lengths, great!
         // this will be the only way to get a correct header in the presence of supbpaths
-        if (!ref_path_lengths.empty()) {
-            assert(ref_path_lengths.size() == ref_paths.size());
-            for (size_t i = 0; i < ref_paths.size(); ++i) {
-                basepath_length_map[ref_paths[i]] = ref_path_lengths[i];
+        if (!opts.ref_path_lengths.empty()) {
+            assert(opts.ref_path_lengths.size() == opts.ref_paths.size());
+            for (size_t i = 0; i < opts.ref_paths.size(); ++i) {
+                basepath_length_map[opts.ref_paths[i]] = opts.ref_path_lengths[i];
             }
         }
 
@@ -1980,24 +2012,24 @@ int main_call(int argc, char** argv) {
             }
         }
         
-        swap(ref_paths, ref_subpaths);
+        swap(opts.ref_paths, ref_subpaths);
     }
 
     // make sure we have some ref paths
-    if (ref_paths.empty()) {
+    if (opts.ref_paths.empty()) {
         logger.error() << "No reference paths found. "
                        << "Paths must be REFERENCE or GENERIC sense (see vg paths -M)\n"
                        << "Alternatively, use --ref-path, --path-prefix, or --ref-sample to force a HAPLOTYPE path to be treated as a reference\n"
                        << "Also see: https://github.com/vgteam/vg/wiki/Changing-References" << endl;
     }
 
-    for (const string& ref_path : ref_paths) {
+    for (const string& ref_path : opts.ref_paths) {
         // Only a fragment counts. The gref copy of a base contig is the reference under another
         // name, and gives no chain a contig of its own. A clipped fragment is a subpath, so its
         // name ends in [offset].
         if (GrefCover::is_gref_name(Paths::strip_subrange(ref_path))) {
-            off_ref_nesting = true;
-            if (show_progress) {
+            opts.off_ref_nesting = true;
+            if (opts.show_progress) {
                 logger.info() << "gref reference selected: descending into chains the reference "
                               << "does not cross, and reporting them against their gref contig"
                               << endl;
@@ -2008,9 +2040,9 @@ int main_call(int argc, char** argv) {
 
     // Off-reference chains have anchors even without VCF records, so --anchors-out turns their
     // genotyping on unless --no-off-ref-nesting is given.
-    if (!anchors_out.empty() && !is_explicit("off-ref-nesting")) {
-        off_ref_nesting = true;
-        if (show_progress) {
+    if (!opts.anchors_out.empty() && !opts.is_explicit("off-ref-nesting")) {
+        opts.off_ref_nesting = true;
+        if (opts.show_progress) {
             logger.info() << "anchors requested: descending into chains the reference does not "
                           << "cross, which have no VCF record but do have anchors" << endl;
         }
@@ -2019,9 +2051,9 @@ int main_call(int argc, char** argv) {
     // The gRef nesting level of each selected gRef contig, for INFO/CH, by the contig name the VCF
     // uses.
     map<string, int> gref_levels;
-    if (off_ref_nesting && graph != nullptr) {
-        gref_levels = gref_contig_levels(*graph, ref_paths);
-        if (show_progress && !gref_levels.empty()) {
+    if (opts.off_ref_nesting && graph != nullptr) {
+        gref_levels = gref_contig_levels(*graph, opts.ref_paths);
+        if (opts.show_progress && !gref_levels.empty()) {
             map<int, size_t> hist;
             for (const auto& [contig, level] : gref_levels) {
                 ++hist[level];
@@ -2038,9 +2070,9 @@ int main_call(int argc, char** argv) {
     vector<int> ref_path_ploidies;
     // Paths which aren't REFERENCE/GENERIC sense that we want to call against
     unordered_set<string> pretend_ref_paths;
-    for (const string& ref_path : ref_paths) {
-        int path_ploidy = ploidy;
-        for (auto& rule : ploidy_rules) {
+    for (const string& ref_path : opts.ref_paths) {
+        int path_ploidy = opts.ploidy;
+        for (auto& rule : opts.ploidy_rules) {
             if (std::regex_match(ref_path, rule.first)) {
                 path_ploidy = rule.second;
                 break;
@@ -2062,22 +2094,22 @@ int main_call(int argc, char** argv) {
     // Use an overlay so that all ref paths are treated as refs
     bdsg::ReferencePathOverlayHelper overlay_helper;
     if (!pretend_ref_paths.empty()) {
-        if (show_progress) logger.info() << "Applying overlay to treat HAPLOTYPE paths as REFERENCE" << endl;
+        if (opts.show_progress) logger.info() << "Applying overlay to treat HAPLOTYPE paths as REFERENCE" << endl;
         graph = overlay_helper.apply(graph, pretend_ref_paths);
     }
 
     // Load or compute the snarls
     unique_ptr<SnarlManager> snarl_manager;    
-    if (!snarl_filename.empty()) {
-        ifstream snarl_file(snarl_filename.c_str());
-        if (show_progress) logger.info() << "Loading snarls from " << snarl_filename << endl;
+    if (!opts.snarl_filename.empty()) {
+        ifstream snarl_file(opts.snarl_filename.c_str());
+        if (opts.show_progress) logger.info() << "Loading snarls from " << opts.snarl_filename << endl;
         snarl_manager = vg::io::VPKG::load_one<SnarlManager>(snarl_file);
-        if (show_progress) logger.info() << "Loaded snarls" << endl;
+        if (opts.show_progress) logger.info() << "Loaded snarls" << endl;
     } else {
-        if (show_progress) logger.info() << "Computing snarls" << endl;
+        if (opts.show_progress) logger.info() << "Computing snarls" << endl;
         std::unordered_map<nid_t, size_t> extra_node_weight;
         constexpr size_t EXTRA_WEIGHT = 10000000000;
-        for (const string& refpath_name : ref_paths) {
+        for (const string& refpath_name : opts.ref_paths) {
             // Skip gref fragments, clipped or not (they shouldn't influence snarl decomposition)
             if (GrefCover::is_gref_name(Paths::strip_subrange(refpath_name))) {
                 continue;
@@ -2089,7 +2121,7 @@ int main_call(int argc, char** argv) {
         IntegratedSnarlFinder finder(*graph, extra_node_weight);
         // The decomposition happens in find_snarls_parallel(), so we report after it.
         snarl_manager = unique_ptr<SnarlManager>(new SnarlManager(std::move(finder.find_snarls_parallel())));
-        if (show_progress) logger.info() << "Computed snarls" << endl;
+        if (opts.show_progress) logger.info() << "Computed snarls" << endl;
     }
     
     // Make a Packed Support Caller
@@ -2109,17 +2141,17 @@ int main_call(int argc, char** argv) {
     // The read-likelihood genotyper can run without a pack file if allele enumeration needs no
     // support either. GBWTTraversalFinder enumerates from haplotypes, while FlowTraversalFinder
     // needs node and edge support.
-    bool gbwt_enumeration = !gbwt_filename.empty() || gbz_paths;
-    bool support_free = read_likelihood && pack_filename.empty();
+    bool gbwt_enumeration = !opts.gbwt_filename.empty() || opts.gbz_paths;
+    bool support_free = opts.read_likelihood && opts.pack_filename.empty();
 
-    if (!pack_filename.empty() || support_free) {
+    if (!opts.pack_filename.empty() || support_free) {
         if (!support_free) {
             // Load our packed supports (they must have come from vg pack on graph)
             packer = unique_ptr<Packer>(new Packer(graph));
-            if (show_progress) logger.info() << "Loading pack file " << pack_filename << endl;
-            packer->load_from_file(pack_filename);
-            if (show_progress) logger.info() << "Loaded pack file" << endl;
-            if (bottom_up) {
+            if (opts.show_progress) logger.info() << "Loading pack file " << opts.pack_filename << endl;
+            packer->load_from_file(opts.pack_filename);
+            if (opts.show_progress) logger.info() << "Loaded pack file" << endl;
+            if (opts.bottom_up) {
                 // Make a nested packed traversal support finder (required by NestedFlowCaller)
                 support_finder.reset(new NestedCachedPackedTraversalSupportFinder(*packer, *snarl_manager));
             } else {
@@ -2135,59 +2167,59 @@ int main_call(int argc, char** argv) {
             support_finder->set_support_switch_threshold(avg_trav_threshold, avg_node_threshold);
 
             // upweight breakpoint edges even when taking average support otherwise
-            support_finder->set_min_bp_edge_override(expect_bp_edges);
+            support_finder->set_min_bp_edge_override(opts.expect_bp_edges);
         }
 
         // todo: toggle between min / average (or thresholds) via command line
         
         SupportBasedSnarlCaller* packed_caller = nullptr;
 
-        if (read_likelihood) {
+        if (opts.read_likelihood) {
             // Read-likelihood genotyping. Support from a pack file, if given, is only used to
             // enumerate candidate alleles.
-            if (show_progress) logger.info() << "Loading reads for read-level genotyping" << endl;
+            if (opts.show_progress) logger.info() << "Loading reads for read-level genotyping" << endl;
 
             SiteReadFilter read_filter;
-            read_filter.min_mapq = read_min_mapq;
+            read_filter.min_mapq = opts.read_min_mapq;
 
-            if (reads.window_size == 0) {
-                reads.window_size = default_read_window(reads);
+            if (opts.reads.window_size == 0) {
+                opts.reads.window_size = default_read_window(opts.reads);
             }
-            read_source = open_site_read_source(*graph, reads, read_filter, show_progress, logger);
+            read_source = open_site_read_source(*graph, opts.reads, read_filter, opts.show_progress, logger);
 
             // Two scorers: quality-adjusted for reads that have base qualities, and plain for
             // reads that do not. We pick one per read, so we neither invent qualities for a read
             // nor ignore the ones it has.
             qual_scorer.reset(new QualAdjAlignmentScorer(default_score_matrix,
-                                                        (int8_t)gap_open,
-                                                        (int8_t)gap_extend));
+                                                        (int8_t)opts.gap_open,
+                                                        (int8_t)opts.gap_extend));
             plain_scorer.reset(new MatrixAlignmentScorer(default_score_matrix,
-                                                        (int8_t)gap_open,
-                                                        (int8_t)gap_extend));
+                                                        (int8_t)opts.gap_open,
+                                                        (int8_t)opts.gap_extend));
 
             AlleleLikelihoodParams likelihood_params;
-            likelihood_params.use_mismap_term = !no_mismap_term;
-            likelihood_params.length_weighted_mixture = !flat_mixture;
-            likelihood_params.depth_weight = depth_weight;
-            likelihood_params.depth_effective_reads = !depth_count_raw;
-            likelihood_params.max_mismap_prob = max_mismap_prob;
-            likelihood_params.min_mismap_prob = min_mismap_prob;
-            likelihood_params.insertion_gap_nats = insertion_gap_nats;
-            likelihood_params.optimal_pairing = optimal_pairing;
-            likelihood_params.collect_anchors = anchor_params.enabled;
+            likelihood_params.use_mismap_term = !opts.no_mismap_term;
+            likelihood_params.length_weighted_mixture = !opts.flat_mixture;
+            likelihood_params.depth_weight = opts.depth_weight;
+            likelihood_params.depth_effective_reads = !opts.depth_count_raw;
+            likelihood_params.max_mismap_prob = opts.max_mismap_prob;
+            likelihood_params.min_mismap_prob = opts.min_mismap_prob;
+            likelihood_params.insertion_gap_nats = opts.insertion_gap_nats;
+            likelihood_params.optimal_pairing = opts.optimal_pairing;
+            likelihood_params.collect_anchors = opts.anchor_params.enabled;
             // The likelihood calculator and the anchor writer count into the same counters.
             likelihood_params.anchor_counters = &anchor_run_counters;
-            anchor_params.counters = &anchor_run_counters;
-            likelihood_params.collect_read_phasing = read_phasing;
-            if (read_consensus.enabled) {
+            opts.anchor_params.counters = &anchor_run_counters;
+            likelihood_params.collect_read_phasing = opts.read_phasing;
+            if (opts.read_consensus.enabled) {
                 // The read-consensus step tests the snarls whose reads lose enough under the
                 // call. The direct pass sums what each spanning read loses, up to one read's
                 // say, and keeps the gaps around the bounds of as many reads as can gain the
                 // step's least gain.
                 likelihood_params.span_rank =
-                    read_consensus.reads_needed(-std::log(min_mismap_prob));
-                likelihood_params.span_loss_cap = -std::log(min_mismap_prob);
-                likelihood_params.span_gap_reach = read_consensus.run_max_junction;
+                    opts.read_consensus.reads_needed(-std::log(opts.min_mismap_prob));
+                likelihood_params.span_loss_cap = -std::log(opts.min_mismap_prob);
+                likelihood_params.span_gap_reach = opts.read_consensus.run_max_junction;
             }
 
             auto owned_calculator = make_unique<GraphAlignedAlleleLikelihoodCalculator>(
@@ -2199,7 +2231,7 @@ int main_call(int argc, char** argv) {
             // on the node numbering. A graph without positions keeps node-ID windows.
             if (const auto* position_graph = dynamic_cast<const PathPositionHandleGraph*>(graph)) {
                 vector<path_handle_t> rate_paths;
-                for (const string& ref_path : ref_paths) {
+                for (const string& ref_path : opts.ref_paths) {
                     if (position_graph->has_path(ref_path)) {
                         rate_paths.push_back(position_graph->get_path_handle(ref_path));
                     }
@@ -2209,17 +2241,17 @@ int main_call(int argc, char** argv) {
 
             auto rl_caller = new ReadLikelihoodSnarlCaller(*graph, *likelihood_calculator);
 
-            rl_caller->set_share_discount(!no_share_quality);
-            rl_caller->set_depth_quality(depth_quality);
-            rl_caller->set_min_confidence(min_confidence);
+            rl_caller->set_share_discount(!opts.no_share_quality);
+            rl_caller->set_depth_quality(opts.depth_quality);
+            rl_caller->set_min_confidence(opts.min_confidence);
 
             read_likelihood_caller.reset(rl_caller);
-        } else if (ratio_caller == false) {
+        } else if (opts.ratio_caller == false) {
             // Make a depth index
-            if (show_progress) logger.info() << "Computing coverage statistics" << endl;
-            depth_index = vg::algorithms::binned_packed_depth_index(*packer, ref_paths, min_depth_bin_width, max_depth_bin_width,
+            if (opts.show_progress) logger.info() << "Computing coverage statistics" << endl;
+            depth_index = vg::algorithms::binned_packed_depth_index(*packer, opts.ref_paths, min_depth_bin_width, max_depth_bin_width,
                                                                 depth_scale_fac, 0, true, true);
-            if (show_progress) logger.info() << "Computed coverage statistics" << endl;
+            if (opts.show_progress) logger.info() << "Computed coverage statistics" << endl;
             // Make a new-stype probablistic caller
             auto poisson_caller = new PoissonSupportSnarlCaller(*graph, *snarl_manager, *support_finder, depth_index,
                                                                 //todo: qualities need to be used better in conjunction with
@@ -2259,7 +2291,7 @@ int main_call(int argc, char** argv) {
     }
 
     unique_ptr<AlignmentEmitter> alignment_emitter;
-    if (gaf_output) {
+    if (opts.gaf_output) {
         alignment_emitter = vg::io::get_non_hts_alignment_emitter("-", "GAF", {}, vg::get_thread_count(), graph);
         // TODO: There should be a general function for emitting headers. See giraffe_main.cpp.
         io::GafAlignmentEmitter* gaf_emitter = dynamic_cast<io::GafAlignmentEmitter*>(alignment_emitter.get());
@@ -2282,51 +2314,51 @@ int main_call(int argc, char** argv) {
     vcflib::VariantCallFile variant_file;
     unique_ptr<FastaReference> ref_fasta;
     unique_ptr<FastaReference> ins_fasta;
-    if (!vcf_filename.empty()) {
+    if (!opts.vcf_filename.empty()) {
         // Genotype the VCF
         variant_file.parseSamples = false;
-        variant_file.open(vcf_filename);
+        variant_file.open(opts.vcf_filename);
         if (!variant_file.is_open()) {
-            logger.error() << "could not open " << vcf_filename << endl;
+            logger.error() << "could not open " << opts.vcf_filename << endl;
         }
 
         // load up the fasta
-        if (!ref_fasta_filename.empty()) {
+        if (!opts.ref_fasta_filename.empty()) {
             ref_fasta = unique_ptr<FastaReference>(new FastaReference);
-            ref_fasta->open(ref_fasta_filename);
+            ref_fasta->open(opts.ref_fasta_filename);
         }
-        if (!ins_fasta_filename.empty()) {
+        if (!opts.ins_fasta_filename.empty()) {
             ins_fasta = unique_ptr<FastaReference>(new FastaReference);
-            ins_fasta->open(ins_fasta_filename);
+            ins_fasta->open(opts.ins_fasta_filename);
         }
         
         VCFGenotyper* vcf_genotyper = new VCFGenotyper(*graph, *snarl_caller,
                                                        *snarl_manager, variant_file,
-                                                       sample_name, ref_paths, ref_path_ploidies,
+                                                       opts.sample_name, opts.ref_paths, ref_path_ploidies,
                                                        ref_fasta.get(),
                                                        ins_fasta.get(),
                                                        alignment_emitter.get(),
-                                                       traversals_only,
-                                                       gaf_output,
-                                                       trav_padding);
+                                                       opts.traversals_only,
+                                                       opts.gaf_output,
+                                                       opts.trav_padding);
         graph_caller = unique_ptr<GraphCaller>(vcf_genotyper);
-    } else if (legacy) {
+    } else if (opts.legacy) {
         // de-novo caller (port of the old vg call code, which requires a support based caller)
         LegacyCaller* legacy_caller = new LegacyCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
                                                        *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller.get()),
                                                        *snarl_manager,
-                                                       sample_name, ref_paths, ref_path_offsets, ref_path_ploidies);
+                                                       opts.sample_name, opts.ref_paths, opts.ref_path_offsets, ref_path_ploidies);
         graph_caller = unique_ptr<GraphCaller>(legacy_caller);
     } else {
         // flow caller can take any kind of traversal finder.  two are supported for now:
         
-        if (!gbwt_filename.empty() || gbz_paths) {
+        if (!opts.gbwt_filename.empty() || opts.gbz_paths) {
             // GBWT traversals
-            if (!gbz_paths) {
-                gbwt_index_up = vg::io::VPKG::load_one<gbwt::GBWT>(gbwt_filename);
+            if (!opts.gbz_paths) {
+                gbwt_index_up = vg::io::VPKG::load_one<gbwt::GBWT>(opts.gbwt_filename);
                 gbwt_index = gbwt_index_up.get();
                 if (gbwt_index == nullptr) {
-                    logger.error() << "unable to load GBWT index from file: " << gbwt_filename << endl;
+                    logger.error() << "unable to load GBWT index from file: " << opts.gbwt_filename << endl;
                 }
             }
             GBWTTraversalFinder* gbwt_traversal_finder = new GBWTTraversalFinder(*graph, *gbwt_index);
@@ -2350,10 +2382,10 @@ int main_call(int argc, char** argv) {
             // create the flow traversal finder
             // A site longer than the average support threshold is searched by average flow too.
             traversal_finder = make_unique<FlowTraversalFinder>(*graph, max_yens_traversals, node_support, edge_support,
-                                                                max_allele_len, avg_trav_threshold);
+                                                                opts.max_allele_len, avg_trav_threshold);
         }
 
-        if (read_likelihood) {
+        if (opts.read_likelihood) {
             // The caller reads the sites through the SnarlDecomposition interface. The adapter over
             // the loaded snarls gives it the same sites as every other caller.
             try {
@@ -2364,70 +2396,70 @@ int main_call(int argc, char** argv) {
                                << "call; find the snarls with vg snarls -A integrated, which makes none"
                                << endl;
             }
-            multipass_output.reset(new SortedVCFWriter(sample_name));
+            multipass_output.reset(new SortedVCFWriter(opts.sample_name));
             multipass_caller.reset(new multipass::MultiPassCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
                                                        *read_likelihood_caller, *multipass_sites,
-                                                       *multipass_output, sample_name,
+                                                       *multipass_output, opts.sample_name,
                                                        dynamic_cast<SiteTraversalFinder&>(*traversal_finder),
                                                        multipass::ReferencePathTable(
-                                                           ref_paths, ref_path_offsets,
+                                                           opts.ref_paths, opts.ref_path_offsets,
                                                            ref_path_ploidies),
-                                                       genotype_snarls,
-                                                       make_pair(min_allele_len, max_allele_len)));
-        } else if (top_down) {
+                                                       opts.genotype_snarls,
+                                                       make_pair(opts.min_allele_len, opts.max_allele_len)));
+        } else if (opts.top_down) {
             // Use FlowCaller with nested mode enabled (top-down genotype propagation)
             graph_caller.reset(new FlowCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
                                               *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller.get()),
                                               *snarl_manager,
-                                              sample_name, *traversal_finder, ref_paths, ref_path_offsets,
+                                              opts.sample_name, *traversal_finder, opts.ref_paths, opts.ref_path_offsets,
                                               ref_path_ploidies,
                                               alignment_emitter.get(),
-                                              traversals_only,
-                                              gaf_output,
-                                              trav_padding,
-                                              genotype_snarls,
-                                              make_pair(min_allele_len, max_allele_len),
+                                              opts.traversals_only,
+                                              opts.gaf_output,
+                                              opts.trav_padding,
+                                              opts.genotype_snarls,
+                                              make_pair(opts.min_allele_len, opts.max_allele_len),
                                               true,  // nested mode enabled
-                                              star_allele));
-        } else if (bottom_up) {
+                                              opts.star_allele));
+        } else if (opts.bottom_up) {
             // Use NestedFlowCaller (bottom-up snarl merging, original nested algorithm)
             graph_caller.reset(new NestedFlowCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
                                                     *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller.get()),
                                                     *snarl_manager,
-                                                    sample_name, *traversal_finder, ref_paths, ref_path_offsets,
+                                                    opts.sample_name, *traversal_finder, opts.ref_paths, opts.ref_path_offsets,
                                                     ref_path_ploidies,
                                                     alignment_emitter.get(),
-                                                    traversals_only,
-                                                    gaf_output,
-                                                    trav_padding,
-                                                    genotype_snarls));
+                                                    opts.traversals_only,
+                                                    opts.gaf_output,
+                                                    opts.trav_padding,
+                                                    opts.genotype_snarls));
         } else {
             graph_caller.reset(new FlowCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
                                               *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller.get()),
                                               *snarl_manager,
-                                              sample_name, *traversal_finder, ref_paths, ref_path_offsets,
+                                              opts.sample_name, *traversal_finder, opts.ref_paths, opts.ref_path_offsets,
                                               ref_path_ploidies,
                                               alignment_emitter.get(),
-                                              traversals_only,
-                                              gaf_output,
-                                              trav_padding,
-                                              genotype_snarls,
-                                              make_pair(min_allele_len, max_allele_len)));
+                                              opts.traversals_only,
+                                              opts.gaf_output,
+                                              opts.trav_padding,
+                                              opts.genotype_snarls,
+                                              make_pair(opts.min_allele_len, opts.max_allele_len)));
         }
     }
 
     // By default, snarls have no size cap when the read-likelihood genotyper takes alleles from
     // haplotypes. Everywhere else they are capped at 10000 edges, which keeps Yen's traversal
     // search off very large snarls.
-    if (!is_explicit("max-snarl-edges")) {
-        max_snarl_edges_opt = (read_likelihood && gbwt_enumeration) ? 0 : 10000;
+    if (!opts.is_explicit("max-snarl-edges")) {
+        opts.max_snarl_edges_opt = (opts.read_likelihood && gbwt_enumeration) ? 0 : 10000;
     }
     // The constructors do not take the cap, so we set it on whichever caller was built.
     if (auto* flow_caller = dynamic_cast<FlowCaller*>(graph_caller.get())) {
-        flow_caller->set_max_snarl_edges(max_snarl_edges_opt);
+        flow_caller->set_max_snarl_edges(opts.max_snarl_edges_opt);
     }
     if (multipass_caller != nullptr) {
-        multipass_caller->set_max_snarl_edges(max_snarl_edges_opt);
+        multipass_caller->set_max_snarl_edges(opts.max_snarl_edges_opt);
     }
 
     // Where the records go: the writer of whichever caller was built.
@@ -2457,74 +2489,74 @@ int main_call(int argc, char** argv) {
     // differing only inside nested snarls, is called as the reference allele, and the differences
     // are called at the nested snarls. It is part of the read-likelihood genotyper, and on by
     // default there.
-    if (!read_likelihood) {
-        nested_calling = false;
+    if (!opts.read_likelihood) {
+        opts.nested_calling = false;
     }
     // An explicit --regenotype without read phasing is an error. One set by a preset is turned
     // off, as with --preset ont --no-read-phasing.
-    if (regenotype && !read_phasing) {
-        if (is_explicit("regenotype")) {
+    if (opts.regenotype && !opts.read_phasing) {
+        if (opts.is_explicit("regenotype")) {
             cerr << "error [vg call]: --regenotype needs --read-phasing, which gives each read"
                  << " the strand log-odds it uses" << endl;
             return 1;
         }
-        regenotype = false;
+        opts.regenotype = false;
     }
     // Splitting homozygous sites, placing heterozygous reads by phase, and re-genotyping all use
     // each read's strand log-odds, which read phasing computes.
-    if (anchor_params.hom_split && !read_phasing) {
+    if (opts.anchor_params.hom_split && !opts.read_phasing) {
         cerr << "error [vg call]: --anchors-hom-split needs --read-phasing, which gives each read"
              << " the strand log-odds the split uses" << endl;
         return 1;
     }
     // Placing heterozygous reads by phase is on by default, and has no effect without read
     // phasing, so we only refuse it when it was asked for.
-    if (anchor_params.phase_hets && is_explicit("anchors-phase-hets") && !read_phasing) {
+    if (opts.anchor_params.phase_hets && opts.is_explicit("anchors-phase-hets") && !opts.read_phasing) {
         cerr << "error [vg call]: --anchors-phase-hets needs --read-phasing,"
              << " which gives each read the strand log-odds it uses" << endl;
         return 1;
     }
     // -A already calls every nested snarl as a snarl of its own, so with nested calling each would
     // be called twice.
-    if (nested_calling && all_snarls) {
-        if (is_explicit("nested")) {
+    if (opts.nested_calling && opts.all_snarls) {
+        if (opts.is_explicit("nested")) {
             cerr << "error [vg call]: -A/--all-snarls calls every snarl independently while"
                  << " --nested calls children through their parent; they are alternatives, not a"
                  << " combination" << endl;
             return 1;
         }
-        nested_calling = false;
+        opts.nested_calling = false;
     }
     if (multipass_caller != nullptr) {
         // The linkage model can change a record's GQN, so the caller re-applies the lowconf
         // filter with the same threshold.
-        multipass_caller->set_linkage_min_confidence(min_confidence);
+        multipass_caller->set_linkage_min_confidence(opts.min_confidence);
     }
     // --atomize-blocks splits up the records of nested calling, so it needs nested calling. The
     // checks that depend only on the options were made before the graph was loaded.
-    if (atomize_blocks) {
-        if (!nested_calling) {
-            if (is_explicit("atomize-blocks")) {
+    if (opts.atomize_blocks) {
+        if (!opts.nested_calling) {
+            if (opts.is_explicit("atomize-blocks")) {
                 cerr << "error [vg call]: --atomize-blocks needs nested calling (--nested), which is"
                      << " on by default under --read-likelihood" << endl;
                 return 1;
             }
-            atomize_blocks = false;
+            opts.atomize_blocks = false;
         }
-        if (atomize_blocks) {
+        if (opts.atomize_blocks) {
             multipass_caller->set_atomize_blocks(true);
         }
     }
 
-    if (flatten_records && multipass_caller != nullptr) {
+    if (opts.flatten_records && multipass_caller != nullptr) {
         multipass_caller->set_flatten_records(true);
-        multipass_caller->set_flatten_distance(flatten_distance);
+        multipass_caller->set_flatten_distance(opts.flatten_distance);
     }
-    if (read_consensus.enabled && multipass_caller != nullptr) {
-        multipass_caller->set_read_consensus(read_consensus);
+    if (opts.read_consensus.enabled && multipass_caller != nullptr) {
+        multipass_caller->set_read_consensus(opts.read_consensus);
     }
 
-    if (nested_calling) {
+    if (opts.nested_calling) {
         multipass_caller->set_nested_calling(true);
     }
 
@@ -2535,11 +2567,11 @@ int main_call(int argc, char** argv) {
     // Write the nesting INFO tags (such as LV and PS) with -A, --top-down or --bottom-up, and
     // when off-reference chains are genotyped. A record on a gref fragment contig lies inside a
     // non-reference allele, and only these tags say so.
-    bool nesting_tags = all_snarls || top_down || bottom_up || off_ref_nesting;
+    bool nesting_tags = opts.all_snarls || opts.top_down || opts.bottom_up || opts.off_ref_nesting;
     // The snarl tree the nesting tags are read from, for a caller other than the read-likelihood
     // one, which has its own. It is made now so that a unary snarl is refused before calling.
     unique_ptr<SnarlManagerDecomposition> nesting_sites;
-    if (nesting_tags && !gaf_output && multipass_caller == nullptr) {
+    if (nesting_tags && !opts.gaf_output && multipass_caller == nullptr) {
         try {
             nesting_sites.reset(new SnarlManagerDecomposition(*snarl_manager, *graph));
         } catch (const std::invalid_argument&) {
@@ -2550,12 +2582,12 @@ int main_call(int argc, char** argv) {
         }
     }
 
-    if (!gaf_output) {
+    if (!opts.gaf_output) {
         // Init The VCF
         assert(vcf_out != nullptr);
         vcf_out->set_nested(nesting_tags);
         if (multipass_caller != nullptr) {
-            multipass_caller->set_off_reference_nesting(off_ref_nesting);
+            multipass_caller->set_off_reference_nesting(opts.off_ref_nesting);
         }
         vcf_out->set_gref_levels(std::move(gref_levels));
         vcf_out->set_translation(translation.get());
@@ -2564,80 +2596,80 @@ int main_call(int argc, char** argv) {
         // read-likelihood genotyper's likelihoods. If either is missing, the default weight is set
         // to 0, and an explicit weight is an error. This is decided first because phasing, the mosaic
         // and nested calling depend on it.
-        if (linkage_weight > 0.0 && !(gbwt_index != nullptr && read_likelihood)) {
-            if (is_explicit("linkage-weight")) {
+        if (opts.linkage_weight > 0.0 && !(gbwt_index != nullptr && opts.read_likelihood)) {
+            if (opts.is_explicit("linkage-weight")) {
                 cerr << "error [vg call]: --linkage-weight needs haplotype enumeration (-z or -g) "
                      << "and --read-likelihood" << endl;
                 return 1;
             }
-            linkage_weight = 0.0;
+            opts.linkage_weight = 0.0;
         }
-        if (!anchors_out.empty() && !read_likelihood) {
+        if (!opts.anchors_out.empty() && !opts.read_likelihood) {
             // Anchors need the read-likelihood genotyper's per-read allele likelihoods.
             logger.error() << "--anchors-out needs --read-likelihood, which computes the per-read "
                            << "allele likelihoods the anchors are built from" << endl;
         }
-        if (!mosaic_out.empty() && linkage_weight <= 0.0) {
+        if (!opts.mosaic_out.empty() && opts.linkage_weight <= 0.0) {
             // The mosaic is built from the linkage model's phasing.
             logger.error() << "--mosaic-out needs the linkage model, which needs haplotype "
                            << "enumeration (-z or -g) and --read-likelihood" << endl;
         }
-        if (!mosaic_out.empty() && is_explicit("phased") && !phased_output) {
+        if (!opts.mosaic_out.empty() && opts.is_explicit("phased") && !opts.phased_output) {
             // The mosaic is written from the phasing, so it cannot be written without it.
             logger.error() << "--mosaic-out cannot be combined with --no-phased, because the mosaic "
                            << "is written from the phasing" << endl;
         }
-        if (phased_output && linkage_weight <= 0.0) {
+        if (opts.phased_output && opts.linkage_weight <= 0.0) {
             // Phasing comes from the linkage model. Without it, an explicit --phased is an error,
             // and the default is turned off.
-            if (is_explicit("phased")) {
+            if (opts.is_explicit("phased")) {
                 logger.error() << "--phased needs the linkage model, which needs haplotype "
                                << "enumeration (-z or -g) and --read-likelihood" << endl;
             }
-            phased_output = false;
+            opts.phased_output = false;
         }
-        if (read_consensus.enabled && read_consensus.min_gain <= 0.0) {
+        if (opts.read_consensus.enabled && opts.read_consensus.min_gain <= 0.0) {
             logger.error() << "--consensus-min-gain must be more than 0" << endl;
         }
-        if (read_consensus.enabled && !phased_output) {
+        if (opts.read_consensus.enabled && !opts.phased_output) {
             // The step compares the reads of a strand with what the phase puts on it.
             logger.error() << "--read-consensus needs the phase the linkage model gives each "
                            << "site (--phased), which needs haplotype enumeration (-z or -g)"
                            << endl;
         }
-        if (flatten_records && !phased_output) {
+        if (opts.flatten_records && !opts.phased_output) {
             // A flat record spells a strand, and the phase says which strand carries which
             // allele at each site.
             logger.error() << "--flatten-records needs the phase the linkage model gives each "
                            << "site (--phased), which needs haplotype enumeration (-z or -g)"
                            << endl;
         }
-        if (nested_calling && linkage_weight > 0.0 && !phased_output) {
+        if (opts.nested_calling && opts.linkage_weight > 0.0 && !opts.phased_output) {
             // Where the linkage model runs, a nested site's ploidy and strand come from its
             // parent's phased genotype, so nested calling needs phasing. An explicit --nested is
             // an error. The default is turned off.
-            if (is_explicit("nested")) {
+            if (opts.is_explicit("nested")) {
                 cerr << "error [vg call]: --nested needs --phased where the linkage model runs, "
                      << "because a nested site's ploidy and strand come from its parent's phased "
                      << "genotype" << endl;
                 return 1;
             }
             // Nested calling was turned on in the caller above, so it is turned off there too.
-            nested_calling = false;
+            opts.nested_calling = false;
             multipass_caller->set_nested_calling(false);
-            if (show_progress) {
+            if (opts.show_progress) {
                 logger.info() << "Nested calling is off under --no-phased: a nested site's ploidy "
                               << "and strand come from its parent's phased genotype" << endl;
             }
         }
-        if (linkage_weight > 0.0) {
+        if (opts.linkage_weight > 0.0) {
             const map<PanelHaplotype, size_t> hap_index =
                 number_panel_haplotypes(*gbwt_index, linkage_sequence_to_haplotype);
             // The model's states are pairs of haplotypes, so it needs at least two.
             if (hap_index.size() < 2) {
                 cerr << "warning [vg call]: linkage disabled -- the GBWT carries "
                      << hap_index.size() << " haplotype(s) and the model needs at least 2" << endl;
-                linkage_weight = 0.0;
+                opts.linkage_weight = 0.0;
                 refuse_phase_dependents("and the linkage model needs at least 2 haplotypes");
             } else {
                 // The default weight suits panels of tens of haplotypes, and does little on very
@@ -2649,55 +2681,55 @@ int main_call(int argc, char** argv) {
                          << endl;
                 }
                 LinkageModel::Params linkage_params;
-                linkage_params.weight = linkage_weight;
-                linkage_params.scale = linkage_scale;
-                linkage_params.freq_prior = linkage_freq_prior;
-                linkage_params.mutation = linkage_mutation;
-                linkage_params.hp_prior = hp_prior;
-                linkage_params.hp_prior_run = (size_t)hp_prior_run;
+                linkage_params.weight = opts.linkage_weight;
+                linkage_params.scale = opts.linkage_scale;
+                linkage_params.freq_prior = opts.linkage_freq_prior;
+                linkage_params.mutation = opts.linkage_mutation;
+                linkage_params.hp_prior = opts.hp_prior;
+                linkage_params.hp_prior_run = (size_t)opts.hp_prior_run;
                 linkage_collector.reset(new LinkageCollector(linkage_params, hap_index.size()));
                 multipass_caller->set_linkage(linkage_collector.get(), gbwt_index,
                                               &linkage_sequence_to_haplotype);
-                multipass_caller->set_emit_phasing(phased_output);
+                multipass_caller->set_emit_phasing(opts.phased_output);
                 vector<string> hap_names = panel_haplotype_names(gbwt_index->metadata, hap_index);
                 // The mosaic's rows name only the contig, so it also records the full names of
                 // the reference paths.
                 multipass_caller->set_mosaic_out(multipass::MosaicParams{
-                    .path = mosaic_out,
+                    .path = opts.mosaic_out,
                     .graph_name = graph_filename,
                     .haplotype_names = hap_names,
-                    .reference_paths = ref_paths,
-                    .patch_gaps = mosaic_patch_gaps,
-                    .keep_nested = mosaic_keep_nested,
-                    .connect_unexplained = mosaic_connect_unexplained,
-                    .exact = mosaic_exact,
+                    .reference_paths = opts.ref_paths,
+                    .patch_gaps = opts.mosaic_patch_gaps,
+                    .keep_nested = opts.mosaic_keep_nested,
+                    .connect_unexplained = opts.mosaic_connect_unexplained,
+                    .exact = opts.mosaic_exact,
                 });
             }
-            if (show_progress) {
+            if (opts.show_progress) {
                 logger.info() << "Linkage: " << hap_index.size() << " panel haplotypes over "
                               << gbwt_index->sequences() << " GBWT sequences" << endl;
             }
         }
-        if (!anchors_out.empty()) {
+        if (!opts.anchors_out.empty()) {
             // The anchor file names the read file, since its read offsets refer to those reads.
-            anchor_params.fill_spacing = (size_t)anchors_fill;
+            opts.anchor_params.fill_spacing = (size_t)opts.anchors_fill;
             multipass_caller->set_anchors_out(
-                anchors_out, anchor_params, graph_filename, reads.reads_file(), min_mismap_prob,
-                FillScoreParams{.use_mapping_quality = !no_mismap_term,
-                                .min_mismap = min_mismap_prob,
-                                .max_mismap = max_mismap_prob});
+                opts.anchors_out, opts.anchor_params, graph_filename, opts.reads.reads_file(), opts.min_mismap_prob,
+                FillScoreParams{.use_mapping_quality = !opts.no_mismap_term,
+                                .min_mismap = opts.min_mismap_prob,
+                                .max_mismap = opts.max_mismap_prob});
         }
         if (multipass_caller != nullptr) {
-            multipass_caller->set_read_phasing(read_phasing, read_phasing_params);
-            if (off_panel) {
+            multipass_caller->set_read_phasing(opts.read_phasing, opts.read_phasing_params);
+            if (opts.off_panel) {
                 // The reads are counted as they are fetched, from the first site on.
                 EditCountParams count_params;
-                count_params.bar = &off_panel_bar;
+                count_params.bar = &opts.off_panel_bar;
                 read_source->count_edits(graph, count_params);
-                multipass_caller->set_off_panel(read_source.get(), off_panel_bar);
+                multipass_caller->set_off_panel(read_source.get(), opts.off_panel_bar);
             }
             multipass_caller->set_read_source(read_source.get());
-            multipass_caller->set_regenotype(regenotype, regenotype_params, regenotype_passes);
+            multipass_caller->set_regenotype(opts.regenotype, opts.regenotype_params, opts.regenotype_passes);
         }
         // Merge similar called ALT alleles (-L/--cluster) in the records of each caller that
         // builds its records with a SiteEmitter.
@@ -2712,15 +2744,15 @@ int main_call(int argc, char** argv) {
             site_emitter = &legacy_caller->site_emitter;
         }
         if (site_emitter != nullptr) {
-            site_emitter->allele_merge_threshold = cluster_threshold;
-            site_emitter->allele_merge_min_len = cluster_min_allele_len;
+            site_emitter->allele_merge_threshold = opts.cluster_threshold;
+            site_emitter->allele_merge_min_len = opts.cluster_min_allele_len;
         }
         // The fields of the read-likelihood caller come before MAT, the field that records merged
         // alleles, and the genotyper's fields come after it.
         if (multipass_caller != nullptr) {
             multipass_caller->add_header_lines();
         }
-        if (cluster_threshold < 1.0) {
+        if (opts.cluster_threshold < 1.0) {
             vcf_out->add_info_line(
                 "##INFO=<ID=MAT,Number=.,Type=String,Description=\"Merged Allele Traversal: "
                 "ALT alleles merged after genotyping by -L/--cluster, as OLD>NEW:SIMILARITY using "
@@ -2759,10 +2791,10 @@ int main_call(int argc, char** argv) {
     }
 
     if (multipass_caller != nullptr) {
-        multipass_caller->set_group_candidates(group_candidates);
-        multipass_caller->set_show_progress(show_progress);
+        multipass_caller->set_group_candidates(opts.group_candidates);
+        multipass_caller->set_show_progress(opts.show_progress);
     } else {
-        graph_caller->set_show_progress(show_progress);
+        graph_caller->set_show_progress(opts.show_progress);
     }
     
     // Call the graph
@@ -2771,9 +2803,9 @@ int main_call(int argc, char** argv) {
     // - all_snarls (-A): visit every snarl independently, so RecurseAlways
     // - default: only recurse into children of failed snarls, so RecurseOnFail
     GraphCaller::RecurseType recurse_type;
-    if (top_down) {
+    if (opts.top_down) {
         recurse_type = GraphCaller::RecurseNever;
-    } else if (all_snarls) {
+    } else if (opts.all_snarls) {
         recurse_type = GraphCaller::RecurseAlways;
     } else {
         recurse_type = GraphCaller::RecurseOnFail;
@@ -2783,51 +2815,51 @@ int main_call(int argc, char** argv) {
     // node-ID order, batched by its window, so that each fetched window serves many sites in a row.
     if (dynamic_cast<WindowedSiteReadSource*>(read_source.get()) != nullptr) {
         // Only a run with --read-likelihood has a read source, and it always has multipass_caller.
-        multipass_caller->set_snarl_batching(reads.window_size);
-        if (show_progress) {
-            logger.info() << "Visiting snarls in node-ID order, window " << reads.window_size << endl;
+        multipass_caller->set_snarl_batching(opts.reads.window_size);
+        if (opts.show_progress) {
+            logger.info() << "Visiting snarls in node-ID order, window " << opts.reads.window_size << endl;
         }
     }
 
     if (multipass_caller != nullptr) {
         // Run every pass of the multipass caller.
-        if (show_progress) logger.info() << "Calling top-level snarls" << endl;
+        if (opts.show_progress) logger.info() << "Calling top-level snarls" << endl;
         multipass_caller->call(recurse_type, [&]() {
             // The passes after the first use the read likelihoods that the first pass stored, and
             // read no more reads. So we free the read source's cached windows, which use the most
             // memory, before those passes run.
             if (auto* windowed = dynamic_cast<WindowedSiteReadSource*>(read_source.get())) {
                 size_t freed = windowed->drop_cached_windows();
-                if (show_progress) {
+                if (opts.show_progress) {
                     logger.info() << "Freed the read cache: " << freed << " reads" << endl;
                 }
             }
             // The gaf-base processes hold caches of their own, and no more reads are needed.
             if (auto* gaf_base = dynamic_cast<GafBaseSiteReadSource*>(read_source.get())) {
                 gaf_base->stop_processes();
-                if (show_progress) {
+                if (opts.show_progress) {
                     logger.info() << "Stopped the gaf-base processes" << endl;
                 }
             }
         });
-    } else if (!call_chains) {
+    } else if (!opts.call_chains) {
         // Call each snarl
-        if (show_progress) logger.info() << "Calling top-level snarls" << endl;
+        if (opts.show_progress) logger.info() << "Calling top-level snarls" << endl;
         graph_caller->call_top_level_snarls(*graph, recurse_type);
     } else {
         // Attempt to call chains instead of snarls so that the output traversals are longer
         // Todo: this could probably help in some cases when making VCFs too
-        if (show_progress) logger.info() << "Calling top-level chains" << endl;
+        if (opts.show_progress) logger.info() << "Calling top-level chains" << endl;
         graph_caller->call_top_level_chains(*graph, max_chain_edges, max_chain_trivial_travs, recurse_type);
     }
 
-    if (show_progress) {
+    if (opts.show_progress) {
         if (const auto* windowed = dynamic_cast<const WindowedSiteReadSource*>(read_source.get())) {
-            log_windowed_read_source_stats(logger, *windowed, off_panel);
+            log_windowed_read_source_stats(logger, *windowed, opts.off_panel);
         }
     }
 
-    if (show_progress) {
+    if (opts.show_progress) {
         const auto* graph_calculator =
             dynamic_cast<const GraphAlignedAlleleLikelihoodCalculator*>(likelihood_calculator.get());
         if (graph_calculator != nullptr && graph_calculator->rate_id_fallbacks() > 0) {
@@ -2837,12 +2869,12 @@ int main_call(int argc, char** argv) {
         }
     }
 
-    if (show_progress) logger.info() << "Calling complete" << endl;
+    if (opts.show_progress) logger.info() << "Calling complete" << endl;
 
-    if (!gaf_output) {
+    if (!opts.gaf_output) {
         // Output VCF
         assert(vcf_out != nullptr);
-        if (show_progress) logger.info() << "Writing VCF Variants" << endl;
+        if (opts.show_progress) logger.info() << "Writing VCF Variants" << endl;
         if (multipass_caller != nullptr) {
             // The read-likelihood caller places each record among the sites it called, which
             // include its edit sites.
@@ -2854,7 +2886,7 @@ int main_call(int argc, char** argv) {
         } else {
             vcf_out->write_variants(cout, nesting_sites.get(), graph);
         }
-        if (show_progress) logger.info() << "VCF complete" << endl;        
+        if (opts.show_progress) logger.info() << "VCF complete" << endl;        
     }
 
     // Everything is written. Close what is still open and exit without freeing what calling built,
