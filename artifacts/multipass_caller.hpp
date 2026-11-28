@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -182,7 +183,8 @@ public:
         size_t snarl_batch_window = 0;
     };
 
-    /// Apply `settings`. Call it once, before `add_header_lines` and `call`.
+    /// Apply `settings`. Call it once, before `add_header_lines` and `call`: a second call throws
+    /// `std::logic_error`.
     void configure(const Settings& settings);
 
     /// Add the header lines of this caller's own fields to the output. Call it once, after
@@ -644,6 +646,9 @@ private:
 
     /// Whether to write phased GT and FORMAT/PS.
     bool emit_phasing = false;
+
+    /// Whether `configure` has run.
+    bool configured = false;
 
     /// Writes the mosaic file, if one was asked for.
     MosaicWriter mosaic_writer;

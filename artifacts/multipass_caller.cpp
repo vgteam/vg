@@ -1329,6 +1329,10 @@ bool MultiPassCaller::is_symbolically_reference(const StagedSite& site, int trav
 }
 
 void MultiPassCaller::configure(const Settings& settings) {
+    if (configured) {
+        throw std::logic_error("MultiPassCaller::configure called twice");
+    }
+    configured = true;
     set_max_snarl_edges(settings.max_snarl_edges);
     if (settings.ploidy_regions.has_value()) {
         set_ploidy_regions(*settings.ploidy_regions);

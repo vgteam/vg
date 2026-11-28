@@ -132,7 +132,8 @@ struct CallOptions {
     bool genotype_snarls = false;
     bool top_down = false;
     bool bottom_up = false;
-    // Both on by default, and turned off below where they cannot apply.
+    // Both on by default; check_call_options and resolve_call_settings turn them off where
+    // they cannot apply.
     bool atomize_blocks = true;
     bool nested_calling = true;
     bool group_candidates = true;
@@ -1658,7 +1659,8 @@ static void load_call_graph(CallGraph& loaded, const CallOptions& opts, int argc
             if (opts.show_progress) logger.info() << "Restricting search to GBZ haplotypes" << endl;
             loaded.use_gbz_haplotypes();
         } else if (!opts.read_likelihood) {
-            // Under --read-likelihood, haplotype enumeration is chosen automatically below.
+            // Under --read-likelihood, main_call chooses haplotype enumeration itself once the
+            // graph is loaded.
             logger.info() << "You can restrict the search to GBZ haplotypes, "
                           << "often to the benefict of speed and accuracy, with the -z option" << endl;
         }
@@ -1715,9 +1717,10 @@ static void load_call_graph(CallGraph& loaded, const CallOptions& opts, int argc
 
 /// The reference paths that vg call reports variants against, and what is known about them.
 struct ReferenceSelection {
-    // in order to add subpath support, we let all ref_paths be subpaths and then convert coordinates
-    // on VCF export.  the exception is writing the header where we need base paths. we keep
-    // track of them the best we can here (just for writing the ##contigs)
+    /// The length of each base path that a selected path is, or is a subpath of, by base path
+    /// name, for the ##contig lines. The selected paths may be subpaths, whose coordinates are
+    /// converted to those of their base paths as the VCF is written. A length is the largest end
+    /// coordinate of the base path's subpaths, unless -l gives it.
     unordered_map<string, size_t> basepath_length_map;
     // The gRef nesting level of each selected gRef contig, for INFO/CH, by the contig name the VCF
     // uses.
@@ -1947,8 +1950,9 @@ static ReferenceSelection select_reference_paths(CallOptions& opts, CallGraph& l
                 break;
             }
         }
-        // The callers only implement ploidy 1 and 2. We check -d for this above, and each -R rule
-        // here, since an unsupported ploidy would abort in the caller.
+        // The callers only implement ploidy 1 and 2. main_call checks -d for this once the graph
+        // is loaded, and this checks each -R rule, since an unsupported ploidy would abort in the
+        // caller.
         if (path_ploidy != 1 && path_ploidy != 2) {
             logger.error() << "ploidy " << path_ploidy << " assigned to path \"" << ref_path
                            << "\" by -R/--ploidy-regex must be 1 or 2" << endl;
@@ -2246,7 +2250,8 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
                    "because a nested site's ploidy and strand come from its parent's phased "
                    "genotype");
         }
-        // Nested calling was turned on in the settings above, so it is turned off there too.
+        // resolve_call_settings turned nested calling on in `settings`, so it is turned off
+        // there too.
         opts.nested_calling = false;
         settings.nested_calling = false;
         if (opts.show_progress) {
@@ -2737,7 +2742,7 @@ int main_call(int argc, char** argv) {
     // The linkage model needs --read-likelihood, haplotypes to enumerate alleles from (-z or -g)
     // and a positive --linkage-weight. We check this before the likelihood calculator is built,
     // so that the calculator does not collect read-phasing evidence that nothing will use. A GBWT
-    // with too few haplotypes is found only once it is loaded, below.
+    // with too few haplotypes is found only once it is loaded, while the caller is built.
     if (const bool haplotypes_given = loaded.gbwt_index != nullptr || !opts.gbwt_filename.empty();
         !(opts.read_likelihood && haplotypes_given && opts.linkage_weight > 0.0)) {
         refuse_phase_dependents("and the linkage model needs --read-likelihood, haplotype "
@@ -3058,8 +3063,8 @@ int main_call(int argc, char** argv) {
         } else {
             snarl_caller->add_header_lines(*vcf_out);
         }
-        // The header declares the base paths found above, by the names the records have in their
-        // CHROM column, rather than any path of the graph.
+        // The header declares the base paths that select_reference_paths found, by the names the
+        // records have in their CHROM column, rather than any path of the graph.
         set_vcf_contigs(*vcf_out, refs.basepath_length_map,
                         dynamic_cast<VCFGenotyper*>(graph_caller.get()));
     }
@@ -3082,7 +3087,8 @@ int main_call(int argc, char** argv) {
         recurse_type = GraphCaller::RecurseOnFail;
     }
 
-    // The MultiPassCaller batches the snarls by the window of a windowed read source.
+    // Report the batching that resolve_call_settings set: the MultiPassCaller visits the snarls
+    // in node-ID order, in the windows of a windowed read source.
     if (dynamic_cast<WindowedSiteReadSource*>(genotyper.read_source.get()) != nullptr) {
         if (opts.show_progress) {
             logger.info() << "Visiting snarls in node-ID order, window " << opts.reads.window_size << endl;
