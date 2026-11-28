@@ -41,6 +41,18 @@ using namespace vg::subcommand;
 
 const string DEFAULT_SAMPLE_NAME = "SAMPLE";
 
+/// Sites longer than this many bases, and nodes with more than this much support, are scored by
+/// their average support rather than their least.
+const size_t avg_trav_threshold = 50;
+const size_t avg_node_threshold = 50;
+/// The bounds on the bins of the read-depth index of the Poisson caller, and its scale factor.
+const size_t min_depth_bin_width = 50;
+const size_t max_depth_bin_width = 50000000;
+const double depth_scale_fac = 1.5;
+// used to merge up snarls from chains when generating traversals
+const size_t max_chain_edges = 1000;
+const size_t max_chain_trivial_travs = 5;
+
 /// Join items into one list, separated by ", ".
 static string join_with_commas(const vector<string>& items) {
     stringstream joined;
@@ -1392,6 +1404,13 @@ static CallOptions parse_call_options(int argc, char** argv, const Logger& logge
     return opts;
 }
 
+/// Refuse a combination of options, with `message`, and exit. These refusals keep the wording
+/// "error [vg call]: " that they had before vg call used a Logger.
+[[noreturn]] static void refuse(const string& message) {
+    cerr << "error [vg call]: " << message << endl;
+    exit(EXIT_FAILURE);
+}
+
 /// The thresholds of the support-based callers, from -m, -b and -e. A threshold of -1 leaves the
 /// caller's own default.
 struct SupportThresholds {
@@ -1462,22 +1481,17 @@ static SupportThresholds parse_support_thresholds(const CallOptions& opts, const
 
 /**
  * Check the options that need nothing but each other, and turn off --atomize-blocks where -a
- * makes it inapplicable. A conflict is a user error, which exits, except for the two that
- * return false.
+ * makes it inapplicable. A conflict is a user error, which exits.
  */
-static bool check_call_options(CallOptions& opts, const Logger& logger) {
+static void check_call_options(CallOptions& opts, const Logger& logger) {
     if (opts.trav_padding > 0 && opts.traversals_only == false) {
         logger.error() << "-M option can only be used in conjunction with -T" << endl;
     }
     if (!(opts.linkage_mutation > 0.0 && opts.linkage_mutation <= 0.5)) {
-        cerr << "error [vg call]: --linkage-mutation takes a probability above 0 and at most 0.5"
-             << endl;
-        return false;
+        refuse("--linkage-mutation takes a probability above 0 and at most 0.5");
     }
     if (opts.hp_prior < 0.0 || opts.hp_prior_run < 1) {
-        cerr << "error [vg call]: --hp-prior takes a value >= 0, and --hp-prior-run a run of at least 1"
-             << endl;
-        return false;
+        refuse("--hp-prior takes a value >= 0, and --hp-prior-run a run of at least 1");
     }
     // --atomize-blocks is on by default, so where it cannot apply we turn it off, and only an
     // explicit --atomize-blocks is an error. These checks depend only on the options, so they run
@@ -1519,7 +1533,6 @@ static bool check_call_options(CallOptions& opts, const Logger& logger) {
     if (!opts.ploidy_bed_filename.empty() && opts.ploidy_preset.has_value()) {
         logger.error() << "--ploidy-bed cannot be used with --ploidy-preset" << endl;
     }
-    return true;
 }
 
 /// Check -L/--cluster and --cluster-min-len against the other options. A conflict is a user
@@ -2087,12 +2100,12 @@ static void build_read_likelihood_genotyper(ReadLikelihoodGenotyper& built, Call
 
 /**
  * Decide the settings of nested calling, re-genotyping, block records, flat records and read
- * consensus, now that the caller is built, and copy them into the MultiPassCaller's `settings`
- * where `multipass`. An explicit option that cannot apply is an error, reported and returned as
- * false; one that a default or a preset turned on is turned off.
+ * consensus, now that the caller is built, and copy them into the MultiPassCaller's `settings`,
+ * if there is one. An explicit option that cannot apply is a user error, which exits; one that a
+ * default or a preset turned on is turned off.
  */
-static bool resolve_call_settings(CallOptions& opts, bool multipass,
-                                  multipass::MultiPassCaller::Settings& settings) {
+static void resolve_call_settings(CallOptions& opts,
+                                  multipass::MultiPassCaller::Settings* settings) {
     // Nested calling: a called traversal that takes the reference's route through a snarl,
     // differing only inside nested snarls, is called as the reference allele, and the differences
     // are called at the nested snarls. It is part of the read-likelihood genotyper, and on by
@@ -2104,79 +2117,73 @@ static bool resolve_call_settings(CallOptions& opts, bool multipass,
     // off, as with --preset ont --no-read-phasing.
     if (opts.regenotype && !opts.read_phasing) {
         if (opts.is_explicit("regenotype")) {
-            cerr << "error [vg call]: --regenotype needs --read-phasing, which gives each read"
-                 << " the strand log-odds it uses" << endl;
-            return false;
+            refuse("--regenotype needs --read-phasing, which gives each read"
+                   " the strand log-odds it uses");
         }
         opts.regenotype = false;
     }
     // Splitting homozygous sites, placing heterozygous reads by phase, and re-genotyping all use
     // each read's strand log-odds, which read phasing computes.
     if (opts.anchor_params.hom_split && !opts.read_phasing) {
-        cerr << "error [vg call]: --anchors-hom-split needs --read-phasing, which gives each read"
-             << " the strand log-odds the split uses" << endl;
-        return false;
+        refuse("--anchors-hom-split needs --read-phasing, which gives each read"
+               " the strand log-odds the split uses");
     }
     // Placing heterozygous reads by phase is on by default, and has no effect without read
     // phasing, so we only refuse it when it was asked for.
     if (opts.anchor_params.phase_hets && opts.is_explicit("anchors-phase-hets") && !opts.read_phasing) {
-        cerr << "error [vg call]: --anchors-phase-hets needs --read-phasing,"
-             << " which gives each read the strand log-odds it uses" << endl;
-        return false;
+        refuse("--anchors-phase-hets needs --read-phasing,"
+               " which gives each read the strand log-odds it uses");
     }
     // -A already calls every nested snarl as a snarl of its own, so with nested calling each would
     // be called twice.
     if (opts.nested_calling && opts.all_snarls) {
         if (opts.is_explicit("nested")) {
-            cerr << "error [vg call]: -A/--all-snarls calls every snarl independently while"
-                 << " --nested calls children through their parent; they are alternatives, not a"
-                 << " combination" << endl;
-            return false;
+            refuse("-A/--all-snarls calls every snarl independently while"
+                   " --nested calls children through their parent; they are alternatives, not a"
+                   " combination");
         }
         opts.nested_calling = false;
     }
-    if (multipass) {
+    if (settings != nullptr) {
         // The linkage model can change a record's GQN, so the caller re-applies the lowconf
         // filter with the same threshold.
-        settings.linkage_min_confidence = opts.min_confidence;
+        settings->linkage_min_confidence = opts.min_confidence;
     }
     // --atomize-blocks splits up the records of nested calling, so it needs nested calling. The
     // checks that depend only on the options were made before the graph was loaded.
     if (opts.atomize_blocks) {
         if (!opts.nested_calling) {
             if (opts.is_explicit("atomize-blocks")) {
-                cerr << "error [vg call]: --atomize-blocks needs nested calling (--nested), which is"
-                     << " on by default under --read-likelihood" << endl;
-                return false;
+                refuse("--atomize-blocks needs nested calling (--nested), which is"
+                       " on by default under --read-likelihood");
             }
             opts.atomize_blocks = false;
         }
-        if (opts.atomize_blocks) {
-            settings.atomize_blocks = true;
+        if (opts.atomize_blocks && settings != nullptr) {
+            settings->atomize_blocks = true;
         }
     }
 
-    if (opts.flatten_records && multipass) {
-        settings.flatten_records = true;
-        settings.flatten_distance = opts.flatten_distance;
+    if (opts.flatten_records && settings != nullptr) {
+        settings->flatten_records = true;
+        settings->flatten_distance = opts.flatten_distance;
     }
-    if (opts.read_consensus.enabled && multipass) {
-        settings.read_consensus = opts.read_consensus;
+    if (opts.read_consensus.enabled && settings != nullptr) {
+        settings->read_consensus = opts.read_consensus;
     }
 
-    if (opts.nested_calling) {
-        settings.nested_calling = true;
+    if (opts.nested_calling && settings != nullptr) {
+        settings->nested_calling = true;
     }
-    return true;
 }
 
 /**
  * Decide whether the linkage model runs, and with it phasing, under the haplotypes `gbwt_index`.
  * Refuse the mosaic, read consensus and flat records without phasing, and turn nested calling off
  * in `settings` where the linkage model runs without phasing. An explicit option that cannot apply
- * is an error: some exit, and the others are reported and returned as false.
+ * is a user error, which exits.
  */
-static bool resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_index,
+static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_index,
                                      multipass::MultiPassCaller::Settings& settings,
                                      const Logger& logger) {
     // The linkage model compares genotypes with the haplotypes (-z or -g), and uses the
@@ -2185,9 +2192,8 @@ static bool resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
     // and nested calling depend on it.
     if (opts.linkage_weight > 0.0 && !(gbwt_index != nullptr && opts.read_likelihood)) {
         if (opts.is_explicit("linkage-weight")) {
-            cerr << "error [vg call]: --linkage-weight needs haplotype enumeration (-z or -g) "
-                 << "and --read-likelihood" << endl;
-            return false;
+            refuse("--linkage-weight needs haplotype enumeration (-z or -g) "
+                   "and --read-likelihood");
         }
         opts.linkage_weight = 0.0;
     }
@@ -2236,10 +2242,9 @@ static bool resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
         // parent's phased genotype, so nested calling needs phasing. An explicit --nested is
         // an error. The default is turned off.
         if (opts.is_explicit("nested")) {
-            cerr << "error [vg call]: --nested needs --phased where the linkage model runs, "
-                 << "because a nested site's ploidy and strand come from its parent's phased "
-                 << "genotype" << endl;
-            return false;
+            refuse("--nested needs --phased where the linkage model runs, "
+                   "because a nested site's ploidy and strand come from its parent's phased "
+                   "genotype");
         }
         // Nested calling was turned on in the settings above, so it is turned off there too.
         opts.nested_calling = false;
@@ -2249,7 +2254,211 @@ static bool resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
                           << "and strand come from its parent's phased genotype" << endl;
         }
     }
-    return true;
+}
+
+/// The read support from a pack file (-k), which the support-based genotypers read and which
+/// candidate alleles can be found from by flow.
+struct PackSupport {
+    unique_ptr<Packer> packer;
+    unique_ptr<TraversalSupportFinder> support_finder;
+    /// The read depth along the reference paths, which the Poisson caller reads.
+    vg::algorithms::BinnedDepthIndex depth_index;
+};
+
+/// Load the pack file (-k) into `support`, and make the finder of each traversal's support from it.
+static void load_pack_support(PackSupport& support, const CallOptions& opts, PathHandleGraph* graph,
+                              SnarlManager& snarl_manager, const Logger& logger) {
+    // Load our packed supports (they must have come from vg pack on graph)
+    support.packer = unique_ptr<Packer>(new Packer(graph));
+    if (opts.show_progress) logger.info() << "Loading pack file " << opts.pack_filename << endl;
+    support.packer->load_from_file(opts.pack_filename);
+    if (opts.show_progress) logger.info() << "Loaded pack file" << endl;
+    if (opts.bottom_up) {
+        // Make a nested packed traversal support finder (required by NestedFlowCaller)
+        support.support_finder.reset(new NestedCachedPackedTraversalSupportFinder(*support.packer, snarl_manager));
+    } else {
+        // Make a packed traversal support finder (using cached version important for
+        // poisson caller)
+        support.support_finder.reset(new CachedPackedTraversalSupportFinder(*support.packer, snarl_manager));
+    }
+
+    // need to use average support when genotyping as small differences in between sample and graph
+    // will lead to spots with 0-support, espeically in and around SVs. 
+    support.support_finder->set_support_switch_threshold(avg_trav_threshold, avg_node_threshold);
+
+    // upweight breakpoint edges even when taking average support otherwise
+    support.support_finder->set_min_bp_edge_override(opts.expect_bp_edges);
+}
+
+/// Make the support-based genotyper: the Poisson caller, or with -B the ratio caller, which read
+/// the support in `support`.
+static unique_ptr<SupportBasedSnarlCaller> make_support_caller(PackSupport& support,
+                                                               const CallOptions& opts,
+                                                               PathHandleGraph* graph,
+                                                               SnarlManager& snarl_manager,
+                                                               const SupportThresholds& thresholds,
+                                                               const Logger& logger) {
+    // todo: toggle between min / average (or thresholds) via command line
+    SupportBasedSnarlCaller* packed_caller = nullptr;
+    if (opts.ratio_caller == false) {
+        // Make a depth index
+        if (opts.show_progress) logger.info() << "Computing coverage statistics" << endl;
+        support.depth_index = vg::algorithms::binned_packed_depth_index(*support.packer, opts.ref_paths, min_depth_bin_width, max_depth_bin_width,
+                                                                        depth_scale_fac, 0, true, true);
+        if (opts.show_progress) logger.info() << "Computed coverage statistics" << endl;
+        // Make a new-stype probablistic caller
+        auto poisson_caller = new PoissonSupportSnarlCaller(*graph, snarl_manager, *support.support_finder, support.depth_index,
+                                                            //todo: qualities need to be used better in conjunction with
+                                                            //expected depth.
+                                                            //packer->has_qualities());
+                                                            false);
+
+        // Pass the errors through
+        poisson_caller->set_baseline_error(thresholds.baseline_error_small, thresholds.baseline_error_large);
+
+        packed_caller = poisson_caller;
+    } else {
+        // Make an old-style ratio support caller
+        auto ratio_caller = new RatioSupportSnarlCaller(*graph, snarl_manager, *support.support_finder);
+        if (thresholds.het_bias >= 0) {
+            ratio_caller->set_het_bias(thresholds.het_bias, thresholds.ref_het_bias);
+        }
+        packed_caller = ratio_caller;
+    }
+    if (thresholds.min_allele_support >= 0) {
+        packed_caller->set_min_supports(thresholds.min_allele_support, thresholds.min_allele_support, thresholds.min_site_support);
+    }
+    return unique_ptr<SupportBasedSnarlCaller>(packed_caller);
+}
+
+/// Make the writer of GAF output (-G, -T) to standard output, with the header lines that name the
+/// graph when it is a GBZ.
+static unique_ptr<AlignmentEmitter> make_gaf_emitter(const CallGraph& loaded) {
+    unique_ptr<AlignmentEmitter> alignment_emitter =
+        vg::io::get_non_hts_alignment_emitter("-", "GAF", {}, vg::get_thread_count(), loaded.graph);
+    // TODO: There should be a general function for emitting headers. See giraffe_main.cpp.
+    io::GafAlignmentEmitter* gaf_emitter = dynamic_cast<io::GafAlignmentEmitter*>(alignment_emitter.get());
+    if (loaded.gbz_graph.get() != nullptr && gaf_emitter != nullptr) {
+        gbwtgraph::GraphName graph_name = loaded.gbz_graph->gbz.graph_name();
+        std::vector<std::string> header_lines = graph_name.gaf_header_lines();
+        gaf_emitter->emit_header_lines(header_lines);
+    }
+    return alignment_emitter;
+}
+
+/// The VCF that -v genotypes, and the FASTA files its symbolic alleles are read from. The VCF
+/// genotyper reads them while it calls.
+struct GenotypedVcf {
+    vcflib::VariantCallFile variant_file;
+    unique_ptr<FastaReference> ref_fasta;
+    unique_ptr<FastaReference> ins_fasta;
+};
+
+/// Open the VCF of -v and its FASTA files into `vcf`, and make the caller that genotypes its
+/// variants with `snarl_caller`. A VCF that cannot be opened is a user error, which exits.
+static unique_ptr<GraphCaller> make_vcf_genotyper(GenotypedVcf& vcf, const CallOptions& opts,
+                                                  PathHandleGraph* graph,
+                                                  SupportBasedSnarlCaller& snarl_caller,
+                                                  SnarlManager& snarl_manager,
+                                                  const vector<int>& ref_path_ploidies,
+                                                  AlignmentEmitter* alignment_emitter,
+                                                  const Logger& logger) {
+    // Genotype the VCF
+    vcf.variant_file.parseSamples = false;
+    vcf.variant_file.open(opts.vcf_filename);
+    if (!vcf.variant_file.is_open()) {
+        logger.error() << "could not open " << opts.vcf_filename << endl;
+    }
+
+    // load up the fasta
+    if (!opts.ref_fasta_filename.empty()) {
+        vcf.ref_fasta = unique_ptr<FastaReference>(new FastaReference);
+        vcf.ref_fasta->open(opts.ref_fasta_filename);
+    }
+    if (!opts.ins_fasta_filename.empty()) {
+        vcf.ins_fasta = unique_ptr<FastaReference>(new FastaReference);
+        vcf.ins_fasta->open(opts.ins_fasta_filename);
+    }
+
+    return unique_ptr<GraphCaller>(new VCFGenotyper(*graph, snarl_caller,
+                                                    snarl_manager, vcf.variant_file,
+                                                    opts.sample_name, opts.ref_paths, ref_path_ploidies,
+                                                    vcf.ref_fasta.get(),
+                                                    vcf.ins_fasta.get(),
+                                                    alignment_emitter,
+                                                    opts.traversals_only,
+                                                    opts.gaf_output,
+                                                    opts.trav_padding));
+}
+
+/**
+ * Make the finder of each site's candidate alleles: from the haplotypes of the GBZ (-z) or of a
+ * GBWT (-g), which it reads into `loaded`, or else by flow through the read support of
+ * `support_finder`, looking at up to `max_yens_traversals` traversals.
+ *
+ * A GBWT that cannot be read, or flow without read support, is a user error, which exits.
+ */
+static unique_ptr<TraversalFinder> make_traversal_finder(CallGraph& loaded, const CallOptions& opts,
+                                                         TraversalSupportFinder* support_finder,
+                                                         size_t max_yens_traversals,
+                                                         const Logger& logger) {
+    // flow caller can take any kind of traversal finder.  two are supported for now:
+    if (!opts.gbwt_filename.empty() || opts.gbz_paths) {
+        // GBWT traversals
+        if (!opts.gbz_paths) {
+            loaded.load_gbwt(opts.gbwt_filename, logger);
+        }
+        return unique_ptr<TraversalFinder>(new GBWTTraversalFinder(*loaded.graph, *loaded.gbwt_index));
+    }
+    // Flow traversals (Yen's algorithm)
+    if (!support_finder) {
+        logger.error() << "finding candidate alleles by flow needs read support from a pack "
+                       << "file (-k)" << endl;
+    }
+
+    // todo: do we ever want to toggle in min-support?
+    PathHandleGraph* graph = loaded.graph;
+    function<double(handle_t)> node_support = [support_finder, graph] (handle_t h) {
+        return support_finder->support_val(support_finder->get_avg_node_support(graph->get_id(h)));
+    };
+
+    function<double(edge_t)> edge_support = [support_finder] (edge_t e) {
+        return support_finder->support_val(support_finder->get_edge_support(e));
+    };
+
+    // create the flow traversal finder
+    // A site longer than the average support threshold is searched by average flow too.
+    return make_unique<FlowTraversalFinder>(*graph, max_yens_traversals, node_support, edge_support,
+                                            opts.max_allele_len, avg_trav_threshold);
+}
+
+/**
+ * Make the read-likelihood caller, which genotypes with `genotyper` the candidate alleles that
+ * `traversal_finder` gives. It reads the sites of `snarl_manager` through `sites`, and writes its
+ * records into `output`; both are made here, and must outlive it. A unary snarl is a user error,
+ * which exits.
+ */
+static unique_ptr<multipass::MultiPassCaller> make_multipass_caller(
+    unique_ptr<SnarlManagerDecomposition>& sites, unique_ptr<SortedVCFWriter>& output,
+    const CallOptions& opts, PathHandleGraph* graph, ReadLikelihoodGenotyper& genotyper,
+    SnarlManager& snarl_manager, TraversalFinder& traversal_finder,
+    const vector<int>& ref_path_ploidies, const Logger& logger) {
+    // The caller reads the sites through the SnarlDecomposition interface. The adapter over
+    // the loaded snarls gives it the same sites as every other caller.
+    try {
+        sites.reset(new SnarlManagerDecomposition(snarl_manager, *graph));
+    } catch (const std::invalid_argument&) {
+        // The view throws only on a unary snarl, which only the cactus snarl finder makes.
+        logger.error() << "the snarls include a unary snarl, which --read-likelihood cannot "
+                       << "call; find the snarls with vg snarls -A integrated, which makes none"
+                       << endl;
+    }
+    output.reset(new SortedVCFWriter(opts.sample_name));
+    return unique_ptr<multipass::MultiPassCaller>(new multipass::MultiPassCaller(
+        *dynamic_cast<PathPositionHandleGraph*>(graph), *genotyper.read_likelihood_caller, *sites,
+        *output, opts.sample_name, dynamic_cast<SiteTraversalFinder&>(traversal_finder),
+        multipass::ReferencePathTable(opts.ref_paths, opts.ref_path_offsets, ref_path_ploidies),
+        opts.genotype_snarls, make_pair(opts.min_allele_len, opts.max_allele_len)));
 }
 
 /**
@@ -2258,17 +2467,18 @@ static bool resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
  * parents, or with --bottom-up a NestedFlowCaller.
  */
 static unique_ptr<GraphCaller> make_flow_caller(const CallOptions& opts, PathHandleGraph* graph,
-                                               SnarlCaller* snarl_caller, SnarlManager& snarl_manager,
+                                               SupportBasedSnarlCaller& snarl_caller,
+                                               SnarlManager& snarl_manager,
                                                TraversalFinder& traversal_finder,
-                                               const ReferenceSelection& refs,
+                                               const vector<int>& ref_path_ploidies,
                                                AlignmentEmitter* alignment_emitter) {
     if (opts.top_down) {
         // Use FlowCaller with nested mode enabled (top-down genotype propagation)
         return unique_ptr<GraphCaller>(new FlowCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
-                                                      *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller),
+                                                      snarl_caller,
                                                       snarl_manager,
                                                       opts.sample_name, traversal_finder, opts.ref_paths, opts.ref_path_offsets,
-                                                      refs.ref_path_ploidies,
+                                                      ref_path_ploidies,
                                                       alignment_emitter,
                                                       opts.traversals_only,
                                                       opts.gaf_output,
@@ -2281,10 +2491,10 @@ static unique_ptr<GraphCaller> make_flow_caller(const CallOptions& opts, PathHan
     if (opts.bottom_up) {
         // Use NestedFlowCaller (bottom-up snarl merging, original nested algorithm)
         return unique_ptr<GraphCaller>(new NestedFlowCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
-                                                            *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller),
+                                                            snarl_caller,
                                                             snarl_manager,
                                                             opts.sample_name, traversal_finder, opts.ref_paths, opts.ref_path_offsets,
-                                                            refs.ref_path_ploidies,
+                                                            ref_path_ploidies,
                                                             alignment_emitter,
                                                             opts.traversals_only,
                                                             opts.gaf_output,
@@ -2292,10 +2502,10 @@ static unique_ptr<GraphCaller> make_flow_caller(const CallOptions& opts, PathHan
                                                             opts.genotype_snarls));
     }
     return unique_ptr<GraphCaller>(new FlowCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
-                                                  *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller),
+                                                  snarl_caller,
                                                   snarl_manager,
                                                   opts.sample_name, traversal_finder, opts.ref_paths, opts.ref_path_offsets,
-                                                  refs.ref_path_ploidies,
+                                                  ref_path_ploidies,
                                                   alignment_emitter,
                                                   opts.traversals_only,
                                                   opts.gaf_output,
@@ -2339,31 +2549,17 @@ int main_call(int argc, char** argv) {
     /// Counts of how the anchor code placed reads in this run.
     AnchorCounters anchor_run_counters;
 
-    // constants
-    const size_t avg_trav_threshold = 50;
-    const size_t avg_node_threshold = 50;
-    const size_t min_depth_bin_width = 50;
-    const size_t max_depth_bin_width = 50000000;
-    const double depth_scale_fac = 1.5;
-    // Set after parsing, since it depends on -T.
-    size_t max_yens_traversals = 50;
-    // used to merge up snarls from chains when generating traversals
-    const size_t max_chain_edges = 1000; 
-    const size_t max_chain_trivial_travs = 5;
-
     if (argc <= 2) {
         help_call(argv);
         return 1;
     }
 
     SupportThresholds thresholds = parse_support_thresholds(opts, logger);
-    if (!check_call_options(opts, logger)) {
-        return 1;
-    }
+    check_call_options(opts, logger);
 
     // With -T the candidate traversals are themselves the output, and none of them has to be
     // genotyped, so we can afford to look for more of them.
-    max_yens_traversals = opts.traversals_only ? 100 : 50;
+    const size_t max_yens_traversals = opts.traversals_only ? 100 : 50;
 
     // The sample's ploidy by region, if --ploidy-preset or --ploidy-bed gives it. We read it before
     // loading the graph, so that a misspelled preset name or a malformed BED fails quickly.
@@ -2595,84 +2791,26 @@ int main_call(int argc, char** argv) {
     // Load or compute the snarls
     unique_ptr<SnarlManager> snarl_manager = find_call_snarls(opts, loaded.graph, logger);
 
-    // Make a Packed Support Caller
-    unique_ptr<SnarlCaller> snarl_caller;
+    // The support-based genotyper, without --read-likelihood.
+    unique_ptr<SupportBasedSnarlCaller> snarl_caller;
     // The read-likelihood genotyper, under --read-likelihood. Declared out here so that it
     // outlives the caller, which holds references to it.
     ReadLikelihoodGenotyper genotyper;
-    vg::algorithms::BinnedDepthIndex depth_index;
-
-    unique_ptr<Packer> packer;
-    unique_ptr<TraversalSupportFinder> support_finder;
+    PackSupport support;
     // The read-likelihood genotyper can run without a pack file if allele enumeration needs no
     // support either. GBWTTraversalFinder enumerates from haplotypes, while FlowTraversalFinder
     // needs node and edge support.
     bool gbwt_enumeration = !opts.gbwt_filename.empty() || opts.gbz_paths;
     bool support_free = opts.read_likelihood && opts.pack_filename.empty();
 
-    if (!opts.pack_filename.empty() || support_free) {
-        if (!support_free) {
-            // Load our packed supports (they must have come from vg pack on graph)
-            packer = unique_ptr<Packer>(new Packer(loaded.graph));
-            if (opts.show_progress) logger.info() << "Loading pack file " << opts.pack_filename << endl;
-            packer->load_from_file(opts.pack_filename);
-            if (opts.show_progress) logger.info() << "Loaded pack file" << endl;
-            if (opts.bottom_up) {
-                // Make a nested packed traversal support finder (required by NestedFlowCaller)
-                support_finder.reset(new NestedCachedPackedTraversalSupportFinder(*packer, *snarl_manager));
-            } else {
-                // Make a packed traversal support finder (using cached version important for
-                // poisson caller)
-                support_finder.reset(new CachedPackedTraversalSupportFinder(*packer, *snarl_manager));
-            }
-        }
-                
-        if (support_finder) {
-            // need to use average support when genotyping as small differences in between sample and graph
-            // will lead to spots with 0-support, espeically in and around SVs. 
-            support_finder->set_support_switch_threshold(avg_trav_threshold, avg_node_threshold);
-
-            // upweight breakpoint edges even when taking average support otherwise
-            support_finder->set_min_bp_edge_override(opts.expect_bp_edges);
-        }
-
-        // todo: toggle between min / average (or thresholds) via command line
-        
-        SupportBasedSnarlCaller* packed_caller = nullptr;
-
-        if (opts.read_likelihood) {
-            build_read_likelihood_genotyper(genotyper, opts, loaded.graph, anchor_run_counters, logger);
-        } else if (opts.ratio_caller == false) {
-            // Make a depth index
-            if (opts.show_progress) logger.info() << "Computing coverage statistics" << endl;
-            depth_index = vg::algorithms::binned_packed_depth_index(*packer, opts.ref_paths, min_depth_bin_width, max_depth_bin_width,
-                                                                depth_scale_fac, 0, true, true);
-            if (opts.show_progress) logger.info() << "Computed coverage statistics" << endl;
-            // Make a new-stype probablistic caller
-            auto poisson_caller = new PoissonSupportSnarlCaller(*loaded.graph, *snarl_manager, *support_finder, depth_index,
-                                                                //todo: qualities need to be used better in conjunction with
-                                                                //expected depth.
-                                                                //packer->has_qualities());
-                                                                false);
-
-            // Pass the errors through
-            poisson_caller->set_baseline_error(thresholds.baseline_error_small, thresholds.baseline_error_large);
-                
-            packed_caller = poisson_caller;
-        } else {
-            // Make an old-style ratio support caller
-            auto ratio_caller = new RatioSupportSnarlCaller(*loaded.graph, *snarl_manager, *support_finder);
-            if (thresholds.het_bias >= 0) {
-                ratio_caller->set_het_bias(thresholds.het_bias, thresholds.ref_het_bias);
-            }
-            packed_caller = ratio_caller;
-        }
-        if (packed_caller != nullptr) {
-            if (thresholds.min_allele_support >= 0) {
-                packed_caller->set_min_supports(thresholds.min_allele_support, thresholds.min_allele_support, thresholds.min_site_support);
-            }
-            snarl_caller = unique_ptr<SnarlCaller>(packed_caller);
-        }
+    if (!opts.pack_filename.empty()) {
+        load_pack_support(support, opts, loaded.graph, *snarl_manager, logger);
+    }
+    if (opts.read_likelihood) {
+        build_read_likelihood_genotyper(genotyper, opts, loaded.graph, anchor_run_counters, logger);
+    } else if (!opts.pack_filename.empty()) {
+        snarl_caller = make_support_caller(support, opts, loaded.graph, *snarl_manager, thresholds,
+                                           logger);
     }
 
     if (!snarl_caller && !genotyper.read_likelihood_caller) {
@@ -2688,14 +2826,7 @@ int main_call(int argc, char** argv) {
 
     unique_ptr<AlignmentEmitter> alignment_emitter;
     if (opts.gaf_output) {
-        alignment_emitter = vg::io::get_non_hts_alignment_emitter("-", "GAF", {}, vg::get_thread_count(), loaded.graph);
-        // TODO: There should be a general function for emitting headers. See giraffe_main.cpp.
-        io::GafAlignmentEmitter* gaf_emitter = dynamic_cast<io::GafAlignmentEmitter*>(alignment_emitter.get());
-        if (loaded.gbz_graph.get() != nullptr && gaf_emitter != nullptr) {
-            gbwtgraph::GraphName graph_name = loaded.gbz_graph->gbz.graph_name();
-            std::vector<std::string> header_lines = graph_name.gaf_header_lines();
-            gaf_emitter->emit_header_lines(header_lines);
-        }
+        alignment_emitter = make_gaf_emitter(loaded);
     }
 
     // Every run without --read-likelihood calls through a GraphCaller, and every run with it
@@ -2707,101 +2838,30 @@ int main_call(int argc, char** argv) {
     // What the MultiPassCaller does besides genotyping, which it is given once it is all decided.
     multipass::MultiPassCaller::Settings multipass_settings;
     unique_ptr<TraversalFinder> traversal_finder;
+    GenotypedVcf genotyped_vcf;
 
-    vcflib::VariantCallFile variant_file;
-    unique_ptr<FastaReference> ref_fasta;
-    unique_ptr<FastaReference> ins_fasta;
     if (!opts.vcf_filename.empty()) {
-        // Genotype the VCF
-        variant_file.parseSamples = false;
-        variant_file.open(opts.vcf_filename);
-        if (!variant_file.is_open()) {
-            logger.error() << "could not open " << opts.vcf_filename << endl;
-        }
-
-        // load up the fasta
-        if (!opts.ref_fasta_filename.empty()) {
-            ref_fasta = unique_ptr<FastaReference>(new FastaReference);
-            ref_fasta->open(opts.ref_fasta_filename);
-        }
-        if (!opts.ins_fasta_filename.empty()) {
-            ins_fasta = unique_ptr<FastaReference>(new FastaReference);
-            ins_fasta->open(opts.ins_fasta_filename);
-        }
-        
-        VCFGenotyper* vcf_genotyper = new VCFGenotyper(*loaded.graph, *snarl_caller,
-                                                       *snarl_manager, variant_file,
-                                                       opts.sample_name, opts.ref_paths, refs.ref_path_ploidies,
-                                                       ref_fasta.get(),
-                                                       ins_fasta.get(),
-                                                       alignment_emitter.get(),
-                                                       opts.traversals_only,
-                                                       opts.gaf_output,
-                                                       opts.trav_padding);
-        graph_caller = unique_ptr<GraphCaller>(vcf_genotyper);
+        graph_caller = make_vcf_genotyper(genotyped_vcf, opts, loaded.graph, *snarl_caller,
+                                          *snarl_manager, refs.ref_path_ploidies,
+                                          alignment_emitter.get(), logger);
     } else if (opts.legacy) {
         // de-novo caller (port of the old vg call code, which requires a support based caller)
-        LegacyCaller* legacy_caller = new LegacyCaller(*dynamic_cast<PathPositionHandleGraph*>(loaded.graph),
-                                                       *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller.get()),
-                                                       *snarl_manager,
-                                                       opts.sample_name, opts.ref_paths, opts.ref_path_offsets, refs.ref_path_ploidies);
-        graph_caller = unique_ptr<GraphCaller>(legacy_caller);
+        graph_caller.reset(new LegacyCaller(*dynamic_cast<PathPositionHandleGraph*>(loaded.graph),
+                                            *snarl_caller, *snarl_manager, opts.sample_name,
+                                            opts.ref_paths, opts.ref_path_offsets,
+                                            refs.ref_path_ploidies));
     } else {
-        // flow caller can take any kind of traversal finder.  two are supported for now:
-        
-        if (!opts.gbwt_filename.empty() || opts.gbz_paths) {
-            // GBWT traversals
-            if (!opts.gbz_paths) {
-                loaded.load_gbwt(opts.gbwt_filename, logger);
-            }
-            GBWTTraversalFinder* gbwt_traversal_finder = new GBWTTraversalFinder(*loaded.graph, *loaded.gbwt_index);
-            traversal_finder = unique_ptr<TraversalFinder>(gbwt_traversal_finder);
-        } else {
-            // Flow traversals (Yen's algorithm)
-            if (!support_finder) {
-                logger.error() << "finding candidate alleles by flow needs read support from a pack "
-                               << "file (-k)" << endl;
-            }
-            
-            // todo: do we ever want to toggle in min-support?
-            function<double(handle_t)> node_support = [&] (handle_t h) {
-                return support_finder->support_val(support_finder->get_avg_node_support(loaded.graph->get_id(h)));
-            };
-            
-            function<double(edge_t)> edge_support = [&] (edge_t e) {
-                return support_finder->support_val(support_finder->get_edge_support(e));
-            };
-
-            // create the flow traversal finder
-            // A site longer than the average support threshold is searched by average flow too.
-            traversal_finder = make_unique<FlowTraversalFinder>(*loaded.graph, max_yens_traversals, node_support, edge_support,
-                                                                opts.max_allele_len, avg_trav_threshold);
-        }
-
+        traversal_finder = make_traversal_finder(loaded, opts, support.support_finder.get(),
+                                                 max_yens_traversals, logger);
         if (opts.read_likelihood) {
-            // The caller reads the sites through the SnarlDecomposition interface. The adapter over
-            // the loaded snarls gives it the same sites as every other caller.
-            try {
-                multipass_sites.reset(new SnarlManagerDecomposition(*snarl_manager, *loaded.graph));
-            } catch (const std::invalid_argument&) {
-                // The view throws only on a unary snarl, which only the cactus snarl finder makes.
-                logger.error() << "the snarls include a unary snarl, which --read-likelihood cannot "
-                               << "call; find the snarls with vg snarls -A integrated, which makes none"
-                               << endl;
-            }
-            multipass_output.reset(new SortedVCFWriter(opts.sample_name));
-            multipass_caller.reset(new multipass::MultiPassCaller(*dynamic_cast<PathPositionHandleGraph*>(loaded.graph),
-                                                       *genotyper.read_likelihood_caller, *multipass_sites,
-                                                       *multipass_output, opts.sample_name,
-                                                       dynamic_cast<SiteTraversalFinder&>(*traversal_finder),
-                                                       multipass::ReferencePathTable(
-                                                           opts.ref_paths, opts.ref_path_offsets,
-                                                           refs.ref_path_ploidies),
-                                                       opts.genotype_snarls,
-                                                       make_pair(opts.min_allele_len, opts.max_allele_len)));
+            multipass_caller = make_multipass_caller(multipass_sites, multipass_output, opts,
+                                                     loaded.graph, genotyper, *snarl_manager,
+                                                     *traversal_finder, refs.ref_path_ploidies,
+                                                     logger);
         } else {
-            graph_caller = make_flow_caller(opts, loaded.graph, snarl_caller.get(), *snarl_manager,
-                                            *traversal_finder, refs, alignment_emitter.get());
+            graph_caller = make_flow_caller(opts, loaded.graph, *snarl_caller, *snarl_manager,
+                                            *traversal_finder, refs.ref_path_ploidies,
+                                            alignment_emitter.get());
         }
     }
 
@@ -2842,9 +2902,7 @@ int main_call(int argc, char** argv) {
         }
     }
 
-    if (!resolve_call_settings(opts, multipass_caller != nullptr, multipass_settings)) {
-        return 1;
-    }
+    resolve_call_settings(opts, multipass_caller != nullptr ? &multipass_settings : nullptr);
 
     // Owned here, since the caller holds only a pointer to it.
     unique_ptr<LinkageCollector> linkage_collector;
@@ -2878,9 +2936,7 @@ int main_call(int argc, char** argv) {
         vcf_out->set_gref_levels(std::move(refs.gref_levels));
         vcf_out->set_translation(loaded.translation.get());
 
-        if (!resolve_phasing_settings(opts, loaded.gbwt_index, multipass_settings, logger)) {
-            return 1;
-        }
+        resolve_phasing_settings(opts, loaded.gbwt_index, multipass_settings, logger);
         if (opts.linkage_weight > 0.0) {
             const map<PanelHaplotype, size_t> hap_index =
                 number_panel_haplotypes(*loaded.gbwt_index, linkage_sequence_to_haplotype);
