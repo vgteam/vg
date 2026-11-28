@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <unordered_map>
@@ -7,12 +9,20 @@
 #include <sys/stat.h>
 
 #include "assembly_proposer.hpp"
+#include "external_program.hpp"
 #include "proposal_step.hpp"
 #include "../src/utility.hpp"
 
 namespace vg::multipass {
 
 using namespace std;
+
+/// The lengths of the probes that find a site's bounds in a contig, tried in turn: the strand's
+/// bases up to the end of the start bound node, and from the start of the end bound node.
+static constexpr size_t probe_lengths[] = {64, 128, 256, 512, 1024, 2048, 4096};
+static constexpr size_t probe_max = 4096;
+/// The threads the assembler runs on.
+static constexpr int assembler_threads = 4;
 
 struct AssemblyProposer::StrandWalks {
     /// The nodes each strand's whole walk visits.
@@ -34,6 +44,10 @@ struct AssemblyProposer::Window {
     Traversal walk;
     /// The nodes of the window, each once.
     vector<nid_t> nodes;
+    /// The strand's bases up to the end of the start bound node, and from the start of the end
+    /// bound node, `probe_max` of each where the walk has them.
+    string before;
+    string after;
 };
 
 bool AssemblyProposer::long_enough(const Parts& parts, const AlleleSplicer& splicer,
@@ -129,9 +143,14 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
     auto step_length = [&](size_t i) {
         return steps.empty() ? graph.get_length(window.walk[i]) : steps[i].size();
     };
+    auto step_bases = [&](size_t i) {
+        return steps.empty() ? graph.get_sequence(window.walk[i]) : steps[i];
+    };
     for (const handle_t& node : window.walk) {
         window.nodes.push_back(graph.get_id(node));
     }
+    window.before = step_bases(0);
+    window.after = step_bases(window.walk.size() - 1);
     if (!graph.has_path(site.reference.path_name)) {
         return window;
     }
@@ -141,8 +160,11 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
     int64_t at = (int64_t)step_length(window.walk.size() - 1);
     walk_on(graph, splicer, walks.entered, path, window.walk.back(), strand, &site,
             [&](handle_t node, const string& bases) {
+                if (window.after.size() < probe_max) {
+                    window.after += bases;
+                }
                 if (at >= flank) {
-                    return false;
+                    return window.after.size() < probe_max;
                 }
                 window.nodes.push_back(graph.get_id(node));
                 at += (int64_t)bases.size();
@@ -152,13 +174,20 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
     at = -(int64_t)step_length(0);
     walk_on(graph, splicer, walks.entered, path, graph.flip(window.walk.front()), strand, &site,
             [&](handle_t node, const string& bases) {
+                if (window.before.size() < probe_max) {
+                    window.before = reverse_complement(bases) + window.before;
+                }
                 if (at - (int64_t)bases.size() < -flank) {
-                    return false;
+                    return window.before.size() < probe_max;
                 }
                 window.nodes.push_back(graph.get_id(node));
                 at -= (int64_t)bases.size();
                 return true;
             });
+    if (window.before.size() > probe_max) {
+        window.before.erase(0, window.before.size() - probe_max);
+    }
+    window.after.resize(std::min(window.after.size(), probe_max));
     return window;
 }
 
@@ -210,13 +239,90 @@ static string work_directory(const string& name) {
     return temp_file::create_directory();
 }
 
-void AssemblyProposer::propose(const Parts& parts, const AlleleSplicer& splicer,
-                               const vector<StagedSite*>& top_level,
-                               const vector<StagedSite*>& sites) {
+/// Return where `probe` occurs in `contig` (`forward`) and in its reverse complement
+/// (`backward`): whether in the reverse complement, and the offset there.
+static vector<pair<bool, size_t>> occurrences(const string& forward, const string& backward,
+                                              const string& probe) {
+    vector<pair<bool, size_t>> found;
+    for (const bool reverse : {false, true}) {
+        const string& in = reverse ? backward : forward;
+        for (size_t at = in.find(probe); at != string::npos; at = in.find(probe, at + 1)) {
+            found.emplace_back(reverse, at);
+        }
+    }
+    return found;
+}
+
+/// Return the bases `contig` has between the probes of `window`, read on the strand's way, or
+/// set `why` to why there are none. Each probe is the shortest of `probe_lengths` that occurs
+/// once in the contig, in either orientation; a probe that does not occur at its shortest
+/// length is not found.
+static optional<string> cut_out(const string& contig, const string& before, const string& after,
+                                string& why) {
+    const string backward = reverse_complement(contig);
+    optional<pair<bool, size_t>> found[2];
+    size_t lengths[2] = {0, 0};
+    for (int side = 0; side < 2; ++side) {
+        const string& flank = side == 0 ? before : after;
+        for (const size_t length : probe_lengths) {
+            const size_t taken = std::min(length, flank.size());
+            const string probe = side == 0 ? flank.substr(flank.size() - taken)
+                                           : flank.substr(0, taken);
+            const vector<pair<bool, size_t>> at = occurrences(contig, backward, probe);
+            if (at.size() == 1) {
+                found[side] = at.front();
+                lengths[side] = taken;
+                break;
+            }
+            if (at.empty()) {
+                break;
+            }
+        }
+        if (!found[side]) {
+            why = side == 0 ? "start bound not found once" : "end bound not found once";
+            return std::nullopt;
+        }
+    }
+    if (found[0]->first != found[1]->first) {
+        why = "bounds in opposite orientations";
+        return std::nullopt;
+    }
+    const size_t start = found[0]->second + lengths[0];
+    const size_t end = found[1]->second;
+    if (end < start) {
+        why = "bounds out of order";
+        return std::nullopt;
+    }
+    return (found[0]->first ? backward : contig).substr(start, end - start);
+}
+
+/// Return the primary contigs hifiasm wrote in `directory`, by name.
+static map<string, string> primary_contigs(const string& directory) {
+    map<string, string> contigs;
+    ifstream in(directory + "/asm.bp.p_ctg.gfa");
+    string line;
+    while (getline(in, line)) {
+        if (line.size() > 2 && line[0] == 'S' && line[1] == '\t') {
+            const size_t name_end = line.find('\t', 2);
+            const size_t sequence_end = line.find('\t', name_end + 1);
+            if (name_end != string::npos) {
+                contigs[line.substr(2, name_end - 2)] =
+                    line.substr(name_end + 1, sequence_end == string::npos
+                                                  ? string::npos : sequence_end - name_end - 1);
+            }
+        }
+    }
+    return contigs;
+}
+
+vector<SiteProposals> AssemblyProposer::propose(const Parts& parts, const AlleleSplicer& splicer,
+                                                const vector<StagedSite*>& top_level,
+                                                const vector<StagedSite*>& sites) {
     counted = AssemblyCounts();
     counted.sites = sites.size();
+    vector<SiteProposals> proposed;
     if (sites.empty()) {
-        return;
+        return proposed;
     }
     const PathPositionHandleGraph& graph = *parts.graph;
     StrandWalks walks;
@@ -233,91 +339,156 @@ void AssemblyProposer::propose(const Parts& parts, const AlleleSplicer& splicer,
             }
         }
     }
+    for (size_t i = 0; i < sites.size(); ++i) {
+        SiteProposals site_proposals{.run = SiteRun{{i}, {}}};
+        assemble(parts, splicer, walks, *sites[i], site_proposals.proposals);
+        if (!site_proposals.proposals.empty()) {
+            proposed.push_back(std::move(site_proposals));
+        }
+    }
+    return proposed;
+}
 
-    for (const StagedSite* site : sites) {
-        optional<Window> windows[2];
-        unordered_set<nid_t> in_window;
-        for (int strand = 0; strand < 2; ++strand) {
-            windows[strand] = window_of(parts, splicer, walks, *site, strand);
-            if (windows[strand]) {
-                in_window.insert(windows[strand]->nodes.begin(), windows[strand]->nodes.end());
+void AssemblyProposer::assemble(const Parts& parts, const AlleleSplicer& splicer,
+                                const StrandWalks& walks, const StagedSite& site,
+                                vector<AlleleProposal>& proposals) {
+    const PathPositionHandleGraph& graph = *parts.graph;
+    optional<Window> windows[2];
+    unordered_set<nid_t> in_window;
+    for (int strand = 0; strand < 2; ++strand) {
+        windows[strand] = window_of(parts, splicer, walks, site, strand);
+        if (windows[strand]) {
+            in_window.insert(windows[strand]->nodes.begin(), windows[strand]->nodes.end());
+        }
+    }
+    if (in_window.empty()) {
+        return;
+    }
+    vector<nid_t> ids(in_window.begin(), in_window.end());
+    std::ranges::sort(ids);
+    vector<pair<nid_t, nid_t>> ranges;
+    for (const nid_t id : ids) {
+        if (!ranges.empty() && ranges.back().second + 1 == id) {
+            ranges.back().second = id;
+        } else {
+            ranges.emplace_back(id, id);
+        }
+    }
+    map<string, TakenRead> taken;
+    parts.read_source->for_each_read_uncounted(ranges, [&](const SiteRead& read) {
+        const Alignment& aln = *read.aln;
+        unordered_set<nid_t> nodes;
+        for (const Mapping& mapping : aln.path().mapping()) {
+            nodes.insert(mapping.position().node_id());
+        }
+        size_t on_window = 0;
+        size_t own[2] = {0, 0};
+        for (const nid_t id : nodes) {
+            const size_t length = graph.get_length(graph.get_handle(id));
+            on_window += in_window.contains(id) ? length : 0;
+            for (int strand = 0; strand < 2; ++strand) {
+                own[strand] += walks.own(id, strand) ? length : 0;
             }
         }
-        if (in_window.empty()) {
+        if (on_window < AssemblyOptions::min_window_bases) {
+            return;
+        }
+        TakenRead& kept = taken[aln.name()];
+        kept.own[0] += own[0];
+        kept.own[1] += own[1];
+        if (aln.sequence().size() > kept.sequence.size()) {
+            kept.sequence = aln.sequence();
+            kept.quality = aln.quality();
+        }
+    });
+    const string name = std::to_string(graph.get_id(parts.sites->get_site_start(site.net)))
+                        + "-" + std::to_string(graph.get_id(parts.sites->get_site_end(site.net)));
+    const bool one_walk = windows[0] && windows[1] && windows[0]->walk == windows[1]->walk;
+    for (int set = 0; set < (one_walk ? 1 : 2); ++set) {
+        if (!windows[set]) {
             continue;
         }
-        vector<nid_t> ids(in_window.begin(), in_window.end());
-        std::ranges::sort(ids);
-        vector<pair<nid_t, nid_t>> ranges;
-        for (const nid_t id : ids) {
-            if (!ranges.empty() && ranges.back().second + 1 == id) {
-                ranges.back().second = id;
-            } else {
-                ranges.emplace_back(id, id);
+        vector<string> names;
+        for (const auto& [read_name, read] : taken) {
+            if (one_walk || read.own[set] >= read.own[1 - set]) {
+                names.push_back(read_name);
             }
         }
-        map<string, TakenRead> taken;
-        parts.read_source->for_each_read_uncounted(ranges, [&](const SiteRead& read) {
-            const Alignment& aln = *read.aln;
-            unordered_set<nid_t> nodes;
-            for (const Mapping& mapping : aln.path().mapping()) {
-                nodes.insert(mapping.position().node_id());
+        const string label = one_walk ? "one" : "s" + std::to_string(set);
+        const string directory = work_directory(name + "_" + label);
+        write_reads(directory, taken, names);
+        {
+            ofstream listed(directory + "/window.nodes");
+            for (const nid_t id : windows[set]->nodes) {
+                listed << id << '\n';
             }
-            size_t on_window = 0;
-            size_t own[2] = {0, 0};
-            for (const nid_t id : nodes) {
-                const size_t length = graph.get_length(graph.get_handle(id));
-                on_window += in_window.contains(id) ? length : 0;
-                for (int strand = 0; strand < 2; ++strand) {
-                    own[strand] += walks.own(id, strand) ? length : 0;
+        }
+        ++counted.read_sets;
+        // Assemble the set, and cut each of its strands' alleles out of the primary contigs.
+        const auto began = std::chrono::steady_clock::now();
+        const bool qualities = std::filesystem::exists(directory + "/reads.fq");
+        const ExternalProgramResult ran = run_program(ExternalProgram{
+            .arguments = {options.assembler, "--ont", "-t", std::to_string(assembler_threads),
+                          "-f0", "-o", "asm", qualities ? "reads.fq" : "reads.fa"},
+            .directory = directory, .stdout_file = "hifiasm.out",
+            .stderr_file = "hifiasm.log"});
+        const double seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+        const map<string, string> contigs = ran.ok() ? primary_contigs(directory)
+                                                     : map<string, string>();
+        size_t contig_bases = 0;
+        for (const auto& contig : contigs) {
+            contig_bases += contig.second.size();
+        }
+        for (int strand = set; strand < (one_walk ? 2 : set + 1); ++strand) {
+            string why = ran.ok() ? (contigs.empty() ? "no primary contig" : "") : ran.error;
+            optional<string> allele;
+            if (why.empty()) {
+                // The allele of the contigs that hold both bounds, where they agree.
+                string first_why;
+                for (const auto& contig : contigs) {
+                    string missed;
+                    const optional<string> cut = cut_out(contig.second, windows[strand]->before,
+                                                         windows[strand]->after, missed);
+                    if (cut && allele && *cut != *allele) {
+                        why = "contigs disagree";
+                    } else if (cut) {
+                        allele = cut;
+                    } else if (first_why.empty()) {
+                        first_why = missed;
+                    }
+                }
+                if (!allele && why.empty()) {
+                    why = first_why;
+                }
+                if (!why.empty()) {
+                    allele.reset();
                 }
             }
-            if (on_window < AssemblyOptions::min_window_bases) {
-                return;
+            cerr << "[vg call] assembly: site " << site.id << " strand " << strand << ": "
+                 << names.size() << " reads, " << contigs.size() << " primary contigs of "
+                 << contig_bases << " bases, ";
+            if (allele) {
+                cerr << "allele of " << allele->size() << " bases";
+                ofstream(directory + "/allele.s" + std::to_string(strand) + ".fa")
+                    << ">s" << strand << '\n' << *allele << '\n';
+                proposals.push_back(AlleleProposal{.record_key = site.record_key,
+                                                   .strand = strand, .allele = *allele,
+                                                   .assembled = true});
+                ++counted.alleles;
+            } else {
+                cerr << "refused: " << why;
+                ++counted.refused;
             }
-            TakenRead& kept = taken[aln.name()];
-            kept.own[0] += own[0];
-            kept.own[1] += own[1];
-            if (aln.sequence().size() > kept.sequence.size()) {
-                kept.sequence = aln.sequence();
-                kept.quality = aln.quality();
-            }
-        });
-        const string name = std::to_string(graph.get_id(parts.sites->get_site_start(site->net))) + "-"
-                            + std::to_string(graph.get_id(parts.sites->get_site_end(site->net)));
-        const bool one_walk = windows[0] && windows[1] && windows[0]->walk == windows[1]->walk;
-        for (int strand = 0; strand < (one_walk ? 1 : 2); ++strand) {
-            if (!windows[strand]) {
-                continue;
-            }
-            vector<string> names;
-            size_t bases = 0;
-            for (const auto& [read_name, read] : taken) {
-                if (one_walk || read.own[strand] >= read.own[1 - strand]) {
-                    names.push_back(read_name);
-                    bases += read.sequence.size();
-                }
-            }
-            const string label = one_walk ? "one" : "s" + std::to_string(strand);
-            const string directory = work_directory(name + "_" + label);
-            write_reads(directory, taken, names);
-            {
-                ofstream listed(directory + "/window.nodes");
-                for (const nid_t id : windows[strand]->nodes) {
-                    listed << id << '\n';
-                }
-            }
-            ++counted.read_sets;
-            cerr << "[vg call] assembly: site " << site->id << " strand " << label << ": "
-                 << names.size() << " reads, " << bases << " bases, of " << taken.size()
-                 << " taken" << endl;
+            cerr << ", " << seconds << " seconds" << endl;
         }
     }
 }
 
 void AssemblyProposer::report(ostream& out) const {
     out << "[vg call] assembly: " << counted.sites << " top-level sites, " << counted.read_sets
-        << " read sets" << endl;
+        << " read sets, " << counted.alleles << " alleles, " << counted.refused
+        << " strands refused" << endl;
 }
 
 }

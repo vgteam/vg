@@ -260,7 +260,10 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
         });
     }
     if (assembly.enabled()) {
-        assembly.propose(parts, splicer, dispatched.top_level, dispatched.assembled);
+        // The assembled alleles are proposed and logged, and not yet committed: they have no
+        // walk in the graph to genotype them by.
+        const vector<SiteProposals> assembled =
+            assembly.propose(parts, splicer, dispatched.top_level, dispatched.assembled);
     }
     const size_t filed = commit(parts, sites, proposed);
 

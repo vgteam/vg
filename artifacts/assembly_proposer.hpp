@@ -43,6 +43,10 @@ struct AssemblyCounts {
     /// Read sets written: one per strand, or one for both strands of a site whose strands take
     /// one walk.
     size_t read_sets = 0;
+    /// Strands given an allele cut out of their assembly.
+    size_t alleles = 0;
+    /// Strands left as called: the assembler failed, or no allele could be cut out.
+    size_t refused = 0;
 };
 
 /**
@@ -66,6 +70,16 @@ struct AssemblyCounts {
  * or a tie, it goes to both. Where the two strands take one walk across the site, both strands
  * have one set: every read taken. A read is written whole, with the bases its alignment leaves
  * unaligned at either end.
+ *
+ * ## The allele
+ *
+ * Each read set is assembled with hifiasm, and the strand's allele is cut out of the primary
+ * contigs. The start bound is found by a probe: the strand's bases up to the end of the start
+ * bound node, the fewest of 64, 128, and so on doubling to 4096, that occur once in a contig in
+ * either orientation. The end bound is found likewise from the start of the end bound node. The
+ * allele is the contig's bases between the two, read the way the probes read. A strand is left
+ * as called where the assembler fails, no contig holds both bounds in one orientation and in
+ * order, or two contigs give different alleles.
  */
 class AssemblyProposer {
 public:
@@ -89,13 +103,17 @@ public:
                      const StagedSite& site) const;
 
     /**
-     * Write the reads of each strand of each of `sites` to a directory of its own.
+     * Assemble the reads of each strand of each of `sites`, and propose the alleles cut out of
+     * the assemblies.
      *
      * @param top_level The top-level sites with a phase and a call, whose strand walks make up
      * the strands' whole walks.
+     * @return The proposals of each site that has any, as a run of one whose member is its index
+     * in `sites`. They have no walk.
      */
-    void propose(const Parts& parts, const AlleleSplicer& splicer,
-                 const vector<StagedSite*>& top_level, const vector<StagedSite*>& sites);
+    vector<SiteProposals> propose(const Parts& parts, const AlleleSplicer& splicer,
+                                  const vector<StagedSite*>& top_level,
+                                  const vector<StagedSite*>& sites);
 
     /// Write the one-line report of the proposer.
     void report(ostream& out) const;
@@ -111,6 +129,11 @@ private:
     optional<Window> window_of(const Parts& parts, const AlleleSplicer& splicer,
                                const StrandWalks& walks, const StagedSite& site,
                                int strand) const;
+
+    /// Write the reads of each strand of `site`, assemble them, and add to `proposals` each
+    /// strand's allele cut out of its assembly.
+    void assemble(const Parts& parts, const AlleleSplicer& splicer, const StrandWalks& walks,
+                  const StagedSite& site, vector<AlleleProposal>& proposals);
 
     AssemblyOptions options;
     AssemblyCounts counted;
