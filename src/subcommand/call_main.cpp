@@ -2401,21 +2401,18 @@ static unique_ptr<GraphCaller> make_vcf_genotyper(GenotypedVcf& vcf, const CallO
 
 /**
  * Make the finder of each site's candidate alleles: from the haplotypes of the GBZ (-z) or of a
- * GBWT (-g), which it reads into `loaded`, or else by flow through the read support of
- * `support_finder`, looking at up to `max_yens_traversals` traversals.
+ * GBWT (-g) that `loaded` holds, or else by flow through the read support of `support_finder`,
+ * looking at up to `max_yens_traversals` traversals.
  *
- * A GBWT that cannot be read, or flow without read support, is a user error, which exits.
+ * Flow without read support is a user error, which exits.
  */
-static unique_ptr<TraversalFinder> make_traversal_finder(CallGraph& loaded, const CallOptions& opts,
+static unique_ptr<TraversalFinder> make_traversal_finder(const CallGraph& loaded, const CallOptions& opts,
                                                          TraversalSupportFinder* support_finder,
                                                          size_t max_yens_traversals,
                                                          const Logger& logger) {
     // flow caller can take any kind of traversal finder.  two are supported for now:
     if (!opts.gbwt_filename.empty() || opts.gbz_paths) {
         // GBWT traversals
-        if (!opts.gbz_paths) {
-            loaded.load_gbwt(opts.gbwt_filename, logger);
-        }
         return unique_ptr<TraversalFinder>(new GBWTTraversalFinder(*loaded.graph, *loaded.gbwt_index));
     }
     // Flow traversals (Yen's algorithm)
@@ -2547,6 +2544,70 @@ static void set_vcf_contigs(SortedVCFWriter& vcf_out,
         contigs.push_back({contig_names[i], contig_lengths[i]});
     }
     vcf_out.set_contigs(std::move(contigs), true);
+}
+
+/**
+ * Set up the linkage model, where the linkage weight is above 0, on the panel of haplotypes in
+ * `loaded.gbwt_index`: number the panel's haplotypes into `sequence_to_haplotype`, make the model
+ * into `collector`, and point the MultiPassCaller's `settings` at it and at the mosaic. A panel of
+ * fewer than 2 haplotypes turns the model off, and with it what starts from its phase, through
+ * `refuse_phase_dependents`.
+ */
+static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
+                           multipass::MultiPassCaller::Settings& settings,
+                           unique_ptr<LinkageCollector>& collector,
+                           vector<size_t>& sequence_to_haplotype,
+                           const function<void(const string&)>& refuse_phase_dependents,
+                           const Logger& logger) {
+    if (opts.linkage_weight > 0.0) {
+        const map<PanelHaplotype, size_t> hap_index =
+            number_panel_haplotypes(*loaded.gbwt_index, sequence_to_haplotype);
+        // The model's states are pairs of haplotypes, so it needs at least two.
+        if (hap_index.size() < 2) {
+            cerr << "warning [vg call]: linkage disabled -- the GBWT carries "
+                 << hap_index.size() << " haplotype(s) and the model needs at least 2" << endl;
+            opts.linkage_weight = 0.0;
+            refuse_phase_dependents("and the linkage model needs at least 2 haplotypes");
+        } else {
+            // The default weight suits panels of tens of haplotypes, and does little on very
+            // small ones.
+            if (hap_index.size() < 8) {
+                cerr << "warning [vg call]: linkage on a " << hap_index.size()
+                     << "-haplotype panel; the default --linkage-weight suits panels of tens of"
+                     << " haplotypes and does little on small ones (consider --linkage-weight 0)"
+                     << endl;
+            }
+            LinkageModel::Params linkage_params;
+            linkage_params.weight = opts.linkage_weight;
+            linkage_params.scale = opts.linkage_scale;
+            linkage_params.freq_prior = opts.linkage_freq_prior;
+            linkage_params.mutation = opts.linkage_mutation;
+            linkage_params.hp_prior = opts.hp_prior;
+            linkage_params.hp_prior_run = (size_t)opts.hp_prior_run;
+            collector.reset(new LinkageCollector(linkage_params, hap_index.size()));
+            settings.linkage = collector.get();
+            settings.gbwt = loaded.gbwt_index;
+            settings.sequence_to_haplotype = &sequence_to_haplotype;
+            settings.emit_phasing = opts.phased_output;
+            vector<string> hap_names = panel_haplotype_names(loaded.gbwt_index->metadata, hap_index);
+            // The mosaic's rows name only the contig, so it also records the full names of
+            // the reference paths.
+            settings.mosaic = multipass::MosaicParams{
+                .path = opts.mosaic_out,
+                .graph_name = loaded.graph_filename,
+                .haplotype_names = hap_names,
+                .reference_paths = opts.ref_paths,
+                .patch_gaps = opts.mosaic_patch_gaps,
+                .keep_nested = opts.mosaic_keep_nested,
+                .connect_unexplained = opts.mosaic_connect_unexplained,
+                .exact = opts.mosaic_exact,
+            };
+        }
+        if (opts.show_progress) {
+            logger.info() << "Linkage: " << hap_index.size() << " panel haplotypes over "
+                          << loaded.gbwt_index->sequences() << " GBWT sequences" << endl;
+        }
+    }
 }
 
 int main_call(int argc, char** argv) {
@@ -2745,7 +2806,7 @@ int main_call(int argc, char** argv) {
     // The linkage model needs --read-likelihood, haplotypes to enumerate alleles from (-z or -g)
     // and a positive --linkage-weight. We check this before the likelihood calculator is built,
     // so that the calculator does not collect read-phasing evidence that nothing will use. A GBWT
-    // with too few haplotypes is found only once it is loaded, while the caller is built.
+    // with too few haplotypes is found only once it is loaded, before the callers are built.
     if (const bool haplotypes_given = loaded.gbwt_index != nullptr || !opts.gbwt_filename.empty();
         !(opts.read_likelihood && haplotypes_given && opts.linkage_weight > 0.0)) {
         refuse_phase_dependents("and the linkage model needs --read-likelihood, haplotype "
@@ -2799,16 +2860,42 @@ int main_call(int argc, char** argv) {
     // Load or compute the snarls
     unique_ptr<SnarlManager> snarl_manager = find_call_snarls(opts, loaded.graph, logger);
 
+    // Decide every setting before the callers are built, so that each is built as it will run.
+    // What the MultiPassCaller does besides genotyping, which it is given once it is all decided.
+    multipass::MultiPassCaller::Settings multipass_settings;
+    // Owned here, since the caller holds only a pointer to it.
+    unique_ptr<LinkageCollector> linkage_collector;
+    vector<size_t> linkage_sequence_to_haplotype;
+    // The read-likelihood genotyper can run without a pack file if allele enumeration needs no
+    // support either. GBWTTraversalFinder enumerates from haplotypes, while FlowTraversalFinder
+    // needs node and edge support.
+    bool gbwt_enumeration = !opts.gbwt_filename.empty() || opts.gbz_paths;
+    // Read the haplotypes of -g now, since the linkage model is decided from them before the
+    // callers are built.
+    if (!opts.gbwt_filename.empty()) {
+        loaded.load_gbwt(opts.gbwt_filename, logger);
+    }
+    // By default, snarls have no size cap when the read-likelihood genotyper takes alleles from
+    // haplotypes. Everywhere else they are capped at 10000 edges, which keeps Yen's traversal
+    // search off very large snarls.
+    if (!opts.is_explicit("max-snarl-edges")) {
+        opts.max_snarl_edges_opt = (opts.read_likelihood && gbwt_enumeration) ? 0 : 10000;
+    }
+    multipass_settings.max_snarl_edges = opts.max_snarl_edges_opt;
+    // Only a run with --read-likelihood has a MultiPassCaller.
+    resolve_call_settings(opts, opts.read_likelihood ? &multipass_settings : nullptr);
+    if (!opts.gaf_output) {
+        resolve_phasing_settings(opts, loaded.gbwt_index, multipass_settings, logger);
+        set_up_linkage(opts, loaded, multipass_settings, linkage_collector,
+                       linkage_sequence_to_haplotype, refuse_phase_dependents, logger);
+    }
+
     // The support-based genotyper, without --read-likelihood.
     unique_ptr<SupportBasedSnarlCaller> snarl_caller;
     // The read-likelihood genotyper, under --read-likelihood. Declared out here so that it
     // outlives the caller, which holds references to it.
     ReadLikelihoodGenotyper genotyper;
     PackSupport support;
-    // The read-likelihood genotyper can run without a pack file if allele enumeration needs no
-    // support either. GBWTTraversalFinder enumerates from haplotypes, while FlowTraversalFinder
-    // needs node and edge support.
-    bool gbwt_enumeration = !opts.gbwt_filename.empty() || opts.gbz_paths;
     bool support_free = opts.read_likelihood && opts.pack_filename.empty();
 
     if (!opts.pack_filename.empty()) {
@@ -2843,8 +2930,6 @@ int main_call(int argc, char** argv) {
     unique_ptr<SnarlManagerDecomposition> multipass_sites;
     unique_ptr<SortedVCFWriter> multipass_output;
     unique_ptr<multipass::MultiPassCaller> multipass_caller;
-    // What the MultiPassCaller does besides genotyping, which it is given once it is all decided.
-    multipass::MultiPassCaller::Settings multipass_settings;
     unique_ptr<TraversalFinder> traversal_finder;
     GenotypedVcf genotyped_vcf;
 
@@ -2873,18 +2958,9 @@ int main_call(int argc, char** argv) {
         }
     }
 
-    // By default, snarls have no size cap when the read-likelihood genotyper takes alleles from
-    // haplotypes. Everywhere else they are capped at 10000 edges, which keeps Yen's traversal
-    // search off very large snarls.
-    if (!opts.is_explicit("max-snarl-edges")) {
-        opts.max_snarl_edges_opt = (opts.read_likelihood && gbwt_enumeration) ? 0 : 10000;
-    }
     // The constructors do not take the cap, so we set it on whichever caller was built.
     if (auto* flow_caller = dynamic_cast<FlowCaller*>(graph_caller.get())) {
         flow_caller->set_max_snarl_edges(opts.max_snarl_edges_opt);
-    }
-    if (multipass_caller != nullptr) {
-        multipass_settings.max_snarl_edges = opts.max_snarl_edges_opt;
     }
 
     // Where the records go: the writer of whichever caller was built.
@@ -2909,12 +2985,6 @@ int main_call(int argc, char** argv) {
             graph_caller->set_ploidy_regions(std::move(*ploidy_regions));
         }
     }
-
-    resolve_call_settings(opts, multipass_caller != nullptr ? &multipass_settings : nullptr);
-
-    // Owned here, since the caller holds only a pointer to it.
-    unique_ptr<LinkageCollector> linkage_collector;
-    vector<size_t> linkage_sequence_to_haplotype;
 
     // Write the nesting INFO tags (such as LV and PS) with -A, --top-down or --bottom-up, and
     // when off-reference chains are genotyped. A record on a gref fragment contig lies inside a
@@ -2944,56 +3014,6 @@ int main_call(int argc, char** argv) {
         vcf_out->set_gref_levels(std::move(refs.gref_levels));
         vcf_out->set_translation(loaded.translation.get());
 
-        resolve_phasing_settings(opts, loaded.gbwt_index, multipass_settings, logger);
-        if (opts.linkage_weight > 0.0) {
-            const map<PanelHaplotype, size_t> hap_index =
-                number_panel_haplotypes(*loaded.gbwt_index, linkage_sequence_to_haplotype);
-            // The model's states are pairs of haplotypes, so it needs at least two.
-            if (hap_index.size() < 2) {
-                cerr << "warning [vg call]: linkage disabled -- the GBWT carries "
-                     << hap_index.size() << " haplotype(s) and the model needs at least 2" << endl;
-                opts.linkage_weight = 0.0;
-                refuse_phase_dependents("and the linkage model needs at least 2 haplotypes");
-            } else {
-                // The default weight suits panels of tens of haplotypes, and does little on very
-                // small ones.
-                if (hap_index.size() < 8) {
-                    cerr << "warning [vg call]: linkage on a " << hap_index.size()
-                         << "-haplotype panel; the default --linkage-weight suits panels of tens of"
-                         << " haplotypes and does little on small ones (consider --linkage-weight 0)"
-                         << endl;
-                }
-                LinkageModel::Params linkage_params;
-                linkage_params.weight = opts.linkage_weight;
-                linkage_params.scale = opts.linkage_scale;
-                linkage_params.freq_prior = opts.linkage_freq_prior;
-                linkage_params.mutation = opts.linkage_mutation;
-                linkage_params.hp_prior = opts.hp_prior;
-                linkage_params.hp_prior_run = (size_t)opts.hp_prior_run;
-                linkage_collector.reset(new LinkageCollector(linkage_params, hap_index.size()));
-                multipass_settings.linkage = linkage_collector.get();
-                multipass_settings.gbwt = loaded.gbwt_index;
-                multipass_settings.sequence_to_haplotype = &linkage_sequence_to_haplotype;
-                multipass_settings.emit_phasing = opts.phased_output;
-                vector<string> hap_names = panel_haplotype_names(loaded.gbwt_index->metadata, hap_index);
-                // The mosaic's rows name only the contig, so it also records the full names of
-                // the reference paths.
-                multipass_settings.mosaic = multipass::MosaicParams{
-                    .path = opts.mosaic_out,
-                    .graph_name = loaded.graph_filename,
-                    .haplotype_names = hap_names,
-                    .reference_paths = opts.ref_paths,
-                    .patch_gaps = opts.mosaic_patch_gaps,
-                    .keep_nested = opts.mosaic_keep_nested,
-                    .connect_unexplained = opts.mosaic_connect_unexplained,
-                    .exact = opts.mosaic_exact,
-                };
-            }
-            if (opts.show_progress) {
-                logger.info() << "Linkage: " << hap_index.size() << " panel haplotypes over "
-                              << loaded.gbwt_index->sequences() << " GBWT sequences" << endl;
-            }
-        }
         if (!opts.anchors_out.empty()) {
             // The anchor file names the read file, since its read offsets refer to those reads.
             opts.anchor_params.fill_spacing = (size_t)opts.anchors_fill;
