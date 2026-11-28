@@ -118,8 +118,19 @@ NestedRecordCheck::Result NestedRecordCheck::check() const {
             ++result.counts["lines not checked: before the first region"];
             continue;
         }
-        const size_t r = *(after - 1);
         const int64_t line_end = line.position + (int64_t)line.alleles[0].size();
+        auto holds = [&](size_t c) { return line_end <= regions[c].position + (int64_t)regions[c].ref.size(); };
+        // Of the last few regions to start, the latest that holds it, other than an edit site
+        // where there is one; else the last.
+        size_t r = *(after - 1);
+        const auto first = after - std::min<ptrdiff_t>(after - list.begin(), 8);
+        for (const bool edit_site : {true, false}) {
+            for (auto it = first; it != after; ++it) {
+                if (regions[*it].edit_site == edit_site && holds(*it)) {
+                    r = *it;
+                }
+            }
+        }
         region_of[l] = r;
         in_region[r].push_back(l);
         ++result.counts["lines checked"];
@@ -162,7 +173,9 @@ NestedRecordCheck::Result NestedRecordCheck::check() const {
     // Apply each region's lines to its reference bases, and compare with each strand.
     for (size_t r = 0; r < regions.size(); ++r) {
         const StrandRegion& region = regions[r];
-        if (!region.strands[0] && !region.strands[1]) {
+        if (region.edit_site) {
+            unchecked[r] = "an edit site";
+        } else if (!region.strands[0] && !region.strands[1]) {
             unchecked[r] = "no phase";
         }
         std::ranges::sort(in_region[r], {}, [&](size_t l) { return lines[l].position; });
@@ -201,7 +214,10 @@ NestedRecordCheck::Result NestedRecordCheck::check() const {
                     fail(r, strand, "lines change a strand that does not cross the region");
                 }
             } else if (spelled != *region.strands[strand]) {
-                fail(r, strand, "the lines do not spell the strand");
+                const string& wanted = *region.strands[strand];
+                const auto differ = std::ranges::mismatch(spelled, wanted).in1 - spelled.begin();
+                fail(r, strand, "the lines do not spell the strand, from base " + std::to_string(differ) + " of "
+                                    + std::to_string(wanted.size()) + " (" + std::to_string(spelled.size()) + " spelled)");
             }
         }
         if (!failed[r].empty()) {

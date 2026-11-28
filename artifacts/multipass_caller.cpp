@@ -1017,10 +1017,9 @@ void MultiPassCaller::render_retained_records() {
             plan_flat_records();
             if (nested_check) {
                 // Each strand at each top-level site, as the splicer spells it, before the sites
-                // are freed as they are rendered. An edit site lies in a bound node of a site,
-                // whose strands spell it.
+                // are freed as they are rendered.
                 staged_sites.for_each([&](const StagedSite& site) {
-                    if (site.placement.parent_record_key != 0 || site.alleles.ref_allele < 0 || sites.is_edit(site.net)) {
+                    if (site.placement.parent_record_key != 0 || site.alleles.ref_allele < 0) {
                         return;
                     }
                     SiteRecord placed{};
@@ -1039,7 +1038,8 @@ void MultiPassCaller::render_retained_records() {
                         .contig = placed.variant.sequenceName,
                         .position = placed.variant.position,
                         .ref = site.alleles.sequence(graph, site.alleles.ref_allele),
-                        .strands = {splicer.strand_sequence(site, 0), splicer.strand_sequence(site, 1)}});
+                        .strands = {splicer.strand_sequence(site, 0), splicer.strand_sequence(site, 1)},
+                        .edit_site = sites.is_edit(site.net)});
                 });
             }
             if (mosaic_writer.is_exact()) {
