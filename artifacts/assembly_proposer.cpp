@@ -14,6 +14,7 @@
 #include "external_program.hpp"
 #include "proposal_step.hpp"
 #include "../src/utility.hpp"
+#include <vg/io/json2pb.h>
 
 namespace vg::multipass {
 
@@ -637,6 +638,13 @@ void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,
     RealignParams params{.vg = own_executable().value_or("vg"),
                          .threads = (size_t)assembler_threads,
                          .giraffe_arguments = options.giraffe_arguments};
+    const char* kept = getenv("VG_ASSEMBLY_DIR");
+    const bool keep = kept != nullptr && *kept != '\0';
+    if (const char* batch = getenv("VG_ASSEMBLY_BATCH"); keep && batch != nullptr) {
+        // Where the work is kept for inspection, the batch size can be set, to check that it
+        // changes no alignment.
+        params.batch_reads = std::stoul(batch);
+    }
     Realigned aligned = realign_reads(targets, region, params);
     cerr << "[vg call] assembly: site " << site.id << ": " << region.size()
          << " region records aligned to " << targets.size() << " new alleles in "
@@ -651,6 +659,20 @@ void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,
     cerr << endl;
     for (size_t k = 0; k < realigned.size(); ++k) {
         realigned[k]->by_read = std::move(aligned.by_allele[k]);
+        if (keep) {
+            // The alignments, as JSON in the order of the reads' names.
+            const AlleleProposal& proposal = *(first + (ptrdiff_t)k);
+            const string directory = work_directory(
+                std::to_string(parts.graph->get_id(parts.sites->get_site_start(site.net))) + "-"
+                + std::to_string(parts.graph->get_id(parts.sites->get_site_end(site.net)))
+                + "_realigned");
+            ofstream out(directory + "/s" + std::to_string(proposal.strand) + ".json");
+            for (const auto& [read_name, records] : realigned[k]->by_read) {
+                for (const Alignment& aln : records) {
+                    out << pb2json(aln) << '\n';
+                }
+            }
+        }
         (first + (ptrdiff_t)k)->realigned = std::move(realigned[k]);
     }
 }
