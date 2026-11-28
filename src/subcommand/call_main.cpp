@@ -1392,31 +1392,24 @@ static CallOptions parse_call_options(int argc, char** argv, const Logger& logge
     return opts;
 }
 
-int main_call(int argc, char** argv) {
-    Logger logger("vg call");
+/// The thresholds of the support-based callers, from -m, -b and -e. A threshold of -1 leaves the
+/// caller's own default.
+struct SupportThresholds {
+    /// The least support of a called allele, and of a called site (-m).
+    double min_allele_support = -1;
+    double min_site_support = -1;
+    /// The bias toward homozygous calls of the ratio caller, against an alternate and against
+    /// the reference allele (-b).
+    double het_bias = -1;
+    double ref_het_bias = -1;
+    /// The baseline error rates of the Poisson caller, for large and for small variants (-e).
+    double baseline_error_large = -1;
+    double baseline_error_small = -1;
+};
 
-    CallOptions opts = parse_call_options(argc, argv, logger);
-
-    /// Counts of how the anchor code placed reads in this run.
-    AnchorCounters anchor_run_counters;
-
-    // constants
-    const size_t avg_trav_threshold = 50;
-    const size_t avg_node_threshold = 50;
-    const size_t min_depth_bin_width = 50;
-    const size_t max_depth_bin_width = 50000000;
-    const double depth_scale_fac = 1.5;
-    // Set after parsing, since it depends on -T.
-    size_t max_yens_traversals = 50;
-    // used to merge up snarls from chains when generating traversals
-    const size_t max_chain_edges = 1000; 
-    const size_t max_chain_trivial_travs = 5;
-
-    if (argc <= 2) {
-        help_call(argv);
-        return 1;
-    }
-
+/// Parse the comma-separated thresholds of -m, -b and -e. A malformed list is a user error, which
+/// exits.
+static SupportThresholds parse_support_thresholds(const CallOptions& opts, const Logger& logger) {
     // parse the supports (stick together to keep number of options down)
     vector<string> support_toks = split_delims(opts.min_support_string, ",");
     double min_allele_support = -1;
@@ -1457,24 +1450,34 @@ int main_call(int argc, char** argv) {
     } else if (error_toks.size() != 0) {
         logger.error() << "-e option expects exactly two comma-separated numbers X,Y" << endl;
     }
+    return SupportThresholds{
+        .min_allele_support = min_allele_support,
+        .min_site_support = min_site_support,
+        .het_bias = het_bias,
+        .ref_het_bias = ref_het_bias,
+        .baseline_error_large = baseline_error_large,
+        .baseline_error_small = baseline_error_small,
+    };
+}
 
+/**
+ * Check the options that need nothing but each other, and turn off --atomize-blocks where -a
+ * makes it inapplicable. A conflict is a user error, which exits, except for the two that
+ * return false.
+ */
+static bool check_call_options(CallOptions& opts, const Logger& logger) {
     if (opts.trav_padding > 0 && opts.traversals_only == false) {
         logger.error() << "-M option can only be used in conjunction with -T" << endl;
     }
-
-    // With -T the candidate traversals are themselves the output, and none of them has to be
-    // genotyped, so we can afford to look for more of them.
-    max_yens_traversals = opts.traversals_only ? 100 : 50;
-
     if (!(opts.linkage_mutation > 0.0 && opts.linkage_mutation <= 0.5)) {
         cerr << "error [vg call]: --linkage-mutation takes a probability above 0 and at most 0.5"
              << endl;
-        return 1;
+        return false;
     }
     if (opts.hp_prior < 0.0 || opts.hp_prior_run < 1) {
         cerr << "error [vg call]: --hp-prior takes a value >= 0, and --hp-prior-run a run of at least 1"
              << endl;
-        return 1;
+        return false;
     }
     // --atomize-blocks is on by default, so where it cannot apply we turn it off, and only an
     // explicit --atomize-blocks is an error. These checks depend only on the options, so they run
@@ -1516,16 +1519,12 @@ int main_call(int argc, char** argv) {
     if (!opts.ploidy_bed_filename.empty() && opts.ploidy_preset.has_value()) {
         logger.error() << "--ploidy-bed cannot be used with --ploidy-preset" << endl;
     }
+    return true;
+}
 
-    // The sample's ploidy by region, if --ploidy-preset or --ploidy-bed gives it. We read it before
-    // loading the graph, so that a misspelled preset name or a malformed BED fails quickly.
-    optional<PloidyRegions> ploidy_regions;
-    if (opts.ploidy_preset.has_value()) {
-        ploidy_regions = PloidyRegions::preset(*opts.ploidy_preset);
-    } else if (!opts.ploidy_bed_filename.empty()) {
-        ploidy_regions = PloidyRegions(opts.ploidy_bed_filename);
-    }
-
+/// Check -L/--cluster and --cluster-min-len against the other options. A conflict is a user
+/// error, which exits.
+static void check_cluster_options(const CallOptions& opts, const Logger& logger) {
     // Check -L/--cluster before loading the graph, so that a mistake fails quickly. We reject a
     // threshold outside [0, 1] rather than clamping it, since "-L 5" is probably a typo for
     // "-L 0.5".
@@ -1577,6 +1576,52 @@ int main_call(int argc, char** argv) {
     if (opts.bottom_up && (opts.gaf_output || opts.traversals_only)) {
         logger.error() << "--bottom-up cannot be used with GAF output (-G/-T)" << endl;
     }
+}
+
+int main_call(int argc, char** argv) {
+    Logger logger("vg call");
+
+    CallOptions opts = parse_call_options(argc, argv, logger);
+
+    /// Counts of how the anchor code placed reads in this run.
+    AnchorCounters anchor_run_counters;
+
+    // constants
+    const size_t avg_trav_threshold = 50;
+    const size_t avg_node_threshold = 50;
+    const size_t min_depth_bin_width = 50;
+    const size_t max_depth_bin_width = 50000000;
+    const double depth_scale_fac = 1.5;
+    // Set after parsing, since it depends on -T.
+    size_t max_yens_traversals = 50;
+    // used to merge up snarls from chains when generating traversals
+    const size_t max_chain_edges = 1000; 
+    const size_t max_chain_trivial_travs = 5;
+
+    if (argc <= 2) {
+        help_call(argv);
+        return 1;
+    }
+
+    SupportThresholds thresholds = parse_support_thresholds(opts, logger);
+    if (!check_call_options(opts, logger)) {
+        return 1;
+    }
+
+    // With -T the candidate traversals are themselves the output, and none of them has to be
+    // genotyped, so we can afford to look for more of them.
+    max_yens_traversals = opts.traversals_only ? 100 : 50;
+
+    // The sample's ploidy by region, if --ploidy-preset or --ploidy-bed gives it. We read it before
+    // loading the graph, so that a misspelled preset name or a malformed BED fails quickly.
+    optional<PloidyRegions> ploidy_regions;
+    if (opts.ploidy_preset.has_value()) {
+        ploidy_regions = PloidyRegions::preset(*opts.ploidy_preset);
+    } else if (!opts.ploidy_bed_filename.empty()) {
+        ploidy_regions = PloidyRegions(opts.ploidy_bed_filename);
+    }
+
+    check_cluster_options(opts, logger);
 
     // Read the graph
     unique_ptr<PathHandleGraph> path_handle_graph;
@@ -2260,20 +2305,20 @@ int main_call(int argc, char** argv) {
                                                                 false);
 
             // Pass the errors through
-            poisson_caller->set_baseline_error(baseline_error_small, baseline_error_large);
+            poisson_caller->set_baseline_error(thresholds.baseline_error_small, thresholds.baseline_error_large);
                 
             packed_caller = poisson_caller;
         } else {
             // Make an old-style ratio support caller
             auto ratio_caller = new RatioSupportSnarlCaller(*graph, *snarl_manager, *support_finder);
-            if (het_bias >= 0) {
-                ratio_caller->set_het_bias(het_bias, ref_het_bias);
+            if (thresholds.het_bias >= 0) {
+                ratio_caller->set_het_bias(thresholds.het_bias, thresholds.ref_het_bias);
             }
             packed_caller = ratio_caller;
         }
         if (packed_caller != nullptr) {
-            if (min_allele_support >= 0) {
-                packed_caller->set_min_supports(min_allele_support, min_allele_support, min_site_support);
+            if (thresholds.min_allele_support >= 0) {
+                packed_caller->set_min_supports(thresholds.min_allele_support, thresholds.min_allele_support, thresholds.min_site_support);
             }
             snarl_caller = unique_ptr<SnarlCaller>(packed_caller);
         }
