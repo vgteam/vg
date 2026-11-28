@@ -182,7 +182,7 @@ NestedRecordCheck::Result NestedRecordCheck::check() const {
                 }
                 const auto at = (size_t)(line.position - region.position);
                 const string& ref = line.alleles[0];
-                if (at < next || region.ref.compare(at, ref.size(), ref) != 0) {
+                if (at < next || at + ref.size() > region.ref.size() || region.ref.compare(at, ref.size(), ref) != 0) {
                     fail(r, strand, at < next ? "two lines change one base" : "the REF of the line at "
                                                     + std::to_string(line.position) + " is not the reference");
                     break;
