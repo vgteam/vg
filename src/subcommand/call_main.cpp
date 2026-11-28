@@ -2251,9 +2251,12 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
                    "genotype");
         }
         // resolve_call_settings turned nested calling on in `settings`, so it is turned off
-        // there too.
+        // there too. Block records split the records of nested calling, so none can be written
+        // without it, and they are turned off with it.
         opts.nested_calling = false;
         settings.nested_calling = false;
+        opts.atomize_blocks = false;
+        settings.atomize_blocks = false;
         if (opts.show_progress) {
             logger.info() << "Nested calling is off under --no-phased: a nested site's ploidy "
                           << "and strand come from its parent's phased genotype" << endl;
