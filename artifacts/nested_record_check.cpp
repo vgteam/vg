@@ -87,28 +87,50 @@ NestedRecordCheck::Result NestedRecordCheck::check() const {
     vector<StrandRegion> all = regions;
     auto by_place = [](const StrandRegion& r) { return pair(r.contig, r.position); };
     std::ranges::sort(all, {}, by_place);
-    unordered_map<string, size_t> ending;
-    for (size_t r = 0; r < all.size(); ++r) {
-        ending[all[r].contig + ":" + std::to_string(end_of(all[r]))] = r;
-    }
-    // An edit site in a region's start bound node is spelled into it, or else one in its end
-    // bound node; an edit site in no bound node is a region of its own.
+    // Each strand's change at a top-level edit site, where its strand and reference differ, is
+    // spelled into the region that starts last at or before it, where that region's strand
+    // spells the reference from its start or to its end. An edit site whose change no region
+    // holds is a region of its own.
     vector<StrandRegion> alone;
     for (const StrandRegion& edit : edit_sites) {
-        const auto starts = std::ranges::lower_bound(all, pair(edit.contig, edit.position), {}, by_place);
-        const auto ends = ending.find(edit.contig + ":" + std::to_string(end_of(edit)));
-        const bool at_start = starts != all.end() && by_place(*starts) == by_place(edit) && starts->ref.starts_with(edit.ref);
-        if (!at_start && (ends == ending.end() || !all[ends->second].ref.ends_with(edit.ref))) {
-            alone.push_back(edit);
-            continue;
-        }
-        StrandRegion& into = at_start ? *starts : all[ends->second];
+        bool held = true;
         for (int s = 0; s < 2; ++s) {
-            optional<string>& strand = into.strands[s];
-            const size_t at = at_start || !strand ? 0 : strand->size() - std::min(strand->size(), edit.ref.size());
-            if (strand && edit.strands[s] && strand->compare(at, edit.ref.size(), edit.ref) == 0) {
-                strand->replace(at, edit.ref.size(), *edit.strands[s]);
+            if (!edit.strands[s] || *edit.strands[s] == edit.ref) {
+                continue;
             }
+            const string& alt = *edit.strands[s];
+            const size_t front = std::ranges::mismatch(edit.ref, alt).in1 - edit.ref.begin();
+            size_t back = 0;
+            while (back + front < std::min(edit.ref.size(), alt.size())
+                   && edit.ref[edit.ref.size() - 1 - back] == alt[alt.size() - 1 - back]) {
+                ++back;
+            }
+            const int64_t at = edit.position + (int64_t)front;
+            const size_t removed = edit.ref.size() - front - back;
+            const auto after = std::ranges::upper_bound(all, pair(edit.contig, at), {}, by_place);
+            if (after == all.begin() || (after - 1)->contig != edit.contig || end_of(*(after - 1)) < at + (int64_t)removed) {
+                held = false;
+                continue;
+            }
+            StrandRegion& into = *(after - 1);
+            if (!into.strands[s]) {
+                continue;
+            }
+            string& strand = *into.strands[s];
+            const auto from_start = (size_t)(at - into.position);
+            const auto from_end = (size_t)(end_of(into) - at);
+            const string added = alt.substr(front, alt.size() - front - back);
+            if (strand.compare(0, from_start + removed, into.ref, 0, from_start + removed) == 0) {
+                strand.replace(from_start, removed, added);
+            } else if (from_end <= strand.size()
+                       && strand.compare(strand.size() - from_end, from_end, into.ref, into.ref.size() - from_end) == 0) {
+                strand.replace(strand.size() - from_end, removed, added);
+            } else {
+                held = false;
+            }
+        }
+        if (!held) {
+            alone.push_back(edit);
         }
     }
     all.insert(all.end(), alone.begin(), alone.end());
