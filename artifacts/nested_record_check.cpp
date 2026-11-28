@@ -18,6 +18,7 @@ optional<WrittenLine> parse_written_line(const string& text) {
     WrittenLine line;
     line.contig = fields[0];
     line.position = std::stoll(fields[1]);
+    line.id = fields[2];
     line.alleles.push_back(fields[3]);
     stringstream alts(fields[4]);
     for (string alt; std::getline(alts, alt, ',');) {
@@ -42,6 +43,10 @@ void NestedRecordCheck::add_region(StrandRegion region) {
 
 void NestedRecordCheck::add_line(WrittenLine line) {
     lines.push_back(std::move(line));
+}
+
+void NestedRecordCheck::add_edit_site(string id) {
+    edit_sites.insert(std::move(id));
 }
 
 namespace {
@@ -119,19 +124,12 @@ NestedRecordCheck::Result NestedRecordCheck::check() const {
             continue;
         }
         const int64_t line_end = line.position + (int64_t)line.alleles[0].size();
-        auto holds = [&](size_t c) { return line_end <= regions[c].position + (int64_t)regions[c].ref.size(); };
-        // Of the last few regions to start, the latest that holds it, other than an edit site
-        // where there is one; else the last.
-        size_t r = *(after - 1);
-        const auto first = after - std::min<ptrdiff_t>(after - list.begin(), 8);
-        for (const bool edit_site : {true, false}) {
-            for (auto it = first; it != after; ++it) {
-                if (regions[*it].edit_site == edit_site && holds(*it)) {
-                    r = *it;
-                }
-            }
-        }
+        const size_t r = *(after - 1);
         region_of[l] = r;
+        if (edit_sites.contains(line.id)) {
+            ++result.counts["lines of edit sites, checked for overlap only"];
+            continue;
+        }
         in_region[r].push_back(l);
         ++result.counts["lines checked"];
         if (line_end > regions[r].position + (int64_t)regions[r].ref.size()) {
@@ -173,9 +171,7 @@ NestedRecordCheck::Result NestedRecordCheck::check() const {
     // Apply each region's lines to its reference bases, and compare with each strand.
     for (size_t r = 0; r < regions.size(); ++r) {
         const StrandRegion& region = regions[r];
-        if (region.edit_site) {
-            unchecked[r] = "an edit site";
-        } else if (!region.strands[0] && !region.strands[1]) {
+        if (!region.strands[0] && !region.strands[1]) {
             unchecked[r] = "no phase";
         }
         std::ranges::sort(in_region[r], {}, [&](size_t l) { return lines[l].position; });

@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace vg::multipass {
@@ -27,9 +28,6 @@ struct StrandRegion {
     /// What each strand spells over the same bases, or nothing where the strand does not cross
     /// the site or the site has no phase.
     array<optional<string>, 2> strands;
-    /// Whether it is an edit site, which lies inside nodes. The site whose bound node holds it
-    /// spells its edits, so it holds only the lines no other region holds, and is not spelled.
-    bool edit_site = false;
 };
 
 /// The fields of a VCF line that place and spell it.
@@ -40,6 +38,7 @@ struct WrittenLine {
     vector<string> alleles;
     /// The first sample's GT, or "." if the line has none.
     string gt;
+    string id;
 };
 
 /// Read the contig, position, alleles and first sample's GT from the text of a VCF line.
@@ -51,13 +50,17 @@ optional<WrittenLine> parse_written_line(const string& text);
  * For each strand, the lines that give it an allele other than REF must have disjoint REF spans
  * on the contig, each REF must be the reference there, and applying them in order to the bases
  * of a region must give the strand's sequence there. A line is in the region that starts last at or
- * before it and holds it, other than an edit site where there is one. Each region is counted once, by its first
+ * before it. The line of a top-level edit site, which lies inside a
+ * node that the regions spell as the reference, is checked only for changing a base another line
+ * changes. Each region is counted once, by its first
  * failure.
  */
 class NestedRecordCheck {
 public:
     void add_region(StrandRegion region);
     void add_line(WrittenLine line);
+    /// Note the ID of a top-level edit site.
+    void add_edit_site(string id);
 
     /// What the check found.
     struct Result {
@@ -72,6 +75,7 @@ public:
 private:
     vector<StrandRegion> regions;
     vector<WrittenLine> lines;
+    unordered_set<string> edit_sites;
 };
 
 }

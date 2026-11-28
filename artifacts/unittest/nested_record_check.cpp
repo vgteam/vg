@@ -60,14 +60,14 @@ TEST_CASE("NestedRecordCheck gives a line in a shared bound node to the site tha
                                   .strands = {string("TTTTTTTTAC"), string("TTTTTTTTAC")}});
     check.add_region(StrandRegion{.id = "site", .contig = "c", .position = 100, .ref = "ACGTACGTAC",
                                   .strands = {string("ATGTACGTAC"), string("ACGTACGTAC")}});
-    // An edit site in the shared node, whose line the site that starts there spells.
-    check.add_region(StrandRegion{.id = "edit", .contig = "c", .position = 100, .ref = "AC",
-                                  .strands = {string("AT"), string("AC")}, .edit_site = true});
     check.add_line(WrittenLine{"c", 101, {"C", "T"}, "1|0"});
+    // An edit site's line in the shared node, which no strand spells, is checked only for overlap.
+    check.add_edit_site("edit");
+    check.add_line(WrittenLine{"c", 100, {"A", "G"}, "0|1", "edit"});
     const auto found = check.check();
     REQUIRE(found.failures.empty());
     REQUIRE(found.counts.at("regions checked") == 2);
-    REQUIRE(found.counts.at("regions not checked: an edit site") == 1);
+    REQUIRE(found.counts.at("lines of edit sites, checked for overlap only") == 1);
 }
 
 TEST_CASE("parse_written_line reads the fields that place and spell a line", "[nested_record_check]") {

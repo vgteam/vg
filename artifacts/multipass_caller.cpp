@@ -1022,6 +1022,10 @@ void MultiPassCaller::render_retained_records() {
                     if (site.placement.parent_record_key != 0 || site.alleles.ref_allele < 0) {
                         return;
                     }
+                    if (sites.is_edit(site.net)) {
+                        nested_check->add_edit_site(site.id);
+                        return;
+                    }
                     SiteRecord placed{};
                     place_record(graph,
                                  CalledSite{.start = sites.get_site_start(site.net),
@@ -1038,8 +1042,7 @@ void MultiPassCaller::render_retained_records() {
                         .contig = placed.variant.sequenceName,
                         .position = placed.variant.position,
                         .ref = site.alleles.sequence(graph, site.alleles.ref_allele),
-                        .strands = {splicer.strand_sequence(site, 0), splicer.strand_sequence(site, 1)},
-                        .edit_site = sites.is_edit(site.net)});
+                        .strands = {splicer.strand_sequence(site, 0), splicer.strand_sequence(site, 1)}});
                 });
             }
             if (mosaic_writer.is_exact()) {
