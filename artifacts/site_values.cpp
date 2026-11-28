@@ -51,6 +51,43 @@ optional<size_t> add_sequence_allele(const HandleGraph& graph, CandidateAlleles&
     return allele;
 }
 
+vector<AlleleEdit> walk_edits(const vector<size_t>& starts, const string& interior,
+                              const vector<AlignmentRun>& runs) {
+    const size_t before = starts[1];
+    // The step that holds base `at` of the walk's bases.
+    auto step_of = [&](size_t at) {
+        return (size_t)(std::ranges::upper_bound(starts, at) - starts.begin()) - 1;
+    };
+    vector<AlleleEdit> edits;
+    size_t i = before;
+    size_t j = 0;
+    for (const AlignmentRun& run : runs) {
+        if (run.op == AlignmentOp::Insertion) {
+            // It goes after the base before it, or where that is the start bound node's, before
+            // the base after it, so that a bound node keeps its bases where it can.
+            const size_t k = step_of(i == before && i < starts.back() ? i : i - 1);
+            edits.push_back(AlleleEdit{k, i - starts[k], 0, interior.substr(j, run.length)});
+            j += run.length;
+            continue;
+        }
+        if (run.op != AlignmentOp::Match) {
+            // Cut the run's bases from each step that holds some of them.
+            const bool mismatch = run.op == AlignmentOp::Mismatch;
+            for (size_t from = i; from < i + run.length;) {
+                const size_t k = step_of(from);
+                const size_t to = std::min(i + run.length, starts[k + 1]);
+                edits.push_back(AlleleEdit{k, from - starts[k], to - from,
+                                           mismatch ? interior.substr(j + from - i, to - from)
+                                                    : string()});
+                from = to;
+            }
+        }
+        i += run.length;
+        j += run.op == AlignmentOp::Deletion ? 0 : run.length;
+    }
+    return edits;
+}
+
 optional<size_t> add_walk_allele(const HandleGraph& graph, CandidateAlleles& alleles,
                                  const Traversal& walk, const string& interior,
                                  const StringAlignerParams& aligner) {
@@ -71,37 +108,7 @@ optional<size_t> add_walk_allele(const HandleGraph& graph, CandidateAlleles& all
         return std::nullopt;
     }
     left_align_gaps(called, interior, alignment->runs);
-    // The step that holds base `at` of the walk's bases.
-    auto step_of = [&](size_t at) {
-        return (size_t)(std::ranges::upper_bound(starts, at) - starts.begin()) - 1;
-    };
-    vector<AlleleEdit> edits;
-    size_t i = before;
-    size_t j = 0;
-    for (const AlignmentRun& run : alignment->runs) {
-        if (run.op == AlignmentOp::Insertion) {
-            // It goes after the base before it, or where that is the start bound node's, before
-            // the base after it, so that a bound node keeps its bases where it can.
-            const size_t k = step_of(i == before && i < starts.back() ? i : i - 1);
-            edits.push_back(AlleleEdit{k, i - starts[k], 0, interior.substr(j, run.length)});
-            j += run.length;
-            continue;
-        }
-        if (run.op != AlignmentOp::Match) {
-            // Cut the run's bases from each step that holds some of them.
-            const bool mismatch = run.op == AlignmentOp::Mismatch;
-            for (size_t from = i; from < i + run.length;) {
-                const size_t k = step_of(from);
-                const size_t to = std::min(i + run.length, starts[k] + graph.get_length(walk[k]));
-                edits.push_back(AlleleEdit{k, from - starts[k], to - from,
-                                           mismatch ? interior.substr(j + from - i, to - from)
-                                                    : string()});
-                from = to;
-            }
-        }
-        i += run.length;
-        j += run.op == AlignmentOp::Deletion ? 0 : run.length;
-    }
+    vector<AlleleEdit> edits = walk_edits(starts, interior, alignment->runs);
     const size_t allele = alleles.walks.size();
     alleles.walks.push_back(walk);
     alleles.edits.resize(allele + 1);

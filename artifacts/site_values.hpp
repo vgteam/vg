@@ -77,6 +77,16 @@ optional<size_t> add_sequence_allele(const HandleGraph& graph, CandidateAlleles&
                                      const string& interior);
 
 /**
+ * Get the changes to the steps of a walk that make it spell `interior` between its first step and
+ * its last, where `runs` aligns the bases the walk has between them to `interior`, as in
+ * `add_walk_allele`.
+ *
+ * @param starts The first base of each step in the bases the walk spells, and so at least two.
+ */
+vector<AlleleEdit> walk_edits(const vector<size_t>& starts, const string& interior,
+                              const vector<AlignmentRun>& runs);
+
+/**
  * Add an allele to `alleles`, the alleles of a snarl: `walk`, a walk across the snarl, with
  * changes to the sequences of its steps so that it spells `interior` between the snarl's two
  * bounds.
