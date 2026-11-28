@@ -210,9 +210,10 @@ int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGra
             graph, *staged.flat, output.sample_name(), output.translation(), record, gl_layout,
             [this, &staged](vcflib::Variant& line, size_t cut) {
                 caller.finish_moved_record(line);
-                // The records at one POS keep the order of the run's records, whichever sites
-                // own them.
-                return output.add_variant(line, cut, false, &staged.flat->run->id);
+                // The records at one POS are ordered by the run's ID and their index among the
+                // run's records, whichever sites own them.
+                const string order = staged.flat->run->id + "_" + std::to_string(cut);
+                return output.add_variant(line, cut, false, &order);
             });
     }
     // A site whose lines are kept out is still cut into blocks, so that it is reported as it is
