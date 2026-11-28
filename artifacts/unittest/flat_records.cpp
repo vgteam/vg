@@ -52,7 +52,8 @@ static TopSiteFlatRecords flatten_top_site(StagedNestedSites& fixture,
         return out;
     }
     run->id = top.id;
-    run->phase_set = 7;
+    // The run's strands are ordered where the site's GT is phased.
+    run->phase_set = site_gt.find('/') == string::npos ? 7 : -1;
     vector<size_t> cuts(run->cuts.size());
     std::iota(cuts.begin(), cuts.end(), 0);
     out.flat = FlatSite{run, 0, travs, cuts};
@@ -152,7 +153,7 @@ TEST_CASE("Flat records put into the resolved reference spell each strand", "[fl
         wrong[0].samples["sample"]["GT"] = {"1|0"};
         REQUIRE(!BlockRecordWriter::flat_records_spell(*top.flat->run, wrong, 101, "sample"));
     }
-    SECTION("Separate differences are separate records, unphased where the site is") {
+    SECTION("Separate differences are separate records, unphased where the run is") {
         // Strand 0 deletes the middle site's nodes, from node 1 to node 8. Strand 1 has the
         // change inside node 4.
         fixture.phase(fixture.top_key, 1, 0);
