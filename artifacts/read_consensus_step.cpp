@@ -283,18 +283,11 @@ vector<ReadConsensusStep::Run> ReadConsensusStep::find_runs(const Parts& parts,
     return tested;
 }
 
-ReadConsensusStep::RunFinding ReadConsensusStep::examine_run(const Parts& parts,
-                                                             const AlleleSplicer& splicer,
-                                                             const vector<StagedSite*>& snarls,
-                                                             const Run& run) const {
-    RunFinding found;
+void ReadConsensusStep::spell_called(const Parts& parts, const AlleleSplicer& splicer,
+                                     const vector<StagedSite*>& snarls, const Run& run,
+                                     string (&called)[2], bool (&crosses)[2]) const {
     const HandleGraph& graph = *parts.graph;
     const size_t count = run.members.size();
-
-    // What each strand is called as across the run: its called sequence at each member, with
-    // the junctions between them.
-    string called[2];
-    bool crosses[2] = {true, true};
     for (size_t m = 0; m < count; ++m) {
         const StagedSite& site = *snarls[run.members[m]];
         const size_t before = graph.get_length(parts.sites->get_site_start(site.net));
@@ -318,16 +311,12 @@ ReadConsensusStep::RunFinding ReadConsensusStep::examine_run(const Parts& parts,
             }
         }
     }
-    if (!crosses[0] && !crosses[1]) {
-        return found;
-    }
-    for (int strand = 0; strand < 2; ++strand) {
-        if (crosses[strand] && called[strand].size() > max_bases) {
-            found.over_cap = true;
-            return found;
-        }
-    }
+}
 
+vector<AlleleLikelihoodCalculator::SpanningRead> ReadConsensusStep::fetch_spanning(
+        const Parts& parts, const vector<StagedSite*>& snarls, const Run& run) const {
+    const HandleGraph& graph = *parts.graph;
+    const size_t count = run.members.size();
     // The reads that span the run are those that span a snarl with the run's two outer bounds.
     // Its walks say which way the run reads each node: they are the members' walks, joined.
     CandidateAlleles across;
@@ -352,11 +341,13 @@ ReadConsensusStep::RunFinding ReadConsensusStep::examine_run(const Parts& parts,
     const handle_t start = parts.sites->get_site_start(snarls[run.members.front()]->net);
     const handle_t end = parts.sites->get_site_end(snarls[run.members.back()]->net);
     const MaterializedSite view{start, graph.get_length(start), end, 0, across};
-    const vector<AlleleLikelihoodCalculator::SpanningRead> reads =
-        parts.genotyper->calculator().spanning_reads(view);
-    found.fetched = true;
-    const AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
+    return parts.genotyper->calculator().spanning_reads(view);
+}
 
+vector<int> ReadConsensusStep::strands_of(
+        const Parts& parts, const vector<StagedSite*>& snarls, const Run& run,
+        const vector<AlleleLikelihoodCalculator::SpanningRead>& reads,
+        const bool (&crosses)[2]) const {
     // Put each read on the strand that its strand log-odds at the members, summed, favour.
     const bool one_strand = !crosses[0] || !crosses[1];
     vector<int> strand_of(reads.size(), one_strand ? (crosses[0] ? 0 : 1) : -1);
@@ -383,52 +374,102 @@ ReadConsensusStep::RunFinding ReadConsensusStep::examine_run(const Parts& parts,
             std::ranges::fill(strand_of, 0);
         }
     }
+    return strand_of;
+}
 
+void ReadConsensusStep::test_strand(const Parts& parts,
+                                    const vector<AlleleLikelihoodCalculator::SpanningRead>& reads,
+                                    const vector<int>& strand_of, int strand,
+                                    const string& called, RunFinding& found) const {
+    const AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
+    RunFinding::Strand& on = found.strands[strand];
+    // The strand's reads. Each gains one read's say at most.
+    vector<string> bases;
+    for (size_t r = 0; r < reads.size(); ++r) {
+        if (strand_of[r] != strand || reads[r].length > max_bases) {
+            continue;
+        }
+        bases.push_back(reads[r].bases);
+    }
+    on.reads = bases.size();
+    if (clamp * (double)on.reads < options.min_gain) {
+        return;
+    }
+    optional<string> consensus = read_consensus(bases, called, options.consensus);
+    if (!consensus || *consensus == called) {
+        return;
+    }
+    on.candidate = true;
+    // The consensus becomes an allele where the reads gain `min_gain` nats by it. A read
+    // is scored first against the one of the two whose length is nearer its own, and
+    // against the other only as far as that can be within one read's say of the first:
+    // below that, the difference is one read's say whatever the score.
+    double gain = 0.0;
+    for (const string& read : bases) {
+        auto apart = [&](const string& sequence) {
+            return read.size() > sequence.size() ? read.size() - sequence.size()
+                                                 : sequence.size() - read.size();
+        };
+        const bool consensus_first = apart(*consensus) <= apart(called);
+        const string& first = consensus_first ? *consensus : called;
+        const string& second = consensus_first ? called : *consensus;
+        const optional<double> near = calculator.sequence_nats(read, first);
+        const optional<double> far =
+            near ? calculator.sequence_nats(read, second, *near - clamp) : std::nullopt;
+        if (near && far) {
+            const double more = std::clamp(*near - *far, -clamp, clamp);
+            gain += consensus_first ? more : -more;
+        }
+    }
+    if (gain >= options.min_gain) {
+        on.consensus = std::move(consensus);
+    }
+}
+
+void ReadConsensusStep::drop_spelled(const Parts& parts, const StagedSite& site,
+                                     RunFinding& found) const {
+    const HandleGraph& graph = *parts.graph;
+    const handle_t start = parts.sites->get_site_start(site.net);
+    const handle_t end = parts.sites->get_site_end(site.net);
+    const CandidateAlleles& own = site.alleles;
+    for (size_t a = 0; a < own.walks.size(); ++a) {
+        const optional<string> spelled = between(own.sequence(graph, a),
+                                                 graph.get_length(start),
+                                                 graph.get_length(end));
+        for (RunFinding::Strand& on : found.strands) {
+            if (on.consensus && on.consensus == spelled) {
+                on.consensus.reset();
+            }
+        }
+    }
+}
+
+ReadConsensusStep::RunFinding ReadConsensusStep::examine_run(const Parts& parts,
+                                                             const AlleleSplicer& splicer,
+                                                             const vector<StagedSite*>& snarls,
+                                                             const Run& run) const {
+    RunFinding found;
+    // What each strand is called as across the run: its called sequence at each member, with
+    // the junctions between them.
+    string called[2];
+    bool crosses[2] = {true, true};
+    spell_called(parts, splicer, snarls, run, called, crosses);
+    if (!crosses[0] && !crosses[1]) {
+        return found;
+    }
     for (int strand = 0; strand < 2; ++strand) {
-        if (!crosses[strand]) {
-            continue;
+        if (crosses[strand] && called[strand].size() > max_bases) {
+            found.over_cap = true;
+            return found;
         }
-        RunFinding::Strand& on = found.strands[strand];
-        // The strand's reads. Each gains one read's say at most.
-        vector<string> bases;
-        for (size_t r = 0; r < reads.size(); ++r) {
-            if (strand_of[r] != strand || reads[r].length > max_bases) {
-                continue;
-            }
-            bases.push_back(reads[r].bases);
-        }
-        on.reads = bases.size();
-        if (clamp * (double)on.reads < options.min_gain) {
-            continue;
-        }
-        optional<string> consensus = read_consensus(bases, called[strand], options.consensus);
-        if (!consensus || *consensus == called[strand]) {
-            continue;
-        }
-        on.candidate = true;
-        // The consensus becomes an allele where the reads gain `min_gain` nats by it. A read
-        // is scored first against the one of the two whose length is nearer its own, and
-        // against the other only as far as that can be within one read's say of the first:
-        // below that, the difference is one read's say whatever the score.
-        double gain = 0.0;
-        for (const string& read : bases) {
-            auto apart = [&](const string& sequence) {
-                return read.size() > sequence.size() ? read.size() - sequence.size()
-                                                     : sequence.size() - read.size();
-            };
-            const bool consensus_first = apart(*consensus) <= apart(called[strand]);
-            const string& first = consensus_first ? *consensus : called[strand];
-            const string& second = consensus_first ? called[strand] : *consensus;
-            const optional<double> near = calculator.sequence_nats(read, first);
-            const optional<double> far =
-                near ? calculator.sequence_nats(read, second, *near - clamp) : std::nullopt;
-            if (near && far) {
-                const double more = std::clamp(*near - *far, -clamp, clamp);
-                gain += consensus_first ? more : -more;
-            }
-        }
-        if (gain >= options.min_gain) {
-            on.consensus = std::move(consensus);
+    }
+    const vector<AlleleLikelihoodCalculator::SpanningRead> reads =
+        fetch_spanning(parts, snarls, run);
+    found.fetched = true;
+    const vector<int> strand_of = strands_of(parts, snarls, run, reads, crosses);
+    for (int strand = 0; strand < 2; ++strand) {
+        if (crosses[strand]) {
+            test_strand(parts, reads, strand_of, strand, called[strand], found);
         }
     }
     auto leave_alone = [&]() {
@@ -440,19 +481,9 @@ ReadConsensusStep::RunFinding ReadConsensusStep::examine_run(const Parts& parts,
         return found;
     }
 
-    if (count == 1) {
+    if (run.members.size() == 1) {
         // A snarl on its own gains no consensus that one of its alleles spells.
-        const CandidateAlleles& own = snarls[run.members.front()]->alleles;
-        for (size_t a = 0; a < own.walks.size(); ++a) {
-            const optional<string> spelled = between(own.sequence(graph, a),
-                                                     graph.get_length(start),
-                                                     graph.get_length(end));
-            for (RunFinding::Strand& on : found.strands) {
-                if (on.consensus && on.consensus == spelled) {
-                    on.consensus.reset();
-                }
-            }
-        }
+        drop_spelled(parts, *snarls[run.members.front()], found);
     }
     if (!found.treats() || !can_merge(parts, snarls, run, found)) {
         leave_alone();
@@ -645,17 +676,7 @@ optional<StagedSite> ReadConsensusStep::merge_run(const Parts& parts,
     return site;
 }
 
-size_t ReadConsensusStep::run(const Parts& parts) {
-    counted = ReadConsensusCounts();
-    changed.clear();
-    if (!options.enabled || parts.linker == nullptr || !parts.linker->enabled()) {
-        return 0;
-    }
-    // The strands are those of the phase as it is now. The splicer reads the render phases.
-    parts.phase_table->freeze_for_render(true);
-    AlleleSplicer splicer(*parts.graph, *parts.sites, *parts.phase_table);
-    splicer.index_before_hand_off(*parts.staged_sites);
-
+vector<StagedSite*> ReadConsensusStep::phased_snarls(const Parts& parts) const {
     vector<StagedSite*> snarls;
     parts.staged_sites->for_each([&](StagedSite& site) {
         if (!site.dropped && site.score != nullptr && !site.genotype.empty()
@@ -664,9 +685,10 @@ size_t ReadConsensusStep::run(const Parts& parts) {
             snarls.push_back(&site);
         }
     });
-    counted.sites = snarls.size();
-    // The edit sites inside each node, which a run is not made one site across where a change
-    // is called at one.
+    return snarls;
+}
+
+void ReadConsensusStep::index_edit_sites(const Parts& parts) {
     edit_sites_on.clear();
     parts.staged_sites->for_each([&](StagedSite& site) {
         if (!site.dropped && parts.sites->is_edit(site.net) && !site.alleles.walks.empty()) {
@@ -675,40 +697,12 @@ size_t ReadConsensusStep::run(const Parts& parts) {
             }
         }
     });
+}
 
-    AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
-    const AlleleLikelihoodCalculator::SequenceAlleleLimits limits =
-        calculator.sequence_allele_limits();
-    max_bases = limits.max_bases;
-    max_alignments = limits.max_alignments;
-    clamp = calculator.read_clamp();
-    calculator.set_counted_fetches(false);
-    // What each site's span summary says of it on its own.
-    vector<Alone> alone(snarls.size());
-#pragma omp parallel for schedule(dynamic, 64)
-    for (size_t i = 0; i < snarls.size(); ++i) {
-        alone[i] = measure(parts, splicer, *snarls[i]);
-    }
-
-    // The runs of several sites that are tested. Each site is in at most one.
-    vector<Run> tested = find_runs(parts, snarls, alone);
+vector<ReadConsensusStep::Work> ReadConsensusStep::order_work(
+        const Parts& parts, const vector<StagedSite*>& snarls, const vector<Alone>& alone,
+        const vector<Run>& tested, const vector<size_t>& run_of) const {
     const size_t none = std::numeric_limits<size_t>::max();
-    vector<size_t> run_of(snarls.size(), none);
-    for (size_t r = 0; r < tested.size(); ++r) {
-        for (const size_t i : tested[r].members) {
-            run_of[i] = r;
-        }
-    }
-    // The work: each tested run, then, where it is not treated, its members that can disagree
-    // on their own, one after another; and each site in no tested run that can disagree on its
-    // own. They are taken in the order of the lowest node ID of a run's first bound, and of a
-    // site's start bound, so that work on neighbouring sites is done together and finds their
-    // reads cached.
-    struct Work {
-        nid_t at;
-        bool alone;
-        size_t index;
-    };
     vector<Work> work;
     for (size_t r = 0; r < tested.size(); ++r) {
         nid_t at = std::numeric_limits<nid_t>::max();
@@ -724,6 +718,15 @@ size_t ReadConsensusStep::run(const Parts& parts) {
         }
     }
     std::ranges::sort(work, {}, [](const Work& w) { return std::tie(w.at, w.alone, w.index); });
+    return work;
+}
+
+void ReadConsensusStep::treat_all(const Parts& parts, const AlleleSplicer& splicer,
+                                  const vector<StagedSite*>& snarls, const vector<Alone>& alone,
+                                  vector<Run>& tested, const vector<Work>& work,
+                                  vector<Run>& runs, vector<RunFinding>& run_findings,
+                                  vector<optional<StagedSite>>& merged,
+                                  vector<ReadConsensusCounts>& entered) {
     vector<RunFinding> found_run(tested.size());
     vector<optional<StagedSite>> merged_run(tested.size());
     vector<ReadConsensusCounts> entered_run(tested.size());
@@ -754,10 +757,6 @@ size_t ReadConsensusStep::run(const Parts& parts) {
     }
     // The runs that are treated: the runs of several sites with a consensus, and then each
     // site in none of those that has a consensus of its own, as a run of one.
-    vector<Run> runs;
-    vector<RunFinding> run_findings;
-    vector<optional<StagedSite>> merged;
-    vector<ReadConsensusCounts> entered;
     for (size_t r = 0; r < tested.size(); ++r) {
         if (found_run[r].treats()) {
             runs.push_back(std::move(tested[r]));
@@ -779,10 +778,14 @@ size_t ReadConsensusStep::run(const Parts& parts) {
             entered.push_back(entered_alone[i]);
         }
     }
-    found_alone.clear();
-    merged_alone.clear();
-    calculator.set_counted_fetches(true);
+}
 
+size_t ReadConsensusStep::file_runs(const Parts& parts, const vector<StagedSite*>& snarls,
+                                    const vector<Run>& runs,
+                                    const vector<RunFinding>& run_findings,
+                                    vector<optional<StagedSite>>& merged,
+                                    const vector<ReadConsensusCounts>& entered,
+                                    unordered_set<size_t>& absorbed) {
     // Every treated run takes the place of its members, whatever is treated under it: the
     // sites nested in it are removed with its members. The runs are filed in the order of
     // their first members.
@@ -793,8 +796,6 @@ size_t ReadConsensusStep::run(const Parts& parts) {
     // File each site again, one at a time, in the order of the sites.
     LinkageCollector* model = parts.linker->collector();
     size_t filed = 0;
-    // The record keys of the sites that a run made one site takes the place of.
-    unordered_set<size_t> absorbed;
     for (size_t t = 0; t < tasks.size(); ++t) {
         const Run& run = runs[tasks[t]];
         counted.runs_treated += run.members.size() > 1 ? 1 : 0;
@@ -826,12 +827,13 @@ size_t ReadConsensusStep::run(const Parts& parts) {
         parts.linker->file(site, site.placement.level > 0 ? site.ploidy == 1
                                                           : site.placement.one_copy);
     }
+    return filed;
+}
 
-    // Remove what the merged sites take the place of, which can be a site that gained an allele
-    // or was made of a run itself. This moves the staged sites, so nothing above is read after
-    // it.
-    edit_sites_on.clear();
+void ReadConsensusStep::remove_absorbed(const Parts& parts,
+                                        const unordered_set<size_t>& absorbed) {
     if (!absorbed.empty()) {
+        LinkageCollector* model = parts.linker->collector();
         unordered_set<size_t> removed;
         parts.staged_sites->remove_with_nested(absorbed, [&](const StagedSite& gone) {
             model->retract(gone.record_key);
@@ -839,6 +841,70 @@ size_t ReadConsensusStep::run(const Parts& parts) {
         });
         std::erase_if(changed, [&](size_t key) { return removed.contains(key); });
     }
+}
+
+size_t ReadConsensusStep::run(const Parts& parts) {
+    counted = ReadConsensusCounts();
+    changed.clear();
+    if (!options.enabled || parts.linker == nullptr || !parts.linker->enabled()) {
+        return 0;
+    }
+    // The strands are those of the phase as it is now. The splicer reads the render phases.
+    parts.phase_table->freeze_for_render(true);
+    AlleleSplicer splicer(*parts.graph, *parts.sites, *parts.phase_table);
+    splicer.index_before_hand_off(*parts.staged_sites);
+
+    vector<StagedSite*> snarls = phased_snarls(parts);
+    counted.sites = snarls.size();
+    // The edit sites inside each node, which a run is not made one site across where a change
+    // is called at one.
+    index_edit_sites(parts);
+
+    AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
+    const AlleleLikelihoodCalculator::SequenceAlleleLimits limits =
+        calculator.sequence_allele_limits();
+    max_bases = limits.max_bases;
+    max_alignments = limits.max_alignments;
+    clamp = calculator.read_clamp();
+    calculator.set_counted_fetches(false);
+    // What each site's span summary says of it on its own.
+    vector<Alone> alone(snarls.size());
+#pragma omp parallel for schedule(dynamic, 64)
+    for (size_t i = 0; i < snarls.size(); ++i) {
+        alone[i] = measure(parts, splicer, *snarls[i]);
+    }
+
+    // The runs of several sites that are tested. Each site is in at most one.
+    vector<Run> tested = find_runs(parts, snarls, alone);
+    const size_t none = std::numeric_limits<size_t>::max();
+    vector<size_t> run_of(snarls.size(), none);
+    for (size_t r = 0; r < tested.size(); ++r) {
+        for (const size_t i : tested[r].members) {
+            run_of[i] = r;
+        }
+    }
+    // The work: each tested run, then, where it is not treated, its members that can disagree
+    // on their own, one after another; and each site in no tested run that can disagree on its
+    // own. They are taken in the order of the lowest node ID of a run's first bound, and of a
+    // site's start bound, so that work on neighbouring sites is done together and finds their
+    // reads cached.
+    const vector<Work> work = order_work(parts, snarls, alone, tested, run_of);
+    vector<Run> runs;
+    vector<RunFinding> run_findings;
+    vector<optional<StagedSite>> merged;
+    vector<ReadConsensusCounts> entered;
+    treat_all(parts, splicer, snarls, alone, tested, work, runs, run_findings, merged, entered);
+    calculator.set_counted_fetches(true);
+
+    // The record keys of the sites that a run made one site takes the place of.
+    unordered_set<size_t> absorbed;
+    const size_t filed = file_runs(parts, snarls, runs, run_findings, merged, entered, absorbed);
+
+    // Remove what the merged sites take the place of, which can be a site that gained an allele
+    // or was made of a run itself. This moves the staged sites, so nothing above is read after
+    // it.
+    edit_sites_on.clear();
+    remove_absorbed(parts, absorbed);
     counted.sites_changed = changed.size();
 
     // The phase is frozen again before the render, once it is final.

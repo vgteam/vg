@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "allele_splicer.hpp"
@@ -233,6 +234,50 @@ private:
     struct Run;
     /// What the step found at one run.
     struct RunFinding;
+    /// One item of the work that is done in parallel: a tested run, or a site on its own.
+    struct Work {
+        /// The lowest node ID of the run's first bound, or of the site's start bound.
+        nid_t at;
+        /// Whether `index` is a site on its own rather than a tested run.
+        bool alone;
+        /// The index of the tested run, or of the site.
+        size_t index;
+    };
+
+    /// Return the snarls the step looks at: the staged snarls with a phase and a call.
+    vector<StagedSite*> phased_snarls(const Parts& parts) const;
+
+    /// Fill `edit_sites_on` from the staged edit sites.
+    void index_edit_sites(const Parts& parts);
+
+    /// Return the work, in the order it is taken: each run of `tested`, and each site of
+    /// `snarls` in none (`run_of`) that can disagree on its own.
+    vector<Work> order_work(const Parts& parts, const vector<StagedSite*>& snarls,
+                            const vector<Alone>& alone, const vector<Run>& tested,
+                            const vector<size_t>& run_of) const;
+
+    /// Do `work`, in parallel, and append to `runs` each run that is treated, with what was
+    /// found at it, the site it becomes, and how its consensuses were entered. Count what was
+    /// tested.
+    void treat_all(const Parts& parts, const AlleleSplicer& splicer,
+                   const vector<StagedSite*>& snarls, const vector<Alone>& alone,
+                   vector<Run>& tested, const vector<Work>& work, vector<Run>& runs,
+                   vector<RunFinding>& run_findings, vector<optional<StagedSite>>& merged,
+                   vector<ReadConsensusCounts>& entered);
+
+    /// File the site each treated run became in place of its first member, in the order of the
+    /// first members, and add to `absorbed` the record keys of what it takes the place of.
+    ///
+    /// @return The number of sites filed.
+    size_t file_runs(const Parts& parts, const vector<StagedSite*>& snarls,
+                     const vector<Run>& runs, const vector<RunFinding>& run_findings,
+                     vector<optional<StagedSite>>& merged,
+                     const vector<ReadConsensusCounts>& entered,
+                     unordered_set<size_t>& absorbed);
+
+    /// Remove the staged sites `absorbed` names, and those nested in them, from the staged sites
+    /// and the linkage model, and from `changed`.
+    void remove_absorbed(const Parts& parts, const unordered_set<size_t>& absorbed);
 
     /// Return the runs of two or more among `snarls` that are to be tested, of each of which
     /// `alone` says what is known on its own.
@@ -251,6 +296,32 @@ private:
     /// of the one site that a run of several becomes.
     RunFinding examine_run(const Parts& parts, const AlleleSplicer& splicer,
                            const vector<StagedSite*>& snarls, const Run& run) const;
+
+    /// Fill `called` with what each strand is called as across `run`, where `crosses` says it
+    /// crosses every member, and clear `crosses` where it does not.
+    void spell_called(const Parts& parts, const AlleleSplicer& splicer,
+                      const vector<StagedSite*>& snarls, const Run& run, string (&called)[2],
+                      bool (&crosses)[2]) const;
+
+    /// Return the reads that span `run` from its first bound to its last.
+    vector<AlleleLikelihoodCalculator::SpanningRead> fetch_spanning(
+        const Parts& parts, const vector<StagedSite*>& snarls, const Run& run) const;
+
+    /// Return the strand of each of `reads`, or -1 where the read strand table gives none.
+    vector<int> strands_of(const Parts& parts, const vector<StagedSite*>& snarls, const Run& run,
+                           const vector<AlleleLikelihoodCalculator::SpanningRead>& reads,
+                           const bool (&crosses)[2]) const;
+
+    /// Build the consensus of the reads `strand_of` puts on `strand`, with `called` as its
+    /// backbone, and note in `found` whether it differs from `called` and whether it is to
+    /// become an allele.
+    void test_strand(const Parts& parts,
+                     const vector<AlleleLikelihoodCalculator::SpanningRead>& reads,
+                     const vector<int>& strand_of, int strand, const string& called,
+                     RunFinding& found) const;
+
+    /// Drop each consensus in `found` that an allele of `site` spells.
+    void drop_spelled(const Parts& parts, const StagedSite& site, RunFinding& found) const;
 
     /// Return whether `run` can become one site, and note in `found` the edit sites between its
     /// members. It cannot where a change is called at one of them.
