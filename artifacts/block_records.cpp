@@ -107,6 +107,9 @@ struct ClusterSpelling {
     vector<string> slot_str;
     /// For each slot, whether it holds an allele marker, which spells nothing.
     vector<bool> slot_marker;
+    /// For each slot, the start nodes of the child chains inside its own difference blocks, which
+    /// its allele spells by its own route.
+    vector<vector<nid_t>> slot_chains;
 };
 
 /**
@@ -306,6 +309,7 @@ public:
         spelling.slot_span.resize(slots.size());
         spelling.slot_str.resize(slots.size());
         spelling.slot_marker.assign(slots.size(), false);
+        spelling.slot_chains.resize(slots.size());
         for (size_t s = 0; s < slots.size(); ++s) {
             if (slots[s].trav < 0) {
                 spelling.slot_marker[s] = true;
@@ -317,7 +321,7 @@ public:
                 spelling.slot_str[s] = spelling.ref_str;
                 continue;
             }
-            spelling.slot_str[s] = spell_slot_over(s, rb, re, span);
+            spelling.slot_str[s] = spell_slot_over(s, rb, re, span, spelling.slot_chains[s]);
         }
         return spelling;
     }
@@ -415,7 +419,7 @@ private:
 
     /// Append to `span` the visits that spell the ALT of slot `s` over the cluster of reference
     /// steps [rb, re], and return what they spell.
-    string spell_slot_over(size_t s, size_t rb, size_t re, Traversal& span) const {
+    string spell_slot_over(size_t s, size_t rb, size_t re, Traversal& span, vector<nid_t>& chains) const {
         const Traversal& t = called_traversals[slots[s].trav];
         const StepSequences* own = own_sequences(sequences, slots[s].trav);
         string spelled;
@@ -428,6 +432,11 @@ private:
                               &spelled);
                 append_visits(span, t, slot_visit(s, (size_t)b.alt_begin),
                               slot_visit(s, (size_t)b.alt_end), &spelled, own);
+                for (int k = b.alt_begin; k < b.alt_end; ++k) {
+                    if (slots[s].sym[k].is_chain()) {
+                        chains.push_back(slots[s].sym[k].id);
+                    }
+                }
                 next = (size_t)b.ref_end;
             }
         }
@@ -821,10 +830,12 @@ public:
     /// and add it to `built`. Return why not, if a cluster cannot be cut.
     ///
     /// A cluster every strand spells as the reference gets no record. For each record, add to
-    /// `one_to_one` whether no two of its alleles stand for one site allele.
+    /// `one_to_one` whether no two of its alleles stand for one site allele, and to `spelled` the
+    /// child chains it spells by a strand's own route, each with that strand's GT field.
     template<typename Clusters>
     optional<AtomizeRefusal> cut(const Clusters& clusters, vector<vcflib::Variant>& built,
-                                 vector<bool>& one_to_one) const {
+                                 vector<bool>& one_to_one,
+                                 vector<vector<pair<nid_t, int>>>& spelled) const {
         for (const auto& cluster : clusters) {
             ClusterSpelling spelling = alignment.spell_cluster(cluster);
             int64_t pos = record.unflattened_position + (int64_t)alignment.ref_offset(spelling.vb);
@@ -840,6 +851,18 @@ public:
             }
             built.push_back(block_record(spelling, block, pos, built.size()));
             one_to_one.push_back(block.one_to_one());
+            spelled.emplace_back();
+            const vector<int> fields = gt_alleles(built.back().samples[sample_name]["GT"].front());
+            for (int f = 0; f < (int)fields.size(); ++f) {
+                for (size_t s = 0; s < spelling.slot_chains.size(); ++s) {
+                    if (fields[f] > 0 && block.block_gt[s] == fields[f]) {
+                        for (const nid_t chain : spelling.slot_chains[s]) {
+                            spelled.back().emplace_back(chain, f);
+                        }
+                        break;
+                    }
+                }
+            }
         }
         return std::nullopt;
     }
@@ -1179,7 +1202,8 @@ int BlockRecordWriter::write(const PathPositionHandleGraph& graph, const SiteChi
                              const string& sample_name, const NodeTranslation* translation,
                              const SiteRecord& record, GLLayout gl_layout, bool genotype_snarls,
                              const function<bool(vcflib::Variant&, size_t)>& add_line,
-                             const AlleleSequences* sequences, bool own_steps) const {
+                             const AlleleSequences* sequences, bool own_steps,
+                             vector<pair<nid_t, int>>* spelled) const {
     // Block emission being off is not a refusal, so it is not counted.
     if (!enabled || !nested || genotype_snarls) {
         return -1;
@@ -1227,8 +1251,9 @@ int BlockRecordWriter::write(const PathPositionHandleGraph& graph, const SiteChi
     // finished set.
     vector<vcflib::Variant> built;
     vector<bool> built_one_to_one;
+    vector<vector<pair<nid_t, int>>> built_spelled;
     const BlockCutter cutter(graph, alignment, record, sample_name, translation, gl_layout);
-    if (optional<AtomizeRefusal> refused = cutter.cut(clusters, built, built_one_to_one)) {
+    if (optional<AtomizeRefusal> refused = cutter.cut(clusters, built, built_one_to_one, built_spelled)) {
         return refuse(*refused);
     }
     if (built.empty()) {
@@ -1253,6 +1278,9 @@ int BlockRecordWriter::write(const PathPositionHandleGraph& graph, const SiteChi
         b_var.id += "_" + b_var.info["SB"][0];
         if (add_line(b_var, block_index)) {
             ++added;
+            if (spelled != nullptr) {
+                spelled->insert(spelled->end(), built_spelled[block_index].begin(), built_spelled[block_index].end());
+            }
         }
         ++block_index;
     }
@@ -1385,8 +1413,9 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
     const FlatAlignment alignment(flat);
     vector<vcflib::Variant> built;
     vector<bool> built_one_to_one;
+    vector<vector<pair<nid_t, int>>> built_spelled;
     const BlockCutter cutter(graph, alignment, record, sample_name, translation, gl_layout);
-    if (cutter.cut(alignment.difference_clusters(), built, built_one_to_one)
+    if (cutter.cut(alignment.difference_clusters(), built, built_one_to_one, built_spelled)
         || built.size() != flat.cut_count) {
         // Every record holds a difference, and the base before a difference that needs one, so
         // the cutter has no anchor base to look for and leaves no record out.

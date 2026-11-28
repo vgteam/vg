@@ -228,6 +228,18 @@ vector<pair<size_t, size_t>> flat_guide(const vector<GuideSite>& sites,
  * writer counts what it does, for the report. The counters are atomic, so the const methods can
  * be called from many threads.
  */
+/// Return the allele of each field of the GT text `gt`, or -1 for ".".
+inline vector<int> gt_alleles(const string& gt) {
+    vector<int> alleles;
+    for (size_t at = 0; at <= gt.size();) {
+        const size_t end = std::min(gt.find_first_of("|/", at), gt.size());
+        const string field = gt.substr(at, end - at);
+        alleles.push_back(field.empty() || field == "." ? -1 : std::stoi(field));
+        at = end + 1;
+    }
+    return alleles;
+}
+
 class BlockRecordWriter {
 public:
     /// Set whether nested calling is on. Off turns block emission and the site counts off.
@@ -305,6 +317,9 @@ public:
      * `own_steps`, they are the changes the alleles make themselves, which no record of another
      * site reports, so a step whose bases differ from its node's differs from the reference.
      *
+     * Where `spelled` is given, each child chain that a written record spells by a strand's own
+     * route, inside that strand's difference block, is added to it with that strand's GT field.
+     *
      * @throws std::out_of_range if an entry of `genotype` is neither an allele marker nor the
      * number of a traversal in `called_traversals`.
      */
@@ -313,7 +328,8 @@ public:
               int ref_trav_idx, const string& sample_name, const NodeTranslation* translation,
               const SiteRecord& record, GLLayout gl_layout, bool genotype_snarls,
               const function<bool(vcflib::Variant&, size_t)>& add_line,
-              const AlleleSequences* sequences = nullptr, bool own_steps = false) const;
+              const AlleleSequences* sequences = nullptr, bool own_steps = false,
+              vector<pair<nid_t, int>>* spelled = nullptr) const;
 
     /// Set the costs and limits of the aligner that `align_flat` uses, and the most cells of the
     /// band of an alignment that does not fit `params.max_cells`, if that is more.

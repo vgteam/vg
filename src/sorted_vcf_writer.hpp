@@ -76,6 +76,10 @@ public:
     /// Call `visit` on the text of each record added and not yet written, in no set order.
     void for_each_line(const function<void(const string&)>& visit) const;
 
+    /// Call `change` on the text of each record added and not yet written, keeping the text it
+    /// leaves where it returns true. It must not change the contig, position or ID.
+    void rewrite_lines(const function<bool(string&)>& change);
+
     /// A contig of the reference, for a ##contig line of the header.
     struct ReferenceContig {
         /// The name that the CHROM column of the records gives the contig.

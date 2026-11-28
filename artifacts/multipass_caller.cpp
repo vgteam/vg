@@ -222,7 +222,8 @@ int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGra
     if (!staged.spliced && caller.block_records.is_enabled()) {
         own_steps = staged.alleles.all_step_sequences(graph);
     }
-    return caller.block_records.write(
+    vector<pair<nid_t, int>> spelled;
+    const int lines = caller.block_records.write(
         graph, staged.children, staged.spliced ? staged.spliced->travs : staged.alleles.walks,
         site.genotype, site.ref_trav_idx, output.sample_name(), output.translation(), record,
         gl_layout, genotype_snarls,
@@ -233,15 +234,35 @@ int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGra
         // A merged site's spliced steps are all its own changes, as no child chain is left to
         // the sites under it.
         staged.spliced ? &staged.spliced->sequences : &own_steps,
-        !staged.spliced || caller.sites.is_merged_site(staged.net));
+        !staged.spliced || caller.sites.is_merged_site(staged.net), withheld ? nullptr : &spelled);
+    for (const auto& [chain, field] : spelled) {
+        caller.note_spelled_chain(chain, field);
+    }
+    return lines;
 }
 
 bool MultiPassCaller::StagedSiteEmitter::withholds_record(const CalledSite& site) {
     return caller.withholds_lines(caller.rendered_site(site));
 }
 
-void MultiPassCaller::StagedSiteEmitter::finish_record(const CalledSite&, vcflib::Variant& record) {
+void MultiPassCaller::StagedSiteEmitter::finish_record(const CalledSite& site, vcflib::Variant& record) {
     caller.finish_moved_record(record);
+    // A site record spells, on each strand with an allele of its own, every site under it by the
+    // allele that strand carries there. Where both strands carry one allele, it is spelled from
+    // strand 0's.
+    const StagedSite& staged = caller.rendered_site(site);
+    const LinkageCollector::PhaseCall* phase = caller.phase_table.rendered(staged.record_key);
+    if (phase == nullptr || caller.withholds_lines(staged) || record.samples[output.sample_name()]["GT"].empty()) {
+        return;
+    }
+    const vector<int> fields = gt_alleles(record.samples[output.sample_name()]["GT"].front());
+    for (int f = 0; f < (int)fields.size(); ++f) {
+        if (fields[f] > 0 && (f == 0 || phase->trav_second != phase->trav_first)) {
+            caller.splicer.for_each_under(staged.record_key, [&](const StagedSite& nested) {
+                caller.note_spelled_chain(caller.graph.get_id(chain_holding(caller.sites, caller.graph, nested.net).start), f);
+            });
+        }
+    }
 }
 
 void MultiPassCaller::StagedSiteEmitter::on_site_done(const CalledSite& site,
@@ -1023,6 +1044,17 @@ void MultiPassCaller::render_retained_records() {
             splicer.index(staged_sites, emit_phasing);
             rendered_sites = staged_sites.by_key();
             plan_flat_records();
+            if (nested_calling && !flatten_records) {
+                // The chains each nested site lies in, its own first, for `leave_spelled_chains`.
+                staged_sites.for_each([&](const StagedSite& site) {
+                    vector<nid_t>& chains = spelled_chains.chains_of[site.id];
+                    for (auto up = rendered_sites.find(site.placement.parent_record_key), at = rendered_sites.find(site.record_key);
+                         up != rendered_sites.end() && at != rendered_sites.end();
+                         at = up, up = rendered_sites.find(up->second->placement.parent_record_key)) {
+                        chains.push_back(graph.get_id(chain_holding(sites, graph, at->second->net).start));
+                    }
+                });
+            }
             if (nested_check) {
                 // Each strand at each top-level site, as the splicer spells it, before the sites
                 // are freed as they are rendered.
@@ -1080,6 +1112,11 @@ void MultiPassCaller::render_retained_records() {
                 });
             }
         });
+    if (!spelled_chains.chains_of.empty()) {
+        leave_spelled_chains();
+    }
+    spelled_chains.spelled.clear();
+    spelled_chains.chains_of.clear();
     if (nested_check) {
         check_nested_records(*nested_check);
     }
@@ -1105,6 +1142,53 @@ void MultiPassCaller::check_nested_records(NestedRecordCheck& regions) const {
          << found.failures.size() << " FAILED; " << found.unphased << " regions with no phase not checked" << endl;
     for (const string& failure : found.failures) {
         cerr << "[vg call] nested check FAILED: " << failure << endl;
+    }
+}
+
+void MultiPassCaller::note_spelled_chain(nid_t chain, int field) {
+    std::scoped_lock lock(spelled_chains.lock);
+    spelled_chains.spelled.emplace(chain, field);
+}
+
+void MultiPassCaller::leave_spelled_chains() {
+    size_t left = 0;
+    output.rewrite_lines([&](string& text) {
+        // The ID is the third column, and the GT the first entry of the tenth.
+        vector<size_t> tabs;
+        for (size_t at = text.find('\t'); at != string::npos && tabs.size() < 9; at = text.find('\t', at + 1)) {
+            tabs.push_back(at);
+        }
+        if (tabs.size() < 9) {
+            return false;
+        }
+        const auto chains = spelled_chains.chains_of.find(block_site_name(text.substr(tabs[1] + 1, tabs[2] - tabs[1] - 1)));
+        if (chains == spelled_chains.chains_of.end()) {
+            return false;
+        }
+        const size_t gt_begin = tabs[8] + 1;
+        const size_t gt_end = std::min(text.find_first_of(":\t\n", gt_begin), text.size());
+        string gt;
+        bool changed = false;
+        for (size_t at = gt_begin, f = 0; at <= gt_end; ++f) {
+            const size_t end = std::min(text.find_first_of("|/", at), gt_end);
+            string entry = text.substr(at, end - at);
+            if (entry != "." && entry != "0" && std::ranges::any_of(chains->second, [&](nid_t chain) {
+                    return spelled_chains.spelled.contains({chain, (int)f});
+                })) {
+                entry = ".";
+                changed = true;
+            }
+            gt += entry + (end < gt_end ? string(1, text[end]) : string());
+            at = end + 1;
+        }
+        if (changed) {
+            text.replace(gt_begin, gt_end - gt_begin, gt);
+            ++left;
+        }
+        return changed;
+    });
+    if (show_progress) {
+        cerr << "[vg call] nested records: " << left << " lines give no allele to a strand whose enclosing record spells them" << endl;
     }
 }
 
