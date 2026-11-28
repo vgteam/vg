@@ -2231,6 +2231,85 @@ static bool resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
     return true;
 }
 
+/**
+ * Make the support-based caller that finds candidate alleles with `traversal_finder` and genotypes
+ * them with `snarl_caller`: a FlowCaller, which with --top-down genotypes nested snarls after their
+ * parents, or with --bottom-up a NestedFlowCaller.
+ */
+static unique_ptr<GraphCaller> make_flow_caller(const CallOptions& opts, PathHandleGraph* graph,
+                                               SnarlCaller* snarl_caller, SnarlManager& snarl_manager,
+                                               TraversalFinder& traversal_finder,
+                                               const ReferenceSelection& refs,
+                                               AlignmentEmitter* alignment_emitter) {
+    if (opts.top_down) {
+        // Use FlowCaller with nested mode enabled (top-down genotype propagation)
+        return unique_ptr<GraphCaller>(new FlowCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
+                                                      *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller),
+                                                      snarl_manager,
+                                                      opts.sample_name, traversal_finder, opts.ref_paths, opts.ref_path_offsets,
+                                                      refs.ref_path_ploidies,
+                                                      alignment_emitter,
+                                                      opts.traversals_only,
+                                                      opts.gaf_output,
+                                                      opts.trav_padding,
+                                                      opts.genotype_snarls,
+                                                      make_pair(opts.min_allele_len, opts.max_allele_len),
+                                                      true,  // nested mode enabled
+                                                      opts.star_allele));
+    }
+    if (opts.bottom_up) {
+        // Use NestedFlowCaller (bottom-up snarl merging, original nested algorithm)
+        return unique_ptr<GraphCaller>(new NestedFlowCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
+                                                            *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller),
+                                                            snarl_manager,
+                                                            opts.sample_name, traversal_finder, opts.ref_paths, opts.ref_path_offsets,
+                                                            refs.ref_path_ploidies,
+                                                            alignment_emitter,
+                                                            opts.traversals_only,
+                                                            opts.gaf_output,
+                                                            opts.trav_padding,
+                                                            opts.genotype_snarls));
+    }
+    return unique_ptr<GraphCaller>(new FlowCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
+                                                  *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller),
+                                                  snarl_manager,
+                                                  opts.sample_name, traversal_finder, opts.ref_paths, opts.ref_path_offsets,
+                                                  refs.ref_path_ploidies,
+                                                  alignment_emitter,
+                                                  opts.traversals_only,
+                                                  opts.gaf_output,
+                                                  opts.trav_padding,
+                                                  opts.genotype_snarls,
+                                                  make_pair(opts.min_allele_len, opts.max_allele_len)));
+}
+
+/// Declare the contigs of `vcf_out`: the base paths of `basepath_length_map`, by the names the
+/// records have in their CHROM column, with their lengths, or with the lengths the VCF being
+/// genotyped gives where `vcf_genotyper` is not null.
+static void set_vcf_contigs(SortedVCFWriter& vcf_out,
+                            const unordered_map<string, size_t>& basepath_length_map,
+                            const VCFGenotyper* vcf_genotyper) {
+    vector<string> contig_names;
+    vector<size_t> contig_lengths;
+    for (const auto& [path_name, length] : basepath_length_map) {
+        // Use the locus name (eg "chrI") to match what SiteEmitter::emit()
+        // writes to the CHROM column in data lines
+        string contig_name = PathMetadata::parse_locus_name(path_name);
+        contig_names.push_back(contig_name != PathMetadata::NO_LOCUS_NAME ? contig_name
+                                                                         : path_name);
+        contig_lengths.push_back(length);
+    }
+    if (vcf_genotyper != nullptr) {
+        // The VCF being genotyped gives the lengths of its contigs.
+        contig_lengths = vcf_genotyper->contig_lengths(contig_names);
+    }
+    vector<SortedVCFWriter::ReferenceContig> contigs;
+    for (size_t i = 0; i < contig_names.size(); ++i) {
+        contigs.push_back({contig_names[i], contig_lengths[i]});
+    }
+    vcf_out.set_contigs(std::move(contigs), true);
+}
+
 int main_call(int argc, char** argv) {
     Logger logger("vg call");
 
@@ -2707,45 +2786,9 @@ int main_call(int argc, char** argv) {
                                                            refs.ref_path_ploidies),
                                                        opts.genotype_snarls,
                                                        make_pair(opts.min_allele_len, opts.max_allele_len)));
-        } else if (opts.top_down) {
-            // Use FlowCaller with nested mode enabled (top-down genotype propagation)
-            graph_caller.reset(new FlowCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
-                                              *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller.get()),
-                                              *snarl_manager,
-                                              opts.sample_name, *traversal_finder, opts.ref_paths, opts.ref_path_offsets,
-                                              refs.ref_path_ploidies,
-                                              alignment_emitter.get(),
-                                              opts.traversals_only,
-                                              opts.gaf_output,
-                                              opts.trav_padding,
-                                              opts.genotype_snarls,
-                                              make_pair(opts.min_allele_len, opts.max_allele_len),
-                                              true,  // nested mode enabled
-                                              opts.star_allele));
-        } else if (opts.bottom_up) {
-            // Use NestedFlowCaller (bottom-up snarl merging, original nested algorithm)
-            graph_caller.reset(new NestedFlowCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
-                                                    *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller.get()),
-                                                    *snarl_manager,
-                                                    opts.sample_name, *traversal_finder, opts.ref_paths, opts.ref_path_offsets,
-                                                    refs.ref_path_ploidies,
-                                                    alignment_emitter.get(),
-                                                    opts.traversals_only,
-                                                    opts.gaf_output,
-                                                    opts.trav_padding,
-                                                    opts.genotype_snarls));
         } else {
-            graph_caller.reset(new FlowCaller(*dynamic_cast<PathPositionHandleGraph*>(graph),
-                                              *dynamic_cast<SupportBasedSnarlCaller*>(snarl_caller.get()),
-                                              *snarl_manager,
-                                              opts.sample_name, *traversal_finder, opts.ref_paths, opts.ref_path_offsets,
-                                              refs.ref_path_ploidies,
-                                              alignment_emitter.get(),
-                                              opts.traversals_only,
-                                              opts.gaf_output,
-                                              opts.trav_padding,
-                                              opts.genotype_snarls,
-                                              make_pair(opts.min_allele_len, opts.max_allele_len)));
+            graph_caller = make_flow_caller(opts, graph, snarl_caller.get(), *snarl_manager,
+                                            *traversal_finder, refs, alignment_emitter.get());
         }
     }
 
@@ -2948,26 +2991,8 @@ int main_call(int argc, char** argv) {
         }
         // The header declares the base paths found above, by the names the records have in their
         // CHROM column, rather than any path of the graph.
-        auto* vcf_genotyper = dynamic_cast<VCFGenotyper*>(graph_caller.get());
-        vector<string> contig_names;
-        vector<size_t> contig_lengths;
-        for (const auto& [path_name, length] : refs.basepath_length_map) {
-            // Use the locus name (eg "chrI") to match what SiteEmitter::emit()
-            // writes to the CHROM column in data lines
-            string contig_name = PathMetadata::parse_locus_name(path_name);
-            contig_names.push_back(contig_name != PathMetadata::NO_LOCUS_NAME ? contig_name
-                                                                             : path_name);
-            contig_lengths.push_back(length);
-        }
-        if (vcf_genotyper != nullptr) {
-            // The VCF being genotyped gives the lengths of its contigs.
-            contig_lengths = vcf_genotyper->contig_lengths(contig_names);
-        }
-        vector<SortedVCFWriter::ReferenceContig> contigs;
-        for (size_t i = 0; i < contig_names.size(); ++i) {
-            contigs.push_back({contig_names[i], contig_lengths[i]});
-        }
-        vcf_out->set_contigs(std::move(contigs), true);
+        set_vcf_contigs(*vcf_out, refs.basepath_length_map,
+                        dynamic_cast<VCFGenotyper*>(graph_caller.get()));
     }
 
     if (multipass_caller == nullptr) {
