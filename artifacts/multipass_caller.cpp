@@ -1006,9 +1006,14 @@ void MultiPassCaller::render_retained_records() {
     // (`reported_inline` and `no_reference`) and reads the frozen phase to order them. If read
     // phasing ran, the phase table already carries its swaps.
     phase_table.freeze_for_render(emit_phasing);
+    // The nested check reads each top-level site's lines on their own; flat lines span sites.
     optional<NestedRecordCheck> nested_check;
     if (nested_calling && getenv("VG_CHECK_NESTED_RECORDS") != nullptr) {
-        nested_check.emplace();
+        if (flatten_records) {
+            cerr << "[vg call] nested check: off under --flatten-records, whose lines span sites" << endl;
+        } else {
+            nested_check.emplace();
+        }
     }
     record_renderer.render(
         staged_sites,
@@ -1025,10 +1030,6 @@ void MultiPassCaller::render_retained_records() {
                     if (site.placement.parent_record_key != 0 || site.alleles.ref_allele < 0) {
                         return;
                     }
-                    if (sites.is_edit(site.net)) {
-                        nested_check->add_edit_site(site.id);
-                        return;
-                    }
                     SiteRecord placed{};
                     place_record(graph,
                                  CalledSite{.start = sites.get_site_start(site.net),
@@ -1040,12 +1041,13 @@ void MultiPassCaller::render_retained_records() {
                                             .traversal_count = site.alleles.walks.size(),
                                             .ploidy = site.ploidy},
                                  nullptr, placed);
-                    nested_check->add_region(StrandRegion{
-                        .id = site.id,
-                        .contig = placed.variant.sequenceName,
-                        .position = placed.variant.position,
-                        .ref = site.alleles.sequence(graph, site.alleles.ref_allele),
-                        .strands = {splicer.strand_sequence(site, 0), splicer.strand_sequence(site, 1)}});
+                    StrandRegion region{.id = site.id,
+                                        .contig = placed.variant.sequenceName,
+                                        .position = placed.variant.position,
+                                        .ref = site.alleles.sequence(graph, site.alleles.ref_allele),
+                                        .strands = {splicer.strand_sequence(site, 0), splicer.strand_sequence(site, 1)}};
+                    sites.is_edit(site.net) ? nested_check->add_edit_site(std::move(region))
+                                            : nested_check->add_region(std::move(region));
                 });
             }
             if (mosaic_writer.is_exact()) {
@@ -1099,11 +1101,8 @@ void MultiPassCaller::check_nested_records(NestedRecordCheck& regions) const {
         }
     });
     const NestedRecordCheck::Result found = regions.check();
-    cerr << "[vg call] nested check:";
-    for (const auto& [what, n] : found.counts) {
-        cerr << " " << n << " " << what << ";";
-    }
-    cerr << endl;
+    cerr << "[vg call] nested check: " << found.lines << " lines in " << found.regions << " regions, "
+         << found.failures.size() << " FAILED; " << found.unphased << " regions with no phase not checked" << endl;
     for (const string& failure : found.failures) {
         cerr << "[vg call] nested check FAILED: " << failure << endl;
     }

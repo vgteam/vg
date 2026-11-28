@@ -6,10 +6,8 @@
 
 #include <array>
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
 namespace vg::multipass {
@@ -38,7 +36,6 @@ struct WrittenLine {
     vector<string> alleles;
     /// The first sample's GT, or "." if the line has none.
     string gt;
-    string id;
 };
 
 /// Read the contig, position, alleles and first sample's GT from the text of a VCF line.
@@ -47,26 +44,26 @@ optional<WrittenLine> parse_written_line(const string& text);
 /**
  * Check that the lines on each contig, applied exactly as written, spell each strand.
  *
- * For each strand, the lines that give it an allele other than REF must have disjoint REF spans
- * on the contig, each REF must be the reference there, and applying them in order to the bases
- * of a region must give the strand's sequence there. A line is in the region that starts last at or
- * before it. The line of a top-level edit site, which lies inside a
- * node that the regions spell as the reference, is checked only for changing a base another line
- * changes. Each region is counted once, by its first
- * failure.
+ * For each strand, no two lines that give it an allele other than REF may change one base of the
+ * contig. Applying the lines of a region in order to its reference bases must give the strand's
+ * sequence there, and each line's REF must be the reference where it lies. A line is in the
+ * region that starts last at or before it.
+ *
+ * A top-level edit site lies inside one node. Where that node is a bound node of a region, the
+ * edit site's strands are spelled into the region's; elsewhere the edit site is a region itself.
  */
 class NestedRecordCheck {
 public:
     void add_region(StrandRegion region);
+    void add_edit_site(StrandRegion edit_site);
     void add_line(WrittenLine line);
-    /// Note the ID of a top-level edit site.
-    void add_edit_site(string id);
 
     /// What the check found.
     struct Result {
-        /// Regions and lines, by outcome: "regions checked", "regions FAILED", and "not
-        /// checked" reasons.
-        map<string, size_t> counts;
+        size_t lines = 0;
+        size_t regions = 0;
+        /// The regions with no phase, which are not checked.
+        size_t unphased = 0;
         /// One entry per failed region: its ID, place, strand and reason.
         vector<string> failures;
     };
@@ -74,8 +71,8 @@ public:
 
 private:
     vector<StrandRegion> regions;
+    vector<StrandRegion> edit_sites;
     vector<WrittenLine> lines;
-    unordered_set<string> edit_sites;
 };
 
 }
