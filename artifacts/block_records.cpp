@@ -1485,7 +1485,7 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
     }
     int added = 0;
     for (size_t i = 0; i < built.size(); ++i) {
-        if (add_line(built[i], i)) {
+        if (add_line(built[i], flat.cuts[i])) {
             ++added;
         }
     }

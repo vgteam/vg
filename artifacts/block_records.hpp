@@ -421,6 +421,7 @@ public:
      * Its GT is phased, with the run's phase set as PS, where the run's strands are ordered. It
      * has INFO/FL. The AT of an allele is the walk of the reference, or of the first strand
      * with the allele, that spells exactly its bases, and "." where no whole steps do.
+     * `add_line` takes each record with its index among the run's records.
      */
     int write_flat(const PathPositionHandleGraph& graph, const FlatSite& flat,
                    const string& sample_name, const NodeTranslation* translation,

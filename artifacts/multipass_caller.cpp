@@ -208,9 +208,11 @@ int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGra
         // The flat records stand in for the site's record or blocks.
         caller.block_records.write_flat(
             graph, *staged.flat, output.sample_name(), output.translation(), record, gl_layout,
-            [this](vcflib::Variant& line, size_t block) {
+            [this, &staged](vcflib::Variant& line, size_t cut) {
                 caller.finish_moved_record(line);
-                return output.add_variant(line, block);
+                // The records at one POS keep the order of the run's records, whichever sites
+                // own them.
+                return output.add_variant(line, cut, false, &staged.flat->run->id);
             });
     }
     // A site whose lines are kept out is still cut into blocks, so that it is reported as it is
