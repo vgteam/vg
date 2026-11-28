@@ -2,7 +2,11 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <climits>
 #include <fcntl.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -35,6 +39,30 @@ optional<string> find_program(const string& program) {
         begin = end + 1;
     }
     return std::nullopt;
+}
+
+optional<string> own_executable() {
+#ifdef __APPLE__
+    uint32_t size = PATH_MAX;
+    string path(size, '\0');
+    if (_NSGetExecutablePath(path.data(), &size) != 0) {
+        path.resize(size);
+        if (_NSGetExecutablePath(path.data(), &size) != 0) {
+            return std::nullopt;
+        }
+    }
+    path.resize(strlen(path.c_str()));
+#else
+    string path(PATH_MAX, '\0');
+    const ssize_t length = readlink("/proc/self/exe", path.data(), path.size());
+    if (length <= 0) {
+        return std::nullopt;
+    }
+    path.resize((size_t)length);
+#endif
+    char resolved[PATH_MAX];
+    return realpath(path.c_str(), resolved) != nullptr ? optional<string>(resolved)
+                                                       : optional<string>(path);
 }
 
 ExternalProgramResult run_program(const ExternalProgram& program) {

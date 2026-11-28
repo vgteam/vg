@@ -43,9 +43,9 @@ struct AlleleProposal {
     /// is no walk where the allele is given by its bases alone (see `add_sequence_allele`).
     optional<Traversal> walk;
     vector<AlleleEdit> edits;
-    /// The reads of the site and its flanks, each aligned to the allele with its flanks, by
-    /// read name. It is empty where the reads are scored against `allele` by their bases.
-    map<string, vector<Alignment>> realigned;
+    /// The reads of the site and its flanks, each aligned to the allele with its flanks. It is
+    /// null where the reads are scored against the allele by their own alignments.
+    shared_ptr<const RealignedReads> realigned;
 };
 
 /**

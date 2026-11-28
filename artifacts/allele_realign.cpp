@@ -20,13 +20,13 @@ using namespace std;
 /// as FASTQ where every read has qualities, and as FASTA otherwise. Return the file's name in
 /// `directory`, or nothing where it could not be written.
 static optional<string> write_reads(const string& directory, const vector<Alignment>& reads,
-                                    const vector<size_t>& order) {
+                                    const vector<size_t>& order, size_t begin, size_t end) {
     const bool qualities = std::ranges::all_of(reads, [](const Alignment& read) {
         return read.quality().size() == read.sequence().size() && !read.sequence().empty();
     });
     const string name = qualities ? "reads.fq" : "reads.fa";
     std::ofstream out(directory + "/" + name);
-    for (size_t k = 0; k < order.size(); ++k) {
+    for (size_t k = begin; k < end; ++k) {
         const Alignment& read = reads[order[k]];
         if (qualities) {
             string quality = read.quality();
@@ -61,7 +61,6 @@ static bool run_giraffe(const RealignParams& params, const string& directory,
         error = result.error;
         return false;
     }
-    aligned.assign(reads, std::nullopt);
     std::ifstream in(directory + "/aligned.gam");
     vg::io::for_each<Alignment>(in, [&](Alignment& alignment) {
         const size_t k = std::stoul(alignment.name());
@@ -125,14 +124,20 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
             continue;
         }
         const string directory = temp_file::create_directory();
-        vector<optional<Alignment>> aligned;
-        const optional<string> reads_file = write_reads(directory, reads, order);
-        if (!reads_file) {
-            out.error = "could not write the reads in " + directory;
+        vector<optional<Alignment>> aligned(order.size());
+        bool ran = build_indexes(params, directory, alleles[a], out.error);
+        // The reads go to giraffe in batches, each read under its number among all of them.
+        const size_t batch = std::max<size_t>(params.batch_reads, 1);
+        for (size_t begin = 0; ran && begin < order.size(); begin += batch) {
+            const size_t end = std::min(order.size(), begin + batch);
+            const optional<string> reads_file = write_reads(directory, reads, order, begin, end);
+            if (!reads_file) {
+                out.error = "could not write the reads in " + directory;
+                ran = false;
+                break;
+            }
+            ran = run_giraffe(params, directory, *reads_file, order.size(), aligned, out.error);
         }
-        const bool ran = reads_file && build_indexes(params, directory, alleles[a], out.error)
-                         && run_giraffe(params, directory, *reads_file, order.size(), aligned,
-                                        out.error);
         temp_file::remove(directory);
         if (!ran) {
             out.by_allele.clear();

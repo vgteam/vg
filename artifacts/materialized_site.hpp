@@ -6,6 +6,8 @@
  * time.
  */
 
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -74,6 +76,24 @@ struct AlleleEdit {
 };
 
 /**
+ * The reads of a site's region aligned to one allele of the site with flanks on either side, on a
+ * graph of that sequence alone whose nodes are cut every `node_length` bases along it, with IDs
+ * from 1.
+ */
+struct RealignedReads {
+    /// The alignments of each read, one for each of its records, by read name.
+    map<string, vector<Alignment>> by_read;
+    /// Where the site, from the first base of its start bound node to the last of its end bound
+    /// node, lies in the allele with flanks.
+    size_t site_from = 0;
+    size_t site_to = 0;
+    /// The bases of the allele with flanks.
+    size_t length = 0;
+    /// The most bases a node of the graph has.
+    static constexpr size_t node_length = 1024;
+};
+
+/**
  * The alleles of a site: what the snarl decomposition does not know about it.
  *
  * The decomposition gives a site's bounds and its place in the tree. The alleles come from
@@ -97,6 +117,11 @@ struct CandidateAlleles {
      * `add_sequence_allele`), and the vector is empty where it has none.
      */
     vector<vector<AlleleEdit>> edits;
+
+    /// The reads aligned to each allele with flanks, where they are scored by those alignments
+    /// rather than by their own. An allele whose entry is null, or lies past the end of the
+    /// vector, has none.
+    vector<shared_ptr<const RealignedReads>> realigned;
 
     /// Return true if the walk of allele `allele` spells it, with no changes.
     bool spelled_by_walk(size_t allele) const;

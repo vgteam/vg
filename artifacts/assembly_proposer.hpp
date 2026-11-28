@@ -34,6 +34,13 @@ struct AssemblyOptions {
     /// the nodes the strand's walk takes within `flank` bases of the site, on either strand.
     static constexpr size_t flank = 300000;
     static constexpr size_t min_window_bases = 1000;
+    /// The region's reads, those with a record on the nodes either strand's walk takes within
+    /// this many bases of the site, are aligned to each new allele with this many bases of its
+    /// strand on either side.
+    static constexpr size_t realign_flank = 100000;
+    /// The arguments giraffe aligns the region's reads with, besides its indexes, as suit the
+    /// reads.
+    vector<string> giraffe_arguments{"-b", "r10"};
 };
 
 /// What the assembly proposer did, for its report.
@@ -70,6 +77,14 @@ struct AssemblyCounts {
  * or a tie, it goes to both. Where the two strands take one walk across the site, both strands
  * have one set: every read taken. A read is written whole, with the bases its alignment leaves
  * unaligned at either end.
+ *
+ * ## The region's reads
+ *
+ * The reads with a record on the nodes either strand's walk takes within
+ * `AssemblyOptions::realign_flank` bases of the site are aligned with giraffe, as another run of
+ * this program, to each strand's new allele with that many bases of the strand on either side
+ * (`realign_reads`), so that each read can be scored against a new allele by an alignment to it
+ * (`AlleleProposal::realigned`). Where that fails, the site keeps no new allele.
  *
  * ## The allele
  *
@@ -131,6 +146,12 @@ private:
     /// strand's allele cut out of its assembly.
     void assemble(const Parts& parts, const AlleleSplicer& splicer, const StrandWalks& walks,
                   const StagedSite& site, vector<AlleleProposal>& proposals);
+
+    /// Align `region`, the records of the reads of `site`'s region, to each of `site`'s
+    /// proposals in `proposals` with flanks from `windows`, and set their `realigned`. Remove the
+    /// site's proposals where that fails.
+    void realign(const Parts& parts, const StagedSite& site, const optional<Window> (&windows)[2],
+                 const vector<Alignment>& region, vector<AlleleProposal>& proposals) const;
 
     AssemblyOptions options;
     AssemblyCounts counted;

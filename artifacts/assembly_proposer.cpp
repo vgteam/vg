@@ -10,6 +10,7 @@
 
 #include "assembly_proposer.hpp"
 #include "allele_placement.hpp"
+#include "allele_realign.hpp"
 #include "external_program.hpp"
 #include "proposal_step.hpp"
 #include "../src/utility.hpp"
@@ -22,6 +23,9 @@ using namespace std;
 /// bases up to the end of the start bound node, and from the start of the end bound node.
 static constexpr size_t probe_lengths[] = {64, 128, 256, 512, 1024, 2048, 4096};
 static constexpr size_t probe_max = 4096;
+/// The bases of the strand on either side of a site that its reads are aligned to with each new
+/// allele, and that the probes are taken from.
+static constexpr size_t flank_max = std::max(probe_max, AssemblyOptions::realign_flank);
 /// The threads the assembler runs on.
 static constexpr int assembler_threads = 4;
 
@@ -47,10 +51,15 @@ struct AssemblyProposer::Window {
     Traversal walk;
     /// The nodes of the window, each once.
     vector<nid_t> nodes;
+    /// The nodes of the window within `AssemblyOptions::realign_flank` bases of the site.
+    vector<nid_t> near;
     /// The strand's bases up to the end of the start bound node, and from the start of the end
-    /// bound node, `probe_max` of each where the walk has them.
+    /// bound node, `flank_max` of each where the walk has them.
     string before;
     string after;
+    /// The bases of the start and end bound nodes on the strand.
+    size_t start_bound = 0;
+    size_t end_bound = 0;
 };
 
 bool AssemblyProposer::long_enough(const Parts& parts, const AlleleSplicer& splicer,
@@ -206,45 +215,58 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
     for (const handle_t& node : window.walk) {
         window.nodes.push_back(graph.get_id(node));
     }
+    window.near = window.nodes;
     window.before = step_bases(0);
     window.after = step_bases(window.walk.size() - 1);
+    window.start_bound = window.before.size();
+    window.end_bound = window.after.size();
     if (!graph.has_path(site.reference.path_name)) {
         return window;
     }
     const path_handle_t path = graph.get_path_handle(site.reference.path_name);
     const int64_t flank = AssemblyOptions::flank;
+    const int64_t near = AssemblyOptions::realign_flank;
     // After the end bound: the nodes that start fewer than `flank` bases after it starts.
     int64_t at = (int64_t)step_length(window.walk.size() - 1);
-    walk_on(graph, splicer, walks.entered, walks.edits_on, path, window.walk.back(), strand, &site,
-            [&](handle_t node, const string& bases) {
-                if (window.after.size() < probe_max) {
+    walk_on(graph, splicer, walks.entered, walks.edits_on, path, window.walk.back(), strand,
+            &site, [&](handle_t node, const string& bases) {
+                if (window.after.size() < flank_max) {
                     window.after += bases;
                 }
                 if (at >= flank) {
-                    return window.after.size() < probe_max;
+                    return window.after.size() < flank_max;
                 }
                 window.nodes.push_back(graph.get_id(node));
+                if (at < near) {
+                    window.near.push_back(graph.get_id(node));
+                }
                 at += (int64_t)bases.size();
                 return true;
             });
     // Before the start bound: the nodes that start no more than `flank` bases before it ends.
+    // The bases before it are gathered read leftwards, and turned at the end.
     at = -(int64_t)step_length(0);
-    walk_on(graph, splicer, walks.entered, walks.edits_on, path, graph.flip(window.walk.front()), strand, &site,
-            [&](handle_t node, const string& bases) {
-                if (window.before.size() < probe_max) {
-                    window.before = reverse_complement(bases) + window.before;
+    string leftwards;
+    walk_on(graph, splicer, walks.entered, walks.edits_on, path, graph.flip(window.walk.front()),
+            strand, &site, [&](handle_t node, const string& bases) {
+                if (leftwards.size() + window.start_bound < flank_max) {
+                    leftwards += bases;
                 }
                 if (at - (int64_t)bases.size() < -flank) {
-                    return window.before.size() < probe_max;
+                    return leftwards.size() + window.start_bound < flank_max;
                 }
                 window.nodes.push_back(graph.get_id(node));
+                if (at - (int64_t)bases.size() >= -near) {
+                    window.near.push_back(graph.get_id(node));
+                }
                 at -= (int64_t)bases.size();
                 return true;
             });
-    if (window.before.size() > probe_max) {
-        window.before.erase(0, window.before.size() - probe_max);
+    window.before = reverse_complement(leftwards) + window.before;
+    if (window.before.size() > flank_max) {
+        window.before.erase(0, window.before.size() - flank_max);
     }
-    window.after.resize(std::min(window.after.size(), probe_max));
+    window.after.resize(std::min(window.after.size(), flank_max));
     return window;
 }
 
@@ -421,10 +443,12 @@ void AssemblyProposer::assemble(const Parts& parts, const AlleleSplicer& splicer
     const PathPositionHandleGraph& graph = *parts.graph;
     optional<Window> windows[2];
     unordered_set<nid_t> in_window;
+    unordered_set<nid_t> near;
     for (int strand = 0; strand < 2; ++strand) {
         windows[strand] = window_of(parts, splicer, walks, site, strand);
         if (windows[strand]) {
             in_window.insert(windows[strand]->nodes.begin(), windows[strand]->nodes.end());
+            near.insert(windows[strand]->near.begin(), windows[strand]->near.end());
         }
     }
     if (in_window.empty()) {
@@ -441,11 +465,16 @@ void AssemblyProposer::assemble(const Parts& parts, const AlleleSplicer& splicer
         }
     }
     map<string, TakenRead> taken;
+    // The records of the region's reads, which are aligned to the new alleles.
+    vector<Alignment> region;
     parts.read_source->for_each_read_uncounted(ranges, [&](const SiteRead& read) {
         const Alignment& aln = *read.aln;
         unordered_set<nid_t> nodes;
         for (const Mapping& mapping : aln.path().mapping()) {
             nodes.insert(mapping.position().node_id());
+        }
+        if (std::ranges::any_of(nodes, [&](nid_t id) { return near.contains(id); })) {
+            region.push_back(aln);
         }
         size_t on_window = 0;
         size_t own[2] = {0, 0};
@@ -578,6 +607,51 @@ void AssemblyProposer::assemble(const Parts& parts, const AlleleSplicer& splicer
             cerr << ", " << seconds << " seconds to assemble, " << placing
                  << " seconds to place" << endl;
         }
+    }
+
+    realign(parts, site, windows, region, proposals);
+}
+
+void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,
+                               const optional<Window> (&windows)[2],
+                               const vector<Alignment>& region,
+                               vector<AlleleProposal>& proposals) const {
+    // The proposals of this site are the last ones.
+    const auto first = std::ranges::find_if(proposals, [&](const AlleleProposal& proposal) {
+        return proposal.record_key == site.record_key;
+    });
+    if (first == proposals.end()) {
+        return;
+    }
+    vector<string> targets;
+    vector<shared_ptr<RealignedReads>> realigned;
+    for (auto proposal = first; proposal != proposals.end(); ++proposal) {
+        const Window& window = *windows[proposal->strand];
+        auto reads = make_shared<RealignedReads>();
+        reads->site_from = window.before.size() - window.start_bound;
+        reads->site_to = window.before.size() + proposal->allele.size() + window.end_bound;
+        targets.push_back(window.before + proposal->allele + window.after);
+        reads->length = targets.back().size();
+        realigned.push_back(std::move(reads));
+    }
+    RealignParams params{.vg = own_executable().value_or("vg"),
+                         .threads = (size_t)assembler_threads,
+                         .giraffe_arguments = options.giraffe_arguments};
+    Realigned aligned = realign_reads(targets, region, params);
+    cerr << "[vg call] assembly: site " << site.id << ": " << region.size()
+         << " region records aligned to " << targets.size() << " new alleles in "
+         << aligned.seconds << " seconds, peak " << (double)aligned.peak_bytes / 1e9 << " GB";
+    if (!aligned.error.empty()) {
+        // Without the reads aligned to them, the new alleles cannot be scored as the design
+        // asks, so the site keeps none.
+        cerr << ", refused: " << aligned.error << endl;
+        proposals.erase(first, proposals.end());
+        return;
+    }
+    cerr << endl;
+    for (size_t k = 0; k < realigned.size(); ++k) {
+        realigned[k]->by_read = std::move(aligned.by_allele[k]);
+        (first + (ptrdiff_t)k)->realigned = std::move(realigned[k]);
     }
 }
 

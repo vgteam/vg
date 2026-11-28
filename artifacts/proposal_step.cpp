@@ -109,6 +109,10 @@ void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
                 across.edits.resize(index + 1);
                 across.edits[index] = allele.edits;
             }
+            if (allele.realigned) {
+                across.realigned.resize(index + 1);
+                across.realigned[index] = allele.realigned;
+            }
         } else {
             add_sequence_allele(graph, across, allele.allele);
         }

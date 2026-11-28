@@ -26,6 +26,11 @@ struct RealignParams {
     /// The arguments giraffe is given besides its indexes, its reads and its output, such as a
     /// preset.
     vector<string> giraffe_arguments{"-b", "r10"};
+    /// The most reads giraffe is given in one run, which bounds its memory. Each read's
+    /// alignment does not depend on the others in its run.
+    size_t batch_reads = default_batch_reads;
+    /// The default of `batch_reads`: about 10 GB for an allele of megabases of satellite.
+    static constexpr size_t default_batch_reads = 1000;
 };
 
 /// The reads of a region aligned to each of several alleles.

@@ -43,6 +43,9 @@ struct ExternalProgramResult {
 /// executable file of that name in a directory of PATH. Return nothing where there is none.
 optional<string> find_program(const string& program);
 
+/// Return the path of the program this process is running, or nothing where it cannot be told.
+optional<string> own_executable();
+
 /// Run `program` and wait for it to end.
 ExternalProgramResult run_program(const ExternalProgram& program);
 

@@ -2198,6 +2198,10 @@ static void resolve_call_settings(CallOptions& opts,
         settings->read_consensus = opts.read_consensus;
     }
     if (opts.assembly.enabled && settings != nullptr) {
+        // The region's reads are aligned to the new alleles as giraffe aligns their kind of read.
+        if (opts.preset == "hifi") {
+            opts.assembly.giraffe_arguments = {"-b", "hifi"};
+        }
         settings->assembly = opts.assembly;
     }
 
