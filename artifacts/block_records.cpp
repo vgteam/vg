@@ -233,17 +233,23 @@ public:
     }
 
     /// Return whether reference steps [rb, re) hold a child chain that a slot with a block among
-    /// them matches outside its blocks.
+    /// them matches outside its blocks and spells otherwise than the reference, so that the
+    /// chain's own records change that slot there.
     bool holds_matched_chain(int rb, int re) const {
         return std::ranges::any_of(slots, [&](const StrandAlignment& slot) {
-            auto inside = [&](const DiffBlock& b) { return rb <= b.ref_begin && b.ref_end <= re; };
-            if (std::ranges::none_of(slot.blocks, inside)) {
+            if (std::ranges::none_of(slot.blocks, [&](const DiffBlock& b) { return rb <= b.ref_begin && b.ref_end <= re; })) {
                 return false;
             }
+            const StepSequences* own = own_sequences(sequences, slot.trav);
             for (int j = rb; j < re; ++j) {
-                if (sref[j].is_chain() && std::ranges::none_of(slot.blocks, [&](const DiffBlock& b) {
-                        return b.ref_begin <= j && j < b.ref_end;
-                    })) {
+                const auto k = std::ranges::find_if(slot.sym, [&](const SymbolicStep& step) {
+                    return sref[j].is_chain() && is_chain_step(step, sref[j].id, sref[j].end_id);
+                });
+                if (k != slot.sym.end()
+                    && std::ranges::none_of(slot.blocks, [&](const DiffBlock& b) { return b.ref_begin <= j && j < b.ref_end; })
+                    && spell(called_traversals[slot.trav], slot.ranges[k - slot.sym.begin()].first,
+                             slot.ranges[k - slot.sym.begin()].second, own)
+                           != spell(ref_trav, ref_ranges[j].first, ref_ranges[j].second)) {
                     return true;
                 }
             }
