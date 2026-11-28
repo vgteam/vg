@@ -1578,6 +1578,105 @@ static void check_cluster_options(const CallOptions& opts, const Logger& logger)
     }
 }
 
+/// The graph vg call works on, and what is loaded with it. It owns the overlays that `graph` is
+/// seen through, so it cannot be copied or moved.
+struct CallGraph {
+    /// The file the graph was read from.
+    string graph_filename;
+    /// The graph as read, when it is not a GBZ.
+    unique_ptr<PathHandleGraph> path_handle_graph;
+    /// The graph as read, when it is a GBZ.
+    unique_ptr<GBZGraph> gbz_graph;
+    /// The haplotypes that candidate alleles are taken from, or null.
+    gbwt::GBWT* gbwt_index = nullptr;
+    /// The graph as the callers see it, through whichever overlay gives it what they need.
+    PathHandleGraph* graph = nullptr;
+    /// The original name and offset of each node, by node ID, from -N or -O, or null.
+    unique_ptr<unordered_map<nid_t, pair<string, size_t>>> translation;
+    bdsg::ReferencePathOverlayHelper pp_overlay_helper;
+    bdsg::ReferencePathVectorizableOverlayHelper ppv_overlay_helper;
+    bdsg::PathVectorizableOverlayHelper pv_overlay_helper;
+
+    CallGraph() = default;
+    CallGraph(const CallGraph&) = delete;
+    CallGraph& operator=(const CallGraph&) = delete;
+};
+
+/**
+ * Read the graph named on the command line into `loaded`, with its translation, and apply the
+ * overlay that gives the graph path positions or vectorization where the options need them.
+ *
+ * A graph that cannot be read, or one the options cannot use, is a user error, which exits.
+ */
+static void load_call_graph(CallGraph& loaded, const CallOptions& opts, int argc, char** argv,
+                            const Logger& logger) {
+    loaded.graph_filename = get_input_file_name(optind, argc, argv);
+    if (opts.show_progress) logger.info() << "Loading graph " << loaded.graph_filename << endl;
+    auto input = vg::io::VPKG::try_load_first<GBZGraph, PathHandleGraph>(loaded.graph_filename);
+    if (opts.show_progress) logger.info() << "Loaded graph" << endl;
+    if (get<0>(input)) {        
+        loaded.gbz_graph = std::move(get<0>(input));
+        loaded.graph = loaded.gbz_graph.get();
+        if (opts.show_progress) logger.info() << "GBZ input detected" << endl;
+        if (opts.gbz_paths) {
+            if (opts.show_progress) logger.info() << "Restricting search to GBZ haplotypes" << endl;
+            loaded.gbwt_index = &loaded.gbz_graph->gbz.index;
+        } else if (!opts.read_likelihood) {
+            // Under --read-likelihood, haplotype enumeration is chosen automatically below.
+            logger.info() << "You can restrict the search to GBZ haplotypes, "
+                          << "often to the benefict of speed and accuracy, with the -z option" << endl;
+        }
+    } else if (get<1>(input)) {
+        loaded.path_handle_graph = std::move(get<1>(input));
+        loaded.graph = loaded.path_handle_graph.get();
+    } else {
+        logger.error() << "Input graph is not a GBZ or path handle graph" << endl;
+    }
+    if (opts.gbz_paths && !loaded.gbz_graph) {
+        logger.error() << "-z can only be used when input graph is in GBZ format" << endl;
+    }
+    if (opts.gbz_translation && !loaded.gbz_graph) {
+        logger.error() << "-O can only be used when input graph is in GBZ format" << endl;
+    }
+    
+    // Read the translation
+    if (loaded.gbz_graph.get() != nullptr && opts.gbz_translation) {
+        // try to get the translation from the graph
+        loaded.translation = make_unique<unordered_map<nid_t, pair<string, size_t>>>();
+        *loaded.translation = load_translation_back_map(loaded.gbz_graph->gbz.graph);
+        if (loaded.translation->empty()) {
+            // not worth keeping an empty translation
+            loaded.translation = nullptr;
+        }
+    }
+    if (!opts.translation_file_name.empty()) {
+        if (!loaded.translation->empty()) {
+            logger.warn() << "Using translation from -N overrides that in input GBZ "
+                          << "(you probably don't want to use -N)" << endl;
+        }        
+        ifstream translation_file(opts.translation_file_name.c_str());
+        loaded.translation = make_unique<unordered_map<nid_t, pair<string, size_t>>>();
+        *loaded.translation = load_translation_back_map(*loaded.graph, translation_file);
+    }    
+    
+    // Apply overlays as necessary
+    bool need_path_positions = opts.vcf_filename.empty();
+    bool need_vectorizable = !opts.pack_filename.empty();
+    // When not using GBWT/GBZ, embedded HAPLOTYPE paths are the sample alleles
+    bool embedded_haplotype_paths = opts.gbwt_filename.empty() && !loaded.gbz_graph;
+    if (opts.show_progress) {
+        logger.info() << "Applying overlays if necessary (i.e. input not in XG format)" << endl;
+    }
+    if (need_path_positions && need_vectorizable) {
+        loaded.graph = dynamic_cast<PathHandleGraph*>(loaded.ppv_overlay_helper.apply(loaded.graph, embedded_haplotype_paths));
+    } else if (need_path_positions && !need_vectorizable) {
+        loaded.graph = dynamic_cast<PathHandleGraph*>(loaded.pp_overlay_helper.apply(loaded.graph, embedded_haplotype_paths));
+    } else if (!need_path_positions && need_vectorizable) {
+        loaded.graph = dynamic_cast<PathHandleGraph*>(loaded.pv_overlay_helper.apply(loaded.graph));
+    }
+    if (opts.show_progress) logger.info() << "Applied overlays" << endl;
+}
+
 int main_call(int argc, char** argv) {
     Logger logger("vg call");
 
@@ -1623,80 +1722,12 @@ int main_call(int argc, char** argv) {
 
     check_cluster_options(opts, logger);
 
-    // Read the graph
-    unique_ptr<PathHandleGraph> path_handle_graph;
-    unique_ptr<GBZGraph> gbz_graph;
-    gbwt::GBWT* gbwt_index = nullptr;
-    PathHandleGraph* graph = nullptr;
-    string graph_filename = get_input_file_name(optind, argc, argv);
-    if (opts.show_progress) logger.info() << "Loading graph " << graph_filename << endl;
-    auto input = vg::io::VPKG::try_load_first<GBZGraph, PathHandleGraph>(graph_filename);
-    if (opts.show_progress) logger.info() << "Loaded graph" << endl;
-    if (get<0>(input)) {        
-        gbz_graph = std::move(get<0>(input));
-        graph = gbz_graph.get();
-        if (opts.show_progress) logger.info() << "GBZ input detected" << endl;
-        if (opts.gbz_paths) {
-            if (opts.show_progress) logger.info() << "Restricting search to GBZ haplotypes" << endl;
-            gbwt_index = &gbz_graph->gbz.index;
-        } else if (!opts.read_likelihood) {
-            // Under --read-likelihood, haplotype enumeration is chosen automatically below.
-            logger.info() << "You can restrict the search to GBZ haplotypes, "
-                          << "often to the benefict of speed and accuracy, with the -z option" << endl;
-        }
-    } else if (get<1>(input)) {
-        path_handle_graph = std::move(get<1>(input));
-        graph = path_handle_graph.get();
-    } else {
-        logger.error() << "Input graph is not a GBZ or path handle graph" << endl;
-    }
-    if (opts.gbz_paths && !gbz_graph) {
-        logger.error() << "-z can only be used when input graph is in GBZ format" << endl;
-    }
-    if (opts.gbz_translation && !gbz_graph) {
-        logger.error() << "-O can only be used when input graph is in GBZ format" << endl;
-    }
-    
-    // Read the translation
-    unique_ptr<unordered_map<nid_t, pair<string, size_t>>> translation;
-    if (gbz_graph.get() != nullptr && opts.gbz_translation) {
-        // try to get the translation from the graph
-        translation = make_unique<unordered_map<nid_t, pair<string, size_t>>>();
-        *translation = load_translation_back_map(gbz_graph->gbz.graph);
-        if (translation->empty()) {
-            // not worth keeping an empty translation
-            translation = nullptr;
-        }
-    }
-    if (!opts.translation_file_name.empty()) {
-        if (!translation->empty()) {
-            logger.warn() << "Using translation from -N overrides that in input GBZ "
-                          << "(you probably don't want to use -N)" << endl;
-        }        
-        ifstream translation_file(opts.translation_file_name.c_str());
-        translation = make_unique<unordered_map<nid_t, pair<string, size_t>>>();
-        *translation = load_translation_back_map(*graph, translation_file);
-    }    
-    
-    // Apply overlays as necessary
-    bool need_path_positions = opts.vcf_filename.empty();
-    bool need_vectorizable = !opts.pack_filename.empty();
-    // When not using GBWT/GBZ, embedded HAPLOTYPE paths are the sample alleles
-    bool embedded_haplotype_paths = opts.gbwt_filename.empty() && !gbz_graph;
-    bdsg::ReferencePathOverlayHelper pp_overlay_helper;
-    bdsg::ReferencePathVectorizableOverlayHelper ppv_overlay_helper;
-    bdsg::PathVectorizableOverlayHelper pv_overlay_helper;
-    if (opts.show_progress) {
-        logger.info() << "Applying overlays if necessary (i.e. input not in XG format)" << endl;
-    }
-    if (need_path_positions && need_vectorizable) {
-        graph = dynamic_cast<PathHandleGraph*>(ppv_overlay_helper.apply(graph, embedded_haplotype_paths));
-    } else if (need_path_positions && !need_vectorizable) {
-        graph = dynamic_cast<PathHandleGraph*>(pp_overlay_helper.apply(graph, embedded_haplotype_paths));
-    } else if (!need_path_positions && need_vectorizable) {
-        graph = dynamic_cast<PathHandleGraph*>(pv_overlay_helper.apply(graph));
-    }
-    if (opts.show_progress) logger.info() << "Applied overlays" << endl;
+    // Read the graph. `graph` and `gbwt_index` are re-pointed below, through further overlays
+    // and to the haplotypes, so they refer to the members of `loaded`.
+    CallGraph loaded;
+    load_call_graph(loaded, opts, argc, argv, logger);
+    PathHandleGraph*& graph = loaded.graph;
+    gbwt::GBWT*& gbwt_index = loaded.gbwt_index;
     
     // Check our offsets
     if (opts.ref_path_offsets.size() != 0 && opts.ref_path_offsets.size() != opts.ref_paths.size()) {
@@ -1820,15 +1851,15 @@ int main_call(int argc, char** argv) {
     // Under --read-likelihood on a GBZ, take candidate alleles from the GBZ's haplotypes by default,
     // as -z does, rather than from read support. This needs no pack file, but it can only offer
     // alleles that some haplotype carries. --enumerate-support turns it off.
-    if (opts.read_likelihood && !opts.gbz_paths && !opts.enumerate_support && gbz_graph &&
+    if (opts.read_likelihood && !opts.gbz_paths && !opts.enumerate_support && loaded.gbz_graph &&
         opts.gbwt_filename.empty()) {
         // A GBZ may carry only reference paths, which would offer nothing but the reference
         // allele, so we only choose this automatically with at least two haplotypes. An
         // explicit -z uses the haplotypes regardless.
-        size_t panel = count_panel_haplotypes(*gbz_graph);
+        size_t panel = count_panel_haplotypes(*loaded.gbz_graph);
         if (panel >= 2) {
             opts.gbz_paths = true;
-            gbwt_index = &gbz_graph->gbz.index;
+            gbwt_index = &loaded.gbz_graph->gbz.index;
             if (opts.show_progress) {
                 logger.info() << "Enumerating alleles from the " << panel
                               << " GBZ panel haplotypes (default under --read-likelihood; "
@@ -2340,8 +2371,8 @@ int main_call(int argc, char** argv) {
         alignment_emitter = vg::io::get_non_hts_alignment_emitter("-", "GAF", {}, vg::get_thread_count(), graph);
         // TODO: There should be a general function for emitting headers. See giraffe_main.cpp.
         io::GafAlignmentEmitter* gaf_emitter = dynamic_cast<io::GafAlignmentEmitter*>(alignment_emitter.get());
-        if (gbz_graph.get() != nullptr && gaf_emitter != nullptr) {
-            gbwtgraph::GraphName graph_name = gbz_graph->gbz.graph_name();
+        if (loaded.gbz_graph.get() != nullptr && gaf_emitter != nullptr) {
+            gbwtgraph::GraphName graph_name = loaded.gbz_graph->gbz.graph_name();
             std::vector<std::string> header_lines = graph_name.gaf_header_lines();
             gaf_emitter->emit_header_lines(header_lines);
         }
@@ -2635,7 +2666,7 @@ int main_call(int argc, char** argv) {
             multipass_caller->set_off_reference_nesting(opts.off_ref_nesting);
         }
         vcf_out->set_gref_levels(std::move(gref_levels));
-        vcf_out->set_translation(translation.get());
+        vcf_out->set_translation(loaded.translation.get());
 
         // The linkage model compares genotypes with the haplotypes (-z or -g), and uses the
         // read-likelihood genotyper's likelihoods. If either is missing, the default weight is set
@@ -2741,7 +2772,7 @@ int main_call(int argc, char** argv) {
                 // the reference paths.
                 multipass_caller->set_mosaic_out(multipass::MosaicParams{
                     .path = opts.mosaic_out,
-                    .graph_name = graph_filename,
+                    .graph_name = loaded.graph_filename,
                     .haplotype_names = hap_names,
                     .reference_paths = opts.ref_paths,
                     .patch_gaps = opts.mosaic_patch_gaps,
@@ -2759,7 +2790,7 @@ int main_call(int argc, char** argv) {
             // The anchor file names the read file, since its read offsets refer to those reads.
             opts.anchor_params.fill_spacing = (size_t)opts.anchors_fill;
             multipass_caller->set_anchors_out(
-                opts.anchors_out, opts.anchor_params, graph_filename, opts.reads.reads_file(), opts.min_mismap_prob,
+                opts.anchors_out, opts.anchor_params, loaded.graph_filename, opts.reads.reads_file(), opts.min_mismap_prob,
                 FillScoreParams{.use_mapping_quality = !opts.no_mismap_term,
                                 .min_mismap = opts.min_mismap_prob,
                                 .max_mismap = opts.max_mismap_prob});
