@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 205
+plan tests 206
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -314,6 +314,12 @@ is $(grep -v "^#" nest_hap.vcf | awk '$2 == 30' | cut -f10 | cut -d: -f1) "1|0" 
    "the parent is called het for the deletion that spans the nested chain"
 is $(grep -v "^#" nest_hap.vcf | awk '$2 == 51' | cut -f10 | cut -d: -f1) ".|1" \
    "the nested SNP has an allele on strand 1 only, since strand 0 deletes the chain"
+# The nested check applies the written lines to each strand: the parent's deletion and the nested
+# SNP spell both strands of the one top-level site.
+VG_CHECK_NESTED_RECORDS=1 vg call nest.gbz --read-likelihood --gam nest_hap.gam -t 1 -s samp --nested --phased \
+    2> nest_check_err.txt > /dev/null
+is "$(grep -o "nested check: 2 lines in 1 regions, 0 FAILED" nest_check_err.txt)" \
+   "nested check: 2 lines in 1 regions, 0 FAILED" "the nested check finds that the lines spell each strand"
 # Fill anchors 10 bp apart, each printed as its ID, slot and kind. fill1 is outside the parent, where
 # both strands pass. fill2, fill5 and fill9 are on the chain, where only strand 1 passes.
 vg call nest.gbz --read-likelihood --gam nest_hap.gam -t 1 -s samp --nested --phased \
@@ -353,7 +359,7 @@ rm -f x.vg x.gbz x.gbwt sim.gam x.pack call.vcf callg.vcf callz.vcf callg.6 call
       rl_anchors.tsv rl_anchors.vcf rl_anchors.err rl_fill0.tsv rl_fill0.vcf rl_fill20.tsv \
       rl_fill20.vcf rl_fill20_t4.tsv rl_fill_alone.err rl_sorted.gam rl_sorted.gam.gai \
       rl_ix_0_1.* rl_ix_20_1.* rl_ix_20_4.* \
-      nest.gbz nest.gam nest_default.vcf nest_nested.vcf nest_hap.gam nest_hap.vcf nest_hap_err.txt \
+      nest.gbz nest.gam nest_default.vcf nest_nested.vcf nest_hap.gam nest_hap.vcf nest_hap_err.txt nest_check_err.txt \
       nest_hap_anchors.tsv \
       nest_off.gbz nest_off.gam nest_off.vcf nest_off_walks.vcf
 
