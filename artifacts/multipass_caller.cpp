@@ -677,7 +677,10 @@ void MultiPassCaller::plan_flat_records() {
             }
             for (const StagedSite* site : plan.sites) {
                 splicer.for_each_under(site->record_key, [&](const StagedSite& nested) {
-                    under[r].push_back(nested.record_key);
+                    // A site with no genotype keeps its no-call line, which changes no strand.
+                    if (!linker.chosen_genotype(nested).empty()) {
+                        under[r].push_back(nested.record_key);
+                    }
                 });
             }
             for (const StagedSite* site : plan.between) {
