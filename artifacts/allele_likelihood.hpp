@@ -1029,6 +1029,25 @@ protected:
     /// Return the mismapping probability e_r of a read, before clamping.
     double mismap_probability(const Alignment& aln) const;
 
+    /**
+     * Score the read whose record is `aln` against each allele of `alleles` that the read is
+     * aligned to (`CandidateAlleles::realigned`), by that alignment, in place of its entry of
+     * `row`, and against every other allele by its record, as `row` has it.
+     *
+     * Every entry then covers the same bases of the read: those from the first to the last that
+     * the record puts on `site_nodes` or an alignment puts on the site with its bound nodes. An
+     * entry is scored on the bases it did not cover by the record's own edits, or by the
+     * alignment's. Bases an alignment leaves unaligned at an end are charged as the insertion
+     * the alignment writes them as. A read with more than one record, or one alignment, uses
+     * none.
+     *
+     * @return The lowest mapping quality of the alignments used, or nothing where none was.
+     */
+    optional<int32_t> score_realigned(const Alignment& aln, const unordered_set<nid_t>& site_nodes,
+                                      const CandidateAlleles& alleles,
+                                      const EditAlignmentScorer& read_scorer,
+                                      vector<double>& row) const;
+
     /// Fill `row` with the ln-likelihood of a read under each allele, or -inf for an allele that
     /// cannot place it.
     void score_row(const Alignment& aln, const vector<ReadStep>& read_steps,
