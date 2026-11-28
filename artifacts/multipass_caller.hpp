@@ -6,6 +6,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -124,6 +125,77 @@ public:
     /// (an empty ID) if `call` wrote no record for it.
     string record_id_of_site(const net_handle_t& site) const;
 
+    /**
+     * What the caller does besides genotyping each site from its candidate alleles. Each part is
+     * off, or at its default, unless its setting here turns it on or changes it.
+     */
+    struct Settings {
+        /// See `set_max_snarl_edges`.
+        size_t max_snarl_edges = 0;
+        /// The ploidy of regions, in place of the ploidy of their contigs, if given.
+        optional<PloidyRegions> ploidy_regions;
+        /// See `set_linkage_min_confidence`.
+        double linkage_min_confidence = 0.0;
+        /// See `set_atomize_blocks`.
+        bool atomize_blocks = false;
+        /// See `set_flatten_records` and `set_flatten_distance`.
+        bool flatten_records = false;
+        size_t flatten_distance = 500;
+        /// The read-consensus step, which runs where `read_consensus.enabled`.
+        ReadConsensusOptions read_consensus;
+        /// See `set_nested_calling`.
+        bool nested_calling = false;
+        /// See `set_off_reference_nesting`.
+        bool off_reference_nesting = false;
+        /// The linkage model, or null for none, and the panel it reads (see `set_linkage`).
+        LinkageCollector* linkage = nullptr;
+        const gbwt::GBWT* gbwt = nullptr;
+        const vector<size_t>* sequence_to_haplotype = nullptr;
+        /// Under the linkage model: see `set_emit_phasing` and `set_mosaic_out`.
+        bool emit_phasing = false;
+        MosaicParams mosaic;
+        /// Where to write the anchors, or empty for none, and how (see `set_anchors_out`).
+        string anchors_path;
+        AnchorParams anchor_params;
+        string anchors_graph_name;
+        string anchors_reads_source;
+        double anchors_mismap_min = 0.0;
+        FillScoreParams fill_scores;
+        /// See `set_read_phasing`.
+        bool read_phasing = false;
+        ReadPhasingParams read_phasing_params;
+        /// The reads whose edits off-panel detection counts, or null for no off-panel detection,
+        /// and the bar its calls must pass (see `set_off_panel`).
+        const SiteReadSource* off_panel_reads = nullptr;
+        EditCallBar off_panel_bar;
+        /// See `set_read_source`.
+        const SiteReadSource* read_source = nullptr;
+        /// See `set_regenotype`.
+        bool regenotype = false;
+        RegenotypeParams regenotype_params;
+        size_t regenotype_passes = 2;
+        /// See `set_group_candidates`.
+        bool group_candidates = false;
+        /// See `set_show_progress`.
+        bool show_progress = false;
+        /// See `set_snarl_batching`.
+        size_t snarl_batch_window = 0;
+    };
+
+    /// Apply `settings`. Call it once, before `add_header_lines` and `call`.
+    void configure(const Settings& settings);
+
+    /// Add the header lines of this caller's own fields to the output. Call it once, after
+    /// `configure`, whose settings add fields (phasing, off-panel variants and block records).
+    void add_header_lines();
+
+    /// Get what the read-consensus step did.
+    const ReadConsensusCounts& read_consensus_counts() const { return read_consensus.counts(); }
+
+private:
+
+    // The settings that `configure` applies.
+
     /// Do not genotype a site with more edges than this, including those of nested sites.
     ///
     /// The walk then genotypes the site's children as if they were top-level sites. Zero removes
@@ -136,10 +208,6 @@ public:
 
     /// Toggle progress messages.
     void set_show_progress(bool show_progress) { this->show_progress = show_progress; }
-
-    /// Add the header lines of this caller's own fields to the output. Call it once, after the
-    /// settings that add fields (phasing, off-panel variants and block records).
-    void add_header_lines();
 
     /// Set the ploidy of regions, in place of the ploidy of their contigs.
     void set_ploidy_regions(PloidyRegions regions) { ploidy_regions = std::move(regions); }
@@ -246,9 +314,6 @@ public:
         read_consensus.set_options(options);
     }
 
-    /// Get what the read-consensus step did.
-    const ReadConsensusCounts& read_consensus_counts() const { return read_consensus.counts(); }
-
     /// Set the source the reads of the sites come from.
     ///
     /// It can hold a wide site's reads for the sites below it (see `SiteReadSource::hold_reads`).
@@ -273,8 +338,6 @@ public:
         }
         mosaic_writer.set_params(std::move(params));
     }
-
-private:
 
     /**
      * The writer of the record of a staged site.

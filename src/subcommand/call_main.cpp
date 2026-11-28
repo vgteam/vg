@@ -2416,6 +2416,8 @@ int main_call(int argc, char** argv) {
     unique_ptr<SnarlManagerDecomposition> multipass_sites;
     unique_ptr<SortedVCFWriter> multipass_output;
     unique_ptr<multipass::MultiPassCaller> multipass_caller;
+    // What the MultiPassCaller does besides genotyping, which it is given once it is all decided.
+    multipass::MultiPassCaller::Settings multipass_settings;
     unique_ptr<TraversalFinder> traversal_finder;
     unique_ptr<gbwt::GBWT> gbwt_index_up;
 
@@ -2567,7 +2569,7 @@ int main_call(int argc, char** argv) {
         flow_caller->set_max_snarl_edges(opts.max_snarl_edges_opt);
     }
     if (multipass_caller != nullptr) {
-        multipass_caller->set_max_snarl_edges(opts.max_snarl_edges_opt);
+        multipass_settings.max_snarl_edges = opts.max_snarl_edges_opt;
     }
 
     // Where the records go: the writer of whichever caller was built.
@@ -2587,7 +2589,7 @@ int main_call(int argc, char** argv) {
     // Give the per-region ploidy, if any, to the caller.
     if (ploidy_regions.has_value()) {
         if (multipass_caller != nullptr) {
-            multipass_caller->set_ploidy_regions(std::move(*ploidy_regions));
+            multipass_settings.ploidy_regions = std::move(*ploidy_regions);
         } else {
             graph_caller->set_ploidy_regions(std::move(*ploidy_regions));
         }
@@ -2638,7 +2640,7 @@ int main_call(int argc, char** argv) {
     if (multipass_caller != nullptr) {
         // The linkage model can change a record's GQN, so the caller re-applies the lowconf
         // filter with the same threshold.
-        multipass_caller->set_linkage_min_confidence(opts.min_confidence);
+        multipass_settings.linkage_min_confidence = opts.min_confidence;
     }
     // --atomize-blocks splits up the records of nested calling, so it needs nested calling. The
     // checks that depend only on the options were made before the graph was loaded.
@@ -2652,20 +2654,20 @@ int main_call(int argc, char** argv) {
             opts.atomize_blocks = false;
         }
         if (opts.atomize_blocks) {
-            multipass_caller->set_atomize_blocks(true);
+            multipass_settings.atomize_blocks = true;
         }
     }
 
     if (opts.flatten_records && multipass_caller != nullptr) {
-        multipass_caller->set_flatten_records(true);
-        multipass_caller->set_flatten_distance(opts.flatten_distance);
+        multipass_settings.flatten_records = true;
+        multipass_settings.flatten_distance = opts.flatten_distance;
     }
     if (opts.read_consensus.enabled && multipass_caller != nullptr) {
-        multipass_caller->set_read_consensus(opts.read_consensus);
+        multipass_settings.read_consensus = opts.read_consensus;
     }
 
     if (opts.nested_calling) {
-        multipass_caller->set_nested_calling(true);
+        multipass_settings.nested_calling = true;
     }
 
     // Owned here, since the caller holds only a pointer to it.
@@ -2695,7 +2697,7 @@ int main_call(int argc, char** argv) {
         assert(vcf_out != nullptr);
         vcf_out->set_nested(nesting_tags);
         if (multipass_caller != nullptr) {
-            multipass_caller->set_off_reference_nesting(opts.off_ref_nesting);
+            multipass_settings.off_reference_nesting = opts.off_ref_nesting;
         }
         vcf_out->set_gref_levels(std::move(refs.gref_levels));
         vcf_out->set_translation(loaded.translation.get());
@@ -2764,7 +2766,7 @@ int main_call(int argc, char** argv) {
             }
             // Nested calling was turned on in the caller above, so it is turned off there too.
             opts.nested_calling = false;
-            multipass_caller->set_nested_calling(false);
+            multipass_settings.nested_calling = false;
             if (opts.show_progress) {
                 logger.info() << "Nested calling is off under --no-phased: a nested site's ploidy "
                               << "and strand come from its parent's phased genotype" << endl;
@@ -2796,13 +2798,14 @@ int main_call(int argc, char** argv) {
                 linkage_params.hp_prior = opts.hp_prior;
                 linkage_params.hp_prior_run = (size_t)opts.hp_prior_run;
                 linkage_collector.reset(new LinkageCollector(linkage_params, hap_index.size()));
-                multipass_caller->set_linkage(linkage_collector.get(), gbwt_index,
-                                              &linkage_sequence_to_haplotype);
-                multipass_caller->set_emit_phasing(opts.phased_output);
+                multipass_settings.linkage = linkage_collector.get();
+                multipass_settings.gbwt = gbwt_index;
+                multipass_settings.sequence_to_haplotype = &linkage_sequence_to_haplotype;
+                multipass_settings.emit_phasing = opts.phased_output;
                 vector<string> hap_names = panel_haplotype_names(gbwt_index->metadata, hap_index);
                 // The mosaic's rows name only the contig, so it also records the full names of
                 // the reference paths.
-                multipass_caller->set_mosaic_out(multipass::MosaicParams{
+                multipass_settings.mosaic = multipass::MosaicParams{
                     .path = opts.mosaic_out,
                     .graph_name = loaded.graph_filename,
                     .haplotype_names = hap_names,
@@ -2811,7 +2814,7 @@ int main_call(int argc, char** argv) {
                     .keep_nested = opts.mosaic_keep_nested,
                     .connect_unexplained = opts.mosaic_connect_unexplained,
                     .exact = opts.mosaic_exact,
-                });
+                };
             }
             if (opts.show_progress) {
                 logger.info() << "Linkage: " << hap_index.size() << " panel haplotypes over "
@@ -2821,23 +2824,38 @@ int main_call(int argc, char** argv) {
         if (!opts.anchors_out.empty()) {
             // The anchor file names the read file, since its read offsets refer to those reads.
             opts.anchor_params.fill_spacing = (size_t)opts.anchors_fill;
-            multipass_caller->set_anchors_out(
-                opts.anchors_out, opts.anchor_params, loaded.graph_filename, opts.reads.reads_file(), opts.min_mismap_prob,
-                FillScoreParams{.use_mapping_quality = !opts.no_mismap_term,
-                                .min_mismap = opts.min_mismap_prob,
-                                .max_mismap = opts.max_mismap_prob});
+            multipass_settings.anchors_path = opts.anchors_out;
+            multipass_settings.anchor_params = opts.anchor_params;
+            multipass_settings.anchors_graph_name = loaded.graph_filename;
+            multipass_settings.anchors_reads_source = opts.reads.reads_file();
+            multipass_settings.anchors_mismap_min = opts.min_mismap_prob;
+            multipass_settings.fill_scores = FillScoreParams{.use_mapping_quality = !opts.no_mismap_term,
+                                                     .min_mismap = opts.min_mismap_prob,
+                                                     .max_mismap = opts.max_mismap_prob};
         }
         if (multipass_caller != nullptr) {
-            multipass_caller->set_read_phasing(opts.read_phasing, opts.read_phasing_params);
+            multipass_settings.read_phasing = opts.read_phasing;
+            multipass_settings.read_phasing_params = opts.read_phasing_params;
             if (opts.off_panel) {
                 // The reads are counted as they are fetched, from the first site on.
                 EditCountParams count_params;
                 count_params.bar = &opts.off_panel_bar;
                 read_source->count_edits(graph, count_params);
-                multipass_caller->set_off_panel(read_source.get(), opts.off_panel_bar);
+                multipass_settings.off_panel_reads = read_source.get();
+                multipass_settings.off_panel_bar = opts.off_panel_bar;
             }
-            multipass_caller->set_read_source(read_source.get());
-            multipass_caller->set_regenotype(opts.regenotype, opts.regenotype_params, opts.regenotype_passes);
+            multipass_settings.read_source = read_source.get();
+            multipass_settings.regenotype = opts.regenotype;
+            multipass_settings.regenotype_params = opts.regenotype_params;
+            multipass_settings.regenotype_passes = opts.regenotype_passes;
+            multipass_settings.group_candidates = opts.group_candidates;
+            multipass_settings.show_progress = opts.show_progress;
+            // A read source that fetches reads by node-ID window works best when snarls are called
+            // in node-ID order, batched by its window, so that each fetched window serves many
+            // sites in a row.
+            if (dynamic_cast<WindowedSiteReadSource*>(read_source.get()) != nullptr) {
+                multipass_settings.snarl_batch_window = opts.reads.window_size;
+            }
         }
         // Merge similar called ALT alleles (-L/--cluster) in the records of each caller that
         // builds its records with a SiteEmitter.
@@ -2858,6 +2876,7 @@ int main_call(int argc, char** argv) {
         // The fields of the read-likelihood caller come before MAT, the field that records merged
         // alleles, and the genotyper's fields come after it.
         if (multipass_caller != nullptr) {
+            multipass_caller->configure(multipass_settings);
             multipass_caller->add_header_lines();
         }
         if (opts.cluster_threshold < 1.0) {
@@ -2898,10 +2917,7 @@ int main_call(int argc, char** argv) {
         vcf_out->set_contigs(std::move(contigs), true);
     }
 
-    if (multipass_caller != nullptr) {
-        multipass_caller->set_group_candidates(opts.group_candidates);
-        multipass_caller->set_show_progress(opts.show_progress);
-    } else {
+    if (multipass_caller == nullptr) {
         graph_caller->set_show_progress(opts.show_progress);
     }
     
@@ -2919,11 +2935,8 @@ int main_call(int argc, char** argv) {
         recurse_type = GraphCaller::RecurseOnFail;
     }
 
-    // A read source that fetches reads by node-ID window works best when snarls are called in
-    // node-ID order, batched by its window, so that each fetched window serves many sites in a row.
+    // The MultiPassCaller batches the snarls by the window of a windowed read source.
     if (dynamic_cast<WindowedSiteReadSource*>(read_source.get()) != nullptr) {
-        // Only a run with --read-likelihood has a read source, and it always has multipass_caller.
-        multipass_caller->set_snarl_batching(opts.reads.window_size);
         if (opts.show_progress) {
             logger.info() << "Visiting snarls in node-ID order, window " << opts.reads.window_size << endl;
         }

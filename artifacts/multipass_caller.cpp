@@ -1328,6 +1328,47 @@ bool MultiPassCaller::is_symbolically_reference(const StagedSite& site, int trav
                               site.children);
 }
 
+void MultiPassCaller::configure(const Settings& settings) {
+    set_max_snarl_edges(settings.max_snarl_edges);
+    if (settings.ploidy_regions.has_value()) {
+        set_ploidy_regions(*settings.ploidy_regions);
+    }
+    set_linkage_min_confidence(settings.linkage_min_confidence);
+    if (settings.atomize_blocks) {
+        set_atomize_blocks(true);
+    }
+    if (settings.flatten_records) {
+        set_flatten_records(true);
+        set_flatten_distance(settings.flatten_distance);
+    }
+    if (settings.read_consensus.enabled) {
+        set_read_consensus(settings.read_consensus);
+    }
+    if (settings.nested_calling) {
+        set_nested_calling(true);
+    }
+    set_off_reference_nesting(settings.off_reference_nesting);
+    if (settings.linkage != nullptr) {
+        set_linkage(settings.linkage, settings.gbwt, settings.sequence_to_haplotype);
+        set_emit_phasing(settings.emit_phasing);
+        set_mosaic_out(settings.mosaic);
+    }
+    if (!settings.anchors_path.empty()) {
+        set_anchors_out(settings.anchors_path, settings.anchor_params, settings.anchors_graph_name,
+                        settings.anchors_reads_source, settings.anchors_mismap_min,
+                        settings.fill_scores);
+    }
+    set_read_phasing(settings.read_phasing, settings.read_phasing_params);
+    if (settings.off_panel_reads != nullptr) {
+        set_off_panel(settings.off_panel_reads, settings.off_panel_bar);
+    }
+    set_read_source(settings.read_source);
+    set_regenotype(settings.regenotype, settings.regenotype_params, settings.regenotype_passes);
+    set_group_candidates(settings.group_candidates);
+    set_show_progress(settings.show_progress);
+    set_snarl_batching(settings.snarl_batch_window);
+}
+
 void MultiPassCaller::set_nested_calling(bool on) {
     nested_calling = on;
     block_records.set_nested(on);

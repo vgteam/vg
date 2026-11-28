@@ -163,16 +163,20 @@ Called call_graph(const function<void(bdsg::HashGraph&)>& make,
                            traversal_finder, ReferencePathTable({"ref"}, {0}, {2}), false,
                            make_pair((size_t)0, numeric_limits<size_t>::max()));
     LinkageCollector collector(LinkageModel::Params(), PANEL.size());
-    caller.set_linkage(&collector, &index, &haplotype_of_sequence);
-    caller.set_emit_phasing(true);
-    caller.set_nested_calling(true);
-    caller.set_flatten_records(flatten);
-    caller.set_read_phasing(true, ReadPhasingParams());
+    MultiPassCaller::Settings settings;
+    settings.linkage = &collector;
+    settings.gbwt = &index;
+    settings.sequence_to_haplotype = &haplotype_of_sequence;
+    settings.emit_phasing = true;
+    settings.nested_calling = true;
+    settings.flatten_records = flatten;
+    settings.read_phasing = true;
     // The chain has too few reads to fit a temper, so it is given.
-    RegenotypeParams regenotyping;
-    regenotyping.temper = 1.0;
-    caller.set_regenotype(true, regenotyping, 2);
-    caller.set_read_consensus(options);
+    settings.regenotype = true;
+    settings.regenotype_params.temper = 1.0;
+    settings.regenotype_passes = 2;
+    settings.read_consensus = options;
+    caller.configure(settings);
     caller.add_header_lines();
     genotyper.add_header_lines(output);
     // The caller reports to stderr.

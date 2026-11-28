@@ -96,8 +96,10 @@ static string call_vcf(const PathPositionHandleGraph& graph,
     MultiPassCaller caller(graph, genotyper, decomposition, output, "sample", traversal_finder,
                            ReferencePathTable({"ref"}, {0}, {2}), false,
                            make_pair((size_t)0, numeric_limits<size_t>::max()));
-    caller.set_nested_calling(true);
-    caller.set_group_candidates(group_candidates);
+    MultiPassCaller::Settings settings;
+    settings.nested_calling = true;
+    settings.group_candidates = group_candidates;
+    caller.configure(settings);
     caller.add_header_lines();
     genotyper.add_header_lines(output);
     caller.call(GraphCaller::RecurseOnFail, []() {});
