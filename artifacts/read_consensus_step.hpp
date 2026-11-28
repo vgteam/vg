@@ -17,6 +17,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "allele_proposal.hpp"
 #include "allele_splicer.hpp"
 #include "genotype_linker.hpp"
 #include "phase_table.hpp"
