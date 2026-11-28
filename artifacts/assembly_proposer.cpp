@@ -30,6 +30,8 @@ struct AssemblyProposer::StrandWalks {
     /// The top-level site a walk enters at each node, as the node is read on entering, and
     /// whether it enters at the site's end bound, reading the site backwards.
     unordered_map<handle_t, pair<const StagedSite*, bool>> entered;
+    /// The top-level edit sites with a phase on each node.
+    unordered_map<nid_t, vector<const StagedSite*>> edits_on;
 
     /// Return whether node `id` is strand `strand`'s own: its whole walk visits it, and the
     /// other strand's does not.
@@ -67,11 +69,14 @@ bool AssemblyProposer::long_enough(const Parts& parts, const AlleleSplicer& spli
 }
 
 /// Visit the steps that strand `strand` takes after `from`, reading on the way `from` faces:
-/// along the reference path `path`, and along the strand's walk across each top-level site of
-/// `walks` that it enters, other than `left`. Visit each step's node, read the way the walk
-/// reads it, and its bases, until `visit` returns false or the path ends.
+/// along the reference path `path`, with the strand's allele of each edit site of `edits_on`
+/// on it, and along the strand's walk across each top-level site of `entered` that it enters,
+/// other than `left`. Visit each step's node, read the way the walk reads it, and its bases,
+/// until `visit` returns false or the path ends. The path nodes that edit sites cover give
+/// their bases with the last of them.
 static void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
                     const unordered_map<handle_t, pair<const StagedSite*, bool>>& entered,
+                    const unordered_map<nid_t, vector<const StagedSite*>>& edits_on,
                     path_handle_t path, handle_t from, int strand, const StagedSite* left,
                     const function<bool(handle_t, const string&)>& visit) {
     handle_t at = from;
@@ -117,14 +122,65 @@ static void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& s
         if (along ? !graph.has_next_step(*on_path) : !graph.has_previous_step(*on_path)) {
             return;
         }
-        const step_handle_t next = along ? graph.get_next_step(*on_path)
-                                         : graph.get_previous_step(*on_path);
-        const handle_t node = along ? graph.get_handle_of_step(next)
-                                    : graph.flip(graph.get_handle_of_step(next));
-        if (!visit(node, graph.get_sequence(node))) {
-            return;
+        auto step_after = [&](const step_handle_t& step) -> optional<step_handle_t> {
+            if (along ? !graph.has_next_step(step) : !graph.has_previous_step(step)) {
+                return std::nullopt;
+            }
+            return along ? graph.get_next_step(step) : graph.get_previous_step(step);
+        };
+        const step_handle_t next = *step_after(*on_path);
+        // The path nodes from `next` on that the edit sites on them cover, and those sites.
+        vector<step_handle_t> stretch{next};
+        vector<const StagedSite*> edits;
+        unordered_set<nid_t> covered;
+        auto add_edits = [&](const step_handle_t& step) {
+            const auto on_node = edits_on.find(graph.get_id(graph.get_handle_of_step(step)));
+            if (on_node == edits_on.end()) {
+                return;
+            }
+            for (const StagedSite* edit : on_node->second) {
+                if (std::ranges::find(edits, edit) == edits.end()) {
+                    edits.push_back(edit);
+                    for (const handle_t& node : edit->alleles.walks.front()) {
+                        covered.insert(graph.get_id(node));
+                    }
+                }
+            }
+        };
+        add_edits(next);
+        for (optional<step_handle_t> more = step_after(next);
+             !edits.empty() && more
+             && covered.contains(graph.get_id(graph.get_handle_of_step(*more)));
+             more = step_after(*more)) {
+            stretch.push_back(*more);
+            add_edits(*more);
         }
-        at = node;
+        // The strand's bases along the stretch, read the way the path reads it.
+        optional<string> spelled;
+        if (!edits.empty()) {
+            Traversal forward;
+            for (const step_handle_t& step : stretch) {
+                forward.push_back(graph.get_handle_of_step(step));
+            }
+            if (!along) {
+                std::ranges::reverse(forward);
+            }
+            spelled = splicer.sequence_along(forward, edits, strand, false);
+        }
+        for (size_t k = 0; k < stretch.size(); ++k) {
+            const handle_t node = along ? graph.get_handle_of_step(stretch[k])
+                                        : graph.flip(graph.get_handle_of_step(stretch[k]));
+            string bases;
+            if (!spelled) {
+                bases = graph.get_sequence(node);
+            } else if (k + 1 == stretch.size()) {
+                bases = along ? *spelled : reverse_complement(*spelled);
+            }
+            if (!visit(node, bases)) {
+                return;
+            }
+            at = node;
+        }
         left = nullptr;
     }
 }
@@ -158,7 +214,7 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
     const int64_t flank = AssemblyOptions::flank;
     // After the end bound: the nodes that start fewer than `flank` bases after it starts.
     int64_t at = (int64_t)step_length(window.walk.size() - 1);
-    walk_on(graph, splicer, walks.entered, path, window.walk.back(), strand, &site,
+    walk_on(graph, splicer, walks.entered, walks.edits_on, path, window.walk.back(), strand, &site,
             [&](handle_t node, const string& bases) {
                 if (window.after.size() < probe_max) {
                     window.after += bases;
@@ -172,7 +228,7 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
             });
     // Before the start bound: the nodes that start no more than `flank` bases before it ends.
     at = -(int64_t)step_length(0);
-    walk_on(graph, splicer, walks.entered, path, graph.flip(window.walk.front()), strand, &site,
+    walk_on(graph, splicer, walks.entered, walks.edits_on, path, graph.flip(window.walk.front()), strand, &site,
             [&](handle_t node, const string& bases) {
                 if (window.before.size() < probe_max) {
                     window.before = reverse_complement(bases) + window.before;
@@ -339,6 +395,15 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts, const Allele
             }
         }
     }
+    parts.staged_sites->for_each([&](StagedSite& site) {
+        if (!site.dropped && site.placement.level == 0 && parts.sites->is_edit(site.net)
+            && !site.alleles.walks.empty()
+            && parts.phase_table->rendered(site.record_key) != nullptr) {
+            for (const handle_t& node : site.alleles.walks.front()) {
+                walks.edits_on[graph.get_id(node)].push_back(&site);
+            }
+        }
+    });
     for (size_t i = 0; i < sites.size(); ++i) {
         SiteProposals site_proposals{.run = SiteRun{{i}, {}}};
         assemble(parts, splicer, walks, *sites[i], site_proposals.proposals);
@@ -441,6 +506,16 @@ void AssemblyProposer::assemble(const Parts& parts, const AlleleSplicer& splicer
             contig_bases += contig.second.size();
         }
         for (int strand = set; strand < (one_walk ? 2 : set + 1); ++strand) {
+            {
+                // The bases the bounds are found by, with the walk's first and last nodes.
+                const Traversal& walk = windows[strand]->walk;
+                ofstream(directory + "/flanks.s" + std::to_string(strand) + ".fa")
+                    << ">before " << graph.get_id(walk.front())
+                    << (graph.get_is_reverse(walk.front()) ? "-" : "+") << '\n'
+                    << windows[strand]->before << "\n>after " << graph.get_id(walk.back())
+                    << (graph.get_is_reverse(walk.back()) ? "-" : "+") << '\n'
+                    << windows[strand]->after << '\n';
+            }
             string why = ran.ok() ? (contigs.empty() ? "no primary contig" : "") : ran.error;
             optional<string> allele;
             if (why.empty()) {
