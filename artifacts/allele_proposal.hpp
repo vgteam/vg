@@ -2,7 +2,8 @@
 #define VG_ALLELE_PROPOSAL_HPP_INCLUDED
 
 /** \file
- * A new allele for one strand of a site, as a proposer makes it and the commit enters it.
+ * A new allele for one strand of a site, as a proposer makes it and the commit enters it, and the
+ * alleles proposed for one site.
  */
 
 #include <cstddef>
@@ -14,6 +15,7 @@
 #include <vg/vg.pb.h>
 
 #include "materialized_site.hpp"
+#include "staged_site.hpp"
 
 namespace vg::multipass {
 
@@ -41,6 +43,37 @@ struct AlleleProposal {
     /// The reads of the site and its flanks, each aligned to the allele with its flanks, by
     /// read name. It is empty where the reads are scored against `allele` by their bases.
     map<string, vector<Alignment>> realigned;
+};
+
+/**
+ * Neighbouring staged sites of one chain, which become one site with the alleles proposed for
+ * them, from the first one's start bound to the last one's end bound. A site on its own is a run
+ * of one.
+ */
+struct SiteRun {
+    /// The members, as indices of the sites the proposer was given, in the order of their chain.
+    vector<size_t> members;
+    /// The nodes from each member's end bound to the next member's start bound, both included.
+    /// It is the one node where the two share a bound.
+    vector<vector<handle_t>> junctions;
+};
+
+/// The alleles proposed for one run, and the site the commit makes of them.
+struct SiteProposals {
+    SiteRun run;
+    /// The bases each strand is called as between the run's two outer bounds, where the strand
+    /// crosses every member.
+    optional<string> called[2];
+    /// The record keys of the edit sites inside the nodes between the members, which the site
+    /// takes the place of.
+    vector<size_t> edits_between;
+    /// The proposals, each for the first member's record key.
+    vector<AlleleProposal> proposals;
+    /// The site with the proposals as alleles, genotyped, once the commit has made it.
+    optional<StagedSite> site;
+    /// The proposals the site has as a walk with changes, and as bases alone.
+    size_t threaded = 0;
+    size_t unspelled = 0;
 };
 
 }

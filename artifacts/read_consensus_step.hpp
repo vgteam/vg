@@ -228,11 +228,24 @@ public:
     /// Get what the step did.
     const ReadConsensusCounts& counts() const { return counted; }
 
+    /// Makes the site of a run's proposals, while this thread holds the reads fetched for them.
+    using BuildSite = function<void(SiteProposals&)>;
+
+    /**
+     * Propose alleles at `snarls`, the staged snarls with a phase and a call, and call `build` at
+     * each run that is treated.
+     *
+     * @return The treated runs with their proposals: the runs of several sites, then the sites on
+     * their own, each in the order of `snarls`.
+     */
+    vector<SiteProposals> propose(const Parts& parts, const AlleleSplicer& splicer,
+                                  const vector<StagedSite*>& snarls, const BuildSite& build);
+
 private:
     /// What the step knows of one site on its own.
     struct Alone;
     /// A run of neighbouring sites of one chain, or one site.
-    struct Run;
+    using Run = SiteRun;
     /// What the step found at one run.
     struct RunFinding;
     /// One item of the work that is done in parallel: a tested run, or a site on its own.
@@ -257,24 +270,19 @@ private:
                             const vector<Alone>& alone, const vector<Run>& tested,
                             const vector<size_t>& run_of) const;
 
-    /// Do `work`, in parallel, and append to `runs` each run that is treated, with what was
-    /// found at it, the site it becomes, and how its consensuses were entered. Count what was
-    /// tested.
-    void treat_all(const Parts& parts, const AlleleSplicer& splicer,
-                   const vector<StagedSite*>& snarls, const vector<Alone>& alone,
-                   vector<Run>& tested, const vector<Work>& work, vector<Run>& runs,
-                   vector<RunFinding>& run_findings, vector<optional<StagedSite>>& merged,
-                   vector<ReadConsensusCounts>& entered);
+    /// Do `work`, in parallel, and return the proposals of each run that is treated, with
+    /// `build` called on them. Count what was tested.
+    vector<SiteProposals> treat_all(const Parts& parts, const AlleleSplicer& splicer,
+                                    const vector<StagedSite*>& snarls, const vector<Alone>& alone,
+                                    const vector<Run>& tested, const vector<Work>& work,
+                                    const BuildSite& build);
 
     /// File the site each treated run became in place of its first member, in the order of the
     /// first members, and add to `absorbed` the record keys of what it takes the place of.
     ///
     /// @return The number of sites filed.
     size_t file_runs(const Parts& parts, const vector<StagedSite*>& snarls,
-                     const vector<Run>& runs, const vector<RunFinding>& run_findings,
-                     vector<optional<StagedSite>>& merged,
-                     const vector<ReadConsensusCounts>& entered,
-                     unordered_set<size_t>& absorbed);
+                     vector<SiteProposals>& proposed, unordered_set<size_t>& absorbed);
 
     /// Remove the staged sites `absorbed` names, and those nested in them, from the staged sites
     /// and the linkage model, and from `changed`.
@@ -285,11 +293,18 @@ private:
     vector<Run> find_runs(const Parts& parts, const vector<StagedSite*>& snarls,
                           const vector<Alone>& alone) const;
 
-    /// Test `run` (`examine_run`) and, where it is treated, make its one site (`merge_run`)
-    /// into `merged`, from the reads fetched once, which this thread holds until it is done.
+    /// Test `run` (`examine_run`) and, where it is treated, put its proposals in `proposed` and
+    /// call `build` on them, from the reads fetched once, which this thread holds until it is
+    /// done.
     RunFinding treat_run(const Parts& parts, const AlleleSplicer& splicer,
                          const vector<StagedSite*>& snarls, const Run& run,
-                         optional<StagedSite>& merged, ReadConsensusCounts& entered) const;
+                         optional<SiteProposals>& proposed, const BuildSite& build) const;
+
+    /// Return the proposals of `run`, which `found` says is treated: each consensus, as the walk
+    /// its strand takes across the run with changes to its steps.
+    SiteProposals proposals_of(const Parts& parts, const AlleleSplicer& splicer,
+                               const vector<StagedSite*>& snarls, const Run& run,
+                               const RunFinding& found) const;
 
     /// Fetch the reads that span `run`, build the consensus of each strand's, and score the
     /// reads against it and against the strand's called sequence across the run. The run is
@@ -328,15 +343,6 @@ private:
     /// members. It cannot where a change is called at one of them.
     bool can_merge(const Parts& parts, const vector<StagedSite*>& snarls, const Run& run,
                    RunFinding& found) const;
-
-    /// Make the one site that `run` becomes, with what each strand is called as across the run
-    /// and each consensus in `found` as its alleles, and genotype it. Count in `entered` how
-    /// each consensus is entered.
-    ///
-    /// @return Nothing if no consensus is a new allele, or the site could not be genotyped.
-    optional<StagedSite> merge_run(const Parts& parts, const AlleleSplicer& splicer,
-                                   const vector<StagedSite*>& snarls, const Run& run,
-                                   const RunFinding& found, ReadConsensusCounts& entered) const;
 
     /// Return what the span summary of `site` says of it: whether its reads can gain
     /// `min_gain` nats by an allele, and its signal in a run.
