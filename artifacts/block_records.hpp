@@ -216,18 +216,6 @@ vector<pair<size_t, size_t>> flat_guide(const vector<GuideSite>& sites,
                                         vector<pair<size_t, int64_t>> edits,
                                         size_t reference_length, int64_t& end);
 
-/**
- * A writer that writes a site as block records instead of one site record, and decides which
- * child chains those blocks already report.
- *
- * A block record covers a cluster of difference blocks between the reference and the symbolic
- * alleles of the called strands. Deciding which chains the blocks report lets each variant be
- * reported once.
- *
- * Block emission needs nested calling, without which no site has child chains to project. The
- * writer counts what it does, for the report. The counters are atomic, so the const methods can
- * be called from many threads.
- */
 /// Return the allele of each field of the GT text `gt`, or -1 for ".".
 inline vector<int> gt_alleles(const string& gt) {
     vector<int> alleles;
@@ -240,6 +228,18 @@ inline vector<int> gt_alleles(const string& gt) {
     return alleles;
 }
 
+/**
+ * A writer that writes a site as block records instead of one site record, and decides which
+ * child chains those blocks already report.
+ *
+ * A block record covers a cluster of difference blocks between the reference and the symbolic
+ * alleles of the called strands. Deciding which chains the blocks report lets each variant be
+ * reported once.
+ *
+ * Block emission needs nested calling, without which no site has child chains to project. The
+ * writer counts what it does, for the report. The counters are atomic, so the const methods can
+ * be called from many threads.
+ */
 class BlockRecordWriter {
 public:
     /// Set whether nested calling is on. Off turns block emission and the site counts off.

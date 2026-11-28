@@ -136,20 +136,6 @@ void SortedVCFWriter::for_each_line(const function<void(const string&)>& visit) 
     }
 }
 
-void SortedVCFWriter::rewrite_lines(const function<bool(string&)>& change) {
-    for (auto& thread_buf : output_variants) {
-        for (auto& [key, record] : thread_buf) {
-            string text;
-            int ret = zstdutil::DecompressString(record, text);
-            assert(ret == 0);
-            if (change(text)) {
-                ret = zstdutil::CompressString(text, record);
-                assert(ret == 0);
-            }
-        }
-    }
-}
-
 void SortedVCFWriter::write_variants(
     ostream& out_stream, const SnarlDecomposition* sites, const HandleGraph* graph,
     const function<string(const net_handle_t&)>& record_id_of_site) {
