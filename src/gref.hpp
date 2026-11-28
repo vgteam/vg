@@ -370,6 +370,11 @@ protected:
 
 };
 
+/// Return the gRef nesting level of each reference path above level 0, by the contig name the
+/// VCF uses for it.
+map<string, int> gref_contig_levels(const PathHandleGraph& graph,
+                                    const vector<string>& ref_paths);
+
 }
 
 #endif
