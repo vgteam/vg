@@ -287,16 +287,17 @@ TEST_CASE("A snarl whose reads on one strand carry 60 bases no walk spells gains
     SECTION("flat records spell the consensus and are marked") {
         const Called called = call_chain(reads, true, true);
         REQUIRE(called.committed.sites_called == 1);
-        // The three snarls of the chain are one run of flat records, named by its two outer
-        // bound nodes.
+        // The three snarls of the chain are one run of flat records, each named by the snarl
+        // that holds its difference.
         string record;
         for (const string& line : called.records) {
-            REQUIRE(field(line, 2).rfind(">1>10_", 0) == 0);
+            REQUIRE(field(line, 2).find("_") != string::npos);
             if (field(line, 4) == NOVEL) {
                 record = line;
             }
         }
         REQUIRE(!record.empty());
+        REQUIRE(field(record, 2).rfind(">4>7_", 0) == 0);
         REQUIRE((";" + field(record, 7) + ";").find(";RC;") != string::npos);
         REQUIRE((";" + field(record, 7) + ";").find(";FL;") != string::npos);
     }
@@ -504,12 +505,13 @@ void require_first_two_merged(const Called& called, const Alignment& plain,
     REQUIRE(called.committed.sites_called == 1);
     REQUIRE(record_of(called.records, ">1>4").empty());
     REQUIRE(record_of(called.records, ">4>7").empty());
-    // With flat records, the one site and the third snarl are one run.
-    const string merged = record_of(called.records, flatten ? ">1>10" : ">1>7");
+    // With flat records, the one site and the third snarl are one run, whose records are named
+    // by the site that holds each difference.
+    const string merged = record_of(called.records, ">1>7");
     REQUIRE(!merged.empty());
     REQUIRE((";" + field(merged, 7) + ";").find(";RC;") != string::npos);
     REQUIRE(((";" + field(merged, 7) + ";").find(";FL;") != string::npos) == flatten);
-    REQUIRE(record_of(called.records, ">7>10").empty() == flatten);
+    REQUIRE(!record_of(called.records, ">7>10").empty());
     const string first = spelled_flat(plain.sequence(), called.records, 0);
     const string second = spelled_flat(plain.sequence(), called.records, 1);
     REQUIRE((first == changed.sequence() || second == changed.sequence()));
