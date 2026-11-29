@@ -76,11 +76,16 @@ struct FlatDifference {
     bool needs_anchor() const { return ref_begin == ref_end || alt.empty(); }
 };
 
-/// One flat record of a run, before it is written: a difference, and the strands that have it.
+/// One flat record of a run, before it is written: the reference bases it covers, and what each
+/// strand has there.
 struct FlatCut {
+    /// The difference of the first strand that has one at the record's reference bases.
     FlatDifference difference;
-    /// Whether each strand has the difference.
-    vector<bool> on_strand;
+    /// The difference each strand has that covers the record's reference bases, if it has one.
+    vector<optional<FlatDifference>> on_strand;
+    /// Whether each strand without such a difference has one in another record of the run that
+    /// covers some of the record's reference bases, so that its allele is "*".
+    vector<bool> star;
 
     /// Return the offset in the reference of the first base the record covers, which is the
     /// base before the difference where a record of it needs one.
@@ -145,9 +150,9 @@ struct FlatRun {
     /**
      * Set `cuts` from the differences of the strands.
      *
-     * A difference that several strands have, with the same reference bases and the same bases
-     * in their place, is one record of those strands. Every other difference is a record of its
-     * own strand, whatever the other strands have at its reference bases.
+     * The differences of the strands that cover the same reference bases, with the base before
+     * a difference that needs one, are one record. A strand with no difference there has "*"
+     * where a record of another of its differences covers some of those bases.
      */
     void cut_differences();
 
@@ -416,14 +421,13 @@ public:
      * Write the flat records of a run that the site of `flat` writes, giving each to `add_line`
      * with its index, and return the number of lines `add_line` accepted.
      *
-     * A flat record is one difference of a strand from the run's reference. A difference is a
-     * longest run of bases a strand does not match: a run of mismatches is one record, and so
-     * is a gap, with the reference base before it, or a gap with the mismatches that touch it.
-     * The GT lists the strands in order. A strand that has the difference has allele 1, so a
-     * difference on both strands is homozygous. A strand that lacks it has allele 0, whatever
-     * it has at those reference bases: another difference of that strand there is a record of
-     * its own, so two records of a run can cover the same reference bases. A run whose strands
-     * all spell the reference writes nothing.
+     * A flat record holds the differences of the strands from the run's reference that cover
+     * the same reference bases (see `FlatRun::cut_differences`). A difference is a longest run
+     * of bases a strand does not match: a run of mismatches, a gap, with the reference base
+     * before it, or a gap with the mismatches that touch it. The GT lists the strands in order,
+     * each with the allele of its difference, or with 0, or "*" where another record of the
+     * strand covers some of the record's bases. A run whose strands all spell the reference
+     * writes nothing.
      *
      * A record is placed by its offset in the reference from the site's first base, which is
      * at `record.unflattened_position`. It copies every field of `record`, the finished record

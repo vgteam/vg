@@ -508,10 +508,10 @@ public:
         spelling.slot_span.resize(run.strands.size());
         spelling.slot_marker.assign(run.strands.size(), false);
         for (size_t s = 0; s < run.strands.size(); ++s) {
+            const optional<FlatDifference>& own = cut.on_strand[s];
             spelling.slot_str.push_back(
-                cut.on_strand[s]
-                    ? spell_reference(spelling.vb, (int)difference.ref_begin) + difference.alt
-                    : spelling.ref_str);
+                own ? spell_reference(spelling.vb, (int)own->ref_begin) + own->alt
+                    : (cut.star[s] ? "*" : spelling.ref_str));
         }
         return spelling;
     }
@@ -573,7 +573,7 @@ BlockAlleles number_block_alleles(const ClusterSpelling& spelling, const Alignme
     block.site_of_block.push_back(0);
     block.block_gt.assign(alignment.slot_count(), MISSING_ALLELE_MARKER);
     for (size_t s = 0; s < alignment.slot_count(); ++s) {
-        if (spelling.slot_marker[s]) {
+        if (spelling.slot_marker[s] || spelling.slot_str[s] == "*") {
             continue;
         }
         if (auto found = allele_to_gt.find(spelling.slot_str[s]); found != allele_to_gt.end()) {
@@ -586,6 +586,17 @@ BlockAlleles number_block_alleles(const ClusterSpelling& spelling, const Alignme
         auto sa = trav_to_allele.find(alignment.traversal_of(s));
         block.site_of_block.push_back(sa != trav_to_allele.end() ? sa->second : 0);
         block.block_gt[s] = a;
+    }
+    // A strand that another record changes here is "*", the last allele.
+    for (size_t s = 0; s < alignment.slot_count(); ++s) {
+        if (!spelling.slot_marker[s] && spelling.slot_str[s] == "*") {
+            if (block.alleles.back() != "*") {
+                auto sa = trav_to_allele.find(alignment.traversal_of(s));
+                block.alleles.emplace_back("*");
+                block.site_of_block.push_back(sa != trav_to_allele.end() ? sa->second : 0);
+            }
+            block.block_gt[s] = (int)block.alleles.size() - 1;
+        }
     }
     return block;
 }
@@ -880,7 +891,7 @@ private:
         string base(1, left.back());
         spelling.ref_str = base + spelling.ref_str;
         for (size_t s = 0; s < spelling.slot_str.size(); ++s) {
-            if (!spelling.slot_marker[s]) {
+            if (!spelling.slot_marker[s] && spelling.slot_str[s] != "*") {
                 spelling.slot_str[s] = base + spelling.slot_str[s];
             }
         }
@@ -1330,22 +1341,56 @@ Traversal SpelledWalk::steps_spelling(size_t begin, size_t end) const {
 
 void FlatRun::cut_differences() {
     cuts.clear();
-    // The strands that have each difference.
-    map<tuple<size_t, size_t, string>, vector<bool>> strands_of;
+    // Each difference, in the order of its reference bases and then of its bases.
+    map<tuple<size_t, size_t, string>, vector<size_t>> strands_of;
     for (size_t s = 0; s < strands.size(); ++s) {
         for (const FlatDifference& difference : strands[s].differences) {
-            vector<bool>& on_strand =
-                strands_of[{difference.ref_begin, difference.ref_end, difference.alt}];
-            on_strand.resize(strands.size(), false);
-            on_strand[s] = true;
+            strands_of[{difference.ref_begin, difference.ref_end, difference.alt}].push_back(s);
         }
     }
-    for (const auto& [difference, on_strand] : strands_of) {
-        cuts.push_back(FlatCut{{get<0>(difference), get<1>(difference), get<2>(difference)},
-                               on_strand});
+    vector<FlatCut> each;
+    for (const auto& [difference, on] : strands_of) {
+        each.push_back(FlatCut{{get<0>(difference), get<1>(difference), get<2>(difference)},
+                               vector<optional<FlatDifference>>(strands.size()),
+                               vector<bool>(strands.size(), false)});
+        for (const size_t s : on) {
+            each.back().on_strand[s] = each.back().difference;
+        }
     }
     // A gap starts at the base before it, so it comes before a difference at its first base.
-    std::ranges::stable_sort(cuts, {}, &FlatCut::begin);
+    std::ranges::stable_sort(each, {}, &FlatCut::begin);
+    // Differences that cover the same bases are one record, where the first of them is.
+    map<pair<int, size_t>, size_t> record_at;
+    for (FlatCut& cut : each) {
+        const auto [at, added] =
+            record_at.try_emplace({cut.begin(), cut.difference.ref_end}, cuts.size());
+        if (added) {
+            cuts.push_back(std::move(cut));
+            continue;
+        }
+        for (size_t s = 0; s < strands.size(); ++s) {
+            if (cut.on_strand[s]) {
+                cuts[at->second].on_strand[s] = cut.on_strand[s];
+            }
+        }
+    }
+    // The records of each strand cover bases that follow one another, so the one that ends
+    // first after a record's first base is the only one that can cover its bases.
+    for (size_t s = 0; s < strands.size(); ++s) {
+        vector<size_t> mine;
+        for (size_t c = 0; c < cuts.size(); ++c) {
+            if (cuts[c].on_strand[s]) {
+                mine.push_back(c);
+            }
+        }
+        for (FlatCut& cut : cuts) {
+            auto other = std::ranges::upper_bound(mine, (size_t)cut.begin(), {}, [&](size_t c) {
+                return cuts[c].difference.ref_end;
+            });
+            cut.star[s] = !cut.on_strand[s] && other != mine.end()
+                          && cuts[*other].begin() < (int)cut.difference.ref_end;
+        }
+    }
 }
 
 vector<pair<size_t, size_t>> flat_guide(const vector<GuideSite>& sites,
@@ -1497,25 +1542,28 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
         // The walk that spells each allele, where whole steps do.
         const FlatCut& cut = run.cuts[flat.cuts[i]];
         const auto begin = (size_t)(line.position - first_position);
-        line.info["AT"].assign(2, "");
+        line.info["AT"].assign(line.alleles.size(), "");
         add_allele_path_to_info(line, 0, visits_of(graph, run.reference_walk.steps_spelling(begin, begin + line.ref.size())),
                                 false, translation);
-        const auto s = (size_t)(std::ranges::find(cut.on_strand, true) - cut.on_strand.begin());
-        // The strand's bases before the record, which match the reference's up to the record's
-        // difference.
-        int64_t moved = 0;
-        for (const FlatDifference& before : run.strands[s].differences) {
-            if (before.ref_begin >= cut.difference.ref_begin) {
-                break;
+        const vector<int> alleles = gt_alleles(gt);
+        for (int a = 1; a < (int)line.alleles.size(); ++a) {
+            // The first strand with the allele, whose bases before the record match the
+            // reference's up to its difference.
+            const auto s = (size_t)(std::ranges::find(alleles, a) - alleles.begin());
+            Traversal spelling;
+            if (s < cut.on_strand.size() && cut.on_strand[s] && begin <= cut.on_strand[s]->ref_begin) {
+                int64_t moved = 0;
+                for (const FlatDifference& before : run.strands[s].differences) {
+                    if (before.ref_begin >= cut.on_strand[s]->ref_begin) {
+                        break;
+                    }
+                    moved += (int64_t)before.alt.size() - (int64_t)(before.ref_end - before.ref_begin);
+                }
+                const auto at = (size_t)((int64_t)begin + moved);
+                spelling = run.strands[s].walk.steps_spelling(at, at + line.alleles[a].size());
             }
-            moved += (int64_t)before.alt.size() - (int64_t)(before.ref_end - before.ref_begin);
+            add_allele_path_to_info(line, a, visits_of(graph, spelling), false, translation);
         }
-        Traversal spelling;
-        if (begin <= cut.difference.ref_begin) {
-            const auto at = (size_t)((int64_t)begin + moved);
-            spelling = run.strands[s].walk.steps_spelling(at, at + line.alt.front().size());
-        }
-        add_allele_path_to_info(line, 1, visits_of(graph, spelling), false, translation);
     }
     if (flat_check) {
         std::scoped_lock lock(run.check_lock);
@@ -1573,8 +1621,8 @@ bool BlockRecordWriter::flat_records_spell(const FlatRun& run,
                 || run.reference.compare(at, line.ref.size(), line.ref) != 0) {
                 return false;
             }
-            if (allele == 0) {
-                // The strand lacks the record's difference, and may have another one there.
+            if (allele == 0 || line.alleles[allele] == "*") {
+                // The strand has the reference here, or another record's difference.
                 continue;
             }
             if (at < next) {

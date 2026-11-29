@@ -736,11 +736,11 @@ cut from the differences:
 - A run of mismatches is one record (an MNP where it is longer than one base).
 - A gap is one record, with the reference base before it at the start of REF and of each ALT. A gap
   with mismatches touching it is one record that covers both.
-- A difference that both strands have, with the same reference bases and the same bases in their
-  place, is one record with GT `1|1`. Any other difference is a record of its own strand, with GT
-  `1|0` or `0|1`. The `0` says only that the other strand lacks this difference: what the other
-  strand has at those reference bases is in its own records. So two records of a run can cover
-  the same reference bases, one for each strand, and no flat record has two ALTs.
+- The differences of the strands that cover the same reference bases, with the base before a gap,
+  are one record: GT `1|1` where they put the same bases in their place, `1|2` where they do not,
+  and `1|0` or `0|1` where one strand alone has a difference there.
+- A strand with no difference at a record's reference bases has `0` where none of its other
+  records covers any of those bases, and `*` where one does.
 
 `POS` is the position of the record's first reference base on the reference path, as in every other
 record. The `GT` lists the strands in the order of the phase. It is phased, with the `PS` of the
