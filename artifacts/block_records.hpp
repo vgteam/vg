@@ -227,23 +227,18 @@ struct GuideSite {
     /// site's bound nodes.
     size_t first;
     size_t last;
-    /// What the strand's allele at the site adds to the reference's length there, or takes.
-    int64_t change;
+    /// The site's start and end nodes, as the run reads them.
+    handle_t start;
+    handle_t end;
 };
 
 /**
  * Return the corners that guide a strand's alignment to a flat run's reference (see
- * `align_guided`), and set `end` to where the strand ends along them.
- *
- * The strand reaches the first and the last base between each site's bound nodes where the
- * reference does, moved by what its alleles at the sites before, at the edit sites before (each
- * an offset in the reference and a change in length, in `edits`), and, for the last base, at
- * that site, add to or take from the reference's length. `end` is `reference_length` moved by
- * every change.
+ * `align_guided`). The strand, which `walk` spells, reaches the first base between each of
+ * `sites`' bound nodes after its step on the start node, and the last before its step on the
+ * end node, whatever bases those steps spell. The corners stop at a site the walk does not cross.
  */
-vector<pair<size_t, size_t>> flat_guide(const vector<GuideSite>& sites,
-                                        vector<pair<size_t, int64_t>> edits,
-                                        size_t reference_length, int64_t& end);
+vector<pair<size_t, size_t>> flat_guide(const SpelledWalk& walk, const vector<GuideSite>& sites);
 
 /// Return the allele of each field of the GT text `gt`, or -1 for ".".
 inline vector<int> gt_alleles(const string& gt) {

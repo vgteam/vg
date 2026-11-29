@@ -6,6 +6,7 @@
 #include <numeric>
 #include <set>
 
+#include <bdsg/hash_graph.hpp>
 #include <bdsg/overlays/path_position_overlays.hpp>
 
 #include "../../src/unittest/catch.hpp"
@@ -315,6 +316,24 @@ TEST_CASE("Flat records of a run of two sites are cut from one alignment of each
     }
 }
 
+TEST_CASE("A flat run's guide follows the strand's walk over each site's bound nodes",
+          "[flat_records]") {
+    bdsg::HashGraph graph;
+    const handle_t a = graph.create_handle("ACGTA", 1);
+    const handle_t b = graph.create_handle("C", 2);
+    const handle_t c = graph.create_handle("GGGGG", 3);
+    const handle_t d = graph.create_handle("T", 4);
+    // Two sites, a to c and c to d, sharing node c. The strand's step on c carries 991 bases a
+    // change put there, so the second site's first base is that much further along the strand.
+    SpelledWalk walk{{a, b, c, d}, {0, 5, 6, 6 + 5 + 991, 6 + 5 + 991 + 1}};
+    const vector<GuideSite> sites{{5, 5, a, c}, {11, 10, c, d}};
+    REQUIRE(flat_guide(walk, sites)
+            == vector<pair<size_t, size_t>>{{5, 5}, {5, 6}, {11, 1002}, {10, 1002}});
+    // A site the walk does not cross ends the guide.
+    SpelledWalk around{{a, b, d}, {0, 5, 6, 7}};
+    REQUIRE(flat_guide(around, sites) == vector<pair<size_t, size_t>>{});
+}
+
 TEST_CASE("A strand the flat aligner gives up on is aligned between its anchors",
           "[flat_records]") {
     BlockRecordWriter writer;
@@ -339,21 +358,6 @@ TEST_CASE("A strand the flat aligner gives up on is aligned between its anchors"
     REQUIRE(differences[0].alt == "TTTTT");
     REQUIRE((differences[1].ref_begin == 12 && differences[1].ref_end == 12));
     REQUIRE(differences[1].alt == "TT");
-}
-
-TEST_CASE("A flat run's guide is moved by its sites and by the edit sites between them",
-          "[flat_records]") {
-    // Two sites, the first adding 10 bases and the second taking 4, and between them an edit
-    // site that takes 300.
-    const vector<GuideSite> sites{{10, 30, 10}, {500, 520, -4}};
-    int64_t end = 0;
-    const vector<pair<size_t, size_t>> corners = flat_guide(sites, {{200, -300}}, 1000, end);
-    REQUIRE(corners == vector<pair<size_t, size_t>>{{10, 10}, {30, 40}, {500, 210}, {520, 226}});
-    REQUIRE(end == 1000 + 10 - 300 - 4);
-    // Without the edit site, the second site's corners and the end are not moved by it.
-    const vector<pair<size_t, size_t>> without = flat_guide(sites, {}, 1000, end);
-    REQUIRE(without[2] == pair<size_t, size_t>{500, 510});
-    REQUIRE(end == 1000 + 10 - 4);
 }
 
 }

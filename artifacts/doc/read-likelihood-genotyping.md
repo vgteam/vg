@@ -723,8 +723,8 @@ $162 + 3L$. These are the scores that minimap2 aligns two assemblies of one spec
 `asm5` preset), as costs of an end-to-end alignment, so that the records are cut as an
 assembly-to-reference alignment cuts them. The bases the two share at their starts and at their
 ends are matched first. In what lies between, the strand is expected to reach the first and the
-last base between each site's bound nodes where the reference does, moved by what its alleles at
-that site and at the sites before add to or take from the reference's length. The region is, for
+last base between each site's bound nodes where the strand's walk does: after its step on the
+site's start node, and before its step on the site's end node. The region is, for
 each two such points that follow each other, the reference bases from the one to the other and
 the alignment diagonals from the one's to the other's, each widened by 256 on either side. So
 only a site whose allele changes the length is wide. vg then moves each gap as far left as it goes

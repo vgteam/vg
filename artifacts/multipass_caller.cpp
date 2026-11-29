@@ -562,62 +562,25 @@ bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refus
         walks[strand].starts = starts_of(lengths);
         strands.push_back(std::move(*sequence));
     }
-    // Guide each strand's alignment by the sites: the strand reaches the first and the last base
-    // between a site's bound nodes where the reference does, moved by what the strand's alleles
-    // at the sites before, at the edit sites between them, and at that site, add to or take from
-    // the reference's length.
     vector<size_t> step_start(along.size(), 0);
     for (size_t k = 1; k < along.size(); ++k) {
         step_start[k] = step_start[k - 1] + graph.get_length(along[k - 1]);
     }
-    vector<vector<pair<size_t, size_t>>> guides(ploidy);
+    // Guide each strand's alignment by where its walk crosses each site's bound nodes.
+    vector<GuideSite> guide_sites;
+    for (size_t m = 0; m < plan.sites.size(); ++m) {
+        const Traversal& bounds = plan.sites[m]->alleles.walks[plan.sites[m]->alleles.ref_allele];
+        size_t length = 0;
+        for (const handle_t& step : bounds) {
+            length += graph.get_length(step);
+        }
+        guide_sites.push_back(GuideSite{origins[m] + graph.get_length(bounds.front()),
+                                        origins[m] + length - graph.get_length(bounds.back()),
+                                        bounds.front(), bounds.back()});
+    }
+    vector<vector<pair<size_t, size_t>>> guides;
     for (int strand = 0; strand < (int)ploidy; ++strand) {
-        vector<GuideSite> guide_sites;
-        for (size_t m = 0; m < plan.sites.size(); ++m) {
-            const StagedSite& site = *plan.sites[m];
-            const Traversal& walk = site.alleles.walks[site.alleles.ref_allele];
-            size_t length = 0;
-            for (const handle_t& step : walk) {
-                length += graph.get_length(step);
-            }
-            const optional<string> spelled = splicer.strand_sequence(site, strand);
-            guide_sites.push_back(GuideSite{
-                origins[m] + graph.get_length(walk.front()),
-                origins[m] + length - graph.get_length(walk.back()),
-                spelled ? (int64_t)spelled->size() - (int64_t)length : 0});
-        }
-        // The nodes the edit sites between the sites are on, by their offsets, with what the
-        // strand's bases there add to or take from the node's: the changes it carries, as
-        // spliced, where two changes that overlap leave one.
-        vector<pair<size_t, int64_t>> edits;
-        unordered_set<nid_t> edited;
-        for (const StagedSite* edit : plan.between) {
-            for (const handle_t& step : edit->alleles.walks.front()) {
-                edited.insert(graph.get_id(step));
-            }
-        }
-        const SpelledWalk& walk = walks[strand];
-        for (size_t k = 0, j = 0; k < along.size() && !edited.empty(); ++k) {
-            if (!edited.contains(graph.get_id(along[k]))) {
-                continue;
-            }
-            while (j < walk.steps.size() && walk.steps[j] != along[k]) {
-                ++j;
-            }
-            if (j == walk.steps.size()) {
-                break;
-            }
-            edits.emplace_back(step_start[k], (int64_t)(walk.starts[j + 1] - walk.starts[j])
-                                                  - (int64_t)graph.get_length(along[k]));
-        }
-        int64_t end = 0;
-        guides[strand] = flat_guide(guide_sites, std::move(edits), reference.size(), end);
-        // The guide ends where the strand does.
-        static const bool check = getenv("VG_CHECK_FLAT_RECORDS") != nullptr;
-        if (check && end != (int64_t)strands[strand].size()) {
-            throw std::logic_error("the guide of a flat run of " + plan.sites.front()->id
-                                   + " ends off its strand's end");
-        }
+        guides.push_back(flat_guide(walks[strand], guide_sites));
     }
     vector<size_t> reference_lengths;
     for (const handle_t& step : along) {

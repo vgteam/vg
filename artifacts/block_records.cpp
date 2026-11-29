@@ -1393,26 +1393,25 @@ void FlatRun::cut_differences() {
     }
 }
 
-vector<pair<size_t, size_t>> flat_guide(const vector<GuideSite>& sites,
-                                        vector<pair<size_t, int64_t>> edits,
-                                        size_t reference_length, int64_t& end) {
-    std::ranges::sort(edits);
+vector<pair<size_t, size_t>> flat_guide(const SpelledWalk& walk, const vector<GuideSite>& sites) {
     vector<pair<size_t, size_t>> corners;
-    size_t next_edit = 0;
-    int64_t moved = 0;
-    auto at = [&](size_t offset) {
-        for (; next_edit < edits.size() && edits[next_edit].first < offset; ++next_edit) {
-            moved += edits[next_edit].second;
+    size_t j = 0;
+    auto step_on = [&](const handle_t& node) {
+        while (j < walk.steps.size() && walk.steps[j] != node) {
+            ++j;
         }
-        return make_pair(offset, (size_t)std::max<int64_t>(0, (int64_t)offset + moved));
+        return j;
     };
     for (const GuideSite& site : sites) {
-        corners.push_back(at(site.first));
-        moved += site.change;
-        corners.push_back(at(site.last));
+        const size_t first = step_on(site.start);
+        j = std::min(first + 1, walk.steps.size());
+        const size_t last = step_on(site.end);
+        if (last == walk.steps.size()) {
+            break;
+        }
+        corners.emplace_back(site.first, walk.starts[first + 1]);
+        corners.emplace_back(site.last, walk.starts[last]);
     }
-    at(std::numeric_limits<size_t>::max());
-    end = (int64_t)reference_length + moved;
     return corners;
 }
 
