@@ -751,10 +751,11 @@ Each record has an **owner**, the site whose evidence it reports. The candidates
 the run, the edit sites between them and the sites nested in them that have records of their own
 without flat records, have a genotype, and give each strand of the run an allele. The owner is the
 innermost candidate whose reference allele, from its start boundary node to its end boundary node,
-holds the record's `REF`. Where several candidates side by side hold it, as two sites that share a
-boundary node do, the owner is the site they are nested in. Where no candidate holds it, as in the
-nodes between two sites of the run, or only top-level sites side by side do, the owner is the run's
-first site.
+holds the record's difference: the reference bases it replaces, or for an insertion the base on
+either side of it. Where several candidates side by side hold it, as two sites that share a
+boundary node can, the owner is the site they are nested in. Where no candidate holds it, as in
+the nodes between two sites of the run, or only top-level sites side by side do, the owner is the
+run's first site.
 
 The other fields follow the [block records](#block-records). The ID is the owner's ID followed by
 `_` and the record's index among the owner's records, and `INFO/SB` gives that index and the
