@@ -44,9 +44,9 @@ optional<WrittenLine> parse_written_line(const string& text);
  * contig. Applying the lines of a region in order to its reference bases must give the strand's
  * sequence there, and each line's REF must be the reference where it lies.
  *
- * A top-level edit site is a region of its own, which holds its line. The sites spell the nodes
- * that hold edit sites as the reference, and any other line is in the site that starts last at
- * or before it.
+ * A top-level edit site is a region of its own, which holds the lines of its ID, or of its ID
+ * with an index appended. The sites spell the nodes that hold edit sites as the reference, and
+ * any other line is in the site that starts last at or before it.
  */
 struct NestedRecordCheck {
     vector<StrandRegion> regions;

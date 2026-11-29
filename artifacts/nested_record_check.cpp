@@ -70,7 +70,11 @@ vector<string> NestedRecordCheck::check(size_t& unphased) const {
     vector<size_t> region_of(lines.size(), all.size());
     vector<vector<size_t>> in_region(all.size());
     for (size_t l : order) {
-        const auto edit = edit_of.find(lines[l].id);
+        auto edit = edit_of.find(lines[l].id);
+        if (edit == edit_of.end()) {
+            // A flat record of an edit site has the site's ID with its index appended.
+            edit = edit_of.find(block_site_name(lines[l].id));
+        }
         const auto after = std::upper_bound(all.begin(), all.begin() + sites_end, pair(lines[l].contig, lines[l].position),
                                             [&](const auto& place, const StrandRegion& r) { return place < by_place(r); });
         if (edit != edit_of.end()) {

@@ -1231,7 +1231,8 @@ void MultiPassCaller::render_retained_records() {
                 // unordered where its records are unphased.
                 staged_sites.for_each([&](const StagedSite& site) {
                     if (site.placement.parent_record_key != 0 || site.alleles.ref_allele < 0
-                        || (site.flat && site.flat->origin > 0)) {
+                        || (site.flat && site.flat->origin > 0)
+                        || flat_withheld.contains(site.record_key)) {
                         return;
                     }
                     // The site is placed as its record is, for its contig and position.
@@ -1252,7 +1253,7 @@ void MultiPassCaller::render_retained_records() {
                             }
                         }
                     }
-                    (sites.is_edit(site.net) && !site.flat ? nested_check->edit_sites : nested_check->regions)
+                    (sites.is_edit(site.net) ? nested_check->edit_sites : nested_check->regions)
                         .push_back(std::move(region));
                 });
             }
