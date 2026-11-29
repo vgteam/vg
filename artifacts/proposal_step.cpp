@@ -251,14 +251,17 @@ ProposalStep::Dispatched ProposalStep::dispatch(const Parts& parts, const Allele
     return dispatched;
 }
 
-/// Return the snarls of `phased` that read consensus is given: all but the sites of `assembled`,
-/// which keep an assembled allele, and the sites under them.
+/// Return the snarls of `phased` that read consensus is given: all but the sites of `assembled`
+/// that were made again with their assembled alleles, and the sites under them.
 static vector<StagedSite*> consensus_sites(const vector<StagedSite*>& phased,
                                            const vector<StagedSite*>& candidates,
                                            const vector<SiteProposals>& assembled,
                                            const AlleleSplicer& splicer) {
     unordered_set<size_t> taken;
     for (const SiteProposals& run : assembled) {
+        if (!run.site) {
+            continue;
+        }
         const StagedSite& site = *candidates[run.run.members.front()];
         taken.insert(site.record_key);
         splicer.for_each_under(site.record_key, [&](const StagedSite& under) {
@@ -299,6 +302,16 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
     vector<SiteProposals> assembled;
     if (assembly.enabled()) {
         assembled = assembly.propose(parts, splicer, dispatched.top_level, dispatched.candidates);
+        // Each assembled site is made and genotyped from its reads, fetched again, before read
+        // consensus is given the rest, so that a site that is not made goes to read consensus.
+        AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
+        calculator.set_counted_fetches(false);
+        const StringAlignerParams& aligner = consensus.get_options().consensus.aligner;
+        for (SiteProposals& one : assembled) {
+            build_site(parts, splicer, dispatched.candidates, aligner, one);
+        }
+        calculator.set_counted_fetches(true);
+        std::erase_if(assembled, [](const SiteProposals& one) { return !one.site; });
     }
     const vector<StagedSite*> sites =
         assembly.enabled()
@@ -312,14 +325,6 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
         });
     }
     if (!assembled.empty()) {
-        // Each assembled site is made and genotyped from its reads, fetched again.
-        AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
-        calculator.set_counted_fetches(false);
-        const StringAlignerParams& aligner = consensus.get_options().consensus.aligner;
-        for (SiteProposals& one : assembled) {
-            build_site(parts, splicer, dispatched.candidates, aligner, one);
-        }
-        calculator.set_counted_fetches(true);
         // One commit takes both proposers' sites, in the order of the snarls dispatch visited,
         // so the members are renumbered as indices of both lists together.
         vector<StagedSite*> both = sites;
