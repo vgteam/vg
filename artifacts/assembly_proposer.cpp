@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <omp.h>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -63,6 +64,24 @@ struct AssemblyProposer::Window {
     size_t end_bound = 0;
     /// The bases of each step of `walk`.
     StepSequences steps;
+};
+
+struct AssemblyProposer::SiteWork {
+    const StagedSite* site = nullptr;
+    optional<Window> windows[2];
+    /// The records of the region's reads.
+    vector<Alignment> region;
+    /// Whether both strands take one walk, and so have one read set.
+    bool one_walk = false;
+    /// Each strand's read set: its directory, empty where there is none, its reads, and how
+    /// its assembly ran.
+    struct Set {
+        string directory;
+        size_t reads = 0;
+        ExternalProgramResult ran;
+        double seconds = 0.0;
+    };
+    Set sets[2];
 };
 
 bool AssemblyProposer::long_enough(const Parts& parts, const AlleleSplicer& splicer,
@@ -459,9 +478,29 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts, const Allele
             }
         }
     });
+    // Write each site's read sets, assemble them, as many at once as the threads allow, and then
+    // cut, place and align each site's alleles, in the order of the sites.
+    vector<optional<SiteWork>> work(sites.size());
+    vector<pair<size_t, size_t>> jobs;
+    for (size_t i = 0; i < sites.size(); ++i) {
+        work[i] = prepare(parts, splicer, walks, *sites[i]);
+        for (size_t set = 0; work[i] && set < 2; ++set) {
+            if (!work[i]->sets[set].directory.empty()) {
+                jobs.emplace_back(i, set);
+            }
+        }
+    }
+    const int at_once = std::max(1, omp_get_max_threads() / assembler_threads);
+#pragma omp parallel for num_threads(at_once) schedule(dynamic, 1)
+    for (size_t j = 0; j < jobs.size(); ++j) {
+        assemble_set(*work[jobs[j].first], jobs[j].second);
+    }
     for (size_t i = 0; i < sites.size(); ++i) {
         SiteProposals site_proposals{.run = SiteRun{{i}, {}}};
-        assemble(parts, splicer, walks, *sites[i], site_proposals.proposals);
+        if (work[i]) {
+            finish(parts, splicer, *work[i], site_proposals.proposals);
+            work[i].reset();
+        }
         if (!site_proposals.proposals.empty()) {
             proposed.push_back(std::move(site_proposals));
         }
@@ -469,11 +508,14 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts, const Allele
     return proposed;
 }
 
-void AssemblyProposer::assemble(const Parts& parts, const AlleleSplicer& splicer,
-                                const StrandWalks& walks, const StagedSite& site,
-                                vector<AlleleProposal>& proposals) {
+optional<AssemblyProposer::SiteWork> AssemblyProposer::prepare(const Parts& parts,
+                                                               const AlleleSplicer& splicer,
+                                                               const StrandWalks& walks,
+                                                               const StagedSite& site) {
     const PathPositionHandleGraph& graph = *parts.graph;
-    optional<Window> windows[2];
+    SiteWork work;
+    work.site = &site;
+    optional<Window>(&windows)[2] = work.windows;
     unordered_set<nid_t> in_window;
     unordered_set<nid_t> near;
     for (int strand = 0; strand < 2; ++strand) {
@@ -484,7 +526,7 @@ void AssemblyProposer::assemble(const Parts& parts, const AlleleSplicer& splicer
         }
     }
     if (in_window.empty()) {
-        return;
+        return std::nullopt;
     }
     vector<nid_t> ids(in_window.begin(), in_window.end());
     std::ranges::sort(ids);
@@ -498,7 +540,7 @@ void AssemblyProposer::assemble(const Parts& parts, const AlleleSplicer& splicer
     }
     map<string, TakenRead> taken;
     // The records of the region's reads, which are aligned to the new alleles.
-    vector<Alignment> region;
+    vector<Alignment>& region = work.region;
     parts.read_source->for_each_read_uncounted(ranges, [&](const SiteRead& read) {
         const Alignment& aln = *read.aln;
         unordered_set<nid_t> nodes;
@@ -530,7 +572,8 @@ void AssemblyProposer::assemble(const Parts& parts, const AlleleSplicer& splicer
     });
     const string name = std::to_string(graph.get_id(parts.sites->get_site_start(site.net)))
                         + "-" + std::to_string(graph.get_id(parts.sites->get_site_end(site.net)));
-    const bool one_walk = windows[0] && windows[1] && windows[0]->walk == windows[1]->walk;
+    work.one_walk = windows[0] && windows[1] && windows[0]->walk == windows[1]->walk;
+    const bool one_walk = work.one_walk;
     for (int set = 0; set < (one_walk ? 1 : 2); ++set) {
         if (!windows[set]) {
             continue;
@@ -551,16 +594,37 @@ void AssemblyProposer::assemble(const Parts& parts, const AlleleSplicer& splicer
             }
         }
         ++counted.read_sets;
-        // Assemble the set, and cut each of its strands' alleles out of the primary contigs.
-        const auto began = std::chrono::steady_clock::now();
-        const bool qualities = std::filesystem::exists(directory + "/reads.fq");
-        const ExternalProgramResult ran = run_program(ExternalProgram{
-            .arguments = {options.assembler, "--ont", "-t", std::to_string(assembler_threads),
-                          "-f0", "-o", "asm", qualities ? "reads.fq" : "reads.fa"},
-            .directory = directory, .stdout_file = "hifiasm.out",
-            .stderr_file = "hifiasm.log"});
-        const double seconds =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+        work.sets[set].directory = directory;
+        work.sets[set].reads = names.size();
+    }
+    return work;
+}
+
+void AssemblyProposer::assemble_set(SiteWork& work, size_t which) const {
+    SiteWork::Set& set = work.sets[which];
+    const auto began = std::chrono::steady_clock::now();
+    const bool qualities = std::filesystem::exists(set.directory + "/reads.fq");
+    set.ran = run_program(ExternalProgram{
+        .arguments = {options.assembler, "--ont", "-t", std::to_string(assembler_threads), "-f0",
+                      "-o", "asm", qualities ? "reads.fq" : "reads.fa"},
+        .directory = set.directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log"});
+    set.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+}
+
+void AssemblyProposer::finish(const Parts& parts, const AlleleSplicer& splicer, SiteWork& work,
+                              vector<AlleleProposal>& proposals) {
+    const PathPositionHandleGraph& graph = *parts.graph;
+    const StagedSite& site = *work.site;
+    const optional<Window>(&windows)[2] = work.windows;
+    const bool one_walk = work.one_walk;
+    for (int set = 0; set < (one_walk ? 1 : 2); ++set) {
+        if (work.sets[set].directory.empty()) {
+            continue;
+        }
+        const string& directory = work.sets[set].directory;
+        const ExternalProgramResult& ran = work.sets[set].ran;
+        const double seconds = work.sets[set].seconds;
+        const size_t reads = work.sets[set].reads;
         const map<string, string> contigs = ran.ok() ? primary_contigs(directory)
                                                      : map<string, string>();
         size_t contig_bases = 0;
@@ -610,7 +674,7 @@ void AssemblyProposer::assemble(const Parts& parts, const AlleleSplicer& splicer
                 }
             }
             cerr << "[vg call] assembly: site " << site.id << " strand " << strand << ": "
-                 << names.size() << " reads, " << contigs.size() << " primary contigs of "
+                 << reads << " reads, " << contigs.size() << " primary contigs of "
                  << contig_bases << " bases, ";
             if (allele) {
                 cerr << "allele of " << allele->size() << " bases, ";
@@ -632,7 +696,7 @@ void AssemblyProposer::assemble(const Parts& parts, const AlleleSplicer& splicer
         }
     }
 
-    realign(parts, site, windows, region, proposals);
+    realign(parts, site, windows, work.region, proposals);
 }
 
 void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,

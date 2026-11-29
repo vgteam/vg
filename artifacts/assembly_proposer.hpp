@@ -14,6 +14,7 @@
 
 #include "allele_proposal.hpp"
 #include "allele_splicer.hpp"
+#include "external_program.hpp"
 #include "proposal_parts.hpp"
 
 namespace vg::multipass {
@@ -147,10 +148,21 @@ private:
                                const StrandWalks& walks, const StagedSite& site,
                                int strand) const;
 
-    /// Write the reads of each strand of `site`, assemble them, and add to `proposals` each
-    /// strand's allele cut out of its assembly.
-    void assemble(const Parts& parts, const AlleleSplicer& splicer, const StrandWalks& walks,
-                  const StagedSite& site, vector<AlleleProposal>& proposals);
+    /// One site's work, from its read sets to its alleles.
+    struct SiteWork;
+
+    /// Write the reads of each strand of `site` to a directory of its own, or return nothing
+    /// where neither strand crosses it.
+    optional<SiteWork> prepare(const Parts& parts, const AlleleSplicer& splicer,
+                               const StrandWalks& walks, const StagedSite& site);
+
+    /// Assemble the reads of read set `set` of `work` in its directory.
+    void assemble_set(SiteWork& work, size_t set) const;
+
+    /// Cut each strand's allele of `work` out of its assembly, place it, align the region's
+    /// reads to it, and add it to `proposals`.
+    void finish(const Parts& parts, const AlleleSplicer& splicer, SiteWork& work,
+                vector<AlleleProposal>& proposals);
 
     /// Align `region`, the records of the reads of `site`'s region, to each of `site`'s
     /// proposals in `proposals` with flanks from `windows`, and set their `realigned`. Remove the
