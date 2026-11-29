@@ -25,6 +25,12 @@ Checks, any of which makes the exit status non-zero:
        lie on them and the changes to them are another site's.
      - the nodes that the records of edit sites (`op...`) change: the reference over them, with
        the strand's alleles put in, is what the strand's visits of them have.
+     - flat records (`INFO/FL`), whose IDs name the site that owns them rather than where they
+       lie: the strand is cut at the nodes of the reference path that it visits once, in order,
+       with their own bases, and whose bases no record changes. From a cut where the records
+       or the strand change what follows, to the first cut where they agree, the reference with
+       the strand's alleles of the records put in is what the strand has. A `*` allele changes
+       nothing: what the strand has there is in another of its records.
      - where an `A` row makes a strand differ from the reference, a record lies there.
 
 What is not compared is counted, by reason. A site with the records of other sites inside it is
@@ -250,16 +256,19 @@ class Reference:
 
 def read_vcf(vcf, counts):
     """contig -> (the records of each snarl by its bound nodes, the records of edit sites, the
-    place, REF length and site of each record). A record is (place of first base, REF, ALTs, GT)."""
-    out = defaultdict(lambda: (defaultdict(list), [], []))
+    place, REF length and site of each record, the flat records). A record is (place of first
+    base, REF, ALTs, GT)."""
+    out = defaultdict(lambda: (defaultdict(list), [], [], []))
     for line in open(vcf):
         if line.startswith('#'):
             continue
         f = line.rstrip('\n').split('\t')
         record = (int(f[1]) - 1, f[3].upper(), f[4].upper().split(','), f[9].split(':')[0])
-        sites, edits, footprints = out[f[0]]
+        sites, edits, footprints, flat = out[f[0]]
         named = SNARL_ID.match(f[2])
-        if named:
+        if 'FL' in f[7].split(';'):
+            flat.append(record)
+        elif named:
             sites[named.group(1)].append(record)
         elif f[2].startswith('op'):
             edits.append(record)
@@ -281,6 +290,8 @@ def change_of(record, strand):
     if allele == '.':
         return place, len(ref), '', 'a record there has no allele for the strand'
     alt, k = (alts[int(allele) - 1] if allele != '0' else ref), 0
+    if alt == '*':
+        return place, 0, '', None
     if not re.fullmatch('[ACGTN]+', alt):
         return place, len(ref), '', 'a record there has a symbolic allele'
     while k < len(ref) and k < len(alt) and ref[k] == alt[k]:
@@ -300,11 +311,142 @@ def with_changes(bases, start, made):
     return ''.join(out) + bases[at - start:]
 
 
+def check_flat(fragments, strand, flat, reference, sequences, counts, differs,
+               longest=20000):
+    """Compare one strand with the flat records of its contig, between the nodes of the reference
+    path it has with their own bases (see the module's description). Returns the stretches,
+    from place to place, where the strand has the bases the records give."""
+    agreed = []
+    if not flat:
+        return agreed
+    made = sorted(change_of(record, strand) for record in flat)
+    places = [change[0] for change in made]
+    starts = reference.starts
+    # The steps of the path whose bases a change takes, or puts bases inside: no stretch ends
+    # at one, since the strand can have the change on either side of it.
+    touched = set()
+    for place, removed, added, _ in made:
+        if removed:
+            touched.update(range(bisect.bisect_right(starts, place) - 1,
+                                 bisect.bisect_left(starts, place + removed)))
+        elif added:
+            step = bisect.bisect_right(starts, place) - 1
+            if starts[step] != place:
+                touched.add(step)
+    for f in fragments:
+        # The steps of the path the strand has once, with their own bases, in order on both.
+        anchors, last = [], -1
+        for i, step in enumerate(reference.walk):
+            visits = f.places.get(step, ())
+            if len(visits) == 1 and visits[0] > last and f.bases[visits[0]] is None \
+                    and i not in touched:
+                anchors.append((i, visits[0]))
+                last = visits[0]
+        # The strand's first node, where it is on the path, starts a stretch too, from that
+        # node's first base: a change from before it is taken from there on.
+        start = reference.on(f.nodes[0]) if f.nodes else None
+        if start is not None and (not anchors or anchors[0][1] > 0):
+            anchors.insert(0, (start - 1, -1))
+        cut = [] if start is None else [(starts[start], c[0] + c[1] - starts[start], '', c[3])
+                                         for c in made if c[0] < starts[start] < c[0] + c[1]]
+
+        def strand_between(a, b):
+            if a >= 0:
+                return f.between(a, b, sequences)
+            return ''.join(f.spell(v, sequences) + (f.after[v] or '') for v in range(b))
+
+        # A stretch starts at an anchor where the records or the strand change what follows, and
+        # runs to the first anchor where the strand and the reference with the changes since
+        # agree, since the aligner can put a difference on the other side of an anchor.
+        # Until a stretch agrees, a strand that starts inside a change of a record can have it
+        # shifted against the records by bases it does not have, so what fails is not compared.
+        # So can the stretches after one that is not compared.
+        k, opening = 0, bool(cut) and anchors[0][1] < 0
+        while k + 1 < len(anchors):
+            i, a = anchors[k]
+            lo = starts[i + 1]
+            first = bisect.bisect_left(places, lo)
+            j, b = anchors[k + 1]
+            if a >= 0 and (first == len(made) or places[first] > starts[j]) \
+                    and f.between(a, b, sequences).upper() == reference.spell(i + 1, j):
+                # Neither the records nor the strand change the stretch.
+                k += 1
+                continue
+            closed, length, p = False, 0, a
+            # What the changes since the stretch's start add up to, kept as the stretch grows.
+            taken = list(cut) if a < 0 else []
+            reach = max((c[0] + c[1] for c in taken), default=lo)
+            change = sum(len(c[2]) - c[1] for c in taken)
+            reason = next((c[3] for c in taken if c[3]), None)
+            clash, edge, end = False, None, first
+            for c in taken:
+                if c[1] or c[2]:
+                    clash = clash or (edge is not None and c[0] < edge)
+                    edge = c[0] + c[1] if edge is None else max(edge, c[0] + c[1])
+            for m in range(k + 1, min(len(anchors), k + 1 + longest)):
+                j, b = anchors[m]
+                hi = starts[j]
+                # The length of what the strand has from the stretch's start to this anchor.
+                length += len(strand_between(p, b)) + (len(f.spell(p, sequences)) if p > a else 0)
+                p = b
+                while end < len(made) and places[end] <= hi:
+                    c = made[end]
+                    taken.append(c)
+                    reach = max(reach, c[0] + c[1])
+                    change += len(c[2]) - c[1]
+                    reason = reason or c[3]
+                    if c[1] or c[2]:
+                        clash = clash or (edge is not None and c[0] < edge)
+                        edge = c[0] + c[1] if edge is None else max(edge, c[0] + c[1])
+                    end += 1
+                if reach > hi:
+                    continue
+                inside = taken
+                if reason:
+                    counts[f'flat stretches not compared: {reason}'] += 1
+                    closed, k, opening = True, m, True
+                    break
+                if clash:
+                    counts['flat stretches not compared: two records there take the same '
+                           'base'] += 1
+                    closed, k, opening = True, m, True
+                    break
+                if length != hi - lo + change:
+                    continue
+                got = strand_between(a, b)
+                expected = with_changes(reference.spell(i + 1, j), lo, inside)
+                if expected is None:
+                    counts['flat stretches not compared: two records there take the same '
+                           'base'] += 1
+                    closed, k, opening = True, m, True
+                    break
+                if expected == got.upper():
+                    opening = False
+                    agreed.append((lo, hi))
+                    counts['flat stretches checked'] += 1
+                    counts['flat stretches equal'] += 1
+                    closed, k = True, m
+                    break
+            if not closed and opening:
+                counts['flat stretches not compared: the strand starts inside a change of a '
+                       'record, or follows a stretch not compared, and no stretch since '
+                       'agrees'] += 1
+                k += 1
+            elif not closed:
+                differs(f"from node {reference.walk[i][0]}: the strand does not have the bases "
+                        f"its flat records give, at any of the next {longest} nodes it has with "
+                        f"their own bases")
+                counts['flat stretches checked'] += 1
+                k += 1
+    return agreed
+
+
 def check_strand(fragments, strand, vcf, reference, sequences, counts):
     """Compare one strand with the records of its contig. Returns the differences."""
-    sites, edits, footprints = vcf
+    sites, edits, footprints, flat = vcf
     different = []
     differs = different.append
+    agreed = check_flat(fragments, strand, flat, reference, sequences, counts, differs)
 
     # The changes the records of edit sites make on the strand. One that takes and puts in
     # nothing is the reference allele.
@@ -403,7 +545,9 @@ def check_strand(fragments, strand, vcf, reference, sequences, counts):
 
     # Where an A row makes the strand differ from the reference, a record lies: its REF is
     # there, past its first base, which an insertion keeps, or its site is, between the bounds.
-    spans = []
+    # A stretch where the strand has what flat records give is recorded, whichever records
+    # give its differences.
+    spans = list(agreed)
     for place, length, name in footprints:
         ends = [reference.on(bound) for bound in parse_walk(name)]
         if len(ends) == 2 and None not in ends and ends[0] < ends[1]:
@@ -497,7 +641,8 @@ def main():
         print(f"  against {a.vcf}: {counts['site strands checked']} site strands checked, "
               f"{counts['site strands equal']} equal; {counts['edit site nodes checked']} "
               f"stretches of nodes of edit sites checked, {counts['edit site nodes equal']} "
-              f"equal; {len(different)} different")
+              f"equal; {counts['flat stretches checked']} stretches of flat records checked, "
+              f"{counts['flat stretches equal']} equal; {len(different)} different")
         if different:
             fail['strand does not have the bases the records give'] = len(different)
     for k, v in sorted(counts.items()):
