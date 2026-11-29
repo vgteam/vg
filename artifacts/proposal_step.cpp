@@ -408,7 +408,8 @@ void ProposalStep::report_assembly(ostream& out, const AssemblyCounts& proposed)
         << proposed.selected << " selected, " << proposed.units << " units, "
         << proposed.read_sets << " read sets assembled, " << proposed.alleles
         << " site strands placed, " << proposed.kept << " kept, " << proposed.dropped
-        << " dropped without a large indel, " << proposed.refused << " refused ("
+        << " dropped (no strand with a large indel, or the called bases), " << proposed.refused
+        << " refused ("
         << proposed.refused_at_bound << " at a bound), " << proposed.realign_failed
         << " sites whose reads could not be aligned, " << counted.assembled_filed
         << " sites filed again, " << counted.assembled_called

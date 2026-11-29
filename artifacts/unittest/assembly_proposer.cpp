@@ -68,14 +68,32 @@ TEST_CASE("A large indel or unaligned end is found in a read's path", "[assembly
     REQUIRE(large_indel_mappings(aln) == vector<size_t>{0, 3});
 }
 
-TEST_CASE("A placed allele is kept only with a large insertion or deletion",
+TEST_CASE("Both strands' alleles are proposed where either has a large insertion or deletion",
           "[assembly_proposer]") {
-    Placement placed;
-    placed.runs = {{AlignmentOp::Match, 1000}, {AlignmentOp::Mismatch, 5},
-                   {AlignmentOp::Insertion, LARGE_INDEL_MIN_LENGTH - 1}};
-    REQUIRE(!has_large_change(placed));
-    placed.runs.push_back({AlignmentOp::Deletion, LARGE_INDEL_MIN_LENGTH});
-    REQUIRE(has_large_change(placed));
+    Placement small;
+    small.runs = {{AlignmentOp::Match, 1000}, {AlignmentOp::Mismatch, 5},
+                  {AlignmentOp::Insertion, LARGE_INDEL_MIN_LENGTH - 1}};
+    small.edits = {AlleleEdit{0, 10, 1, "A"}};
+    REQUIRE(!has_large_change(small));
+    Placement large = small;
+    large.runs.push_back({AlignmentOp::Deletion, LARGE_INDEL_MIN_LENGTH});
+    REQUIRE(has_large_change(large));
+    Placement same;
+    same.runs = {{AlignmentOp::Match, 1000}};
+
+    SECTION("a strand with a small change is proposed beside one with a large change") {
+        REQUIRE(strands_to_propose({small, large}) == array<bool, 2>{true, true});
+    }
+    SECTION("a strand that spells its called walk is not") {
+        REQUIRE(strands_to_propose({large, same}) == array<bool, 2>{true, false});
+    }
+    SECTION("without a large change on either strand, neither is") {
+        REQUIRE(strands_to_propose({small, small}) == array<bool, 2>{false, false});
+        REQUIRE(strands_to_propose({small, std::nullopt}) == array<bool, 2>{false, false});
+    }
+    SECTION("a strand with no allele is not") {
+        REQUIRE(strands_to_propose({std::nullopt, large}) == array<bool, 2>{false, true});
+    }
 }
 
 namespace {

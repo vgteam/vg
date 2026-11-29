@@ -62,7 +62,7 @@ struct AssemblyCounts {
     /// Read sets assembled: one per strand of a unit, or one where its strands take one walk.
     size_t read_sets = 0;
     /// Site strands with an allele cut out of their assembly and placed on the called walk, and
-    /// those of them kept, with a large indel, and dropped, without one.
+    /// those of them kept, at a site where a strand's allele has a large indel, and dropped.
     size_t alleles = 0;
     size_t kept = 0;
     size_t dropped = 0;
@@ -117,6 +117,12 @@ optional<string> anchored_cut(const string& before, const string& called, const 
 /// `LARGE_INDEL_MIN_LENGTH` bases or more.
 bool has_large_change(const Placement& placed);
 
+/// Return which strands of a site, each with its allele's placement on its called walk where it
+/// has one, get their allele proposed: where either placement has a large indel, each strand
+/// whose placement changes its walk; otherwise neither. Read consensus no longer takes a site
+/// that is made again with an assembled allele, so the other strand needs its own.
+array<bool, 2> strands_to_propose(const array<optional<Placement>, 2>& placed);
+
 /// Visit the steps that strand `strand` takes after `from`, reading on the way `from` faces:
 /// along the reference path `path`, with the strand's allele of each edit site of `edits_on`
 /// on it, and along the strand's walk across each top-level site of `entered` that it enters,
@@ -169,9 +175,10 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  * anchor inside the site, and the contig is used from there. A site strand is refused where the
  * assembler fails or gives no primary contig, where no contig gives a cut at both bounds, or
  * where the allele cannot be placed on the called walk. The allele is placed on the strand's
- * called walk and kept only where it changes the walk by a large indel (`has_large_change`). A
- * site that is not made again with a kept allele is left to read consensus as if it had not been
- * given to the proposer.
+ * called walk. Where either strand's allele changes its walk by a large indel
+ * (`has_large_change`), each strand's allele that differs from its called walk is kept; where
+ * neither does, none is. A site that is not made again with a kept allele is left to read
+ * consensus as if it had not been given to the proposer.
  *
  * ## The region's reads
  *

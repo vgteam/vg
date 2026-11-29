@@ -413,6 +413,17 @@ bool has_large_change(const Placement& placed) {
     });
 }
 
+array<bool, 2> strands_to_propose(const array<optional<Placement>, 2>& placed) {
+    const bool large = std::ranges::any_of(placed, [](const optional<Placement>& strand) {
+        return strand && has_large_change(*strand);
+    });
+    array<bool, 2> proposed{false, false};
+    for (size_t strand = 0; strand < 2; ++strand) {
+        proposed[strand] = large && placed[strand] && !placed[strand]->edits.empty();
+    }
+    return proposed;
+}
+
 double AssemblyProposer::share_at(const Parts& parts, const AlleleSplicer& splicer,
                                   const StrandWalks& walks, const StagedSite& site,
                                   double (&shares)[2]) const {
@@ -827,6 +838,9 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
         const StagedSite& site = *sites[unit.members[k]];
         const array<optional<Window>, 2>& both = unit.windows[k];
         vector<AlleleProposal> proposals;
+        // Each strand's allele and where it is placed on the strand's called walk.
+        array<optional<Placement>, 2> placements;
+        string alleles[2];
         for (int strand = 0; strand < 2; ++strand) {
             if (!both[strand]) {
                 continue;
@@ -865,16 +879,24 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
                 ++counted.refused;
             } else {
                 ++counted.alleles;
-                if (has_large_change(*placed)) {
-                    ++counted.kept;
-                    proposals.push_back(AlleleProposal{.record_key = site.record_key,
-                                                       .strand = strand, .allele = *allele,
-                                                       .assembled = true, .walk = window.walk,
-                                                       .edits = std::move(placed->edits)});
-                } else {
-                    ++counted.dropped;
-                }
+                alleles[strand] = std::move(*allele);
+                placements[strand] = std::move(placed);
             }
+        }
+        const array<bool, 2> kept = strands_to_propose(placements);
+        for (int strand = 0; strand < 2; ++strand) {
+            if (!placements[strand]) {
+                continue;
+            }
+            if (!kept[strand]) {
+                ++counted.dropped;
+                continue;
+            }
+            ++counted.kept;
+            proposals.push_back(AlleleProposal{.record_key = site.record_key, .strand = strand,
+                                               .allele = std::move(alleles[strand]),
+                                               .assembled = true, .walk = both[strand]->walk,
+                                               .edits = std::move(placements[strand]->edits)});
         }
         if (!proposals.empty()) {
             optional<Window> pair[2] = {both[0], both[1]};

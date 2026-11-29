@@ -490,8 +490,9 @@ It runs in the same step as read consensus, before it.
    it is followed base for base to the bound. Otherwise the strand's called bases fill from the
    bound to the nearest anchor inside, and the contig is used from there; a strand with no such
    anchor gets no allele.
-5. **The test.** The allele is placed on the strand's called walk as changes to its steps, and is
-   kept only where those changes hold an insertion or deletion of 50 bases or more.
+5. **The test.** The allele is placed on the strand's called walk as changes to its steps. Where
+   either strand's changes hold an insertion or deletion of 50 bases or more, each strand's allele
+   that has any change is kept; otherwise neither is.
 6. **Scoring.** The reads with a record on the snarl's nodes are aligned with giraffe to each kept
    allele with 100 kb of its strand on either side. Such a read is scored against the new allele by
    that alignment and against the other alleles by its own record, over the same bases of the
