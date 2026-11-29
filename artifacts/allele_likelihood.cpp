@@ -3047,6 +3047,8 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
         size_t length;
         optional<Position> start;
         optional<SpannedBases> spanned;
+        /// Whether the row is final: the read is scored by its alignments to new alleles.
+        bool final = false;
     };
     const bool defer = sequences.aligned && anchor_evidence == nullptr;
     vector<Pending> pending;
@@ -3124,8 +3126,12 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
                                                   *scored_aln, span_from, span_to - span_from);
             loss_nats += std::min(params.span_loss_cap, std::max(0.0, spelled - fit));
         }
+        // A read scored by its alignments to new alleles keeps its row: its entries for alleles
+        // with changes are its own record's, as for any other allele, not those of the sequence
+        // alleles.
+        const bool final_row = realigned_mapq.has_value();
         optional<SpannedBases> spanned;
-        if (sequences.aligned && sequences.spanned_by(read_steps)) {
+        if (!final_row && sequences.aligned && sequences.spanned_by(read_steps)) {
             spanned = spanned_bases(*scored_aln, read_steps, read_scorer);
         }
         const Alignment& aln = *read.aln;
@@ -3155,10 +3161,11 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
             pending.push_back(Pending{row, mismap, aln.name(), aln.sequence().size(),
                                       start != nullptr ? optional<Position>(*start)
                                                        : std::nullopt,
-                                      std::move(spanned)});
+                                      std::move(spanned), final_row});
             return;
         }
-        if (sequences.any() && !(spanned && score_spanned(*spanned, sequences, row))) {
+        if (sequences.any() && !final_row
+            && !(spanned && score_spanned(*spanned, sequences, row))) {
             sequences.fill_unaligned(row);
         }
         if (!add_row(row, mismap, aln.name(), aln.sequence().size(), start)) {
@@ -3175,6 +3182,9 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
     // Align the pending reads, as tasks of the threads that are free, and add their rows.
     auto score_pending = [&](size_t i) {
         Pending& read = pending[i];
+        if (read.final) {
+            return;
+        }
         if (!(read.spanned && score_spanned(*read.spanned, sequences, read.row))) {
             sequences.fill_unaligned(read.row);
         }
