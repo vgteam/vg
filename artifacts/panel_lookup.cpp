@@ -80,7 +80,12 @@ vector<int> PanelLookup::alleles(const CandidateAlleles& candidates) const {
 
     for (size_t a = 0; a < travs.size(); ++a) {
         const Traversal& walk = travs[a];
-        if (walk.empty() || !candidates.spelled_by_walk(a)) {
+        // An allele assembled from the reads (one with reads aligned to it) is placed on the
+        // called walk of the strand it was assembled from, so the haplotypes that follow that
+        // walk carry it, as they carried the called allele. An allele whose changes come from
+        // read consensus is carried by none.
+        const bool assembled = a < candidates.realigned.size() && candidates.realigned[a];
+        if (walk.empty() || (!candidates.spelled_by_walk(a) && !assembled)) {
             continue;
         }
         for (gbwt::size_type seq : sequences_following(walk)) {

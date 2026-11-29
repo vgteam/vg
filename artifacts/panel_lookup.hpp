@@ -48,7 +48,10 @@ public:
      * The row has one entry per panel haplotype, holding an index into the alleles, or -1 where
      * the haplotype does not traverse the site. A haplotype carries an allele when it follows the
      * allele's walk. An allele that changes the sequences of its walk is carried by no haplotype,
-     * because no graph walk spells it. The row is empty when there is no panel.
+     * because no graph walk spells it, unless it was assembled from the reads (it has reads
+     * aligned to it): that allele is carried by the haplotypes that follow its walk, the called
+     * walk it was placed on, and a later allele wins over an earlier one on the same walk. The
+     * row is empty when there is no panel.
      */
     vector<int> alleles(const CandidateAlleles& candidates) const;
 
