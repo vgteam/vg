@@ -307,6 +307,31 @@ TEST_CASE("Flat records of a run of two sites are cut from one alignment of each
     }
 }
 
+TEST_CASE("A strand the flat aligner gives up on is aligned between its anchors",
+          "[flat_records]") {
+    BlockRecordWriter writer;
+    StringAlignerParams tiny;
+    tiny.max_cells = 4;
+    writer.set_flat_aligner(tiny);
+    FlatRefusal refused{};
+    const string reference = "AAAACCCCGGGG";
+    REQUIRE(!writer.align_flat(reference, {"AAAATTTTTGGGGTT"}, refused));
+    REQUIRE(refused == FlatRefusal::AlignerLimit);
+    // The anchors match the first and the last four bases of the reference. The bases between
+    // them, and those after the last, do not fit the aligner, and are one difference each.
+    auto anchors = [](size_t, const string&, const string&) {
+        return vector<FlatAnchor>{{0, 0, 4}, {8, 9, 4}};
+    };
+    const shared_ptr<FlatRun> run =
+        writer.align_flat(reference, {"AAAATTTTTGGGGTT"}, refused, {}, anchors);
+    REQUIRE(run);
+    const vector<FlatDifference>& differences = run->strands[0].differences;
+    REQUIRE(differences.size() == 2);
+    REQUIRE((differences[0].ref_begin == 4 && differences[0].ref_end == 8));
+    REQUIRE(differences[0].alt == "TTTTT");
+    REQUIRE((differences[1].ref_begin == 12 && differences[1].ref_end == 12));
+    REQUIRE(differences[1].alt == "TT");
+}
 
 TEST_CASE("A flat run's guide is moved by its sites and by the edit sites between them",
           "[flat_records]") {
