@@ -225,57 +225,59 @@ ProposalStep::Dispatched ProposalStep::dispatch(const Parts& parts, const Allele
                                                 ReadConsensusStep& consensus,
                                                 const AssemblyProposer& assembly) {
     // The snarls with a phase and a call.
-    vector<StagedSite*> phased;
+    Dispatched dispatched;
     parts.staged_sites->for_each([&](StagedSite& site) {
         if (!site.dropped && site.score != nullptr && !site.genotype.empty()
             && !parts.sites->is_edit(site.net) && site.alleles.walks.size() > 0
             && parts.phase_table->rendered(site.record_key) != nullptr) {
-            phased.push_back(&site);
+            dispatched.phased.push_back(&site);
         }
     });
-    Dispatched dispatched;
-    for (size_t i = 0; i < phased.size(); ++i) {
-        dispatched.order[phased[i]] = i;
+    for (size_t i = 0; i < dispatched.phased.size(); ++i) {
+        dispatched.order[dispatched.phased[i]] = i;
     }
     if (!assembly.enabled()) {
-        dispatched.consensus = std::move(phased);
         return dispatched;
     }
-    const HandleGraph& graph = *parts.graph;
-    // The record keys of the sites assembled and of the sites under them, and the bound nodes
-    // of the sites assembled.
-    unordered_set<size_t> assembled_keys;
-    unordered_set<nid_t> assembled_bounds;
-    for (StagedSite* site : phased) {
+    for (StagedSite* site : dispatched.phased) {
         if (site->placement.level != 0) {
             continue;
         }
         dispatched.top_level.push_back(site);
-        if (!consensus.spanned(parts, splicer, *site)
-            && assembly.long_enough(parts, splicer, *site)) {
-            dispatched.assembled.push_back(site);
-            assembled_keys.insert(site->record_key);
-            splicer.for_each_under(site->record_key, [&](const StagedSite& under) {
-                assembled_keys.insert(under.record_key);
-            });
-            assembled_bounds.insert(graph.get_id(parts.sites->get_site_start(site->net)));
-            assembled_bounds.insert(graph.get_id(parts.sites->get_site_end(site->net)));
-        }
-    }
-    for (StagedSite* site : phased) {
-        if (!assembled_keys.contains(site->record_key)
-            && !assembled_bounds.contains(graph.get_id(parts.sites->get_site_start(site->net)))
-            && !assembled_bounds.contains(graph.get_id(parts.sites->get_site_end(site->net)))) {
-            dispatched.consensus.push_back(site);
-        }
-    }
-    // No site is given to both proposers.
-    for (const StagedSite* site : dispatched.consensus) {
-        if (assembled_keys.contains(site->record_key)) {
-            throw std::logic_error("a site was dispatched to both read consensus and assembly");
+        if (!consensus.spanned(parts, splicer, *site)) {
+            dispatched.candidates.push_back(site);
         }
     }
     return dispatched;
+}
+
+/// Return the snarls of `phased` that read consensus is given: all but the sites of `assembled`,
+/// which keep an assembled allele, and the sites under them.
+static vector<StagedSite*> consensus_sites(const vector<StagedSite*>& phased,
+                                           const vector<StagedSite*>& candidates,
+                                           const vector<SiteProposals>& assembled,
+                                           const AlleleSplicer& splicer) {
+    unordered_set<size_t> taken;
+    for (const SiteProposals& run : assembled) {
+        const StagedSite& site = *candidates[run.run.members.front()];
+        taken.insert(site.record_key);
+        splicer.for_each_under(site.record_key, [&](const StagedSite& under) {
+            taken.insert(under.record_key);
+        });
+    }
+    vector<StagedSite*> sites;
+    for (StagedSite* site : phased) {
+        if (!taken.contains(site->record_key)) {
+            sites.push_back(site);
+        }
+    }
+    // No site is given to both proposers.
+    for (const StagedSite* site : sites) {
+        if (taken.contains(site->record_key)) {
+            throw std::logic_error("a site was dispatched to both read consensus and assembly");
+        }
+    }
+    return sites;
 }
 
 size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembly,
@@ -293,7 +295,15 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
     splicer.index_before_hand_off(*parts.staged_sites);
 
     const Dispatched dispatched = dispatch(parts, splicer, consensus, assembly);
-    const vector<StagedSite*>& sites = dispatched.consensus;
+    // Assembly first, so that the sites that keep no assembled allele go to read consensus.
+    vector<SiteProposals> assembled;
+    if (assembly.enabled()) {
+        assembled = assembly.propose(parts, splicer, dispatched.top_level, dispatched.candidates);
+    }
+    const vector<StagedSite*> sites =
+        assembly.enabled()
+            ? consensus_sites(dispatched.phased, dispatched.candidates, assembled, splicer)
+            : dispatched.phased;
     vector<SiteProposals> proposed;
     if (consensus.enabled()) {
         const StringAlignerParams& aligner = consensus.get_options().consensus.aligner;
@@ -301,44 +311,40 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
             build_site(parts, splicer, sites, aligner, run);
         });
     }
-    if (assembly.enabled()) {
-        vector<SiteProposals> assembled =
-            assembly.propose(parts, splicer, dispatched.top_level, dispatched.assembled);
-        if (!assembled.empty()) {
-            // Each assembled site is made and genotyped from its reads, fetched again.
-            AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
-            calculator.set_counted_fetches(false);
-            const StringAlignerParams& aligner = consensus.get_options().consensus.aligner;
-            for (SiteProposals& one : assembled) {
-                build_site(parts, splicer, dispatched.assembled, aligner, one);
-            }
-            calculator.set_counted_fetches(true);
-            // One commit takes both proposers' sites, in the order of the snarls dispatch
-            // visited, so the members are renumbered as indices of both lists together.
-            vector<StagedSite*> both = dispatched.consensus;
-            both.insert(both.end(), dispatched.assembled.begin(), dispatched.assembled.end());
-            std::ranges::sort(both, {}, [&](StagedSite* site) {
-                return dispatched.order.at(site);
-            });
-            unordered_map<const StagedSite*, size_t> index_of;
-            for (size_t i = 0; i < both.size(); ++i) {
-                index_of[both[i]] = i;
-            }
-            auto renumber = [&](vector<SiteProposals>& runs, const vector<StagedSite*>& from) {
-                for (SiteProposals& run : runs) {
-                    for (size_t& member : run.run.members) {
-                        member = index_of.at(from[member]);
-                    }
-                }
-            };
-            renumber(proposed, dispatched.consensus);
-            renumber(assembled, dispatched.assembled);
-            proposed.insert(proposed.end(), std::make_move_iterator(assembled.begin()),
-                            std::make_move_iterator(assembled.end()));
-            const size_t filed = commit(parts, both, proposed);
-            parts.phase_table->freeze_for_render(false);
-            return filed;
+    if (!assembled.empty()) {
+        // Each assembled site is made and genotyped from its reads, fetched again.
+        AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
+        calculator.set_counted_fetches(false);
+        const StringAlignerParams& aligner = consensus.get_options().consensus.aligner;
+        for (SiteProposals& one : assembled) {
+            build_site(parts, splicer, dispatched.candidates, aligner, one);
         }
+        calculator.set_counted_fetches(true);
+        // One commit takes both proposers' sites, in the order of the snarls dispatch visited,
+        // so the members are renumbered as indices of both lists together.
+        vector<StagedSite*> both = sites;
+        for (const SiteProposals& one : assembled) {
+            both.push_back(dispatched.candidates[one.run.members.front()]);
+        }
+        std::ranges::sort(both, {}, [&](StagedSite* site) { return dispatched.order.at(site); });
+        unordered_map<const StagedSite*, size_t> index_of;
+        for (size_t i = 0; i < both.size(); ++i) {
+            index_of[both[i]] = i;
+        }
+        auto renumber = [&](vector<SiteProposals>& runs, const vector<StagedSite*>& from) {
+            for (SiteProposals& run : runs) {
+                for (size_t& member : run.run.members) {
+                    member = index_of.at(from[member]);
+                }
+            }
+        };
+        renumber(proposed, sites);
+        renumber(assembled, dispatched.candidates);
+        proposed.insert(proposed.end(), std::make_move_iterator(assembled.begin()),
+                        std::make_move_iterator(assembled.end()));
+        const size_t filed = commit(parts, both, proposed);
+        parts.phase_table->freeze_for_render(false);
+        return filed;
     }
     const size_t filed = commit(parts, sites, proposed);
 
@@ -379,10 +385,14 @@ void ProposalStep::count_called(const Parts& parts) {
 }
 
 void ProposalStep::report_assembly(ostream& out, const AssemblyCounts& proposed) const {
-    out << "[vg call] assembly: " << proposed.sites << " top-level sites, " << proposed.read_sets
-        << " read sets, " << proposed.alleles << " alleles placed, " << proposed.refused
-        << " strands refused, " << counted.assembled_filed << " sites filed again, "
-        << counted.assembled_called << " of them called with an assembled allele" << endl;
+    out << "[vg call] assembly: " << proposed.sites << " top-level sites consensus cannot take, "
+        << proposed.selected << " selected, " << proposed.units << " units, "
+        << proposed.read_sets << " read sets assembled, " << proposed.alleles
+        << " site strands placed, " << proposed.kept << " kept, " << proposed.dropped
+        << " dropped without a large indel, " << proposed.refused << " refused ("
+        << proposed.refused_at_bound << " at a bound), " << counted.assembled_filed
+        << " sites filed again, " << counted.assembled_called
+        << " of them called with an assembled allele" << endl;
 }
 
 void ProposalStep::report(ostream& out, const ReadConsensusCounts& proposed) const {

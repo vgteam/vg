@@ -64,11 +64,9 @@ struct CommitCounts {
  * (`ReadConsensusStep`), which proposes alleles for runs of snarls, and the assembly proposer
  * (`AssemblyProposer`), which proposes alleles for top-level sites.
  *
- * A top-level site goes to assembly where too few reads span it for read consensus
- * (`ReadConsensusStep::spanned`) and a strand is called as `AssemblyOptions::min_called` bases
- * or more. Read consensus is given every other snarl with a phase and a call, except the sites
- * under a site that goes to assembly and the snarls that share a bound node with one, so that no
- * run of read consensus touches it.
+ * Assembly is given the top-level sites read consensus cannot take (`ReadConsensusStep::spanned`)
+ * and runs first. Read consensus is then given every snarl with a phase and a call except the
+ * sites that keep an assembled allele and the sites under them.
  *
  * The commit has two parts. While the proposer's thread still holds the reads it fetched for a
  * run, `build_site` makes the run's one site, with the reference across the run, what each
@@ -88,20 +86,19 @@ public:
                              const vector<StagedSite*>& sites, const SiteRun& run,
                              string (&called)[2], bool (&crosses)[2]);
 
-    /// The staged sites each proposer is given.
+    /// The staged sites the proposers are given.
     struct Dispatched {
-        /// The snarls read consensus is given.
-        vector<StagedSite*> consensus;
-        /// The top-level sites assembly is given.
-        vector<StagedSite*> assembled;
+        /// The snarls with a phase and a call, in the order visited.
+        vector<StagedSite*> phased;
         /// The top-level sites with a phase and a call, where assembly is on.
         vector<StagedSite*> top_level;
-        /// The place of each snarl with a phase and a call in the order dispatch visits them.
+        /// The top-level sites read consensus cannot take, which assembly is given.
+        vector<StagedSite*> candidates;
+        /// The place of each snarl of `phased`.
         unordered_map<const StagedSite*, size_t> order;
     };
 
-    /// Return the staged sites each proposer is given. Only `consensus` is filled where
-    /// `assembly` is off.
+    /// Return the snarls with a phase and a call, and the sites assembly is given where it is on.
     static Dispatched dispatch(const Parts& parts, const AlleleSplicer& splicer,
                                ReadConsensusStep& consensus, const AssemblyProposer& assembly);
 
