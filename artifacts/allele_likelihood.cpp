@@ -3,8 +3,6 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
-#include <atomic>
-#include <fstream>
 #include <numeric>
 #include <omp.h>
 
@@ -2773,18 +2771,6 @@ optional<int32_t> GraphAlignedAlleleLikelihoodCalculator::score_realigned(
     return lowest;
 }
 
-optional<string> site_dump_file(const HandleGraph& graph, const MaterializedSite& site,
-                                const string& kind) {
-    const char* wanted = getenv("VG_DUMP_SITE");
-    const char* directory = getenv("VG_DUMP_DIR");
-    if (wanted == nullptr || directory == nullptr
-        || std::to_string(graph.get_id(site.start)) != wanted) {
-        return std::nullopt;
-    }
-    static std::atomic<size_t> made{0};
-    return string(directory) + "/" + wanted + "." + kind + "." + std::to_string(made++) + ".tsv";
-}
-
 double GraphAlignedAlleleLikelihoodCalculator::mismap_probability(const Alignment& aln) const {
     // vg's mappers build MAPQ from distinct graph placements, so it measures whether the read
     // could be at another locus, rather than whether another allele of this site fits too. That
@@ -2987,20 +2973,6 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
 
     ReadScratch read_scratch;
     vector<double> row(traversals.size());
-    // Where the site is to be dumped for debugging, each read's row as it is added.
-    const optional<string> dump_path = site_dump_file(graph, site, "rows");
-    std::ofstream dump;
-    if (dump_path) {
-        dump.open(*dump_path);
-        dump << "read\tmapq\tmismap\trealigned_mapq";
-        for (size_t a = 0; a < traversals.size(); ++a) {
-            dump << "\trealigned" << a;
-        }
-        for (size_t a = 0; a < traversals.size(); ++a) {
-            dump << "\trow" << a;
-        }
-        dump << "\n";
-    }
 
     // The reads that span the snarl, and the nats they lose under their best alleles, if a
     // summary of them is kept.
@@ -3144,19 +3116,6 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
         }
         const Position* start =
             aln.path().mapping_size() > 0 ? &aln.path().mapping(0).position() : nullptr;
-        if (dump_path) {
-            dump << aln.name() << "\t" << aln.mapping_quality() << "\t" << mismap << "\t"
-                 << (realigned_mapq ? std::to_string(*realigned_mapq) : string("."));
-            for (size_t a = 0; a < traversals.size(); ++a) {
-                const bool has = a < site.alleles.realigned.size() && site.alleles.realigned[a]
-                                 && site.alleles.realigned[a]->by_read.contains(aln.name());
-                dump << "\t" << (has ? 1 : 0);
-            }
-            for (const double value : row) {
-                dump << "\t" << value;
-            }
-            dump << "\n";
-        }
         if (defer) {
             pending.push_back(Pending{row, mismap, aln.name(), aln.sequence().size(),
                                       start != nullptr ? optional<Position>(*start)

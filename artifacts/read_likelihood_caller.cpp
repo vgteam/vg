@@ -1,7 +1,6 @@
 #include "read_likelihood_caller.hpp"
 
 #include <cstdio>
-#include <fstream>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -190,30 +189,6 @@ ReadLikelihoodSnarlCaller::genotype_at(const MaterializedSite& site, const Ploid
 
     vector<int> best_genotype =
         call_at_ploidy(matrix, ploidy, ref_trav_idx, traversals.size(), *call_info, group_of);
-    if (const optional<string> path = site_dump_file(
-            graph, site, "genotypes")) {
-        // Each genotype's terms: the reads' sum alone, with the allele groups, the depth term.
-        std::ofstream dump(*path);
-        dump << "# alleles " << traversals.size() << " reads " << matrix.num_reads() << " groups";
-        for (size_t a = 0; a < traversals.size(); ++a) {
-            dump << " " << (group_of != nullptr ? (*group_of)[a] : (int)a);
-        }
-        dump << " chosen";
-        for (const int allele : best_genotype) {
-            dump << " " << allele;
-        }
-        dump << "\ngenotype\treads\treads_grouped\tdepth\n";
-        const auto genotypes = AlleleReadLikelihoods::enumerate_genotypes(traversals.size(), ploidy);
-        const auto plain = matrix.score_genotypes(genotypes, nullptr, false);
-        const auto grouped = matrix.score_genotypes(genotypes, group_of, false);
-        for (size_t g = 0; g < genotypes.size(); ++g) {
-            for (size_t i = 0; i < genotypes[g].size(); ++i) {
-                dump << (i ? "/" : "") << genotypes[g][i];
-            }
-            dump << "\t" << plain[g].second << "\t" << grouped[g].second << "\t"
-                 << matrix.depth_term(genotypes[g]) << "\n";
-        }
-    }
     if (best_genotype.empty()) {
         return make_pair(vector<int>(), std::move(call_info));
     }

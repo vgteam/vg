@@ -19,7 +19,6 @@
 #include "off_panel.hpp"
 #include "proposal_step.hpp"
 #include "../src/utility.hpp"
-#include <vg/io/json2pb.h>
 
 namespace vg::multipass {
 
@@ -311,19 +310,6 @@ static void write_reads(const string& directory, const map<string, TakenRead>& r
         }
         listed << name << '\n';
     }
-}
-
-/// Return a new directory for the work on one strand of one site, named `name`: under the
-/// directory that the environment variable VG_ASSEMBLY_DIR names, and kept, where it is set,
-/// and otherwise a temporary one.
-static string work_directory(const string& name) {
-    if (const char* kept = getenv("VG_ASSEMBLY_DIR"); kept != nullptr && *kept != '\0') {
-        const string directory = string(kept) + "/" + name;
-        mkdir(kept, 0755);
-        mkdir(directory.c_str(), 0755);
-        return directory;
-    }
-    return temp_file::create_directory();
 }
 
 /// Return the primary contigs hifiasm wrote in `directory`, by name.
@@ -739,9 +725,6 @@ void AssemblyProposer::prepare(const Parts& parts, const StrandWalks& walks,
             kept.quality = aln.quality();
         }
     });
-    const StagedSite& first = *sites[unit.members.front()];
-    const string name = std::to_string(graph.get_id(parts.sites->get_site_start(first.net)))
-                        + "-" + std::to_string(graph.get_id(parts.sites->get_site_end(first.net)));
     for (int set = 0; set < (unit.one_walk ? 1 : 2); ++set) {
         // A strand a haploid region does not have gets no read set.
         if (std::ranges::none_of(unit.windows, [&](const array<optional<Window>, 2>& both) {
@@ -758,8 +741,7 @@ void AssemblyProposer::prepare(const Parts& parts, const StrandWalks& walks,
         if (names.empty()) {
             continue;
         }
-        const string label = unit.one_walk ? "one" : "s" + std::to_string(set);
-        const string directory = work_directory(name + "_" + label);
+        const string directory = temp_file::create_directory();
         write_reads(directory, taken, names);
         ++counted.read_sets;
         unit.sets[set].directory = directory;
@@ -831,8 +813,12 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
     const PathPositionHandleGraph& graph = *parts.graph;
     map<string, string> contigs[2];
     for (int set = 0; set < 2; ++set) {
-        if (!unit.sets[set].directory.empty() && unit.sets[set].ran.ok()) {
-            contigs[set] = primary_contigs(unit.sets[set].directory);
+        if (!unit.sets[set].directory.empty()) {
+            if (unit.sets[set].ran.ok()) {
+                contigs[set] = primary_contigs(unit.sets[set].directory);
+            }
+            // The assembler's work is let go once its contigs are read.
+            temp_file::remove(unit.sets[set].directory);
         }
     }
     for (size_t k = 0; k < unit.members.size(); ++k) {
@@ -931,13 +917,6 @@ void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,
     RealignParams params{.vg = own_executable().value_or("vg"),
                          .threads = (size_t)std::max(1, omp_get_max_threads()),
                          .giraffe_arguments = {"-b", AssemblyOptions::giraffe_preset}};
-    const char* kept = getenv("VG_ASSEMBLY_DIR");
-    const bool keep = kept != nullptr && *kept != '\0';
-    if (const char* batch = getenv("VG_ASSEMBLY_BATCH"); keep && batch != nullptr) {
-        // Where the work is kept for inspection, the batch size can be set, to check that it
-        // changes no alignment.
-        params.batch_reads = std::stoul(batch);
-    }
     Realigned aligned = realign_reads(targets, region, params);
     cerr << "[vg call] assembly: site " << site.id << ": " << region.size()
          << " region records aligned to " << targets.size() << " new alleles in "
@@ -952,20 +931,6 @@ void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,
     cerr << endl;
     for (size_t k = 0; k < realigned.size(); ++k) {
         realigned[k]->by_read = std::move(aligned.by_allele[k]);
-        if (keep) {
-            // The alignments, as JSON in the order of the reads' names.
-            const AlleleProposal& proposal = *(first + (ptrdiff_t)k);
-            const string directory = work_directory(
-                std::to_string(parts.graph->get_id(parts.sites->get_site_start(site.net))) + "-"
-                + std::to_string(parts.graph->get_id(parts.sites->get_site_end(site.net)))
-                + "_realigned");
-            ofstream out(directory + "/s" + std::to_string(proposal.strand) + ".json");
-            for (const auto& [read_name, records] : realigned[k]->by_read) {
-                for (const Alignment& aln : records) {
-                    out << pb2json(aln) << '\n';
-                }
-            }
-        }
         (first + (ptrdiff_t)k)->realigned = std::move(realigned[k]);
     }
 }
