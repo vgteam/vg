@@ -486,10 +486,10 @@ It runs in the same step as read consensus, before it.
    ONT mode, and its primary contigs are taken.
 4. **The allele.** Each snarl strand of the unit is cut out of a contig at the 31-mers that occur
    once in the contig and once in the strand's bases around the snarl, in the longest chain that
-   goes forward in both: the nearest outside each bound, where the contig has the strand's bases
-   from it to the bound. Where the contig has no anchor past a bound, the strand's called bases
-   fill from that bound to the nearest anchor inside. A strand whose outside anchor is not
-   followed base for base to its bound gets no allele.
+   goes forward in both. At each bound the cut is at the bound where the nearest anchor outside
+   it is followed base for base to the bound. Otherwise the strand's called bases fill from the
+   bound to the nearest anchor inside, and the contig is used from there; a strand with no such
+   anchor gets no allele.
 5. **The test.** The allele is placed on the strand's called walk as changes to its steps, and is
    kept only where those changes hold an insertion or deletion of 50 bases or more.
 6. **Scoring.** The reads with a record on the snarl's nodes are aligned with giraffe to each kept
