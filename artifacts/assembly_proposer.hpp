@@ -129,9 +129,11 @@ bool has_large_change(const Placement& placed);
  * the site, in the longest chain that goes forward in both (`chained_matches`). The last anchor
  * before the end of the start bound node and the first after the start of the end bound node
  * fix the cut, where the contig has the strand's bases from each to its bound; otherwise the
- * site strand is refused. The allele is placed on the strand's called walk and kept only where
- * it changes the walk by a large indel (`has_large_change`); a site with no kept allele is left
- * to read consensus as if it had not been given to the proposer.
+ * site strand is refused. Where the contig has no anchor past a bound, the strand's called bases
+ * fill from that bound to the nearest anchor inside the site. The allele is placed on the
+ * strand's called walk and kept only where it changes the walk by a large indel
+ * (`has_large_change`). A site that is not made again with a kept allele is left to read
+ * consensus as if it had not been given to the proposer.
  *
  * ## The region's reads
  *

@@ -496,8 +496,8 @@ double AssemblyProposer::share_at(const Parts& parts, const AlleleSplicer& splic
 /// Return the allele `contigs` give a strand between a site's bounds, where `before` is the
 /// strand's bases up to the end of the start bound node, `called` what it is called as between
 /// the bounds and `after` its bases from the start of the end bound node: cut by anchors (see
-/// `AssemblyProposer`). Where a contig does not reach past a bound, the strand's called bases
-/// fill from the bound to the first anchor inside the site. Otherwise set `why`, and `at_bound`
+/// `AssemblyProposer`). Where a contig has no anchor past a bound, the strand's called bases fill
+/// from the bound to the nearest anchor inside the site. Otherwise set `why`, and `at_bound`
 /// where the nearest anchor outside a bound is not followed base for base to it, and return
 /// nothing.
 static optional<string> anchored_cut(const string& before, const string& called,
@@ -550,7 +550,7 @@ static optional<string> anchored_cut(const string& before, const string& called,
                     spelled_out = true;
                 }
             }
-            if (!from && first_in) {
+            if (!left_out && first_in) {
                 from = first_in->second;
                 head = strand.substr(start_end, first_in->first - start_end);
             }
@@ -563,7 +563,7 @@ static optional<string> anchored_cut(const string& before, const string& called,
                     spelled_out = true;
                 }
             }
-            if (!to && last_in) {
+            if (!right_out && last_in) {
                 to = last_in->second + k;
                 tail = strand.substr(last_in->first + k, end_start - last_in->first - k);
             }
@@ -743,6 +743,12 @@ void AssemblyProposer::prepare(const Parts& parts, const StrandWalks& walks,
     const string name = std::to_string(graph.get_id(parts.sites->get_site_start(first.net)))
                         + "-" + std::to_string(graph.get_id(parts.sites->get_site_end(first.net)));
     for (int set = 0; set < (unit.one_walk ? 1 : 2); ++set) {
+        // A strand a haploid region does not have gets no read set.
+        if (std::ranges::none_of(unit.windows, [&](const array<optional<Window>, 2>& both) {
+                return both[set].has_value();
+            })) {
+            continue;
+        }
         vector<string> names;
         for (const auto& [read_name, read] : taken) {
             if (unit.one_walk || read.own[set] >= read.own[1 - set]) {
