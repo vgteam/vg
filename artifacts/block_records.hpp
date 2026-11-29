@@ -76,11 +76,16 @@ struct FlatDifference {
     bool needs_anchor() const { return ref_begin == ref_end || alt.empty(); }
 };
 
-/// One flat record of a run, before it is written: a difference, and the strands that have it.
+/// One flat record of a run, before it is written: the reference bases it covers, and what each
+/// strand has there.
 struct FlatCut {
+    /// The difference of the first strand that has one at the record's reference bases.
     FlatDifference difference;
-    /// Whether each strand has the difference.
-    vector<bool> on_strand;
+    /// The difference each strand has that covers the record's reference bases, if it has one.
+    vector<optional<FlatDifference>> on_strand;
+    /// Whether each strand without such a difference has one in another record of the run that
+    /// covers some of the record's reference bases, so that its allele is "*".
+    vector<bool> star;
 
     /// Return the offset in the reference of the first base the record covers, which is the
     /// base before the difference where a record of it needs one.
@@ -89,12 +94,33 @@ struct FlatCut {
     }
 };
 
+/// A walk of the graph that spells a sequence, with where each step starts in it.
+struct SpelledWalk {
+    Traversal steps;
+    /// The offset in the sequence of the first base of each step, then the sequence's length.
+    vector<size_t> starts;
+
+    /// Return the steps that spell bases [begin, end) of the sequence, or none where `begin` or
+    /// `end` falls inside a step.
+    Traversal steps_spelling(size_t begin, size_t end) const;
+};
+
+/// Bases that a strand of a run and the run's reference both spell from one step of the graph.
+struct FlatAnchor {
+    /// The offsets of the first base in the reference and in the strand.
+    size_t reference;
+    size_t strand;
+    size_t length;
+};
+
 /// One strand of a run of sites, aligned base by base to the run's reference.
 struct FlatStrand {
     /// The strand's sequence over the run (see `AlleleSplicer::sequence_along`).
     string sequence;
     /// Where the strand differs from the reference, in reference order. No two touch.
     vector<FlatDifference> differences;
+    /// The strand's walk along the run, if it is known.
+    SpelledWalk walk;
 };
 
 /**
@@ -109,8 +135,12 @@ struct FlatRun {
     /// The reference: what the reference allele of each site and the nodes between the sites
     /// spell, from the first base of the first site's reference allele.
     string reference;
+    /// The walk the reference spells, if it is known.
+    SpelledWalk reference_walk;
     /// The strands, strand 0 first.
     vector<FlatStrand> strands;
+    /// The phase set the strands are ordered in, or -1 where their order is not known.
+    int64_t phase_set = -1;
     /// The run's records, in reference order (see `cut_differences`).
     vector<FlatCut> cuts;
     /// Whether the called genotype of a site of the run, or of a site nested in one, has an
@@ -123,9 +153,9 @@ struct FlatRun {
     /**
      * Set `cuts` from the differences of the strands.
      *
-     * A difference that several strands have, with the same reference bases and the same bases
-     * in their place, is one record of those strands. Every other difference is a record of its
-     * own strand, whatever the other strands have at its reference bases.
+     * The differences of the strands that cover the same reference bases, with the base before
+     * a difference that needs one, are one record. A strand with no difference there has "*"
+     * where a record of another of its differences covers some of those bases.
      */
     void cut_differences();
 
@@ -136,8 +166,8 @@ struct FlatRun {
     mutable size_t check_waiting = 0;
 };
 
-/// The part of the flat records of a run that one site of the run writes: the records that
-/// start in its reference allele, or after it and before the next site of the run.
+/// The part of the flat records of a run that one site writes: the records it owns (see
+/// `MultiPassCaller::flat_owners`).
 struct FlatSite {
     /// The run. Its sites share it.
     shared_ptr<const FlatRun> run;
@@ -147,9 +177,8 @@ struct FlatSite {
     /// The traversal of the site that each strand carries. A flat record that the site writes
     /// takes its AD and GL from the site allele of the traversal of each strand.
     vector<int> travs;
-    /// The index in `run->cuts` of the first record the site writes, and their number.
-    size_t first_cut = 0;
-    size_t cut_count = 0;
+    /// The indices in `run->cuts` of the records the site writes, in order.
+    vector<size_t> cuts;
 };
 
 /// Why a site is not written as flat records, so that it and the sites nested in it are written
@@ -201,23 +230,30 @@ struct GuideSite {
     /// site's bound nodes.
     size_t first;
     size_t last;
-    /// What the strand's allele at the site adds to the reference's length there, or takes.
-    int64_t change;
+    /// The site's start and end nodes, as the run reads them.
+    handle_t start;
+    handle_t end;
 };
 
 /**
  * Return the corners that guide a strand's alignment to a flat run's reference (see
- * `align_guided`), and set `end` to where the strand ends along them.
- *
- * The strand reaches the first and the last base between each site's bound nodes where the
- * reference does, moved by what its alleles at the sites before, at the edit sites before (each
- * an offset in the reference and a change in length, in `edits`), and, for the last base, at
- * that site, add to or take from the reference's length. `end` is `reference_length` moved by
- * every change.
+ * `align_guided`). The strand, which `walk` spells, reaches the first base between each of
+ * `sites`' bound nodes after its step on the start node, and the last before its step on the
+ * end node, whatever bases those steps spell. The corners stop at a site the walk does not cross.
  */
-vector<pair<size_t, size_t>> flat_guide(const vector<GuideSite>& sites,
-                                        vector<pair<size_t, int64_t>> edits,
-                                        size_t reference_length, int64_t& end);
+vector<pair<size_t, size_t>> flat_guide(const SpelledWalk& walk, const vector<GuideSite>& sites);
+
+/// Return the allele of each field of the GT text `gt`, or -1 for ".".
+inline vector<int> gt_alleles(const string& gt) {
+    vector<int> alleles;
+    for (size_t at = 0; at <= gt.size();) {
+        const size_t end = std::min(gt.find_first_of("|/", at), gt.size());
+        const string field = gt.substr(at, end - at);
+        alleles.push_back(field.empty() || field == "." ? -1 : std::stoi(field));
+        at = end + 1;
+    }
+    return alleles;
+}
 
 /**
  * A writer that writes a site as block records instead of one site record, and decides which
@@ -308,6 +344,9 @@ public:
      * `own_steps`, they are the changes the alleles make themselves, which no record of another
      * site reports, so a step whose bases differ from its node's differs from the reference.
      *
+     * Where `spelled` is given, each child chain that a written record spells by a strand's own
+     * route, inside that strand's difference block, is added to it with that strand's GT field.
+     *
      * @throws std::out_of_range if an entry of `genotype` is neither an allele marker nor the
      * number of a traversal in `called_traversals`.
      */
@@ -316,7 +355,8 @@ public:
               int ref_trav_idx, const string& sample_name, const NodeTranslation* translation,
               const SiteRecord& record, GLLayout gl_layout, bool genotype_snarls,
               const function<bool(vcflib::Variant&, size_t)>& add_line,
-              const AlleleSequences* sequences = nullptr, bool own_steps = false) const;
+              const AlleleSequences* sequences = nullptr, bool own_steps = false,
+              vector<pair<nid_t, int>>* spelled = nullptr) const;
 
     /// Set the costs and limits of the aligner that `align_flat` uses, and the most cells of the
     /// band of an alignment that does not fit `params.max_cells`, if that is more.
@@ -342,15 +382,19 @@ public:
      * `FLAT_GUIDE_MARGIN` (see `align_guided`). Its gaps are then moved as far left as they go
      * without leaving the first base of the run. An alignment that does not fit the aligner's
      * cells is made again with up to `flat_wide_cells`, one such alignment at a time, since the
-     * aligner keeps a byte for each cell.
+     * aligner keeps a byte for each cell. Where that does not fit either and `anchors` is given,
+     * the strand is aligned between the anchors that `anchors` returns for it, from the strand's
+     * index and sequence and the reference (see `align_anchored`).
      *
      * @param refused Set to why, where nothing is returned.
      * @return Nothing if the aligner reaches its limit, or if a difference that needs the
      * reference base before it starts at the first base of the run.
      */
-    shared_ptr<FlatRun> align_flat(string reference, vector<string> strands,
-                                   FlatRefusal& refused,
-                                   const vector<vector<pair<size_t, size_t>>>& guides = {}) const;
+    shared_ptr<FlatRun> align_flat(
+        string reference, vector<string> strands, FlatRefusal& refused,
+        const vector<vector<pair<size_t, size_t>>>& guides = {},
+        const function<vector<FlatAnchor>(size_t, const string&, const string&)>& anchors = {})
+        const;
 
     /// Count a site that is not written as flat records for `reason`.
     void count_flat_refusal(FlatRefusal reason) const { ++flat_counters.refuse[(size_t)reason]; }
@@ -375,22 +419,23 @@ public:
      * Write the flat records of a run that the site of `flat` writes, giving each to `add_line`
      * with its index, and return the number of lines `add_line` accepted.
      *
-     * A flat record is one difference of a strand from the run's reference. A difference is a
-     * longest run of bases a strand does not match: a run of mismatches is one record, and so
-     * is a gap, with the reference base before it, or a gap with the mismatches that touch it.
-     * The GT lists the strands in order. A strand that has the difference has allele 1, so a
-     * difference on both strands is homozygous. A strand that lacks it has allele 0, whatever
-     * it has at those reference bases: another difference of that strand there is a record of
-     * its own, so two records of a run can cover the same reference bases. A run whose strands
-     * all spell the reference writes nothing.
+     * A flat record holds the differences of the strands from the run's reference that cover
+     * the same reference bases (see `FlatRun::cut_differences`). A difference is a longest run
+     * of bases a strand does not match: a run of mismatches, a gap, with the reference base
+     * before it, or a gap with the mismatches that touch it. The GT lists the strands in order,
+     * each with the allele of its difference, or with 0, or "*" where another record of the
+     * strand covers some of the record's bases. A run whose strands all spell the reference
+     * writes nothing.
      *
      * A record is placed by its offset in the reference from the site's first base, which is
      * at `record.unflattened_position`. It copies every field of `record`, the finished record
-     * of the site, that it does not redefine, as a block record does: it takes the ID of the
-     * run with its index among the run's records appended, INFO/SB with that index and the
-     * number of the run's records, the site's PS where the site's GT is phased, and AD and GL
-     * through the site allele of each strand's traversal. It has INFO/FL, and "." as the AT of
-     * each allele, since no walk spells its alleles.
+     * of the site, that it does not redefine, as a block record does: it takes the site's ID
+     * with its index among the site's records appended, INFO/SB with that index and the number
+     * of the site's records, and AD and GL through the site allele of each strand's traversal.
+     * Its GT is phased, with the run's phase set as PS, where the run's strands are ordered. It
+     * has INFO/FL. The AT of an allele is the walk of the reference, or of the first strand
+     * with the allele, that spells exactly its bases, and "." where no whole steps do.
+     * `add_line` takes each record with its index among the run's records.
      */
     int write_flat(const PathPositionHandleGraph& graph, const FlatSite& flat,
                    const string& sample_name, const NodeTranslation* translation,
@@ -412,6 +457,15 @@ public:
     void report() const;
 
 private:
+    /**
+     * Return an alignment of all of `sequence` to all of `reference` that matches the bases of
+     * each of `anchors`, which follow one another in both, and between two anchors is an
+     * alignment of least cost of the bases between them within `flat_aligner`'s cells. Bases
+     * between two anchors that do not fit those cells are one deletion and one insertion.
+     */
+    vector<AlignmentRun> align_anchored(const string& reference, const string& sequence,
+                                        const vector<FlatAnchor>& anchors) const;
+
     /// Count a site declined for `reason`, and return -1, which `write` returns for it.
     int refuse(AtomizeRefusal reason) const;
 

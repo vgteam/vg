@@ -107,6 +107,9 @@ struct ClusterSpelling {
     vector<string> slot_str;
     /// For each slot, whether it holds an allele marker, which spells nothing.
     vector<bool> slot_marker;
+    /// For each slot, the start nodes of the child chains inside its own difference blocks, which
+    /// its allele spells by its own route.
+    vector<vector<nid_t>> slot_chains;
 };
 
 /**
@@ -189,18 +192,84 @@ public:
     /// Get the offset of visit `v` of the reference traversal from the first base of the site.
     size_t ref_offset(int v) const { return ref_visit_off[v]; }
 
+    /// A cluster of difference blocks, as a range of reference steps, and the slots that spell
+    /// their own alleles over it. The other slots spell the reference there.
+    struct Cluster {
+        int rb = 0;
+        int re = 0;
+        /// Whether each slot spells its own allele; empty where every slot does.
+        vector<bool> own;
+    };
+
     /**
      * Return the clusters of the difference blocks of all slots, as ranges of reference steps.
      *
      * Blocks whose ranges overlap or touch go in one cluster, so that a deletion on one strand
      * next to an insertion on the other is one record. As two records, their alleles would
      * disagree about the same reference span. The clusters are in reference order.
+     *
+     * A cluster that holds a child chain which a slot with blocks in it matches is cut per slot
+     * instead, into the slot's own blocks, joined where they touch, since the chain's own records
+     * report that slot's route through it. Slots with the same range share a cluster.
      */
-    vector<pair<int, int>> difference_clusters() const {
+    vector<Cluster> difference_clusters() const {
+        vector<Cluster> clusters;
+        for (const auto& [rb, re] : joined_blocks()) {
+            if (!holds_matched_chain(rb, re)) {
+                clusters.push_back(Cluster{rb, re, {}});
+                continue;
+            }
+            vector<Cluster> parts;
+            for (size_t s = 0; s < slots.size(); ++s) {
+                for (const auto& [b, e] : joined_blocks(s, rb, re)) {
+                    auto part = std::ranges::find_if(parts, [&](const Cluster& c) { return c.rb == b && c.re == e; });
+                    if (part == parts.end()) {
+                        part = parts.insert(parts.end(), Cluster{b, e, vector<bool>(slots.size(), false)});
+                    }
+                    part->own[s] = true;
+                }
+            }
+            std::ranges::sort(parts, {}, [](const Cluster& c) { return pair(c.rb, c.re); });
+            clusters.insert(clusters.end(), parts.begin(), parts.end());
+        }
+        return clusters;
+    }
+
+    /// Return whether reference steps [rb, re) hold a child chain that a slot with a block among
+    /// them matches outside its blocks and spells otherwise than the reference, so that the
+    /// chain's own records change that slot there.
+    bool holds_matched_chain(int rb, int re) const {
+        return std::ranges::any_of(slots, [&](const StrandAlignment& slot) {
+            auto blocked = [&](int a, int b) {
+                return std::ranges::any_of(slot.blocks, [&](const DiffBlock& d) { return d.ref_begin <= a && b <= d.ref_end; });
+            };
+            for (int j = rb; j < re && std::ranges::any_of(slot.blocks, [&](const DiffBlock& d) { return rb <= d.ref_begin && d.ref_end <= re; }); ++j) {
+                const auto k = std::ranges::find_if(slot.sym, [&](const SymbolicStep& step) {
+                    return sref[j].is_chain() && is_chain_step(step, sref[j].id, sref[j].end_id);
+                }) - slot.sym.begin();
+                if ((size_t)k < slot.sym.size() && !blocked(j, j + 1)
+                    && spell(called_traversals[slot.trav], slot.ranges[k].first, slot.ranges[k].second, own_sequences(sequences, slot.trav))
+                           != spell(ref_trav, ref_ranges[j].first, ref_ranges[j].second)) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
+    /**
+     * Return the ranges of reference steps of the difference blocks of slot `s`, or of every slot
+     * if `s` is not given, that lie in steps [rb, re], joined where they overlap or touch, in
+     * reference order.
+     */
+    vector<pair<int, int>> joined_blocks(optional<size_t> s = std::nullopt, int rb = 0,
+                                         int re = std::numeric_limits<int>::max()) const {
         vector<pair<int, int>> ivs;
-        for (const StrandAlignment& slot : slots) {
-            for (const DiffBlock& b : slot.blocks) {
-                ivs.emplace_back(b.ref_begin, b.ref_end);
+        for (size_t k = 0; k < slots.size(); ++k) {
+            for (const DiffBlock& b : slots[k].blocks) {
+                if ((!s || *s == k) && rb <= b.ref_begin && b.ref_end <= re) {
+                    ivs.emplace_back(b.ref_begin, b.ref_end);
+                }
             }
         }
         if (ivs.empty()) {
@@ -227,9 +296,9 @@ public:
      * over the steps it matches. A matched chain step is only the same chain, which the slot may
      * cross by another route, and that route is for the record of the chain to report.
      */
-    ClusterSpelling spell_cluster(const pair<int, int>& cluster) const {
-        const auto rb = (size_t)cluster.first;
-        const auto re = (size_t)cluster.second;
+    ClusterSpelling spell_cluster(const Cluster& cluster) const {
+        const auto rb = (size_t)cluster.rb;
+        const auto re = (size_t)cluster.re;
         ClusterSpelling spelling;
         spelling.vb = ref_visit(rb);
         spelling.ve = ref_visit(re);
@@ -237,18 +306,19 @@ public:
         spelling.slot_span.resize(slots.size());
         spelling.slot_str.resize(slots.size());
         spelling.slot_marker.assign(slots.size(), false);
+        spelling.slot_chains.resize(slots.size());
         for (size_t s = 0; s < slots.size(); ++s) {
             if (slots[s].trav < 0) {
                 spelling.slot_marker[s] = true;
                 continue;
             }
             Traversal& span = spelling.slot_span[s];
-            if (slots[s].trav == ref_trav_idx) {
+            if (slots[s].trav == ref_trav_idx || (!cluster.own.empty() && !cluster.own[s])) {
                 append_visits(span, ref_trav, spelling.vb, spelling.ve);
                 spelling.slot_str[s] = spelling.ref_str;
                 continue;
             }
-            spelling.slot_str[s] = spell_slot_over(s, rb, re, span);
+            spelling.slot_str[s] = spell_slot_over(s, rb, re, span, spelling.slot_chains[s]);
         }
         return spelling;
     }
@@ -346,7 +416,7 @@ private:
 
     /// Append to `span` the visits that spell the ALT of slot `s` over the cluster of reference
     /// steps [rb, re], and return what they spell.
-    string spell_slot_over(size_t s, size_t rb, size_t re, Traversal& span) const {
+    string spell_slot_over(size_t s, size_t rb, size_t re, Traversal& span, vector<nid_t>& chains) const {
         const Traversal& t = called_traversals[slots[s].trav];
         const StepSequences* own = own_sequences(sequences, slots[s].trav);
         string spelled;
@@ -359,6 +429,11 @@ private:
                               &spelled);
                 append_visits(span, t, slot_visit(s, (size_t)b.alt_begin),
                               slot_visit(s, (size_t)b.alt_end), &spelled, own);
+                for (int k = b.alt_begin; k < b.alt_end; ++k) {
+                    if (slots[s].sym[k].is_chain()) {
+                        chains.push_back(slots[s].sym[k].id);
+                    }
+                }
                 next = (size_t)b.ref_end;
             }
         }
@@ -414,8 +489,12 @@ public:
     size_t ref_offset(int v) const { return (size_t)v - flat.origin; }
 
     /// Return the records the site writes.
-    std::span<const FlatCut> difference_clusters() const {
-        return std::span(run.cuts).subspan(flat.first_cut, flat.cut_count);
+    vector<FlatCut> difference_clusters() const {
+        vector<FlatCut> cuts;
+        for (const size_t cut : flat.cuts) {
+            cuts.push_back(run.cuts[cut]);
+        }
+        return cuts;
     }
 
     /// Return what the reference and each strand spell for the record `cut`: its difference on
@@ -429,10 +508,10 @@ public:
         spelling.slot_span.resize(run.strands.size());
         spelling.slot_marker.assign(run.strands.size(), false);
         for (size_t s = 0; s < run.strands.size(); ++s) {
+            const optional<FlatDifference>& own = cut.on_strand[s];
             spelling.slot_str.push_back(
-                cut.on_strand[s]
-                    ? spell_reference(spelling.vb, (int)difference.ref_begin) + difference.alt
-                    : spelling.ref_str);
+                own ? spell_reference(spelling.vb, (int)own->ref_begin) + own->alt
+                    : (cut.star[s] ? "*" : spelling.ref_str));
         }
         return spelling;
     }
@@ -494,7 +573,7 @@ BlockAlleles number_block_alleles(const ClusterSpelling& spelling, const Alignme
     block.site_of_block.push_back(0);
     block.block_gt.assign(alignment.slot_count(), MISSING_ALLELE_MARKER);
     for (size_t s = 0; s < alignment.slot_count(); ++s) {
-        if (spelling.slot_marker[s]) {
+        if (spelling.slot_marker[s] || spelling.slot_str[s] == "*") {
             continue;
         }
         if (auto found = allele_to_gt.find(spelling.slot_str[s]); found != allele_to_gt.end()) {
@@ -507,6 +586,17 @@ BlockAlleles number_block_alleles(const ClusterSpelling& spelling, const Alignme
         auto sa = trav_to_allele.find(alignment.traversal_of(s));
         block.site_of_block.push_back(sa != trav_to_allele.end() ? sa->second : 0);
         block.block_gt[s] = a;
+    }
+    // A strand that another record changes here is "*", the last allele.
+    for (size_t s = 0; s < alignment.slot_count(); ++s) {
+        if (!spelling.slot_marker[s] && spelling.slot_str[s] == "*") {
+            if (block.alleles.back() != "*") {
+                auto sa = trav_to_allele.find(alignment.traversal_of(s));
+                block.alleles.emplace_back("*");
+                block.site_of_block.push_back(sa != trav_to_allele.end() ? sa->second : 0);
+            }
+            block.block_gt[s] = (int)block.alleles.size() - 1;
+        }
     }
     return block;
 }
@@ -752,10 +842,12 @@ public:
     /// and add it to `built`. Return why not, if a cluster cannot be cut.
     ///
     /// A cluster every strand spells as the reference gets no record. For each record, add to
-    /// `one_to_one` whether no two of its alleles stand for one site allele.
+    /// `one_to_one` whether no two of its alleles stand for one site allele, and to `spelled` the
+    /// child chains it spells by a strand's own route, each with that strand's GT field.
     template<typename Clusters>
     optional<AtomizeRefusal> cut(const Clusters& clusters, vector<vcflib::Variant>& built,
-                                 vector<bool>& one_to_one) const {
+                                 vector<bool>& one_to_one,
+                                 vector<vector<pair<nid_t, int>>>& spelled) const {
         for (const auto& cluster : clusters) {
             ClusterSpelling spelling = alignment.spell_cluster(cluster);
             int64_t pos = record.unflattened_position + (int64_t)alignment.ref_offset(spelling.vb);
@@ -771,6 +863,14 @@ public:
             }
             built.push_back(block_record(spelling, block, pos, built.size()));
             one_to_one.push_back(block.one_to_one());
+            spelled.emplace_back();
+            const vector<int> fields = gt_alleles(built.back().samples[sample_name]["GT"].front());
+            for (int f = 0; f < (int)fields.size() && !spelling.slot_chains.empty(); ++f) {
+                const auto s = std::ranges::find(block.block_gt, fields[f]) - block.block_gt.begin();
+                for (size_t k = 0; fields[f] > 0 && k < spelling.slot_chains[s].size(); ++k) {
+                    spelled.back().emplace_back(spelling.slot_chains[s][k], f);
+                }
+            }
         }
         return std::nullopt;
     }
@@ -791,7 +891,7 @@ private:
         string base(1, left.back());
         spelling.ref_str = base + spelling.ref_str;
         for (size_t s = 0; s < spelling.slot_str.size(); ++s) {
-            if (!spelling.slot_marker[s]) {
+            if (!spelling.slot_marker[s] && spelling.slot_str[s] != "*") {
                 spelling.slot_str[s] = base + spelling.slot_str[s];
             }
         }
@@ -1110,7 +1210,8 @@ int BlockRecordWriter::write(const PathPositionHandleGraph& graph, const SiteChi
                              const string& sample_name, const NodeTranslation* translation,
                              const SiteRecord& record, GLLayout gl_layout, bool genotype_snarls,
                              const function<bool(vcflib::Variant&, size_t)>& add_line,
-                             const AlleleSequences* sequences, bool own_steps) const {
+                             const AlleleSequences* sequences, bool own_steps,
+                             vector<pair<nid_t, int>>* spelled) const {
     // Block emission being off is not a refusal, so it is not counted.
     if (!enabled || !nested || genotype_snarls) {
         return -1;
@@ -1134,7 +1235,7 @@ int BlockRecordWriter::write(const PathPositionHandleGraph& graph, const SiteChi
     if (optional<AtomizeRefusal> refused = alignment.refusal()) {
         return refuse(*refused);
     }
-    const vector<pair<int, int>> clusters = alignment.difference_clusters();
+    const vector<SiteAlignment::Cluster> clusters = alignment.difference_clusters();
     if (clusters.empty()) {
         return refuse(AtomizeRefusal::NoDifferenceBlocks);
     }
@@ -1158,8 +1259,9 @@ int BlockRecordWriter::write(const PathPositionHandleGraph& graph, const SiteChi
     // finished set.
     vector<vcflib::Variant> built;
     vector<bool> built_one_to_one;
+    vector<vector<pair<nid_t, int>>> built_spelled;
     const BlockCutter cutter(graph, alignment, record, sample_name, translation, gl_layout);
-    if (optional<AtomizeRefusal> refused = cutter.cut(clusters, built, built_one_to_one)) {
+    if (optional<AtomizeRefusal> refused = cutter.cut(clusters, built, built_one_to_one, built_spelled)) {
         return refuse(*refused);
     }
     if (built.empty()) {
@@ -1184,6 +1286,9 @@ int BlockRecordWriter::write(const PathPositionHandleGraph& graph, const SiteChi
         b_var.id += "_" + b_var.info["SB"][0];
         if (add_line(b_var, block_index)) {
             ++added;
+            if (spelled != nullptr) {
+                spelled->insert(spelled->end(), built_spelled[block_index].begin(), built_spelled[block_index].end());
+            }
         }
         ++block_index;
     }
@@ -1224,52 +1329,132 @@ static vector<FlatDifference> differences_of(const string& sequence,
     return differences;
 }
 
-void FlatRun::cut_differences() {
-    cuts.clear();
-    // The strands that have each difference.
-    map<tuple<size_t, size_t, string>, vector<bool>> strands_of;
-    for (size_t s = 0; s < strands.size(); ++s) {
-        for (const FlatDifference& difference : strands[s].differences) {
-            vector<bool>& on_strand =
-                strands_of[{difference.ref_begin, difference.ref_end, difference.alt}];
-            on_strand.resize(strands.size(), false);
-            on_strand[s] = true;
-        }
+Traversal SpelledWalk::steps_spelling(size_t begin, size_t end) const {
+    const auto first = std::ranges::lower_bound(starts, begin);
+    const auto last = std::ranges::lower_bound(starts, end);
+    if (steps.empty() || first == starts.end() || *first != begin || last == starts.end()
+        || *last != end || last <= first) {
+        return Traversal();
     }
-    for (const auto& [difference, on_strand] : strands_of) {
-        cuts.push_back(FlatCut{{get<0>(difference), get<1>(difference), get<2>(difference)},
-                               on_strand});
-    }
-    // A gap starts at the base before it, so it comes before a difference at its first base.
-    std::ranges::stable_sort(cuts, {}, &FlatCut::begin);
+    return Traversal(steps.begin() + (first - starts.begin()), steps.begin() + (last - starts.begin()));
 }
 
-vector<pair<size_t, size_t>> flat_guide(const vector<GuideSite>& sites,
-                                        vector<pair<size_t, int64_t>> edits,
-                                        size_t reference_length, int64_t& end) {
-    std::ranges::sort(edits);
-    vector<pair<size_t, size_t>> corners;
-    size_t next_edit = 0;
-    int64_t moved = 0;
-    auto at = [&](size_t offset) {
-        for (; next_edit < edits.size() && edits[next_edit].first < offset; ++next_edit) {
-            moved += edits[next_edit].second;
+void FlatRun::cut_differences() {
+    cuts.clear();
+    // Each difference, in the order of its reference bases and then of its bases.
+    map<tuple<size_t, size_t, string>, vector<size_t>> strands_of;
+    for (size_t s = 0; s < strands.size(); ++s) {
+        for (const FlatDifference& difference : strands[s].differences) {
+            strands_of[{difference.ref_begin, difference.ref_end, difference.alt}].push_back(s);
         }
-        return make_pair(offset, (size_t)std::max<int64_t>(0, (int64_t)offset + moved));
+    }
+    vector<FlatCut> each;
+    for (const auto& [difference, on] : strands_of) {
+        each.push_back(FlatCut{{get<0>(difference), get<1>(difference), get<2>(difference)},
+                               vector<optional<FlatDifference>>(strands.size()),
+                               vector<bool>(strands.size(), false)});
+        for (const size_t s : on) {
+            each.back().on_strand[s] = each.back().difference;
+        }
+    }
+    // A gap starts at the base before it, so it comes before a difference at its first base.
+    std::ranges::stable_sort(each, {}, &FlatCut::begin);
+    // Differences that cover the same bases are one record, where the first of them is.
+    map<pair<int, size_t>, size_t> record_at;
+    for (FlatCut& cut : each) {
+        const auto [at, added] =
+            record_at.try_emplace({cut.begin(), cut.difference.ref_end}, cuts.size());
+        if (added) {
+            cuts.push_back(std::move(cut));
+            continue;
+        }
+        for (size_t s = 0; s < strands.size(); ++s) {
+            if (cut.on_strand[s]) {
+                cuts[at->second].on_strand[s] = cut.on_strand[s];
+            }
+        }
+    }
+    // The records of each strand cover bases that follow one another, so the one that ends
+    // first after a record's first base is the only one that can cover its bases.
+    for (size_t s = 0; s < strands.size(); ++s) {
+        vector<size_t> mine;
+        for (size_t c = 0; c < cuts.size(); ++c) {
+            if (cuts[c].on_strand[s]) {
+                mine.push_back(c);
+            }
+        }
+        for (FlatCut& cut : cuts) {
+            auto other = std::ranges::upper_bound(mine, (size_t)cut.begin(), {}, [&](size_t c) {
+                return cuts[c].difference.ref_end;
+            });
+            cut.star[s] = !cut.on_strand[s] && other != mine.end()
+                          && cuts[*other].begin() < (int)cut.difference.ref_end;
+        }
+    }
+}
+
+vector<pair<size_t, size_t>> flat_guide(const SpelledWalk& walk, const vector<GuideSite>& sites) {
+    vector<pair<size_t, size_t>> corners;
+    size_t j = 0;
+    auto step_on = [&](const handle_t& node) {
+        while (j < walk.steps.size() && walk.steps[j] != node) {
+            ++j;
+        }
+        return j;
     };
     for (const GuideSite& site : sites) {
-        corners.push_back(at(site.first));
-        moved += site.change;
-        corners.push_back(at(site.last));
+        const size_t first = step_on(site.start);
+        j = std::min(first + 1, walk.steps.size());
+        const size_t last = step_on(site.end);
+        if (last == walk.steps.size()) {
+            break;
+        }
+        corners.emplace_back(site.first, walk.starts[first + 1]);
+        corners.emplace_back(site.last, walk.starts[last]);
     }
-    at(std::numeric_limits<size_t>::max());
-    end = (int64_t)reference_length + moved;
     return corners;
+}
+
+vector<AlignmentRun> BlockRecordWriter::align_anchored(const string& reference,
+                                                       const string& sequence,
+                                                       const vector<FlatAnchor>& anchors) const {
+    vector<AlignmentRun> runs;
+    auto add = [&](AlignmentOp op, size_t length) {
+        if (length > 0 && !runs.empty() && runs.back().op == op) {
+            runs.back().length += length;
+        } else if (length > 0) {
+            runs.push_back(AlignmentRun{op, length});
+        }
+    };
+    // Where the bases of the reference and of the strand not yet aligned start.
+    size_t from = 0;
+    size_t strand_from = 0;
+    auto align_to = [&](size_t to, size_t strand_to) {
+        const string first = reference.substr(from, to - from);
+        const string second = sequence.substr(strand_from, strand_to - strand_from);
+        const optional<StringAlignment> aligned =
+            first.empty() || second.empty() ? std::nullopt : align_global(first, second, flat_aligner);
+        for (const AlignmentRun& run : aligned ? aligned->runs : vector<AlignmentRun>{
+                 {AlignmentOp::Deletion, first.size()}, {AlignmentOp::Insertion, second.size()}}) {
+            add(run.op, run.length);
+        }
+        from = to;
+        strand_from = strand_to;
+    };
+    for (const FlatAnchor& anchor : anchors) {
+        align_to(anchor.reference, anchor.strand);
+        add(AlignmentOp::Match, anchor.length);
+        from += anchor.length;
+        strand_from += anchor.length;
+    }
+    align_to(reference.size(), sequence.size());
+    return runs;
 }
 
 shared_ptr<FlatRun> BlockRecordWriter::align_flat(
     string reference, vector<string> strands, FlatRefusal& refused,
-    const vector<vector<pair<size_t, size_t>>>& guides) const {
+    const vector<vector<pair<size_t, size_t>>>& guides,
+    const function<vector<FlatAnchor>(size_t, const string&, const string&)>& anchors) const {
     auto run = std::make_shared<FlatRun>();
     run->reference = std::move(reference);
     // Align a strand with `params`, inside the region its guide gives where it has one.
@@ -1290,12 +1475,24 @@ shared_ptr<FlatRun> BlockRecordWriter::align_flat(
                 std::scoped_lock lock(flat_wide_lock);
                 aligned = align(s, strand.sequence, wide);
             }
+            if (!aligned && anchors) {
+                aligned = StringAlignment{
+                    0, align_anchored(run->reference, strand.sequence,
+                                      anchors(s, run->reference, strand.sequence))};
+            }
             if (!aligned) {
                 refused = FlatRefusal::AlignerLimit;
                 return nullptr;
             }
             left_align_gaps(run->reference, strand.sequence, aligned->runs, true);
             strand.differences = differences_of(strand.sequence, aligned->runs);
+            // A gap and the gap beside it can put back the bases they take away, where the
+            // alignment is not of least cost (see `align_anchored`). That changes nothing.
+            std::erase_if(strand.differences, [&](const FlatDifference& difference) {
+                return run->reference.compare(difference.ref_begin,
+                                              difference.ref_end - difference.ref_begin,
+                                              difference.alt) == 0;
+            });
             if (!strand.differences.empty() && strand.differences.front().needs_anchor()
                 && strand.differences.front().ref_begin == 0) {
                 refused = FlatRefusal::NoAnchorBase;
@@ -1316,19 +1513,64 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
     const FlatAlignment alignment(flat);
     vector<vcflib::Variant> built;
     vector<bool> built_one_to_one;
-    const BlockCutter cutter(graph, alignment, record, sample_name, translation, gl_layout);
-    if (cutter.cut(alignment.difference_clusters(), built, built_one_to_one)
-        || built.size() != flat.cut_count) {
+    vector<vector<pair<nid_t, int>>> built_spelled;
+    // Each record starts as a copy of the site record and replaces its alleles and their walks,
+    // which at a large site are millions of bases, so the copies are made without them.
+    SiteRecord bare = record;
+    bare.variant.ref.clear();
+    std::ranges::fill(bare.variant.alt, string());
+    std::ranges::fill(bare.variant.alleles, string());
+    bare.variant.info.erase("AT");
+    const BlockCutter cutter(graph, alignment, bare, sample_name, translation, gl_layout);
+    if (cutter.cut(alignment.difference_clusters(), built, built_one_to_one, built_spelled)
+        || built.size() != flat.cuts.size()) {
         // Every record holds a difference, and the base before a difference that needs one, so
         // the cutter has no anchor base to look for and leaves no record out.
         throw std::logic_error("a flat record of " + run.id + " has an empty allele");
     }
+    // The position of the run's first base.
+    const int64_t first_position = record.unflattened_position - (int64_t)flat.origin;
     for (size_t i = 0; i < built.size(); ++i) {
-        // The records are numbered along the run.
-        built[i].info["SB"] = {std::to_string(flat.first_cut + i),
-                               std::to_string(run.cuts.size())};
-        built[i].id = run.id + "_" + built[i].info["SB"][0];
-        built[i].infoFlags["FL"] = true;
+        vcflib::Variant& line = built[i];
+        // The records are numbered among the site's.
+        line.info["SB"] = {std::to_string(i), std::to_string(built.size())};
+        line.id = record.variant.id + "_" + line.info["SB"][0];
+        line.infoFlags["FL"] = true;
+        // The strands are those of the run, so the run says whether they are ordered.
+        auto& fields = line.samples[sample_name];
+        string& gt = fields["GT"].front();
+        std::ranges::replace(gt, run.phase_set >= 0 ? '/' : '|', run.phase_set >= 0 ? '|' : '/');
+        fields.erase("PS");
+        std::erase(line.format, "PS");
+        if (run.phase_set >= 0) {
+            line.format.emplace_back("PS");
+            fields["PS"] = {std::to_string(run.phase_set)};
+        }
+        // The walk that spells each allele, where whole steps do.
+        const FlatCut& cut = run.cuts[flat.cuts[i]];
+        const auto begin = (size_t)(line.position - first_position);
+        line.info["AT"].assign(line.alleles.size(), "");
+        add_allele_path_to_info(line, 0, visits_of(graph, run.reference_walk.steps_spelling(begin, begin + line.ref.size())),
+                                false, translation);
+        const vector<int> alleles = gt_alleles(gt);
+        for (int a = 1; a < (int)line.alleles.size(); ++a) {
+            // The first strand with the allele, whose bases before the record match the
+            // reference's up to its difference.
+            const auto s = (size_t)(std::ranges::find(alleles, a) - alleles.begin());
+            Traversal spelling;
+            if (s < cut.on_strand.size() && cut.on_strand[s] && begin <= cut.on_strand[s]->ref_begin) {
+                int64_t moved = 0;
+                for (const FlatDifference& before : run.strands[s].differences) {
+                    if (before.ref_begin >= cut.on_strand[s]->ref_begin) {
+                        break;
+                    }
+                    moved += (int64_t)before.alt.size() - (int64_t)(before.ref_end - before.ref_begin);
+                }
+                const auto at = (size_t)((int64_t)begin + moved);
+                spelling = run.strands[s].walk.steps_spelling(at, at + line.alleles[a].size());
+            }
+            add_allele_path_to_info(line, a, visits_of(graph, spelling), false, translation);
+        }
     }
     if (flat_check) {
         std::scoped_lock lock(run.check_lock);
@@ -1346,7 +1588,7 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
     }
     int added = 0;
     for (size_t i = 0; i < built.size(); ++i) {
-        if (add_line(built[i], flat.first_cut + i)) {
+        if (add_line(built[i], flat.cuts[i])) {
             ++added;
         }
     }
@@ -1386,8 +1628,8 @@ bool BlockRecordWriter::flat_records_spell(const FlatRun& run,
                 || run.reference.compare(at, line.ref.size(), line.ref) != 0) {
                 return false;
             }
-            if (allele == 0) {
-                // The strand lacks the record's difference, and may have another one there.
+            if (allele == 0 || line.alleles[allele] == "*") {
+                // The strand has the reference here, or another record's difference.
                 continue;
             }
             if (at < next) {

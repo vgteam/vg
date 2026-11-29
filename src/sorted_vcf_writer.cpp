@@ -101,7 +101,8 @@ string SortedVCFWriter::vcf_header(const unordered_set<string>* keep_contigs) co
 }
 
 
-bool SortedVCFWriter::add_variant(vcflib::Variant& var, size_t block, bool hidden) {
+bool SortedVCFWriter::add_variant(vcflib::Variant& var, size_t block, bool hidden,
+                                  const string* order_id) {
     if (hidden) {
         // Only the nesting tags read a hidden record.
         if (include_nested) {
@@ -121,8 +122,20 @@ bool SortedVCFWriter::add_variant(vcflib::Variant& var, size_t block, bool hidde
     // the Variant object is too big to keep in memory when there are many genotypes, so we
     // store it in a zstd-compressed string
     output_variants[omp_get_thread_num()].emplace_back(
-        BufferedRecordKey{var.sequenceName, (size_t)var.position, var.id, block}, dest);
+        BufferedRecordKey{var.sequenceName, (size_t)var.position, order_id != nullptr ? *order_id : var.id, block},
+        dest);
     return true;
+}
+
+void SortedVCFWriter::for_each_line(const function<void(const string&)>& visit) const {
+    for (const auto& thread_buf : output_variants) {
+        for (const auto& [key, record] : thread_buf) {
+            string text;
+            int ret = zstdutil::DecompressString(record, text);
+            assert(ret == 0);
+            visit(text);
+        }
+    }
 }
 
 void SortedVCFWriter::write_variants(

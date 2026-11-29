@@ -68,9 +68,13 @@ public:
      * before the hand-off.
      *
      * With `show_progress`, report what was held back and how many records were written.
+     *
+     * With `level`, the sites are written one level at a time, from level 0 up, so that a site
+     * is written after every site its level says is above it.
      */
     void render(StagedSiteTable& staged, const LineWriter& write_line, bool show_progress,
-                const function<void()>& before_lines = nullptr) const;
+                const function<void()>& before_lines = nullptr,
+                const function<size_t(const StagedSite&)>& level = nullptr) const;
 
 private:
     /// Collect the anchors of a staged site at `genotype`, and mark the fill points its called

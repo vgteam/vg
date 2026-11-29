@@ -98,7 +98,9 @@ struct CallOptions {
     // Whether the mosaic also gives the called allele wherever a strand's haplotype spells another.
     bool mosaic_exact = false;
     // Whether each top-level snarl is written as the base-level differences of its called
-    // haplotypes from its reference allele.
+    // haplotypes from its reference allele. Without --flatten-records, set_up_linkage turns it on
+    // with nested calling and phasing, unless the records are one per snarl (-a or
+    // --no-atomize-blocks).
     bool flatten_records = false;
     size_t flatten_distance = 500;
     // The step that adds alleles built from the reads to snarls.
@@ -383,7 +385,8 @@ void help_call(char** argv) {
          << "                            reference, with the calls in their nested snarls" << endl
          << "                            put in, over each run of neighbouring snarls:" << endl
          << "                            one record per run of mismatches or gap, and" << endl
-         << "                            none for nested snarls" << endl
+         << "                            none for nested snarls [on with nested calling" << endl
+         << "                            and --phased, unless -a or --no-atomize-blocks]" << endl
          << "      --flatten-distance N  put two snarls of a chain in one run of flat" << endl
          << "                            records where the nodes from the end of one to" << endl
          << "                            the start of the next have at most N bases;" << endl
@@ -867,7 +870,11 @@ static map<string, OptionGroup> call_option_groups() {
         // Re-genotyping needs read phasing, so it is off without it, even where a preset turned it
         // on.
         {"flat records", {"--flatten-records", "the read-likelihood genotyper",
-         [](const CallOptions& opts) { return opts.flatten_records; }, {
+         [](const CallOptions& opts) {
+             return opts.flatten_records
+                    || (opts.nested_calling && opts.atomize_blocks && opts.phased_output
+                        && !opts.genotype_snarls);
+         }, {
             {"flatten-distance", required_argument, nullptr, OPT_FLATTEN_DISTANCE},
         }}},
         {"read consensus", {"--read-consensus", "the read-likelihood genotyper",
@@ -2633,6 +2640,14 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
                 .connect_unexplained = opts.mosaic_connect_unexplained,
                 .exact = opts.mosaic_exact,
             };
+        }
+        // Nested calling with phasing writes flat records, since the phase says which strand
+        // carries each site's allele. With -a or --no-atomize-blocks each snarl keeps its record.
+        if (collector != nullptr && !opts.flatten_records && opts.nested_calling
+            && opts.atomize_blocks && opts.phased_output) {
+            opts.flatten_records = true;
+            settings.flatten_records = true;
+            settings.flatten_distance = opts.flatten_distance;
         }
         if (opts.show_progress) {
             logger.info() << "Linkage: " << hap_index.size() << " panel haplotypes over "

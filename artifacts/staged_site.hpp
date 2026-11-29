@@ -121,6 +121,9 @@ struct StagedSite {
     bool is_leaf() const { return children.entries.empty(); }
     /// Where the site is on the reference.
     ReferencePlacement reference;
+    /// The GT fields, one bit each, whose strands an enclosing record spells here, so that the
+    /// site's lines give them no allele. Set when the enclosing site is written, before this one.
+    mutable uint8_t spelled_above = 0;
 
     // The call of the direct pass, and what the linkage pass decided about it.
 
@@ -172,9 +175,9 @@ struct StagedSite {
     /// frees them.
     optional<SplicedAlleles> spliced;
 
-    /// The site's part of the flat records of its run, if the site is written as flat records
-    /// (`--flatten-records`). The render sets it before it writes any record, and frees it once
-    /// the site's records are written.
+    /// The site's part of the flat records of its run (`--flatten-records`), if it is a
+    /// top-level site of the run or owns a record of it. The render sets it before it writes any
+    /// record, and frees it once the site's records are written.
     optional<FlatSite> flat;
 
     /// The index of the first allele that is a consensus of the site's reads (see

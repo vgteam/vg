@@ -29,6 +29,7 @@
 #include "../src/graph_caller.hpp"
 #include "linkage_model.hpp"
 #include "mosaic_writer.hpp"
+#include "nested_record_check.hpp"
 #include "off_panel_ledger.hpp"
 #include "panel_lookup.hpp"
 #include "phase_table.hpp"
@@ -385,13 +386,23 @@ private:
     RecordRenderer::WrittenAlleles write_site(StagedSite& site, const vector<int>& genotype);
 
     /// Return whether the records `site` has without `--flatten-records` are kept out of the
-    /// output: those of a site written as flat records, of a site nested in one, and of an edit
-    /// site between two sites of a run.
+    /// output: those of a site written as flat records, of a site nested in one, of an edit
+    /// site between two sites of a run, and of a site under a merged site, which has no child
+    /// chains and so spells its whole run.
     ///
     /// Such a site is still rendered, with its lines dropped, so that the linkage model, the
     /// anchors and the mosaic are told what they are told without `--flatten-records`.
     bool withholds_lines(const StagedSite& site) const {
-        return site.flat.has_value() || flat_withheld.contains(site.record_key);
+        if (site.flat.has_value() || flat_withheld.contains(site.record_key)) {
+            return true;
+        }
+        for (auto up = rendered_sites.find(site.placement.parent_record_key); up != rendered_sites.end();
+             up = rendered_sites.find(up->second->placement.parent_record_key)) {
+            if (sites.is_merged_site(up->second->net)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// A run of sites that `--flatten-records` writes together, before its strands are spelled.
@@ -435,7 +446,8 @@ private:
 
     /**
      * Spell each strand along the run of `plan`, align it to the run's reference, and give each
-     * site of the run its part of the run's records, in `StagedSite::flat`.
+     * site of the run, and each site that owns a record (see `flat_owners`), its part of the
+     * run's records, in `StagedSite::flat`.
      *
      * A strand is spelled by the splicer, from the first site's start bound to the last site's
      * end bound, with every site of the run in it.
@@ -444,6 +456,21 @@ private:
      * @return False, giving no site anything, if a strand cannot be spelled or aligned.
      */
     bool align_flat_run(const FlatRunPlan& plan, FlatRefusal& refused) const;
+
+    /**
+     * Return the site that writes each record of `run`, the flat run of `plan`, with the
+     * offset in the run's reference of the first base of the site's reference allele.
+     *
+     * It is the innermost site at or under the run's sites whose reference allele holds the
+     * record's difference, on the run's path, and whose record gives each of the `ploidy`
+     * strands an allele. A difference is held where the site's reference allele has the bases
+     * it replaces, or for an insertion the base on either side of it. Where several sites side
+     * by side hold it, it is the site they are under. Where no site holds it, or only top-level
+     * sites side by side do, it is the run's first site.
+     * The record takes its quality, ID and evidence from that site's record.
+     */
+    vector<pair<StagedSite*, size_t>> flat_owners(const FlatRunPlan& plan, const FlatRun& run,
+                                                  size_t ploidy) const;
 
     /// Return the objects the read-consensus step works with.
     ReadConsensusStep::Parts read_consensus_parts();
@@ -555,6 +582,18 @@ private:
     /// Build the records of every staged site once, from its chosen genotype, and collect the
     /// site's anchors (see `RecordRenderer`).
     void render_retained_records();
+
+    /// Note that an enclosing record spells `site` and every site under it on GT field `field`.
+    void spelled_above(const StagedSite& site, int field) const;
+    /// Give `line` of `site` "." in each GT field whose strand an enclosing record spells, and
+    /// return whether it still gives some strand an ALT.
+    bool leave_spelled_strands(const StagedSite& site, vcflib::Variant& line) const;
+
+    /// With `VG_CHECK_NESTED_RECORDS` set, check that the lines written apply to the reference
+    /// bases of each run of flat records, and of each top-level site written without them, to
+    /// spell each strand there (see `NestedRecordCheck`), and report what it found. `regions`
+    /// holds the runs and the sites, noted before their records were rendered.
+    void check_nested_records(NestedRecordCheck& regions) const;
 
     const PathPositionHandleGraph& graph;
 

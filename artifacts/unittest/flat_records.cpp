@@ -3,8 +3,10 @@
 /// Unit tests for writing a site as flat records: the base-level differences of its strands,
 /// with the sites nested in it spliced in, from its resolved reference.
 
+#include <numeric>
 #include <set>
 
+#include <bdsg/hash_graph.hpp>
 #include <bdsg/overlays/path_position_overlays.hpp>
 
 #include "../../src/unittest/catch.hpp"
@@ -51,7 +53,11 @@ static TopSiteFlatRecords flatten_top_site(StagedNestedSites& fixture,
         return out;
     }
     run->id = top.id;
-    out.flat = FlatSite{run, 0, travs, 0, run->cuts.size()};
+    // The run's strands are ordered where the site's GT is phased.
+    run->phase_set = site_gt.find('/') == string::npos ? 7 : -1;
+    vector<size_t> cuts(run->cuts.size());
+    std::iota(cuts.begin(), cuts.end(), 0);
+    out.flat = FlatSite{run, 0, travs, cuts};
     SiteRecord record{};
     record.variant.sequenceName = "ref";
     record.variant.position = 101;
@@ -79,7 +85,7 @@ TEST_CASE("Flat records put into the resolved reference spell each strand", "[fl
     StagedNestedSites fixture;
     BlockRecordWriter writer;
 
-    SECTION("Differences of the two strands that share reference bases are a record each") {
+    SECTION("A strand is * in the record of the other strand's difference that covers its own") {
         // Strand 0 leaves out node 4 at the inner site. Strand 1 takes node 6 at the middle
         // site, in place of nodes 3 to 5.
         fixture.phase(fixture.top_key, 0, 0);
@@ -91,22 +97,22 @@ TEST_CASE("Flat records put into the resolved reference spell each strand", "[fl
         REQUIRE(top.written == 2);
         REQUIRE(BlockRecordWriter::flat_records_spell(*top.flat->run, top.records, 101, "sample"));
         // Strand 1 has T for eight bases, and strand 0 lacks four of them. A strand has allele
-        // 0 in the record of the other strand's difference.
+        // * in the record of the other strand's difference, which covers its own.
         const vcflib::Variant& line = top.records[0];
         REQUIRE(line.position == 105);
         REQUIRE(line.ref == "GCTGAGCA");
-        REQUIRE(line.alt == vector<string>{"T"});
-        REQUIRE(line.samples.at("sample").at("GT") == vector<string>{"0|1"});
+        REQUIRE(line.alt == vector<string>{"T", "*"});
+        REQUIRE(line.samples.at("sample").at("GT") == vector<string>{"2|1"});
         REQUIRE(line.samples.at("sample").at("PS") == vector<string>{"7"});
         REQUIRE(line.id == ">1>8_0");
         REQUIRE(line.info.at("SB") == vector<string>{"0", "2"});
         REQUIRE(line.infoFlags.at("FL"));
         // No walk spells a flat allele.
-        REQUIRE(line.info.at("AT") == vector<string>{".", "."});
+        REQUIRE(line.info.at("AT") == vector<string>{".", ".", "."});
         REQUIRE(top.records[1].position == 105);
         REQUIRE(top.records[1].ref == "GCTGA");
-        REQUIRE(top.records[1].alt == vector<string>{"G"});
-        REQUIRE(top.records[1].samples.at("sample").at("GT") == vector<string>{"1|0"});
+        REQUIRE(top.records[1].alt == vector<string>{"G", "*"});
+        REQUIRE(top.records[1].samples.at("sample").at("GT") == vector<string>{"1|2"});
         REQUIRE(top.records[1].id == ">1>8_1");
 
         // The records stand in for those of every site staged under the top site.
@@ -148,7 +154,7 @@ TEST_CASE("Flat records put into the resolved reference spell each strand", "[fl
         wrong[0].samples["sample"]["GT"] = {"1|0"};
         REQUIRE(!BlockRecordWriter::flat_records_spell(*top.flat->run, wrong, 101, "sample"));
     }
-    SECTION("Separate differences are separate records, unphased where the site is") {
+    SECTION("Separate differences are separate records, unphased where the run is") {
         // Strand 0 deletes the middle site's nodes, from node 1 to node 8. Strand 1 has the
         // change inside node 4.
         fixture.phase(fixture.top_key, 1, 0);
@@ -159,10 +165,11 @@ TEST_CASE("Flat records put into the resolved reference spell each strand", "[fl
         const TopSiteFlatRecords top = flatten_top_site(fixture, writer, "1/0");
         REQUIRE(top.flat);
         REQUIRE(BlockRecordWriter::flat_records_spell(*top.flat->run, top.records, 101, "sample"));
-        // The deletion covers the changed base, and each is a record of its strand.
+        // The deletion covers the changed base, and each is a record of its strand, in which the
+        // other strand is *.
         REQUIRE(top.written == 2);
-        REQUIRE(top.records[0].samples.at("sample").at("GT") == vector<string>{"1/0"});
-        REQUIRE(top.records[1].samples.at("sample").at("GT") == vector<string>{"0/1"});
+        REQUIRE(top.records[0].samples.at("sample").at("GT") == vector<string>{"1/2"});
+        REQUIRE(top.records[1].samples.at("sample").at("GT") == vector<string>{"2/1"});
         REQUIRE(!top.records[0].samples.at("sample").contains("PS"));
     }
     SECTION("Strands that spell the reference write nothing") {
@@ -223,9 +230,11 @@ TEST_CASE("Flat records of a run of two sites are cut from one alignment of each
         return true;
     };
 
+    run->phase_set = 7;
+
     SECTION("One site writes every record of its run, under its own ID") {
         run->id = ">1>2";
-        const FlatSite flat{run, 0, {1, 2}, 0, 3};
+        const FlatSite flat{run, 0, {1, 2}, {0, 1, 2}};
         REQUIRE(writer.write_flat(positioned, flat, "sample", nullptr,
                                   site_record(">1>2", 1, "1|2"), GLLayout::IMajor, keep)
                 == 3);
@@ -247,12 +256,12 @@ TEST_CASE("Flat records of a run of two sites are cut from one alignment of each
         REQUIRE(records[2].id == ">1>2_2");
         REQUIRE(records[2].info.at("SB") == vector<string>{"2", "3"});
     }
-    SECTION("Each site of a run writes the records that start in it, numbered along the run") {
+    SECTION("Each site writes the records it owns, under its own ID, numbered among its own") {
         // The second site's first base is the reference's base 13, at position 13, and each
         // record is placed from the first base of the site that writes it.
         run->id = ">1>3";
-        const FlatSite before{run, 0, {1, 2}, 0, 2};
-        const FlatSite after{run, 12, {0, 1}, 2, 1};
+        const FlatSite before{run, 0, {1, 2}, {0, 1}};
+        const FlatSite after{run, 12, {0, 1}, {2}};
         REQUIRE(writer.write_flat(positioned, after, "sample", nullptr,
                                   site_record(">2>3", 13, "0|1"), GLLayout::IMajor, keep)
                 == 1);
@@ -265,10 +274,12 @@ TEST_CASE("Flat records of a run of two sites are cut from one alignment of each
         REQUIRE(records[1].position == 9);
         REQUIRE(records[2].ref.size() == 4);
         REQUIRE(records[2].samples.at("sample").at("GT") == vector<string>{"0|1"});
-        for (size_t i = 0; i < records.size(); ++i) {
-            REQUIRE(records[i].id == ">1>3_" + std::to_string(i));
-            REQUIRE(records[i].info.at("SB") == vector<string>{std::to_string(i), "3"});
+        for (size_t i = 0; i < 2; ++i) {
+            REQUIRE(records[i].id == ">1>2_" + std::to_string(i));
+            REQUIRE(records[i].info.at("SB") == vector<string>{std::to_string(i), "2"});
         }
+        REQUIRE(records[2].id == ">2>3_0");
+        REQUIRE(records[2].info.at("SB") == vector<string>{"0", "1"});
         // One site's records alone do not spell the strands.
         records.pop_back();
         REQUIRE(!BlockRecordWriter::flat_records_spell(*run, records, 1, "sample"));
@@ -292,26 +303,61 @@ TEST_CASE("Flat records of a run of two sites are cut from one alignment of each
         REQUIRE(mismatches);
         REQUIRE(mismatches->strands[0].differences.size() == 3);
     }
+    SECTION("Differences of the two strands at the same reference bases are one record") {
+        const shared_ptr<FlatRun> run = writer.align_flat("ACGTA", {"ACCTA", "ACTTA"}, refused);
+        REQUIRE(run);
+        REQUIRE(run->cuts.size() == 1);
+        REQUIRE(run->cuts[0].on_strand[0]->alt == "C");
+        REQUIRE(run->cuts[0].on_strand[1]->alt == "T");
+    }
     SECTION("A gap at the first base of a run has no base before it") {
         REQUIRE(!writer.align_flat("ACGT", {"CGT", "ACGT"}, refused));
         REQUIRE(refused == FlatRefusal::NoAnchorBase);
     }
 }
 
-
-TEST_CASE("A flat run's guide is moved by its sites and by the edit sites between them",
+TEST_CASE("A flat run's guide follows the strand's walk over each site's bound nodes",
           "[flat_records]") {
-    // Two sites, the first adding 10 bases and the second taking 4, and between them an edit
-    // site that takes 300.
-    const vector<GuideSite> sites{{10, 30, 10}, {500, 520, -4}};
-    int64_t end = 0;
-    const vector<pair<size_t, size_t>> corners = flat_guide(sites, {{200, -300}}, 1000, end);
-    REQUIRE(corners == vector<pair<size_t, size_t>>{{10, 10}, {30, 40}, {500, 210}, {520, 226}});
-    REQUIRE(end == 1000 + 10 - 300 - 4);
-    // Without the edit site, the second site's corners and the end are not moved by it.
-    const vector<pair<size_t, size_t>> without = flat_guide(sites, {}, 1000, end);
-    REQUIRE(without[2] == pair<size_t, size_t>{500, 510});
-    REQUIRE(end == 1000 + 10 - 4);
+    bdsg::HashGraph graph;
+    const handle_t a = graph.create_handle("ACGTA", 1);
+    const handle_t b = graph.create_handle("C", 2);
+    const handle_t c = graph.create_handle("GGGGG", 3);
+    const handle_t d = graph.create_handle("T", 4);
+    // Two sites, a to c and c to d, sharing node c. The strand's step on c carries 991 bases a
+    // change put there, so the second site's first base is that much further along the strand.
+    SpelledWalk walk{{a, b, c, d}, {0, 5, 6, 6 + 5 + 991, 6 + 5 + 991 + 1}};
+    const vector<GuideSite> sites{{5, 5, a, c}, {11, 10, c, d}};
+    REQUIRE(flat_guide(walk, sites)
+            == vector<pair<size_t, size_t>>{{5, 5}, {5, 6}, {11, 1002}, {10, 1002}});
+    // A site the walk does not cross ends the guide.
+    SpelledWalk around{{a, b, d}, {0, 5, 6, 7}};
+    REQUIRE(flat_guide(around, sites) == vector<pair<size_t, size_t>>{});
+}
+
+TEST_CASE("A strand the flat aligner gives up on is aligned between its anchors",
+          "[flat_records]") {
+    BlockRecordWriter writer;
+    StringAlignerParams tiny;
+    tiny.max_cells = 4;
+    writer.set_flat_aligner(tiny);
+    FlatRefusal refused{};
+    const string reference = "AAAACCCCGGGG";
+    REQUIRE(!writer.align_flat(reference, {"AAAATTTTTGGGGTT"}, refused));
+    REQUIRE(refused == FlatRefusal::AlignerLimit);
+    // The anchors match the first and the last four bases of the reference. The bases between
+    // them, and those after the last, do not fit the aligner, and are one difference each.
+    auto anchors = [](size_t, const string&, const string&) {
+        return vector<FlatAnchor>{{0, 0, 4}, {8, 9, 4}};
+    };
+    const shared_ptr<FlatRun> run =
+        writer.align_flat(reference, {"AAAATTTTTGGGGTT"}, refused, {}, anchors);
+    REQUIRE(run);
+    const vector<FlatDifference>& differences = run->strands[0].differences;
+    REQUIRE(differences.size() == 2);
+    REQUIRE((differences[0].ref_begin == 4 && differences[0].ref_end == 8));
+    REQUIRE(differences[0].alt == "TTTTT");
+    REQUIRE((differences[1].ref_begin == 12 && differences[1].ref_end == 12));
+    REQUIRE(differences[1].alt == "TT");
 }
 
 }

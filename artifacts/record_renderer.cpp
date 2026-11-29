@@ -188,7 +188,8 @@ void RecordRenderer::hand_off(StagedSiteTable& staged, bool show_progress) const
 }
 
 void RecordRenderer::render(StagedSiteTable& staged, const LineWriter& write_line,
-                            bool show_progress, const function<void()>& before_lines) const {
+                            bool show_progress, const function<void()>& before_lines,
+                            const function<size_t(const StagedSite&)>& level) const {
     hand_off(staged, show_progress);
     if (!staged.active()) {
         return;
@@ -197,17 +198,28 @@ void RecordRenderer::render(StagedSiteTable& staged, const LineWriter& write_lin
         before_lines();
     }
     const size_t n_threads = staged.queue_count();
+    size_t levels = 1;
+    for (size_t t = 0; level && t < n_threads; ++t) {
+        for (const StagedSite& rec : staged.queue(t)) {
+            levels = std::max(levels, level(rec) + 1);
+        }
+    }
+    for (size_t at = 0; at < levels; ++at) {
 #pragma omp parallel for schedule(dynamic, 1)
-    for (size_t t = 0; t < n_threads; ++t) {
-        for (StagedSite& rec : staged.queue(t)) {
-            // Write the line from the genotype the linkage model chose, so that the ALT list, QUAL,
-            // AD, GL and GQI agree with the call. It stays sorted, since the line is built from its
-            // order, and the anchors put it in phase order themselves.
-            vector<int> genotype = linker.chosen_genotype(rec);
-            const WrittenAlleles written = write_line(rec, genotype);
-            // Collect the anchors after the line, so that they follow the alleles it numbered.
-            if (anchors.is_enabled()) {
-                collect_anchors(rec, genotype, written);
+        for (size_t t = 0; t < n_threads; ++t) {
+            for (StagedSite& rec : staged.queue(t)) {
+                if (level && level(rec) != at) {
+                    continue;
+                }
+                // Write the line from the genotype the linkage model chose, so that the ALT list,
+                // QUAL, AD, GL and GQI agree with the call. It stays sorted, since the line is built
+                // from its order, and the anchors put it in phase order themselves.
+                vector<int> genotype = linker.chosen_genotype(rec);
+                const WrittenAlleles written = write_line(rec, genotype);
+                // Collect the anchors after the line, so that they follow the alleles it numbered.
+                if (anchors.is_enabled()) {
+                    collect_anchors(rec, genotype, written);
+                }
             }
         }
     }
