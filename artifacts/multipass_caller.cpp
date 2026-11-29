@@ -620,8 +620,54 @@ bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refus
     for (const handle_t& step : along) {
         reference_lengths.push_back(graph.get_length(step));
     }
+    // The steps of a strand's walk that spell their nodes' bases and follow the reference walk
+    // in order: the longest chain of such steps whose nodes the reference walk visits in that
+    // order, found as a longest increasing run of reference steps.
+    auto anchors_of = [&](size_t strand, const string& on_reference, const string& sequence) {
+        const SpelledWalk& walk = walks[strand];
+        unordered_map<handle_t, vector<size_t>> visits;
+        for (size_t r = 0; r < along.size(); ++r) {
+            visits[along[r]].push_back(r);
+        }
+        // Each step and a reference step of its node, later reference steps first, so that a
+        // chain takes one pair of a step.
+        vector<pair<size_t, size_t>> pairs;
+        for (size_t k = 0; k < walk.steps.size(); ++k) {
+            const auto found = visits.find(walk.steps[k]);
+            const size_t length = walk.starts[k + 1] - walk.starts[k];
+            for (size_t v = found == visits.end() ? 0 : found->second.size(); v-- > 0;) {
+                const size_t r = found->second[v];
+                if (length == graph.get_length(along[r])
+                    && sequence.compare(walk.starts[k], length, on_reference, step_start[r],
+                                        length) == 0) {
+                    pairs.emplace_back(k, r);
+                }
+            }
+        }
+        // The pair that ends the longest chain of each length so far, and the pair before each.
+        vector<size_t> ends;
+        vector<size_t> before(pairs.size());
+        for (size_t p = 0; p < pairs.size(); ++p) {
+            const auto at = std::ranges::lower_bound(ends, pairs[p].second, {}, [&](size_t e) {
+                return pairs[e].second;
+            });
+            before[p] = at == ends.begin() ? pairs.size() : *(at - 1);
+            if (at == ends.end()) {
+                ends.push_back(p);
+            } else {
+                *at = p;
+            }
+        }
+        vector<FlatAnchor> anchors;
+        for (size_t p = ends.empty() ? pairs.size() : ends.back(); p < pairs.size(); p = before[p]) {
+            const auto [k, r] = pairs[p];
+            anchors.push_back(FlatAnchor{step_start[r], walk.starts[k], graph.get_length(along[r])});
+        }
+        std::ranges::reverse(anchors);
+        return anchors;
+    };
     const shared_ptr<FlatRun> run = block_records.align_flat(
-        std::move(reference), std::move(strands), refused, guides);
+        std::move(reference), std::move(strands), refused, guides, anchors_of);
     if (!run) {
         return false;
     }

@@ -765,15 +765,18 @@ carries at the owner. `INFO/FL` marks a flat record. The `INFO/AT` entry of an a
 that spells exactly its bases: for `REF` the reference path's, and for an ALT the walk of the first
 strand that carries it. It is `.` where the allele starts or ends inside a node.
 
+The aligner keeps a byte for each cell of the region. A region of more than $2^{27}$ cells is
+filled for one strand at a time, and the aligner gives up on one of more than $2^{30}$. A strand
+it gives up on is aligned between **anchors**: the steps of the strand's walk that spell their
+nodes' bases and that the reference walk visits in the same order, as many as there can be. The
+anchors are matched, and the bases between two anchors are aligned as above, end to end without
+a guide. Bases between two anchors that the aligner gives up on are one difference.
+
 A site is written as it is without flat records, and so are the sites nested in it, where it
 has no strands to spell (it has no genotype or no phase, or the strands of its phase do not carry
-the genotype that is written), where a gap at the site's first base has no reference base before
-it, or where the
-aligner reaches its limit. The aligner keeps a byte for each cell of the region. A region of
-more than $2^{27}$ cells is filled for one strand at a time, and the aligner gives up on one of
-more than $2^{30}$. A run of several sites
-whose strands cannot be aligned, or spelled along it, is written as a run for each of its sites
-and for each edit site between them. The call reports on stderr, in lines starting `[vg call] flatten:`, the runs and
+the genotype that is written), or where a gap at the site's first base has no reference base
+before it. A run of several sites whose strands cannot be spelled along it is written as a run
+for each of its sites and for each edit site between them. The call reports on stderr, in lines starting `[vg call] flatten:`, the runs and
 lines written, the sites in the runs, the runs of several sites, the nested sites and the edit
 sites between sites left without a line, the runs of several sites written site by site, by
 reason, and the sites not flattened, by reason.

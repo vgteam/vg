@@ -100,6 +100,14 @@ struct SpelledWalk {
     Traversal steps_spelling(size_t begin, size_t end) const;
 };
 
+/// Bases that a strand of a run and the run's reference both spell from one step of the graph.
+struct FlatAnchor {
+    /// The offsets of the first base in the reference and in the strand.
+    size_t reference;
+    size_t strand;
+    size_t length;
+};
+
 /// One strand of a run of sites, aligned base by base to the run's reference.
 struct FlatStrand {
     /// The strand's sequence over the run (see `AlleleSplicer::sequence_along`).
@@ -371,15 +379,19 @@ public:
      * `FLAT_GUIDE_MARGIN` (see `align_guided`). Its gaps are then moved as far left as they go
      * without leaving the first base of the run. An alignment that does not fit the aligner's
      * cells is made again with up to `flat_wide_cells`, one such alignment at a time, since the
-     * aligner keeps a byte for each cell.
+     * aligner keeps a byte for each cell. Where that does not fit either and `anchors` is given,
+     * the strand is aligned between the anchors that `anchors` returns for it, from the strand's
+     * index and sequence and the reference (see `align_anchored`).
      *
      * @param refused Set to why, where nothing is returned.
      * @return Nothing if the aligner reaches its limit, or if a difference that needs the
      * reference base before it starts at the first base of the run.
      */
-    shared_ptr<FlatRun> align_flat(string reference, vector<string> strands,
-                                   FlatRefusal& refused,
-                                   const vector<vector<pair<size_t, size_t>>>& guides = {}) const;
+    shared_ptr<FlatRun> align_flat(
+        string reference, vector<string> strands, FlatRefusal& refused,
+        const vector<vector<pair<size_t, size_t>>>& guides = {},
+        const function<vector<FlatAnchor>(size_t, const string&, const string&)>& anchors = {})
+        const;
 
     /// Count a site that is not written as flat records for `reason`.
     void count_flat_refusal(FlatRefusal reason) const { ++flat_counters.refuse[(size_t)reason]; }
@@ -443,6 +455,21 @@ public:
     void report() const;
 
 private:
+    /// Align all of `sequence` to all of `reference` at the least cost, inside the region that
+    /// `guide` gives where it is not null, with up to `flat_wide_cells` where `flat_aligner`'s
+    /// cells are too few (see `align_flat`). Return nothing where that does not fit either.
+    optional<StringAlignment> align_strand(const string& reference, const string& sequence,
+                                           const vector<pair<size_t, size_t>>* guide) const;
+
+    /**
+     * Return an alignment of all of `sequence` to all of `reference` that matches the bases of
+     * each of `anchors`, which follow one another in both, and between two anchors is an
+     * alignment of least cost of the bases between them, as `align_flat` makes one. Bases
+     * between two anchors that do not fit the aligner are one deletion and one insertion.
+     */
+    vector<AlignmentRun> align_anchored(const string& reference, const string& sequence,
+                                        const vector<FlatAnchor>& anchors) const;
+
     /// Count a site declined for `reason`, and return -1, which `write` returns for it.
     int refuse(AtomizeRefusal reason) const;
 
