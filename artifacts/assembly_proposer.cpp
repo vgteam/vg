@@ -61,6 +61,8 @@ struct AssemblyProposer::Window {
     /// The bases of the start and end bound nodes on the strand.
     size_t start_bound = 0;
     size_t end_bound = 0;
+    /// The bases of each step of `walk`.
+    StepSequences steps;
 };
 
 bool AssemblyProposer::long_enough(const Parts& parts, const AlleleSplicer& splicer,
@@ -217,6 +219,9 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
         window.nodes.push_back(graph.get_id(node));
     }
     window.near = window.nodes;
+    for (size_t k = 0; k < window.walk.size(); ++k) {
+        window.steps.push_back(step_bases(k));
+    }
     window.before = step_bases(0);
     window.after = step_bases(window.walk.size() - 1);
     window.start_bound = window.before.size();
@@ -374,6 +379,32 @@ static optional<string> cut_out(const string& contig, const string& before, cons
         return std::nullopt;
     }
     return (found[0]->first ? backward : contig).substr(start, end - start);
+}
+
+/// Return the allele the contigs of `contigs` that hold both of a site's bounds give, between the
+/// probes of `before` and `after` (see `cut_out`), or set `why` to why there is none: no contig
+/// holds both, or two give different alleles.
+static optional<string> cut_from(const map<string, string>& contigs, const string& before,
+                                 const string& after, string& why) {
+    optional<string> allele;
+    string first_why;
+    for (const auto& contig : contigs) {
+        string missed;
+        const optional<string> cut = cut_out(contig.second, before, after, missed);
+        if (cut && allele && *cut != *allele) {
+            why = "contigs disagree";
+            return std::nullopt;
+        }
+        if (cut) {
+            allele = cut;
+        } else if (first_why.empty()) {
+            first_why = missed;
+        }
+    }
+    if (!allele) {
+        why = first_why;
+    }
+    return allele;
 }
 
 /// Return the primary contigs hifiasm wrote in `directory`, by name.
@@ -550,25 +581,16 @@ void AssemblyProposer::assemble(const Parts& parts, const AlleleSplicer& splicer
             string why = ran.ok() ? (contigs.empty() ? "no primary contig" : "") : ran.error;
             optional<string> allele;
             if (why.empty()) {
-                // The allele of the contigs that hold both bounds, where they agree.
-                string first_why;
-                for (const auto& contig : contigs) {
-                    string missed;
-                    const optional<string> cut = cut_out(contig.second, windows[strand]->before,
-                                                         windows[strand]->after, missed);
-                    if (cut && allele && *cut != *allele) {
-                        why = "contigs disagree";
-                    } else if (cut) {
-                        allele = cut;
-                    } else if (first_why.empty()) {
-                        first_why = missed;
+                allele = cut_from(contigs, windows[strand]->before, windows[strand]->after, why);
+                if (!allele) {
+                    // The strand's called allele with each site under the site that can be cut
+                    // out of the contigs in place of what is called there.
+                    string unused;
+                    allele = composite(parts, splicer, site, *windows[strand], contigs, unused);
+                    if (allele) {
+                        why.clear();
+                        ++counted.composites;
                     }
-                }
-                if (!allele && why.empty()) {
-                    why = first_why;
-                }
-                if (!why.empty()) {
-                    allele.reset();
                 }
             }
             // The allele is placed as changes to the steps of the strand's called walk.
@@ -675,6 +697,77 @@ void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,
         }
         (first + (ptrdiff_t)k)->realigned = std::move(realigned[k]);
     }
+}
+
+optional<string> AssemblyProposer::composite(const Parts& parts, const AlleleSplicer& splicer,
+                                             const StagedSite& site, const Window& window,
+                                             const map<string, string>& contigs,
+                                             string& why) const {
+    const HandleGraph& graph = *parts.graph;
+    const Traversal& walk = window.walk;
+    // The strand's bases from the start of `window.before` on: its flank, then its walk from the
+    // second step, then the rest of its flank after. Where each step of the walk starts in them.
+    const size_t count = walk.size();
+    vector<size_t> starts(count + 1);
+    starts[0] = window.before.size() - window.start_bound;
+    for (size_t k = 0; k < count; ++k) {
+        starts[k + 1] = starts[k] + window.steps[k].size();
+    }
+    string strand = window.before;
+    for (size_t k = 1; k < count; ++k) {
+        strand += window.steps[k];
+    }
+    strand += window.after.substr(std::min(window.after.size(), window.end_bound));
+    // The first visit of each node of the walk, by handle.
+    unordered_map<handle_t, size_t> visit;
+    for (size_t k = 0; k < count; ++k) {
+        visit.try_emplace(walk[k], k);
+    }
+    // The pieces cut out of the contigs: the bases between the bounds of a site under the site,
+    // in the strand's bases, and what the contigs put there. A site that overlaps one cut before
+    // it, as one under it does, is passed over.
+    map<size_t, pair<size_t, string>> pieces;
+    splicer.for_each_under(site.record_key, [&](const StagedSite& under) {
+        if (parts.sites->is_edit(under.net)) {
+            return;
+        }
+        const auto first = visit.find(parts.sites->get_site_start(under.net));
+        const auto last = visit.find(parts.sites->get_site_end(under.net));
+        if (first == visit.end() || last == visit.end() || last->second <= first->second) {
+            return;
+        }
+        const size_t from = starts[first->second + 1];
+        const size_t to = starts[last->second];
+        const auto next = pieces.lower_bound(from);
+        if ((next != pieces.end() && next->first < to)
+            || (next != pieces.begin() && std::prev(next)->second.first > from)) {
+            return;
+        }
+        string missed;
+        const optional<string> piece =
+            cut_from(contigs, strand.substr(from > probe_max ? from - probe_max : 0,
+                                            std::min(from, probe_max)),
+                     strand.substr(to, probe_max), missed);
+        if (piece) {
+            pieces[from] = {to, *piece};
+        }
+    });
+    if (pieces.empty()) {
+        why = "no site under the site can be cut out";
+        return std::nullopt;
+    }
+    // The called allele, between the site's bounds, with each piece in place.
+    const size_t interior_from = starts[1];
+    const size_t interior_to = starts[count - 1];
+    string allele;
+    size_t at = interior_from;
+    for (const auto& [from, piece] : pieces) {
+        allele += strand.substr(at, from - at);
+        allele += piece.second;
+        at = piece.first;
+    }
+    allele += strand.substr(at, interior_to - at);
+    return allele;
 }
 
 }
