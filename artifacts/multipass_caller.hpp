@@ -516,9 +516,10 @@ private:
     /// return whether it still gives some strand an ALT.
     bool leave_spelled_strands(const StagedSite& site, vcflib::Variant& line) const;
 
-    /// With `VG_CHECK_NESTED_RECORDS` set, check that the lines written apply to each top-level
-    /// site's reference bases to spell each strand there (see `NestedRecordCheck`), and report
-    /// what it found. `regions` holds the sites, noted before their records were rendered.
+    /// With `VG_CHECK_NESTED_RECORDS` set, check that the lines written apply to the reference
+    /// bases of each run of flat records, and of each top-level site written without them, to
+    /// spell each strand there (see `NestedRecordCheck`), and report what it found. `regions`
+    /// holds the runs and the sites, noted before their records were rendered.
     void check_nested_records(NestedRecordCheck& regions) const;
 
     const PathPositionHandleGraph& graph;

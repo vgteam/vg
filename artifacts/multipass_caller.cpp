@@ -1210,14 +1210,9 @@ void MultiPassCaller::render_retained_records() {
     // (`reported_inline` and `no_reference`) and reads the frozen phase to order them. If read
     // phasing ran, the phase table already carries its swaps.
     phase_table.freeze_for_render(emit_phasing);
-    // The nested check reads each top-level site's lines on their own; flat lines span sites.
     optional<NestedRecordCheck> nested_check;
     if (nested_calling && getenv("VG_CHECK_NESTED_RECORDS") != nullptr) {
-        if (flatten_records) {
-            cerr << "[vg call] nested check: off under --flatten-records, whose lines span sites" << endl;
-        } else {
-            nested_check.emplace();
-        }
+        nested_check.emplace();
     }
     record_renderer.render(
         staged_sites,
@@ -1230,8 +1225,11 @@ void MultiPassCaller::render_retained_records() {
             if (nested_check) {
                 // Each strand at each top-level site, as the splicer spells it, before the sites
                 // are freed as they are rendered.
+                // A run of flat records is one region, from its first site; its strands are
+                // unordered where its records are unphased.
                 staged_sites.for_each([&](const StagedSite& site) {
-                    if (site.placement.parent_record_key != 0 || site.alleles.ref_allele < 0) {
+                    if (site.placement.parent_record_key != 0 || site.alleles.ref_allele < 0
+                        || (site.flat && site.flat->origin > 0)) {
                         return;
                     }
                     // The site is placed as its record is, for its contig and position.
@@ -1239,10 +1237,21 @@ void MultiPassCaller::render_retained_records() {
                     place_record(graph, CalledSite{sites.get_site_start(site.net), sites.get_site_end(site.net),
                                                    site.reference.path_name, site.reference.offset, site.genotype, 0, 0, 0},
                                  nullptr, placed);
-                    (sites.is_edit(site.net) ? nested_check->edit_sites : nested_check->regions)
-                        .push_back({site.id, placed.variant.sequenceName, placed.variant.position,
-                                    site.alleles.sequence(graph, site.alleles.ref_allele),
-                                    {splicer.strand_sequence(site, 0), splicer.strand_sequence(site, 1)}});
+                    StrandRegion region{site.id, placed.variant.sequenceName, placed.variant.position,
+                                        site.alleles.sequence(graph, site.alleles.ref_allele),
+                                        {splicer.strand_sequence(site, 0), splicer.strand_sequence(site, 1)}};
+                    if (site.flat) {
+                        const FlatRun& run = *site.flat->run;
+                        region.ref = run.reference;
+                        for (size_t strand = 0; strand < 2; ++strand) {
+                            region.strands[strand].reset();
+                            if (strand < run.strands.size() && run.phase_set >= 0) {
+                                region.strands[strand] = run.strands[strand].sequence;
+                            }
+                        }
+                    }
+                    (sites.is_edit(site.net) && !site.flat ? nested_check->edit_sites : nested_check->regions)
+                        .push_back(std::move(region));
                 });
             }
             if (mosaic_writer.is_exact()) {

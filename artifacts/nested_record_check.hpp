@@ -14,8 +14,9 @@ namespace vg::multipass {
 
 using namespace std;
 
-/// A top-level site at 1-based `position`: its reference bases from the start bound node through
-/// the end bound node, and what each strand of its phase spells there, if it crosses the site.
+/// A top-level site, or a run of flat records, at 1-based `position`: its reference bases from
+/// the start bound node through the end bound node, and what each strand of its phase spells
+/// there, if it crosses the site, and for a run, if the run's strands are ordered.
 struct StrandRegion {
     string id;
     string contig;
