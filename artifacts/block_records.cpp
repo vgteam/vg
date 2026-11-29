@@ -1493,6 +1493,13 @@ shared_ptr<FlatRun> BlockRecordWriter::align_flat(
             }
             left_align_gaps(run->reference, strand.sequence, aligned->runs, true);
             strand.differences = differences_of(strand.sequence, aligned->runs);
+            // A gap and the gap beside it can put back the bases they take away, where the
+            // alignment is not of least cost (see `align_anchored`). That changes nothing.
+            std::erase_if(strand.differences, [&](const FlatDifference& difference) {
+                return run->reference.compare(difference.ref_begin,
+                                              difference.ref_end - difference.ref_begin,
+                                              difference.alt) == 0;
+            });
             if (!strand.differences.empty() && strand.differences.front().needs_anchor()
                 && strand.differences.front().ref_begin == 0) {
                 refused = FlatRefusal::NoAnchorBase;
