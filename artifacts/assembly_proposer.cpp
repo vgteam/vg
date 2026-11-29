@@ -70,8 +70,6 @@ struct AssemblyProposer::Unit {
     /// The sites, as indices of the sites the proposer was given, and their windows.
     vector<size_t> members;
     vector<array<optional<Window>, 2>> windows;
-    /// The records of the region's reads.
-    vector<Alignment> region;
     /// Whether both strands take one walk across every site, and so have one read set.
     bool one_walk = false;
     /// Each strand's read set: its directory, empty where there is none, its reads, and how
@@ -694,13 +692,11 @@ void AssemblyProposer::prepare(const Parts& parts, const StrandWalks& walks,
                                const vector<StagedSite*>& sites, Unit& unit) {
     const PathPositionHandleGraph& graph = *parts.graph;
     unordered_set<nid_t> in_window;
-    unordered_set<nid_t> near;
     unit.one_walk = true;
     for (const array<optional<Window>, 2>& both : unit.windows) {
         for (int strand = 0; strand < 2; ++strand) {
             if (both[strand]) {
                 in_window.insert(both[strand]->nodes.begin(), both[strand]->nodes.end());
-                near.insert(both[strand]->near.begin(), both[strand]->near.end());
             }
         }
         unit.one_walk = unit.one_walk && both[0] && both[1] && both[0]->walk == both[1]->walk;
@@ -716,15 +712,11 @@ void AssemblyProposer::prepare(const Parts& parts, const StrandWalks& walks,
         }
     }
     map<string, TakenRead> taken;
-    // The records of the region's reads, which are aligned to the new alleles.
     parts.read_source->for_each_read_uncounted(ranges, [&](const SiteRead& read) {
         const Alignment& aln = *read.aln;
         unordered_set<nid_t> nodes;
         for (const Mapping& mapping : aln.path().mapping()) {
             nodes.insert(mapping.position().node_id());
-        }
-        if (std::ranges::any_of(nodes, [&](nid_t id) { return near.contains(id); })) {
-            unit.region.push_back(aln);
         }
         size_t on_window = 0;
         size_t own[2] = {0, 0};
@@ -777,6 +769,54 @@ void AssemblyProposer::assemble_set(Unit& unit, size_t which) const {
                       "-o", "asm", qualities ? "reads.fq" : "reads.fa"},
         .directory = set.directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log"});
     set.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+}
+
+vector<Alignment> AssemblyProposer::region_of(const Parts& parts, const StagedSite& site,
+                                              const array<optional<Window>, 2>& windows) const {
+    const HandleGraph& graph = *parts.graph;
+    // The site's nodes, which the reads scored at it visit, and the nodes near it.
+    unordered_set<nid_t> on_site;
+    unordered_set<nid_t> near;
+    for (const Traversal& walk : site.alleles.walks) {
+        for (const handle_t& node : walk) {
+            on_site.insert(graph.get_id(node));
+        }
+    }
+    for (const optional<Window>& window : windows) {
+        if (window) {
+            for (const handle_t& node : window->walk) {
+                on_site.insert(graph.get_id(node));
+            }
+            near.insert(window->near.begin(), window->near.end());
+        }
+    }
+    vector<nid_t> ids(near.begin(), near.end());
+    std::ranges::sort(ids);
+    vector<pair<nid_t, nid_t>> ranges;
+    for (const nid_t id : ids) {
+        if (!ranges.empty() && ranges.back().second + 1 == id) {
+            ranges.back().second = id;
+        } else {
+            ranges.emplace_back(id, id);
+        }
+    }
+    // Every record near the site of each read with a record on the site's nodes.
+    vector<Alignment> near_records;
+    unordered_set<string> on_site_reads;
+    parts.read_source->for_each_read_uncounted(ranges, [&](const SiteRead& read) {
+        const Alignment& aln = *read.aln;
+        for (const Mapping& mapping : aln.path().mapping()) {
+            if (on_site.contains(mapping.position().node_id())) {
+                on_site_reads.insert(aln.name());
+                break;
+            }
+        }
+        near_records.push_back(aln);
+    });
+    std::erase_if(near_records, [&](const Alignment& aln) {
+        return !on_site_reads.contains(aln.name());
+    });
+    return near_records;
 }
 
 void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
@@ -848,16 +888,15 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
             }
             cerr << ", " << assembled.seconds << " seconds to assemble" << endl;
         }
-        optional<Window> pair[2] = {both[0], both[1]};
         if (!proposals.empty()) {
-            realign(parts, site, pair, unit.region, proposals);
+            optional<Window> pair[2] = {both[0], both[1]};
+            realign(parts, site, pair, region_of(parts, site, both), proposals);
         }
         if (!proposals.empty()) {
             proposed.push_back(SiteProposals{.run = SiteRun{{unit.members[k]}, {}},
                                              .proposals = std::move(proposals)});
         }
     }
-    unit.region.clear();
 }
 
 void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,

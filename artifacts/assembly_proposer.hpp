@@ -6,6 +6,7 @@
  * cannot take and whose reads disagree with the call.
  */
 
+#include <array>
 #include <cstddef>
 #include <iostream>
 #include <string>
@@ -134,8 +135,9 @@ bool has_large_change(const Placement& placed);
  *
  * ## The region's reads
  *
- * The reads with a record on the nodes either strand's walk takes within
- * `AssemblyOptions::realign_flank` bases of the site are aligned with giraffe, as another run of
+ * The reads with a record on the site's nodes, which are the reads scored there, are aligned,
+ * each with its records on the nodes either strand's walk takes within
+ * `AssemblyOptions::realign_flank` bases of the site, with giraffe, as another run of
  * this program, to each kept allele with that many bases of the strand on either side
  * (`realign_reads`), so that each read can be scored against a new allele by an alignment to it
  * (`AlleleProposal::realigned`). Where that fails, the site keeps no new allele.
@@ -200,6 +202,13 @@ private:
     /// site's kept proposals to `proposed`.
     void finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
                 vector<SiteProposals>& proposed);
+
+    /// Return the records of the reads that can be scored at `site` against an allele aligned to
+    /// with flanks from `windows`: every record on the nodes either strand's walk takes within
+    /// `AssemblyOptions::realign_flank` bases of the site, of each read with a record on the
+    /// site's nodes.
+    vector<Alignment> region_of(const Parts& parts, const StagedSite& site,
+                                const array<optional<Window>, 2>& windows) const;
 
     /// Align `region`, the records of the reads of `site`'s region, to each of `site`'s
     /// proposals in `proposals` with flanks from `windows`, and set their `realigned`. Remove the
