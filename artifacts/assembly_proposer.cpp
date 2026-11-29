@@ -361,8 +361,16 @@ static vector<pair<bool, size_t>> occurrences(const string& forward, const strin
 /// set `why` to why there are none. Each probe is the shortest of `probe_lengths` that occurs
 /// once in the contig, in either orientation; a probe that does not occur at its shortest
 /// length is not found.
+/// Where an allele was cut out of a contig: whether out of its reverse complement, and where in
+/// that sequence.
+struct CutAt {
+    bool reverse = false;
+    size_t start = 0;
+    size_t end = 0;
+};
+
 static optional<string> cut_out(const string& contig, const string& before, const string& after,
-                                string& why) {
+                                string& why, CutAt* at = nullptr) {
     const string backward = reverse_complement(contig);
     optional<pair<bool, size_t>> found[2];
     size_t lengths[2] = {0, 0};
@@ -396,6 +404,9 @@ static optional<string> cut_out(const string& contig, const string& before, cons
     if (end < start) {
         why = "bounds out of order";
         return std::nullopt;
+    }
+    if (at != nullptr) {
+        *at = CutAt{found[0]->first, start, end};
     }
     return (found[0]->first ? backward : contig).substr(start, end - start);
 }
@@ -787,10 +798,20 @@ optional<string> AssemblyProposer::composite(const Parts& parts, const AlleleSpl
     for (size_t k = 0; k < count; ++k) {
         visit.try_emplace(walk[k], k);
     }
-    // The pieces cut out of the contigs: the bases between the bounds of a site under the site,
-    // in the strand's bases, and what the contigs put there. A site that overlaps one cut before
-    // it, as one under it does, is passed over.
-    map<size_t, pair<size_t, string>> pieces;
+    // Each site under the site whose bases between its bounds, in the strand's bases, can be cut
+    // out of a contig.
+    struct Piece {
+        size_t from;
+        size_t to;
+        size_t contig;
+        CutAt at;
+        string bases;
+    };
+    vector<Piece> found;
+    vector<const string*> contig_bases;
+    for (const auto& contig : contigs) {
+        contig_bases.push_back(&contig.second);
+    }
     splicer.for_each_under(site.record_key, [&](const StagedSite& under) {
         if (parts.sites->is_edit(under.net)) {
             return;
@@ -802,24 +823,49 @@ optional<string> AssemblyProposer::composite(const Parts& parts, const AlleleSpl
         }
         const size_t from = starts[first->second + 1];
         const size_t to = starts[last->second];
-        const auto next = pieces.lower_bound(from);
-        if ((next != pieces.end() && next->first < to)
-            || (next != pieces.begin() && std::prev(next)->second.first > from)) {
-            return;
-        }
-        string missed;
-        const optional<string> piece =
-            cut_from(contigs, strand.substr(from > probe_max ? from - probe_max : 0,
-                                            std::min(from, probe_max)),
-                     strand.substr(to, probe_max), missed);
-        if (piece) {
-            pieces[from] = {to, *piece};
+        const string before = strand.substr(from > probe_max ? from - probe_max : 0,
+                                            std::min(from, probe_max));
+        const string after = strand.substr(to, probe_max);
+        for (size_t c = 0; c < contig_bases.size(); ++c) {
+            string missed;
+            CutAt at;
+            if (optional<string> piece = cut_out(*contig_bases[c], before, after, missed, &at)) {
+                found.push_back(Piece{from, to, c, at, std::move(*piece)});
+            }
         }
     });
-    if (pieces.empty()) {
-        why = "no site under the site can be cut out";
-        return std::nullopt;
+    // The pieces kept are a chain: in the order of the strand, apart on it, and in the same order
+    // in one contig read one way, with as many bases between each two in the contig as the strand
+    // has between them, since every difference between the two lies at a site. Of the chains,
+    // the one that puts in the most of the strand's called bases.
+    std::ranges::sort(found, {}, [](const Piece& piece) {
+        return std::tie(piece.from, piece.to, piece.contig);
+    });
+    vector<size_t> best(found.size());
+    vector<size_t> before_it(found.size(), found.size());
+    for (size_t j = 0; j < found.size(); ++j) {
+        best[j] = found[j].to - found[j].from + 1;
+        for (size_t i = 0; i < j; ++i) {
+            const Piece& a = found[i];
+            const Piece& b = found[j];
+            if (a.to <= b.from && a.contig == b.contig && a.at.reverse == b.at.reverse
+                && a.at.end <= b.at.start && b.at.start - a.at.end == b.from - a.to
+                && best[i] + (b.to - b.from + 1) > best[j]) {
+                best[j] = best[i] + (b.to - b.from + 1);
+                before_it[j] = i;
+            }
+        }
     }
+    map<size_t, pair<size_t, string>> pieces;
+    if (!found.empty()) {
+        size_t at = (size_t)(std::ranges::max_element(best) - best.begin());
+        while (at < found.size()) {
+            pieces[found[at].from] = {found[at].to, found[at].bases};
+            at = before_it[at];
+        }
+    }
+    cerr << "[vg call] assembly: site " << site.id << ": " << pieces.size() << " of "
+         << found.size() << " pieces cut out at the sites under it are put in" << endl;
     // The called allele, between the site's bounds, with each piece in place.
     const size_t interior_from = starts[1];
     const size_t interior_to = starts[count - 1];
