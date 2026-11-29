@@ -402,10 +402,11 @@ void help_call(char** argv) {
          << "                            where its spanning reads lose N nats in all under" << endl
          << "                            the call, counted the same way [9]" << endl
          << "  allele assembly:" << endl
-         << "      --assemble-alleles    assemble the reads of each called haplotype at a" << endl
-         << "                            large top-level snarl that too few reads span;" << endl
-         << "                            needs --phased" << endl
-         << "      --hifiasm PATH        the hifiasm program to run [hifiasm on PATH]" << endl
+         << "      --assemble-alleles    at a top-level snarl read consensus cannot take," << endl
+         << "                            where a called haplotype's reads show a large" << endl
+         << "                            indel, assemble that haplotype's reads with" << endl
+         << "                            hifiasm (found on PATH) and offer the assembled" << endl
+         << "                            allele; needs --phased and --preset ont" << endl
          << "  read scoring:" << endl
          << "      --gap-open N          gap-open penalty for scoring reads [6]" << endl
          << "      --gap-extend N        gap-extension penalty for scoring reads [1]" << endl
@@ -721,7 +722,6 @@ constexpr int OPT_READ_CONSENSUS = 1126;
 constexpr int OPT_CONSENSUS_MIN_GAIN = 1127;
 constexpr int OPT_FLATTEN_DISTANCE = 1132;
 constexpr int OPT_ASSEMBLE_ALLELES = 1133;
-constexpr int OPT_HIFIASM = 1134;
 
 /// Return the long options of vg call, grouped by the subsystem they configure, by its name.
 /// Every subsystem with a switch is part of the read-likelihood genotyper.
@@ -778,7 +778,6 @@ static map<string, OptionGroup> call_option_groups() {
         {"the read-likelihood genotyper", {"--read-likelihood", nullptr,
          [](const CallOptions& opts) { return opts.read_likelihood; }, {
             {"read-consensus", no_argument, nullptr, OPT_READ_CONSENSUS},
-            {"assemble-alleles", no_argument, nullptr, OPT_ASSEMBLE_ALLELES},
             {"no-phased", no_argument, nullptr, OPT_NO_PHASED},
             {"gam", required_argument, nullptr, OPT_GAM},
             {"gaf-reads", required_argument, nullptr, OPT_GAF},
@@ -875,9 +874,9 @@ static map<string, OptionGroup> call_option_groups() {
          [](const CallOptions& opts) { return opts.read_consensus.enabled; }, {
             {"consensus-min-gain", required_argument, nullptr, OPT_CONSENSUS_MIN_GAIN},
         }}},
-        {"allele assembly", {"--assemble-alleles", "the read-likelihood genotyper",
-         [](const CallOptions& opts) { return opts.assembly.enabled; }, {
-            {"hifiasm", required_argument, nullptr, OPT_HIFIASM},
+        {"the ONT preset", {"--preset ont", "the read-likelihood genotyper",
+         [](const CallOptions& opts) { return opts.preset == "ont"; }, {
+            {"assemble-alleles", no_argument, nullptr, OPT_ASSEMBLE_ALLELES},
         }}},
         {"re-genotyping", {"--regenotype", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.regenotype && opts.read_phasing; }, {
@@ -1082,9 +1081,6 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_ASSEMBLE_ALLELES:
         opts.assembly.enabled = true;
-        break;
-    case OPT_HIFIASM:
-        opts.assembly.assembler = optarg;
         break;
     case OPT_BOTTOM_UP:
         opts.bottom_up = true;
@@ -2198,10 +2194,6 @@ static void resolve_call_settings(CallOptions& opts,
         settings->read_consensus = opts.read_consensus;
     }
     if (opts.assembly.enabled && settings != nullptr) {
-        // The region's reads are aligned to the new alleles as giraffe aligns their kind of read.
-        if (opts.preset == "hifi") {
-            opts.assembly.giraffe_arguments = {"-b", "hifi"};
-        }
         settings->assembly = opts.assembly;
     }
 
@@ -2269,9 +2261,9 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
                        << "site (--phased), which needs haplotype enumeration (-z or -g)"
                        << endl;
     }
-    if (opts.assembly.enabled && !vg::find_program(opts.assembly.assembler)) {
-        logger.error() << "--assemble-alleles cannot find the assembler "
-                       << opts.assembly.assembler << endl;
+    const char* assembler = vg::multipass::AssemblyOptions::assembler;
+    if (opts.assembly.enabled && !vg::find_program(assembler)) {
+        logger.error() << "--assemble-alleles cannot find " << assembler << " on PATH" << endl;
     }
     if (opts.flatten_records && !opts.phased_output) {
         // A flat record spells a strand, and the phase says which strand carries which

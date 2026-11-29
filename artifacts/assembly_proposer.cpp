@@ -772,7 +772,7 @@ void AssemblyProposer::assemble_set(Unit& unit, size_t which) const {
     const auto began = std::chrono::steady_clock::now();
     const bool qualities = std::filesystem::exists(set.directory + "/reads.fq");
     set.ran = run_program(ExternalProgram{
-        .arguments = {options.assembler, "--ont", "-t", std::to_string(assembler_threads), "-f0",
+        .arguments = {AssemblyOptions::assembler, "--ont", "-t", std::to_string(assembler_threads), "-f0",
                       "-o", "asm", qualities ? "reads.fq" : "reads.fa"},
         .directory = set.directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log"});
     set.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
@@ -930,7 +930,7 @@ void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,
     }
     RealignParams params{.vg = own_executable().value_or("vg"),
                          .threads = (size_t)std::max(1, omp_get_max_threads()),
-                         .giraffe_arguments = options.giraffe_arguments};
+                         .giraffe_arguments = {"-b", AssemblyOptions::giraffe_preset}};
     const char* kept = getenv("VG_ASSEMBLY_DIR");
     const bool keep = kept != nullptr && *kept != '\0';
     if (const char* batch = getenv("VG_ASSEMBLY_BATCH"); keep && batch != nullptr) {

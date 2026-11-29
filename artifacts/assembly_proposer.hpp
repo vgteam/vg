@@ -27,8 +27,8 @@ using namespace std;
 struct AssemblyOptions {
     /// Whether the proposer runs.
     bool enabled = false;
-    /// The assembler: a path, or a name looked up on PATH.
-    string assembler = "hifiasm";
+    /// The assembler, found on PATH, and how it is run: on ONT reads.
+    static constexpr const char* assembler = "hifiasm";
 
     /// A site is assembled where, on either strand, at least this share of the strand's reads
     /// over one stretch of `signal_window` bases of its called walk have a large indel there
@@ -43,9 +43,8 @@ struct AssemblyOptions {
     /// this many bases of the site, are aligned to each new allele with this many bases of its
     /// strand on either side.
     static constexpr size_t realign_flank = 100000;
-    /// The arguments giraffe aligns the region's reads with, besides its indexes, as suit the
-    /// reads.
-    vector<string> giraffe_arguments{"-b", "r10"};
+    /// The giraffe preset the region's reads are aligned with: ONT reads.
+    static constexpr const char* giraffe_preset = "r10";
 };
 
 /// What the assembly proposer did, for its report.
