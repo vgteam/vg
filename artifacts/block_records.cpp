@@ -1521,7 +1521,14 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
     vector<vcflib::Variant> built;
     vector<bool> built_one_to_one;
     vector<vector<pair<nid_t, int>>> built_spelled;
-    const BlockCutter cutter(graph, alignment, record, sample_name, translation, gl_layout);
+    // Each record starts as a copy of the site record and replaces its alleles and their walks,
+    // which at a large site are millions of bases, so the copies are made without them.
+    SiteRecord bare = record;
+    bare.variant.ref.clear();
+    std::ranges::fill(bare.variant.alt, string());
+    std::ranges::fill(bare.variant.alleles, string());
+    bare.variant.info.erase("AT");
+    const BlockCutter cutter(graph, alignment, bare, sample_name, translation, gl_layout);
     if (cutter.cut(alignment.difference_clusters(), built, built_one_to_one, built_spelled)
         || built.size() != flat.cuts.size()) {
         // Every record holds a difference, and the base before a difference that needs one, so
