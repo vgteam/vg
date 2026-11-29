@@ -25,12 +25,7 @@ static optional<string> walk_interior(const HandleGraph& graph, const Traversal&
     for (const handle_t& node : walk) {
         spelled += graph.get_sequence(node);
     }
-    const size_t before = graph.get_length(walk.front());
-    const size_t after = graph.get_length(walk.back());
-    if (spelled.size() < before + after) {
-        return std::nullopt;
-    }
-    return spelled.substr(before, spelled.size() - before - after);
+    return bases_between(spelled, graph.get_length(walk.front()), graph.get_length(walk.back()));
 }
 
 /// Return the walk across `run` that takes the walk `pick` names at each member, of `sites`, or
@@ -395,9 +390,12 @@ void ProposalStep::report_assembly(ostream& out, const AssemblyCounts& proposed)
         << proposed.read_sets << " read sets assembled, " << proposed.alleles
         << " site strands placed, " << proposed.kept << " kept, " << proposed.dropped
         << " dropped without a large indel, " << proposed.refused << " refused ("
-        << proposed.refused_at_bound << " at a bound), " << counted.assembled_filed
+        << proposed.refused_at_bound << " at a bound), " << proposed.realign_failed
+        << " sites whose reads could not be aligned, " << counted.assembled_filed
         << " sites filed again, " << counted.assembled_called
-        << " of them called with an assembled allele" << endl;
+        << " of them called with an assembled allele; " << proposed.assemble_seconds
+        << " s assembling, " << proposed.realign_seconds << " s aligning reads, at most "
+        << (double)proposed.realign_peak_bytes / 1e9 << " GB in one alignment run" << endl;
 }
 
 void ProposalStep::report(ostream& out, const ReadConsensusCounts& proposed) const {

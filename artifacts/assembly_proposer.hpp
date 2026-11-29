@@ -65,6 +65,13 @@ struct AssemblyCounts {
     /// bound's nearest anchor is not followed base for base to the bound.
     size_t refused = 0;
     size_t refused_at_bound = 0;
+    /// Sites whose reads could not be aligned to their kept alleles, which keep none.
+    size_t realign_failed = 0;
+    /// The time the assemblies and the alignments to kept alleles took, and the most memory
+    /// one alignment run used, in bytes.
+    double assemble_seconds = 0.0;
+    double realign_seconds = 0.0;
+    size_t realign_peak_bytes = 0;
 };
 
 /// The visits of one read to the steps of a walk, by step index, and the steps at which it has
@@ -215,7 +222,7 @@ private:
     /// proposals in `proposals` with flanks from `windows`, and set their `realigned`. Remove the
     /// site's proposals where that fails.
     void realign(const Parts& parts, const StagedSite& site, const optional<Window> (&windows)[2],
-                 const vector<Alignment>& region, vector<AlleleProposal>& proposals) const;
+                 const vector<Alignment>& region, vector<AlleleProposal>& proposals);
 
     AssemblyOptions options;
     AssemblyCounts counted;

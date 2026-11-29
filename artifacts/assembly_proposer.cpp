@@ -82,6 +82,21 @@ struct AssemblyProposer::Unit {
     Set sets[2];
 };
 
+/// Return the runs of consecutive IDs in `ids`, in order.
+static vector<pair<nid_t, nid_t>> id_ranges(const unordered_set<nid_t>& ids) {
+    vector<nid_t> sorted(ids.begin(), ids.end());
+    std::ranges::sort(sorted);
+    vector<pair<nid_t, nid_t>> ranges;
+    for (const nid_t id : sorted) {
+        if (!ranges.empty() && ranges.back().second + 1 == id) {
+            ranges.back().second = id;
+        } else {
+            ranges.emplace_back(id, id);
+        }
+    }
+    return ranges;
+}
+
 /// Visit the steps that strand `strand` takes after `from`, reading on the way `from` faces:
 /// along the reference path `path`, with the strand's allele of each edit site of `edits_on`
 /// on it, and along the strand's walk across each top-level site of `entered` that it enters,
@@ -429,16 +444,7 @@ double AssemblyProposer::share_at(const Parts& parts, const AlleleSplicer& splic
     if (inside.empty()) {
         return 0.0;
     }
-    vector<nid_t> ids(inside.begin(), inside.end());
-    std::ranges::sort(ids);
-    vector<pair<nid_t, nid_t>> ranges;
-    for (const nid_t id : ids) {
-        if (!ranges.empty() && ranges.back().second + 1 == id) {
-            ranges.back().second = id;
-        } else {
-            ranges.emplace_back(id, id);
-        }
-    }
+    const vector<pair<nid_t, nid_t>> ranges = id_ranges(inside);
     // Each read's marks on each strand's steps, kept on the strand its own nodes favour.
     vector<ReadMarks> marks[2];
     parts.read_source->for_each_read_uncounted(ranges, [&](const SiteRead& read) {
@@ -610,8 +616,6 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts, const Allele
         if (share_at(parts, splicer, walks, *sites[i], shares) < AssemblyOptions::min_share) {
             continue;
         }
-        cerr << "[vg call] assembly: site " << sites[i]->id << " selected, shares " << shares[0]
-             << ", " << shares[1] << endl;
         array<optional<Window>, 2> both;
         unordered_set<nid_t> nodes;
         for (int strand = 0; strand < 2; ++strand) {
@@ -668,6 +672,11 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts, const Allele
         assemble_set(*jobs[j].first, jobs[j].second);
     }
     // Each unit's windows and contigs are let go once its alleles are made.
+    for (const auto& [first, unit] : units) {
+        for (const Unit::Set& set : unit.sets) {
+            counted.assemble_seconds += set.seconds;
+        }
+    }
     for (auto unit = units.begin(); unit != units.end(); unit = units.erase(unit)) {
         finish(parts, sites, unit->second, proposed);
     }
@@ -688,16 +697,7 @@ void AssemblyProposer::prepare(const Parts& parts, const StrandWalks& walks,
         }
         unit.one_walk = unit.one_walk && both[0] && both[1] && both[0]->walk == both[1]->walk;
     }
-    vector<nid_t> ids(in_window.begin(), in_window.end());
-    std::ranges::sort(ids);
-    vector<pair<nid_t, nid_t>> ranges;
-    for (const nid_t id : ids) {
-        if (!ranges.empty() && ranges.back().second + 1 == id) {
-            ranges.back().second = id;
-        } else {
-            ranges.emplace_back(id, id);
-        }
-    }
+    const vector<pair<nid_t, nid_t>> ranges = id_ranges(in_window);
     map<string, TakenRead> taken;
     parts.read_source->for_each_read_uncounted(ranges, [&](const SiteRead& read) {
         const Alignment& aln = *read.aln;
@@ -779,16 +779,7 @@ vector<Alignment> AssemblyProposer::region_of(const Parts& parts, const StagedSi
             near.insert(window->near.begin(), window->near.end());
         }
     }
-    vector<nid_t> ids(near.begin(), near.end());
-    std::ranges::sort(ids);
-    vector<pair<nid_t, nid_t>> ranges;
-    for (const nid_t id : ids) {
-        if (!ranges.empty() && ranges.back().second + 1 == id) {
-            ranges.back().second = id;
-        } else {
-            ranges.emplace_back(id, id);
-        }
-    }
+    const vector<pair<nid_t, nid_t>> ranges = id_ranges(near);
     // Every record near the site of each read with a record on the site's nodes.
     vector<Alignment> near_records;
     unordered_set<string> on_site_reads;
@@ -859,17 +850,11 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
                     why = "placement on the called walk refused";
                 }
             }
-            cerr << "[vg call] assembly: site " << site.id << " strand " << strand << ": "
-                 << assembled.reads << " reads, " << contigs[set].size() << " primary contigs, ";
             if (!placed) {
-                cerr << "refused: " << why;
                 ++counted.refused;
             } else {
                 ++counted.alleles;
-                const bool large = has_large_change(*placed);
-                cerr << "allele of " << allele->size() << " bases, " << placed->edits.size()
-                     << " changes to the called walk, " << (large ? "kept" : "dropped: no large indel");
-                if (large) {
+                if (has_large_change(*placed)) {
                     ++counted.kept;
                     proposals.push_back(AlleleProposal{.record_key = site.record_key,
                                                        .strand = strand, .allele = *allele,
@@ -879,7 +864,6 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
                     ++counted.dropped;
                 }
             }
-            cerr << ", " << assembled.seconds << " seconds to assemble" << endl;
         }
         if (!proposals.empty()) {
             optional<Window> pair[2] = {both[0], both[1]};
@@ -895,14 +879,11 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
 void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,
                                const optional<Window> (&windows)[2],
                                const vector<Alignment>& region,
-                               vector<AlleleProposal>& proposals) const {
-    // The proposals of this site are the last ones.
-    const auto first = std::ranges::find_if(proposals, [&](const AlleleProposal& proposal) {
-        return proposal.record_key == site.record_key;
-    });
-    if (first == proposals.end()) {
+                               vector<AlleleProposal>& proposals) {
+    if (proposals.empty()) {
         return;
     }
+    const auto first = proposals.begin();
     vector<string> targets;
     vector<shared_ptr<RealignedReads>> realigned;
     for (auto proposal = first; proposal != proposals.end(); ++proposal) {
@@ -918,17 +899,15 @@ void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,
                          .threads = (size_t)std::max(1, omp_get_max_threads()),
                          .giraffe_arguments = {"-b", AssemblyOptions::giraffe_preset}};
     Realigned aligned = realign_reads(targets, region, params);
-    cerr << "[vg call] assembly: site " << site.id << ": " << region.size()
-         << " region records aligned to " << targets.size() << " new alleles in "
-         << aligned.seconds << " seconds, peak " << (double)aligned.peak_bytes / 1e9 << " GB";
+    counted.realign_seconds += aligned.seconds;
+    counted.realign_peak_bytes = std::max(counted.realign_peak_bytes, aligned.peak_bytes);
     if (!aligned.error.empty()) {
         // Without the reads aligned to them, the new alleles cannot be scored as the design
         // asks, so the site keeps none.
-        cerr << ", refused: " << aligned.error << endl;
+        ++counted.realign_failed;
         proposals.erase(first, proposals.end());
         return;
     }
-    cerr << endl;
     for (size_t k = 0; k < realigned.size(); ++k) {
         realigned[k]->by_read = std::move(aligned.by_allele[k]);
         (first + (ptrdiff_t)k)->realigned = std::move(realigned[k]);
