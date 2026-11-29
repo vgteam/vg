@@ -4,6 +4,7 @@
 
 #include <climits>
 #include <fcntl.h>
+#include <mutex>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
@@ -84,6 +85,10 @@ ExternalProgramResult run_program(const ExternalProgram& program) {
     argv.push_back(nullptr);
     // The child writes the error number to this pipe where it cannot start the program. The
     // pipe closes, empty, when the program starts.
+    // Another thread's fork between making the pipe and marking it close-on-exec would hand its
+    // program this pipe's write end, so that this read waited for that program too.
+    static std::mutex forking;
+    std::unique_lock<std::mutex> forked(forking);
     int report[2];
     if (pipe(report) != 0) {
         result.error = name + ": could not make a pipe: " + strerror(errno);
@@ -91,6 +96,9 @@ ExternalProgramResult run_program(const ExternalProgram& program) {
     }
     fcntl(report[1], F_SETFD, FD_CLOEXEC);
     const pid_t child = fork();
+    if (child != 0) {
+        forked.unlock();
+    }
     if (child < 0) {
         const int failure = errno;
         close(report[0]);
