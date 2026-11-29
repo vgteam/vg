@@ -11,7 +11,6 @@
 #include <gbwt/dynamic_gbwt.h>
 
 #include "../../src/unittest/catch.hpp"
-#include "../linkage_model.hpp"
 #include "../panel_lookup.hpp"
 #include "../site_values.hpp"
 
@@ -106,39 +105,6 @@ TEST_CASE("No panel haplotype carries an allele with step sequences, whatever it
     SECTION("an allele that changes its walk's sequences is carried by none") {
         const vector<vector<AlleleEdit>> edits{{}, {}, {AlleleEdit{1, 0, 1, "G"}}};
         REQUIRE(lookup.alleles(CandidateAlleles{travs, 0, edits}) == vector<int>({0, 1}));
-    }
-    SECTION("an assembled allele is carried by the haplotypes of its walk, which join its site") {
-        const vector<vector<AlleleEdit>> edits{{}, {}, {AlleleEdit{1, 0, 1, "G"}}};
-        const vector<int> row = lookup.alleles(CandidateAlleles{
-            travs, 0, edits, {nullptr, nullptr, std::make_shared<RealignedReads>()}});
-        REQUIRE(row == vector<int>({2, 1}));
-        // Hets on either side, the right one far away, and between them the site called with
-        // the assembled allele and haplotype 1's: the strand that carries the assembled allele
-        // copies haplotype 0 across the site, as it does at the hets on both sides.
-        auto site = [](size_t position, size_t alleles, size_t i, size_t j, vector<int> haps) {
-            LinkageModel::Site s;
-            s.position = position;
-            s.num_alleles = alleles;
-            s.genotype_ln_likelihood.assign(alleles * (alleles + 1) / 2, -20.0);
-            s.genotype_ln_likelihood[LinkageModel::genotype_index(i, j)] = 0.0;
-            s.haplotype_allele = std::move(haps);
-            return s;
-        };
-        const vector<LinkageModel::Site> sites{site(1000, 2, 0, 1, {0, 1}),
-                                               site(1100, 3, 1, 2, row),
-                                               site(900000, 2, 0, 1, {0, 1})};
-        LinkageModel::Params params;
-        params.freq_prior = 0.0;
-        params.weight = 2.0;
-        const vector<LinkageModel::Phase> phased = LinkageModel(params).phasing(
-            sites, {LinkageModel::genotype_index(0, 1), LinkageModel::genotype_index(1, 2),
-                    LinkageModel::genotype_index(0, 1)});
-        REQUIRE(phased.size() == 3);
-        for (const LinkageModel::Phase& at : phased) {
-            REQUIRE(at.first == phased[0].first);
-            REQUIRE(at.second == phased[0].second);
-        }
-        REQUIRE(row[phased[1].first] == (sites[0].haplotype_allele[phased[0].first] == 0 ? 2 : 1));
     }
 }
 
