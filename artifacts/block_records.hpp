@@ -454,17 +454,11 @@ public:
     void report() const;
 
 private:
-    /// Align all of `sequence` to all of `reference` at the least cost, inside the region that
-    /// `guide` gives where it is not null, with up to `flat_wide_cells` where `flat_aligner`'s
-    /// cells are too few (see `align_flat`). Return nothing where that does not fit either.
-    optional<StringAlignment> align_strand(const string& reference, const string& sequence,
-                                           const vector<pair<size_t, size_t>>* guide) const;
-
     /**
      * Return an alignment of all of `sequence` to all of `reference` that matches the bases of
      * each of `anchors`, which follow one another in both, and between two anchors is an
-     * alignment of least cost of the bases between them, as `align_flat` makes one. Bases
-     * between two anchors that do not fit the aligner are one deletion and one insertion.
+     * alignment of least cost of the bases between them within `flat_aligner`'s cells. Bases
+     * between two anchors that do not fit those cells are one deletion and one insertion.
      */
     vector<AlignmentRun> align_anchored(const string& reference, const string& sequence,
                                         const vector<FlatAnchor>& anchors) const;

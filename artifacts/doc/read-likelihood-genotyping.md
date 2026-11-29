@@ -770,7 +770,7 @@ filled for one strand at a time, and the aligner gives up on one of more than $2
 it gives up on is aligned between **anchors**: the steps of the strand's walk that spell their
 nodes' bases and that the reference walk visits in the same order, as many as there can be. The
 anchors are matched, and the bases between two anchors are aligned as above, end to end without
-a guide. Bases between two anchors that the aligner gives up on are one difference.
+a guide and within $2^{27}$ cells. Bases between two anchors that do not fit are one difference.
 
 A site is written as it is without flat records, and so are the sites nested in it, where it
 has no strands to spell (it has no genotype or no phase, or the strands of its phase do not carry

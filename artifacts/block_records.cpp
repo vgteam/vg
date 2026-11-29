@@ -1415,23 +1415,6 @@ vector<pair<size_t, size_t>> flat_guide(const SpelledWalk& walk, const vector<Gu
     return corners;
 }
 
-optional<StringAlignment> BlockRecordWriter::align_strand(
-    const string& reference, const string& sequence,
-    const vector<pair<size_t, size_t>>* guide) const {
-    auto align = [&](const StringAlignerParams& params) {
-        return guide ? align_guided(reference, sequence, *guide, FLAT_GUIDE_MARGIN, params)
-                     : align_global(reference, sequence, params);
-    };
-    optional<StringAlignment> aligned = align(flat_aligner);
-    if (!aligned && flat_wide_cells > flat_aligner.max_cells) {
-        StringAlignerParams wide = flat_aligner;
-        wide.max_cells = flat_wide_cells;
-        std::scoped_lock lock(flat_wide_lock);
-        aligned = align(wide);
-    }
-    return aligned;
-}
-
 vector<AlignmentRun> BlockRecordWriter::align_anchored(const string& reference,
                                                        const string& sequence,
                                                        const vector<FlatAnchor>& anchors) const {
@@ -1450,7 +1433,7 @@ vector<AlignmentRun> BlockRecordWriter::align_anchored(const string& reference,
         const string first = reference.substr(from, to - from);
         const string second = sequence.substr(strand_from, strand_to - strand_from);
         const optional<StringAlignment> aligned =
-            first.empty() || second.empty() ? std::nullopt : align_strand(first, second, nullptr);
+            first.empty() || second.empty() ? std::nullopt : align_global(first, second, flat_aligner);
         for (const AlignmentRun& run : aligned ? aligned->runs : vector<AlignmentRun>{
                  {AlignmentOp::Deletion, first.size()}, {AlignmentOp::Insertion, second.size()}}) {
             add(run.op, run.length);
@@ -1474,13 +1457,24 @@ shared_ptr<FlatRun> BlockRecordWriter::align_flat(
     const function<vector<FlatAnchor>(size_t, const string&, const string&)>& anchors) const {
     auto run = std::make_shared<FlatRun>();
     run->reference = std::move(reference);
+    // Align a strand with `params`, inside the region its guide gives where it has one.
+    auto align = [&](size_t s, const string& sequence, const StringAlignerParams& params) {
+        return s < guides.size()
+                   ? align_guided(run->reference, sequence, guides[s], FLAT_GUIDE_MARGIN, params)
+                   : align_global(run->reference, sequence, params);
+    };
     for (size_t s = 0; s < strands.size(); ++s) {
         FlatStrand strand{std::move(strands[s]), {}};
         if (!run->strands.empty() && run->strands.front().sequence == strand.sequence) {
             strand.differences = run->strands.front().differences;
         } else if (strand.sequence != run->reference) {
-            optional<StringAlignment> aligned = align_strand(
-                run->reference, strand.sequence, s < guides.size() ? &guides[s] : nullptr);
+            optional<StringAlignment> aligned = align(s, strand.sequence, flat_aligner);
+            if (!aligned && flat_wide_cells > flat_aligner.max_cells) {
+                StringAlignerParams wide = flat_aligner;
+                wide.max_cells = flat_wide_cells;
+                std::scoped_lock lock(flat_wide_lock);
+                aligned = align(s, strand.sequence, wide);
+            }
             if (!aligned && anchors) {
                 aligned = StringAlignment{
                     0, align_anchored(run->reference, strand.sequence,
