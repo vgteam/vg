@@ -5,9 +5,13 @@
 #include "../../src/unittest/catch.hpp"
 #include "../assembly_proposer.hpp"
 #include "../off_panel.hpp"
+#include "support/staged_nested_sites.hpp"
+
+#include <bdsg/overlays/path_position_overlays.hpp>
 
 #include <map>
 #include <string>
+#include <unordered_map>
 
 namespace vg {
 namespace unittest {
@@ -148,6 +152,56 @@ TEST_CASE("An allele is cut out of a contig at the anchors nearest the bounds",
         const map<string, string> contigs{{"c", bases_of(2000, 6)}};
         REQUIRE(!anchored_cut(before, called, after, contigs, why, at_bound));
         REQUIRE(!at_bound);
+    }
+}
+
+TEST_CASE("A strand walks the reference path and its walk across a site it enters",
+          "[assembly_proposer]") {
+    StagedNestedSites fixture;
+    VG& graph = fixture.nested.graph;
+    const path_handle_t ref = graph.create_path_handle("ref");
+    for (const nid_t id : {1, 2, 3, 4, 5, 7, 8}) {
+        graph.append_step(ref, fixture.nested.handle(id));
+    }
+    bdsg::PositionOverlay positioned(&graph);
+    fixture.phase(fixture.top_key, 0, 0);
+    fixture.phase(fixture.middle_key, 0, 1);
+    fixture.phase(fixture.inner_key, 1, -1, 1, 0);
+    fixture.index();
+    const StagedSite* top = &fixture.site(fixture.top_key);
+    const handle_t start = fixture.nested.handle(1);
+    const handle_t end = fixture.nested.handle(8);
+    const unordered_map<handle_t, pair<const StagedSite*, bool>> entered{
+        {start, {top, false}}, {graph.flip(end), {top, true}}};
+    const unordered_map<nid_t, vector<const StagedSite*>> no_edits;
+    // The nodes visited, each signed by the way it is read, and their bases.
+    auto walked = [&](handle_t from, int strand, const StagedSite* left, size_t most) {
+        vector<nid_t> ids;
+        string bases;
+        walk_on(positioned, fixture.splicer, entered, no_edits, ref, from, strand, left,
+                [&](handle_t node, const string& seq) {
+                    ids.push_back(graph.get_is_reverse(node) ? -graph.get_id(node)
+                                                             : graph.get_id(node));
+                    bases += seq;
+                    return ids.size() < most;
+                });
+        return make_pair(ids, bases);
+    };
+    SECTION("Each strand crosses the site it enters by its own walk, and stops at the path's end") {
+        REQUIRE(walked(start, 0, nullptr, 100)
+                == make_pair(vector<nid_t>{2, 3, 5, 7, 8}, string("TGGCAGCTGA")));
+        REQUIRE(walked(start, 1, nullptr, 100)
+                == make_pair(vector<nid_t>{2, 6, 7, 8}, string("TTGCTGA")));
+    }
+    SECTION("A strand entering at the end bound reads its walk backwards") {
+        REQUIRE(walked(graph.flip(end), 0, nullptr, 100)
+                == make_pair(vector<nid_t>{-7, -5, -3, -2, -1}, string("CTGCCATGC")));
+    }
+    SECTION("The site it is leaving is not entered again, so the path is followed") {
+        REQUIRE(walked(start, 0, top, 100).first == vector<nid_t>{2, 3, 4, 5, 7, 8});
+    }
+    SECTION("The walk stops where the visitor says") {
+        REQUIRE(walked(start, 0, nullptr, 2).first == vector<nid_t>{2, 3});
     }
 }
 

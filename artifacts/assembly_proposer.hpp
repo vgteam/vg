@@ -8,11 +8,13 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -114,6 +116,18 @@ optional<string> anchored_cut(const string& before, const string& called, const 
 /// Return whether `placed` changes the walk by an insertion or deletion of
 /// `LARGE_INDEL_MIN_LENGTH` bases or more.
 bool has_large_change(const Placement& placed);
+
+/// Visit the steps that strand `strand` takes after `from`, reading on the way `from` faces:
+/// along the reference path `path`, with the strand's allele of each edit site of `edits_on`
+/// on it, and along the strand's walk across each top-level site of `entered` that it enters,
+/// other than `left`. Visit each step's node, read the way the walk reads it, and its bases,
+/// until `visit` returns false or the path ends. The path nodes that edit sites cover give
+/// their bases with the last of them.
+void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
+             const unordered_map<handle_t, pair<const StagedSite*, bool>>& entered,
+             const unordered_map<nid_t, vector<const StagedSite*>>& edits_on, path_handle_t path,
+             handle_t from, int strand, const StagedSite* left,
+             const function<bool(handle_t, const string&)>& visit);
 
 /**
  * The proposer that builds a new allele for each strand of a top-level site by assembling the

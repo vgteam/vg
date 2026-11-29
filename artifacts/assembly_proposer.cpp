@@ -97,17 +97,11 @@ static vector<pair<nid_t, nid_t>> id_ranges(const unordered_set<nid_t>& ids) {
     return ranges;
 }
 
-/// Visit the steps that strand `strand` takes after `from`, reading on the way `from` faces:
-/// along the reference path `path`, with the strand's allele of each edit site of `edits_on`
-/// on it, and along the strand's walk across each top-level site of `entered` that it enters,
-/// other than `left`. Visit each step's node, read the way the walk reads it, and its bases,
-/// until `visit` returns false or the path ends. The path nodes that edit sites cover give
-/// their bases with the last of them.
-static void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
-                    const unordered_map<handle_t, pair<const StagedSite*, bool>>& entered,
-                    const unordered_map<nid_t, vector<const StagedSite*>>& edits_on,
-                    path_handle_t path, handle_t from, int strand, const StagedSite* left,
-                    const function<bool(handle_t, const string&)>& visit) {
+void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
+             const unordered_map<handle_t, pair<const StagedSite*, bool>>& entered,
+             const unordered_map<nid_t, vector<const StagedSite*>>& edits_on, path_handle_t path,
+             handle_t from, int strand, const StagedSite* left,
+             const function<bool(handle_t, const string&)>& visit) {
     handle_t at = from;
     while (true) {
         const auto entering = entered.find(at);
