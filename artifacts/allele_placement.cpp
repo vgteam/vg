@@ -69,8 +69,8 @@ static vector<pair<uint64_t, uint32_t>> rare_kmers(const string& bases, size_t k
 
 /// Return the offsets in `first` and `second` of the matches of the k-mers of `pass` that both
 /// have, as the longest chain of them that goes forward in both, in order.
-static vector<pair<uint32_t, uint32_t>> chained_matches(const string& first, const string& second,
-                                                        const AnchorPass& pass) {
+vector<pair<uint32_t, uint32_t>> chained_matches(const string& first, const string& second,
+                                                 const AnchorPass& pass) {
     vector<pair<uint32_t, uint32_t>> matches;
     {
         const vector<pair<uint64_t, uint32_t>> in_first = rare_kmers(first, pass.kmer, pass.most);

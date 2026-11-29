@@ -73,6 +73,11 @@ struct Placement {
  * runs.
  * @return The runs of the alignment, from the start of both strings to their ends.
  */
+/// Return the offsets in `first` and `second` of the matches of the k-mers of `pass` that both
+/// have, as the longest chain of them that goes forward in both, in order.
+vector<pair<uint32_t, uint32_t>> chained_matches(const string& first, const string& second,
+                                                 const AnchorPass& pass);
+
 vector<AlignmentRun> align_anchored(const string& first, const string& second,
                                     const PlacementParams& params, Placement* counts = nullptr);
 

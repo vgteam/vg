@@ -361,16 +361,8 @@ static vector<pair<bool, size_t>> occurrences(const string& forward, const strin
 /// set `why` to why there are none. Each probe is the shortest of `probe_lengths` that occurs
 /// once in the contig, in either orientation; a probe that does not occur at its shortest
 /// length is not found.
-/// Where an allele was cut out of a contig: whether out of its reverse complement, and where in
-/// that sequence.
-struct CutAt {
-    bool reverse = false;
-    size_t start = 0;
-    size_t end = 0;
-};
-
 static optional<string> cut_out(const string& contig, const string& before, const string& after,
-                                string& why, CutAt* at = nullptr) {
+                                string& why) {
     const string backward = reverse_complement(contig);
     optional<pair<bool, size_t>> found[2];
     size_t lengths[2] = {0, 0};
@@ -404,9 +396,6 @@ static optional<string> cut_out(const string& contig, const string& before, cons
     if (end < start) {
         why = "bounds out of order";
         return std::nullopt;
-    }
-    if (at != nullptr) {
-        *at = CutAt{found[0]->first, start, end};
     }
     return (found[0]->first ? backward : contig).substr(start, end - start);
 }
@@ -658,10 +647,10 @@ void AssemblyProposer::finish(const Parts& parts, const AlleleSplicer& splicer, 
             if (why.empty()) {
                 allele = cut_from(contigs, windows[strand]->before, windows[strand]->after, why);
                 if (!allele) {
-                    // The strand's called allele with each site under the site that can be cut
-                    // out of the contigs in place of what is called there.
+                    // The strand's called allele with what the contigs put in its place
+                    // between the k-mers they share with it.
                     string unused;
-                    allele = composite(parts, splicer, site, *windows[strand], contigs, unused);
+                    allele = composite(*windows[strand], contigs, unused);
                     if (allele) {
                         why.clear();
                         ++counted.composites;
@@ -774,110 +763,50 @@ void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,
     }
 }
 
-optional<string> AssemblyProposer::composite(const Parts& parts, const AlleleSplicer& splicer,
-                                             const StagedSite& site, const Window& window,
+optional<string> AssemblyProposer::composite(const Window& window,
                                              const map<string, string>& contigs,
                                              string& why) const {
-    const HandleGraph& graph = *parts.graph;
-    const Traversal& walk = window.walk;
-    // The strand's bases from the start of `window.before` on: its flank, then its walk from the
-    // second step, then the rest of its flank after. Where each step of the walk starts in them.
-    const size_t count = walk.size();
-    vector<size_t> starts(count + 1);
-    starts[0] = window.before.size() - window.start_bound;
-    for (size_t k = 0; k < count; ++k) {
-        starts[k + 1] = starts[k] + window.steps[k].size();
+    // The strand's called bases between the site's bounds.
+    string called;
+    for (size_t k = 1; k + 1 < window.steps.size(); ++k) {
+        called += window.steps[k];
     }
-    string strand = window.before;
-    for (size_t k = 1; k < count; ++k) {
-        strand += window.steps[k];
-    }
-    strand += window.after.substr(std::min(window.after.size(), window.end_bound));
-    // The first visit of each node of the walk, by handle.
-    unordered_map<handle_t, size_t> visit;
-    for (size_t k = 0; k < count; ++k) {
-        visit.try_emplace(walk[k], k);
-    }
-    // Each site under the site whose bases between its bounds, in the strand's bases, can be cut
-    // out of a contig.
-    struct Piece {
-        size_t from;
-        size_t to;
-        size_t contig;
-        CutAt at;
-        string bases;
-    };
-    vector<Piece> found;
-    vector<const string*> contig_bases;
-    for (const auto& contig : contigs) {
-        contig_bases.push_back(&contig.second);
-    }
-    splicer.for_each_under(site.record_key, [&](const StagedSite& under) {
-        if (parts.sites->is_edit(under.net)) {
-            return;
-        }
-        const auto first = visit.find(parts.sites->get_site_start(under.net));
-        const auto last = visit.find(parts.sites->get_site_end(under.net));
-        if (first == visit.end() || last == visit.end() || last->second <= first->second) {
-            return;
-        }
-        const size_t from = starts[first->second + 1];
-        const size_t to = starts[last->second];
-        const string before = strand.substr(from > probe_max ? from - probe_max : 0,
-                                            std::min(from, probe_max));
-        const string after = strand.substr(to, probe_max);
-        for (size_t c = 0; c < contig_bases.size(); ++c) {
-            string missed;
-            CutAt at;
-            if (optional<string> piece = cut_out(*contig_bases[c], before, after, missed, &at)) {
-                found.push_back(Piece{from, to, c, at, std::move(*piece)});
-            }
-        }
-    });
-    // The pieces kept are a chain: in the order of the strand, apart on it, and in the same order
-    // in one contig read one way, with as many bases between each two in the contig as the strand
-    // has between them, since every difference between the two lies at a site. Of the chains,
-    // the one that puts in the most of the strand's called bases.
-    std::ranges::sort(found, {}, [](const Piece& piece) {
-        return std::tie(piece.from, piece.to, piece.contig);
-    });
-    vector<size_t> best(found.size());
-    vector<size_t> before_it(found.size(), found.size());
-    for (size_t j = 0; j < found.size(); ++j) {
-        best[j] = found[j].to - found[j].from + 1;
-        for (size_t i = 0; i < j; ++i) {
-            const Piece& a = found[i];
-            const Piece& b = found[j];
-            if (a.to <= b.from && a.contig == b.contig && a.at.reverse == b.at.reverse
-                && a.at.end <= b.at.start && b.at.start - a.at.end == b.from - a.to
-                && best[i] + (b.to - b.from + 1) > best[j]) {
-                best[j] = best[i] + (b.to - b.from + 1);
-                before_it[j] = i;
-            }
-        }
-    }
+    // Each contig replaces the called bases between the first and last of the k-mers that occur
+    // once in each, in the longest chain of them that goes forward in both, by its own bases
+    // between them. Read each contig the way that gives the longer chain.
+    const AnchorPass pass{31, 1};
     map<size_t, pair<size_t, string>> pieces;
-    if (!found.empty()) {
-        size_t at = (size_t)(std::ranges::max_element(best) - best.begin());
-        while (at < found.size()) {
-            pieces[found[at].from] = {found[at].to, found[at].bases};
-            at = before_it[at];
+    for (const auto& contig : contigs) {
+        const string backward = reverse_complement(contig.second);
+        const auto forward_chain = chained_matches(called, contig.second, pass);
+        const auto backward_chain = chained_matches(called, backward, pass);
+        const bool reverse = backward_chain.size() > forward_chain.size();
+        const auto& chain = reverse ? backward_chain : forward_chain;
+        if (chain.size() < 2) {
+            continue;
         }
+        const size_t from = chain.front().first;
+        const size_t to = chain.back().first + pass.kmer;
+        const string& bases = reverse ? backward : contig.second;
+        const auto next = pieces.lower_bound(from);
+        if ((next != pieces.end() && next->first < to)
+            || (next != pieces.begin() && std::prev(next)->second.first > from)) {
+            continue;
+        }
+        pieces[from] = {to, bases.substr(chain.front().second,
+                                         chain.back().second + pass.kmer - chain.front().second)};
     }
-    cerr << "[vg call] assembly: site " << site.id << ": " << pieces.size() << " of "
-         << found.size() << " pieces cut out at the sites under it are put in" << endl;
-    // The called allele, between the site's bounds, with each piece in place.
-    const size_t interior_from = starts[1];
-    const size_t interior_to = starts[count - 1];
+    if (pieces.empty()) {
+        why = "no contig shares a chain of k-mers with the called strand";
+        return std::nullopt;
+    }
     string allele;
-    size_t at = interior_from;
+    size_t at = 0;
     for (const auto& [from, piece] : pieces) {
-        allele += strand.substr(at, from - at);
-        allele += piece.second;
+        allele += called.substr(at, from - at) + piece.second;
         at = piece.first;
     }
-    allele += strand.substr(at, interior_to - at);
-    return allele;
+    return allele + called.substr(at);
 }
 
 }

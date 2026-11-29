@@ -98,9 +98,8 @@ struct AssemblyCounts {
  * either orientation. The end bound is found likewise from the start of the end bound node. The
  * allele is the contig's bases between the two, read the way the probes read. A strand is left
  * as called where the assembler fails, or two contigs give different alleles. Where no contig
- * holds both bounds in one orientation and in order, the strand's allele is what it is called as,
- * with the allele of each site under the site that can be cut out of the contigs at that site's
- * own bounds in its place (`composite`), and it is left as called where none can.
+ * holds both bounds in one orientation and in order, the strand's allele is what it is called as
+ * with what the contigs put in its place between the k-mers they share with it (`composite`).
  */
 class AssemblyProposer {
 public:
@@ -171,15 +170,13 @@ private:
                  const vector<Alignment>& region, vector<AlleleProposal>& proposals) const;
 
     /**
-     * Return the bases between `site`'s bounds that the strand of `window` is called as, with the
-     * bases between the bounds of each site under it, where the strand's walk visits both, put
-     * in as the contigs of `contigs` give them, cut out between probes taken from the strand's
-     * bases as at the site itself. A site under one put in is passed over. Return nothing, and
-     * set `why`, where no site can be cut out.
+     * Return the bases between the site's bounds that the strand of `window` is called as, with
+     * the bases each contig of `contigs` puts there in their place: those between the outermost
+     * k-mers of the longest chain of k-mers that occur once in each and go forward in both.
+     * Return nothing, and set `why`, where no contig shares such a chain with the strand.
      */
-    optional<string> composite(const Parts& parts, const AlleleSplicer& splicer,
-                               const StagedSite& site, const Window& window,
-                               const map<string, string>& contigs, string& why) const;
+    optional<string> composite(const Window& window, const map<string, string>& contigs,
+                               string& why) const;
 
     AssemblyOptions options;
     AssemblyCounts counted;
