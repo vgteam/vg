@@ -99,11 +99,13 @@ vector<size_t> large_indel_mappings(const Alignment& aln);
 /**
  * Return the allele `contigs` give a strand between a site's bounds, where `before` is the
  * strand's bases up to the end of the start bound node, `called` what it is called as between
- * the bounds and `after` its bases from the start of the end bound node: cut at the anchors
- * nearest the bounds (see `AssemblyProposer`). Where a contig has no anchor past a bound, the
- * called bases fill from that bound to the nearest anchor inside the site. Otherwise set `why`,
- * and `at_bound` where the nearest anchor outside a bound is not followed base for base to it,
- * and return nothing. Of several contigs, the one with the longest chain of anchors is cut.
+ * the bounds and `after` its bases from the start of the end bound node. At each bound, where the
+ * nearest anchor outside it is followed base for base to the bound, the contig is cut at the
+ * bound; otherwise the called bases are kept from the bound to the nearest anchor inside the
+ * site, and the contig is used from there (see `AssemblyProposer`). Of several contigs, the one
+ * with the longest chain of anchors is cut. Where no contig gives a cut at both bounds, set
+ * `why`, and `at_bound` where an outside anchor not followed to its bound left no inside anchor
+ * to fall back on, and return nothing.
  */
 optional<string> anchored_cut(const string& before, const string& called, const string& after,
                               const map<string, string>& contigs, string& why, bool& at_bound);
@@ -146,14 +148,15 @@ bool has_large_change(const Placement& placed);
  *
  * Each read set is assembled with hifiasm. A site strand's allele is cut out of a primary contig
  * by anchors: the 31-mers that occur once in the contig and once in the strand's bases around
- * the site, in the longest chain that goes forward in both (`chained_matches`). The last anchor
- * before the end of the start bound node and the first after the start of the end bound node
- * fix the cut, where the contig has the strand's bases from each to its bound; otherwise the
- * site strand is refused. Where the contig has no anchor past a bound, the strand's called bases
- * fill from that bound to the nearest anchor inside the site. The allele is placed on the
- * strand's called walk and kept only where it changes the walk by a large indel
- * (`has_large_change`). A site that is not made again with a kept allele is left to read
- * consensus as if it had not been given to the proposer.
+ * the site, in the longest chain that goes forward in both (`chained_matches`). At each bound,
+ * where the nearest anchor outside it is followed base for base to the bound, the contig is cut
+ * at the bound; otherwise the strand's called bases are kept from the bound to the nearest
+ * anchor inside the site, and the contig is used from there. A site strand is refused where the
+ * assembler fails or gives no primary contig, where no contig gives a cut at both bounds, or
+ * where the allele cannot be placed on the called walk. The allele is placed on the strand's
+ * called walk and kept only where it changes the walk by a large indel (`has_large_change`). A
+ * site that is not made again with a kept allele is left to read consensus as if it had not been
+ * given to the proposer.
  *
  * ## The region's reads
  *

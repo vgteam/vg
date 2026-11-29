@@ -114,11 +114,26 @@ TEST_CASE("An allele is cut out of a contig at the anchors nearest the bounds",
         const map<string, string> contigs{{"c", reversed(before + allele + after)}};
         REQUIRE(anchored_cut(before, called, after, contigs, why, at_bound) == allele);
     }
-    SECTION("A contig that does not follow its outside anchor to the bound is refused") {
-        // A base missing 10 bases before the start bound, between the last anchor and it.
+    SECTION("Where the outside anchor is not followed to the bound, called bases fill to an inside one") {
+        // A base missing 10 bases before the start bound, between the last anchor and it, and
+        // a change 20 bases inside the site, before the first inside anchor.
         string flank = before;
         flank.erase(flank.size() - 10, 1);
-        const map<string, string> contigs{{"c", flank + allele + after}};
+        string changed = allele;
+        changed[20] = changed[20] == 'A' ? 'C' : 'A';
+        const map<string, string> contigs{{"c", flank + changed + after}};
+        const optional<string> cut = anchored_cut(before, called, after, contigs, why, at_bound);
+        REQUIRE(cut);
+        // The called bases are kept from the bound to the first anchor inside, which starts past
+        // the changed base, and the contig is used from there.
+        REQUIRE(cut->substr(0, 21) == called.substr(0, 21));
+        REQUIRE(cut->substr(60) == allele.substr(60));
+    }
+    SECTION("Where the outside anchor is not followed and no anchor is inside, nothing is cut") {
+        string flank = before;
+        flank.erase(flank.size() - 10, 1);
+        // Inside the site the contig shares no 31-mer with the strand.
+        const map<string, string> contigs{{"c", flank + bases_of(300, 7) + after}};
         REQUIRE(!anchored_cut(before, called, after, contigs, why, at_bound));
         REQUIRE(at_bound);
     }

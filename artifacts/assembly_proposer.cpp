@@ -534,7 +534,7 @@ optional<string> anchored_cut(const string& before, const string& called, const 
                     spelled_out = true;
                 }
             }
-            if (!left_out && first_in) {
+            if (!from && first_in) {
                 from = first_in->second;
                 head = strand.substr(start_end, first_in->first - start_end);
             }
@@ -547,7 +547,7 @@ optional<string> anchored_cut(const string& before, const string& called, const 
                     spelled_out = true;
                 }
             }
-            if (!right_out && last_in) {
+            if (!to && last_in) {
                 to = last_in->second + k;
                 tail = strand.substr(last_in->first + k, end_start - last_in->first - k);
             }
