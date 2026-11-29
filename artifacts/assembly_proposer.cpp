@@ -681,8 +681,9 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts, const Allele
     for (size_t j = 0; j < jobs.size(); ++j) {
         assemble_set(*jobs[j].first, jobs[j].second);
     }
-    for (auto& [first, unit] : units) {
-        finish(parts, sites, unit, proposed);
+    // Each unit's windows and contigs are let go once its alleles are made.
+    for (auto unit = units.begin(); unit != units.end(); unit = units.erase(unit)) {
+        finish(parts, sites, unit->second, proposed);
     }
     std::ranges::sort(proposed, {}, [](const SiteProposals& run) { return run.run.members.front(); });
     return proposed;
@@ -922,7 +923,7 @@ void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,
         realigned.push_back(std::move(reads));
     }
     RealignParams params{.vg = own_executable().value_or("vg"),
-                         .threads = (size_t)assembler_threads,
+                         .threads = (size_t)std::max(1, omp_get_max_threads()),
                          .giraffe_arguments = options.giraffe_arguments};
     const char* kept = getenv("VG_ASSEMBLY_DIR");
     const bool keep = kept != nullptr && *kept != '\0';
