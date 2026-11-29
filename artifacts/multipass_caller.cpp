@@ -570,16 +570,6 @@ bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refus
     for (size_t k = 1; k < along.size(); ++k) {
         step_start[k] = step_start[k - 1] + graph.get_length(along[k - 1]);
     }
-    // Return the change in length that the allele strand `strand` carries at `site` makes.
-    auto change = [&](const StagedSite& site, int strand) -> int64_t {
-        const int ref = site.alleles.ref_allele;
-        const optional<int> carried = splicer.strand_traversal(site, strand);
-        if (!carried || *carried < 0 || ref < 0) {
-            return 0;
-        }
-        return (int64_t)site.alleles.sequence(graph, *carried).size()
-               - (int64_t)site.alleles.sequence(graph, ref).size();
-    };
     vector<vector<pair<size_t, size_t>>> guides(ploidy);
     for (int strand = 0; strand < (int)ploidy; ++strand) {
         vector<GuideSite> guide_sites;
@@ -596,16 +586,29 @@ bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refus
                 origins[m] + length - graph.get_length(walk.back()),
                 spelled ? (int64_t)spelled->size() - (int64_t)length : 0});
         }
-        // The edit sites between the sites, by the offset of their first node.
+        // The nodes the edit sites between the sites are on, by their offsets, with what the
+        // strand's bases there add to or take from the node's: the changes it carries, as
+        // spliced, where two changes that overlap leave one.
         vector<pair<size_t, int64_t>> edits;
+        unordered_set<nid_t> edited;
         for (const StagedSite* edit : plan.between) {
-            const nid_t node = graph.get_id(edit->alleles.walks.front().front());
-            for (size_t k = 0; k < along.size(); ++k) {
-                if (graph.get_id(along[k]) == node) {
-                    edits.emplace_back(step_start[k], change(*edit, strand));
-                    break;
-                }
+            for (const handle_t& step : edit->alleles.walks.front()) {
+                edited.insert(graph.get_id(step));
             }
+        }
+        const SpelledWalk& walk = walks[strand];
+        for (size_t k = 0, j = 0; k < along.size() && !edited.empty(); ++k) {
+            if (!edited.contains(graph.get_id(along[k]))) {
+                continue;
+            }
+            while (j < walk.steps.size() && walk.steps[j] != along[k]) {
+                ++j;
+            }
+            if (j == walk.steps.size()) {
+                break;
+            }
+            edits.emplace_back(step_start[k], (int64_t)(walk.starts[j + 1] - walk.starts[j])
+                                                  - (int64_t)graph.get_length(along[k]));
         }
         int64_t end = 0;
         guides[strand] = flat_guide(guide_sites, std::move(edits), reference.size(), end);
