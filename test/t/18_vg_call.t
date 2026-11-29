@@ -310,10 +310,10 @@ is $(grep -v "^#" nest_nested.vcf | awk 'length($4) == 1 && length($5) == 1' | w
 vg sim -x nest.gbz -n 300 -l 40 -a -s 31 --path "p2#0#chr1#0" > nest_hap.gam 2>/dev/null
 vg sim -x nest.gbz -n 300 -l 40 -a -s 37 --path "p2#1#chr1#0" >> nest_hap.gam 2>/dev/null
 vg call nest.gbz --read-likelihood --gam nest_hap.gam -t 1 -s samp --nested --phased 2>nest_hap_err.txt > nest_hap.vcf
-is $(grep -v "^#" nest_hap.vcf | awk '$2 == 30' | cut -f10 | cut -d: -f1) "1|0" \
-   "the parent is called het for the deletion that spans the nested chain"
-is $(grep -v "^#" nest_hap.vcf | awk '$2 == 51' | cut -f10 | cut -d: -f1) ".|1" \
-   "the nested SNP has an allele on strand 1 only, since strand 0 deletes the chain"
+is $(grep -v "^#" nest_hap.vcf | awk '$2 == 30' | cut -f10 | cut -d: -f1) "1|2" \
+   "the deletion that spans the nested chain is on strand 0, and strand 1 is * for its SNP there"
+is $(grep -v "^#" nest_hap.vcf | awk '$2 == 51' | cut -f10 | cut -d: -f1) "2|1" \
+   "the nested SNP is on strand 1 only, and strand 0 is * since it deletes the chain"
 # The nested check applies the written lines to each strand: the parent's deletion and the nested
 # SNP spell both strands of the one top-level site.
 VG_CHECK_NESTED_RECORDS=1 vg call nest.gbz --read-likelihood --gam nest_hap.gam -t 1 -s samp --nested --phased \
@@ -345,12 +345,12 @@ calls_of() {
 }
 vg call nest_off.gbz --read-likelihood --gam nest_off.gam -t 1 -s samp --mismap-max 0.95 \
     2>/dev/null > nest_off.vcf
-is "$(calls_of nest_off.vcf)" "47:2|1 71:0|1 " \
+is "$(calls_of nest_off.vcf)" "47:1|2 71:0|1 " \
    "by default the insertion is called on both strands, and the SNP on one"
 vg call nest_off.gbz --read-likelihood --gam nest_off.gam -t 1 -s samp --mismap-max 0.95 \
     --no-group-candidates 2>/dev/null > nest_off_walks.vcf
-is "$(calls_of nest_off_walks.vcf)" "29:0|1 47:1|. 71:1|. " \
-   "with --no-group-candidates a deletion is called on one strand"
+is "$(calls_of nest_off_walks.vcf)" "29:2|1 47:1|2 71:1|2 " \
+   "with --no-group-candidates a deletion is called on one strand, which is * in the other's records"
 
 rm -f x.vg x.gbz x.gbwt sim.gam x.pack call.vcf callg.vcf callz.vcf callg.6 callz.6 \
       callrl_nopack.vcf callrl_nopack_z.vcf rl_autoz_full.vcf rl_autoz.vcf rl_explicit_z.vcf \
