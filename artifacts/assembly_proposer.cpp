@@ -485,16 +485,8 @@ double AssemblyProposer::share_at(const Parts& parts, const AlleleSplicer& splic
     return std::max(shares[0], shares[1]);
 }
 
-/// Return the allele `contigs` give a strand between a site's bounds, where `before` is the
-/// strand's bases up to the end of the start bound node, `called` what it is called as between
-/// the bounds and `after` its bases from the start of the end bound node: cut by anchors (see
-/// `AssemblyProposer`). Where a contig has no anchor past a bound, the strand's called bases fill
-/// from the bound to the nearest anchor inside the site. Otherwise set `why`, and `at_bound`
-/// where the nearest anchor outside a bound is not followed base for base to it, and return
-/// nothing.
-static optional<string> anchored_cut(const string& before, const string& called,
-                                     const string& after, const map<string, string>& contigs,
-                                     string& why, bool& at_bound) {
+optional<string> anchored_cut(const string& before, const string& called, const string& after,
+                              const map<string, string>& contigs, string& why, bool& at_bound) {
     const string strand = before + called + after;
     const size_t start_end = before.size();
     const size_t end_start = before.size() + called.size();

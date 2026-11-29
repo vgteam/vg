@@ -6,6 +6,9 @@
 #include "../assembly_proposer.hpp"
 #include "../off_panel.hpp"
 
+#include <map>
+#include <string>
+
 namespace vg {
 namespace unittest {
 
@@ -69,6 +72,68 @@ TEST_CASE("A placed allele is kept only with a large insertion or deletion",
     REQUIRE(!has_large_change(placed));
     placed.runs.push_back({AlignmentOp::Deletion, LARGE_INDEL_MIN_LENGTH});
     REQUIRE(has_large_change(placed));
+}
+
+namespace {
+
+/// Return `length` bases from a fixed generator, so that every 31-mer is unique in practice.
+string bases_of(size_t length, uint32_t seed) {
+    string out;
+    uint32_t state = seed;
+    for (size_t i = 0; i < length; ++i) {
+        state = state * 1664525u + 1013904223u;
+        out += "ACGT"[(state >> 16) & 3];
+    }
+    return out;
+}
+
+string reversed(const string& bases) {
+    string out(bases.rbegin(), bases.rend());
+    for (char& base : out) {
+        base = base == 'A' ? 'T' : base == 'C' ? 'G' : base == 'G' ? 'C' : 'A';
+    }
+    return out;
+}
+
+}
+
+TEST_CASE("An allele is cut out of a contig at the anchors nearest the bounds",
+          "[assembly_proposer]") {
+    const string before = bases_of(400, 1);
+    const string called = bases_of(300, 2);
+    const string after = bases_of(400, 3);
+    // The assembled allele: the called bases with 120 bases inserted in the middle.
+    const string allele = called.substr(0, 150) + bases_of(120, 4) + called.substr(150);
+    string why;
+    bool at_bound = false;
+    SECTION("A contig that holds both flanks gives the allele between them") {
+        const map<string, string> contigs{{"c", bases_of(50, 5) + before + allele + after}};
+        REQUIRE(anchored_cut(before, called, after, contigs, why, at_bound) == allele);
+    }
+    SECTION("A contig read the other way gives the same allele") {
+        const map<string, string> contigs{{"c", reversed(before + allele + after)}};
+        REQUIRE(anchored_cut(before, called, after, contigs, why, at_bound) == allele);
+    }
+    SECTION("A contig that does not follow its outside anchor to the bound is refused") {
+        // A base missing 10 bases before the start bound, between the last anchor and it.
+        string flank = before;
+        flank.erase(flank.size() - 10, 1);
+        const map<string, string> contigs{{"c", flank + allele + after}};
+        REQUIRE(!anchored_cut(before, called, after, contigs, why, at_bound));
+        REQUIRE(at_bound);
+    }
+    SECTION("Where a contig does not reach past the start bound, the called bases fill to it") {
+        // The contig starts 40 bases inside the site.
+        const map<string, string> contigs{{"c", allele.substr(40) + after}};
+        const optional<string> cut = anchored_cut(before, called, after, contigs, why, at_bound);
+        REQUIRE(cut);
+        REQUIRE(*cut == allele);
+    }
+    SECTION("A contig that shares no anchor with the strand gives nothing") {
+        const map<string, string> contigs{{"c", bases_of(2000, 6)}};
+        REQUIRE(!anchored_cut(before, called, after, contigs, why, at_bound));
+        REQUIRE(!at_bound);
+    }
 }
 
 }

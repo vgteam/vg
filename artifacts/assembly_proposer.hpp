@@ -9,6 +9,8 @@
 #include <array>
 #include <cstddef>
 #include <iostream>
+#include <map>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -93,6 +95,18 @@ double local_share(const vector<size_t>& step_lengths, const vector<ReadMarks>& 
 /// Return the steps of `aln`'s path, by mapping index, at which it has an insertion or a
 /// deletion of `LARGE_INDEL_MIN_LENGTH` bases or more, an unaligned end among them.
 vector<size_t> large_indel_mappings(const Alignment& aln);
+
+/**
+ * Return the allele `contigs` give a strand between a site's bounds, where `before` is the
+ * strand's bases up to the end of the start bound node, `called` what it is called as between
+ * the bounds and `after` its bases from the start of the end bound node: cut at the anchors
+ * nearest the bounds (see `AssemblyProposer`). Where a contig has no anchor past a bound, the
+ * called bases fill from that bound to the nearest anchor inside the site. Otherwise set `why`,
+ * and `at_bound` where the nearest anchor outside a bound is not followed base for base to it,
+ * and return nothing. Of several contigs, the one with the longest chain of anchors is cut.
+ */
+optional<string> anchored_cut(const string& before, const string& called, const string& after,
+                              const map<string, string>& contigs, string& why, bool& at_bound);
 
 /// Return whether `placed` changes the walk by an insertion or deletion of
 /// `LARGE_INDEL_MIN_LENGTH` bases or more.

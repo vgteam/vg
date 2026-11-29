@@ -465,6 +465,44 @@ run, of one snarl or of several, and how many of them are called with such an al
 consensus alleles of those sites are a walk with changes and how many are given as bases, and
 how many snarls were over a limit of the scorer.
 
+### Alleles assembled from the reads (`--assemble-alleles`)
+
+Read consensus needs reads that span a snarl, and builds no allele longer than the scorer aligns of
+a read. With `--assemble-alleles`, off by default, a top-level snarl it cannot take for either
+reason can gain an allele assembled from a strand's reads. It needs `--phased` and
+`--preset ont`, and runs `hifiasm`, found on `PATH`, and giraffe, as further runs of this program.
+It runs in the same step as read consensus, before it.
+
+1. **Selection.** On each strand, the reads that the strand's own nodes favour are placed on the
+   strand's called walk inside the snarl. A snarl is selected where, on either strand, at least a
+   tenth of the strand's reads over one kilobase of the walk have an insertion, deletion or
+   unaligned end of 50 bases or more there.
+2. **Units.** A strand's read window is the nodes its called walk takes within 300 kb of the
+   snarl, across the reference path and the neighbouring top-level snarls' called walks. Selected
+   snarls whose windows share a node are one unit.
+3. **Assembly.** A read with a record of at least 1 kb on the unit's window goes to the strand
+   whose own nodes, those its whole called walk visits and the other strand's does not, it has
+   more bases on, and to both on a tie. Each strand's reads, whole, are assembled with hifiasm's
+   ONT mode, and its primary contigs are taken.
+4. **The allele.** Each snarl strand of the unit is cut out of a contig at the 31-mers that occur
+   once in the contig and once in the strand's bases around the snarl, in the longest chain that
+   goes forward in both: the nearest outside each bound, where the contig has the strand's bases
+   from it to the bound. Where the contig has no anchor past a bound, the strand's called bases
+   fill from that bound to the nearest anchor inside. A strand whose outside anchor is not
+   followed base for base to its bound gets no allele.
+5. **The test.** The allele is placed on the strand's called walk as changes to its steps, and is
+   kept only where those changes hold an insertion or deletion of 50 bases or more.
+6. **Scoring.** The reads with a record on the snarl's nodes are aligned with giraffe to each kept
+   allele with 100 kb of its strand on either side. Such a read is scored against the new allele by
+   that alignment and against the other alleles by its own record, over the same bases of the
+   read, with the lower of the two mapping qualities.
+
+The snarl is then made again with its reference allele, each strand's called allele and the kept
+alleles, genotyped, and filed in place of the old one, as a [run of one](#a-run-as-one-site); the
+snarls under it are removed. A snarl that keeps no allele, or is not made again, is given to read
+consensus as if it had not been selected. Records whose called genotype has an assembled allele
+carry `INFO/AS`.
+
 ## Ploidy
 
 A site's ploidy comes from a ploidy BED of `CHROM START END PLOIDY` lines, given as a file with
@@ -791,6 +829,7 @@ over the run. A `[vg call] flatten check:` line reports the runs checked and the
 | `INFO/SB` | not strand bias: on a block record, its index counting from 0 among the site's block records, and the number of block records the site writes (see [Reporting each difference once](#reporting-each-difference-once)); likewise on a [flat record](#flat-records) |
 | `INFO/FL` | the record is a [flat record](#flat-records), written with `--flatten-records` |
 | `INFO/RC` | the called genotype of the record's snarl, or of its [merged site](#a-run-as-one-site), has an [allele built from the reads](#alleles-built-from-the-reads---read-consensus), written with `--read-consensus`; on a flat record, the called genotype of its top-level snarl or of a snarl nested in it has one |
+| `INFO/AS` | the called genotype of the record's snarl, or on a flat record of its top-level snarl or of a snarl nested in it, has an [allele assembled from the reads](#alleles-assembled-from-the-reads---assemble-alleles), written with `--assemble-alleles` |
 | `FILTER=noreads` | the site had no reads, so no genotype is called (`GT` is `./.`). Such a record is written only with `--genotype-snarls`, which also writes reference calls |
 | `FILTER=lowconf` | `GQN` is below `--min-confidence`, when that is above 0 |
 
@@ -1345,6 +1384,7 @@ are also rejected when those are not in use. Other general options used on this 
 | [Mixture weights](read-likelihood-direct-genotyping.md#mixture-weights) | `--flat-mixture` |
 | [Depth term](read-likelihood-direct-genotyping.md#depth-term) | `--depth-term`, `--depth-count-raw` |
 | [Alleles built from the reads](#alleles-built-from-the-reads---read-consensus) | `--read-consensus`, `--consensus-min-gain` |
+| [Alleles assembled from the reads](#alleles-assembled-from-the-reads---assemble-alleles) | `--assemble-alleles` |
 | [Linkage](read-likelihood-linkage-model.md) | `--linkage-weight`, `--linkage-scale`, `--linkage-prior`, `--linkage-mutation`, `--hp-prior`, `--hp-prior-run` |
 | [Nested sites](#nested-sites) | `--nested`, `--no-nested`, `--group-candidates`, `--no-group-candidates`, `--atomize-blocks`, `--no-atomize-blocks`, `--flatten-records`, `--flatten-distance`, `--no-off-ref-nesting` |
 | [Ploidy](#ploidy) | `--ploidy`, `--ploidy-regex`, `--ploidy-bed`, `--ploidy-preset` |
