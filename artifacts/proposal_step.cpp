@@ -278,6 +278,22 @@ static vector<StagedSite*> consensus_sites(const vector<StagedSite*>& phased,
     return sites;
 }
 
+ProposalStep::Selection ProposalStep::select(const Parts& parts, const AlleleSplicer& splicer,
+                                             ReadConsensusStep& consensus,
+                                             AssemblyProposer& assembly,
+                                             const vector<StagedSite*>* consensus_sites,
+                                             const Dispatched* dispatched) {
+    Selection selected;
+    if (consensus_sites != nullptr) {
+        selected.consensus = consensus.select(parts, splicer, *consensus_sites);
+    }
+    if (dispatched != nullptr) {
+        selected.assembly = assembly.select(parts, splicer, dispatched->top_level,
+                                            dispatched->candidates);
+    }
+    return selected;
+}
+
 size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembly,
                          const Parts& parts) {
     counted = CommitCounts();
@@ -296,7 +312,8 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
     // Assembly first, so that the sites that keep no assembled allele go to read consensus.
     vector<SiteProposals> assembled;
     if (assembly.enabled()) {
-        assembled = assembly.propose(parts, splicer, dispatched.top_level, dispatched.candidates);
+        Selection selected = select(parts, splicer, consensus, assembly, nullptr, &dispatched);
+        assembled = assembly.propose(parts, dispatched.candidates, std::move(selected.assembly));
         // Each assembled site is made and genotyped from its reads, fetched again, before read
         // consensus is given the rest, so that a site that is not made goes to read consensus.
         AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
@@ -315,7 +332,9 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
     vector<SiteProposals> proposed;
     if (consensus.enabled()) {
         const StringAlignerParams& aligner = consensus.get_options().consensus.aligner;
-        proposed = consensus.propose(parts, splicer, sites, [&](SiteProposals& run) {
+        const Selection selected = select(parts, splicer, consensus, assembly, &sites, nullptr);
+        proposed = consensus.propose(parts, splicer, sites, *selected.consensus,
+                                     [&](SiteProposals& run) {
             build_site(parts, splicer, sites, aligner, run);
         });
     }

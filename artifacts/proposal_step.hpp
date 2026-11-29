@@ -98,6 +98,23 @@ public:
         unordered_map<const StagedSite*, size_t> order;
     };
 
+    /// What the two selection tests select: runs of snarls for read consensus, and units of
+    /// top-level sites for assembly.
+    struct Selection {
+        optional<ReadConsensusStep::Selection> consensus;
+        AssemblyProposer::Selection assembly;
+    };
+
+    /**
+     * Run read consensus's selection at `consensus_sites` and assembly's at the candidates of
+     * `dispatched`, each where it is not null. Assembly is selected and proposes first, so that
+     * read consensus is selected at the snarls that keep no assembled allele.
+     */
+    static Selection select(const Parts& parts, const AlleleSplicer& splicer,
+                            ReadConsensusStep& consensus, AssemblyProposer& assembly,
+                            const vector<StagedSite*>* consensus_sites,
+                            const Dispatched* dispatched);
+
     /// Return the snarls with a phase and a call, and the sites assembly is given where it is on.
     static Dispatched dispatch(const Parts& parts, const AlleleSplicer& splicer,
                                ReadConsensusStep& consensus, const AssemblyProposer& assembly);

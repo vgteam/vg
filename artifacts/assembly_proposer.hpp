@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -183,18 +184,39 @@ public:
     /// Get what the proposer did.
     const AssemblyCounts& counts() const { return counted; }
 
+    /// What a selection holds.
+    struct Selected;
+    /// The sites selected and their units, from `select` to `propose`.
+    class Selection {
+    public:
+        Selection();
+        Selection(Selection&&) noexcept;
+        Selection& operator=(Selection&&) noexcept;
+        ~Selection();
+
+    private:
+        friend class AssemblyProposer;
+        unique_ptr<Selected> held;
+    };
+
     /**
-     * Select among `sites`, assemble the units of the selected sites, and propose the alleles
-     * kept.
+     * Select among `sites` those whose reads show a large indel, and group them into units.
      *
      * @param top_level The top-level sites with a phase and a call, whose strand walks make up
      * the strands' whole walks.
+     */
+    Selection select(const Parts& parts, const AlleleSplicer& splicer,
+                     const vector<StagedSite*>& top_level, const vector<StagedSite*>& sites);
+
+    /**
+     * Assemble the units of `selection`, made by `select` from `sites`, and propose the alleles
+     * kept.
+     *
      * @return The proposals of each site that keeps any, as a run of one whose member is its
      * index in `sites`.
      */
-    vector<SiteProposals> propose(const Parts& parts, const AlleleSplicer& splicer,
-                                  const vector<StagedSite*>& top_level,
-                                  const vector<StagedSite*>& sites);
+    vector<SiteProposals> propose(const Parts& parts, const vector<StagedSite*>& sites,
+                                  Selection&& selection);
 
 private:
     /// The strands' walks across the top-level sites of a contig.

@@ -566,17 +566,30 @@ optional<string> anchored_cut(const string& before, const string& called, const 
     return allele;
 }
 
-vector<SiteProposals> AssemblyProposer::propose(const Parts& parts, const AlleleSplicer& splicer,
-                                                const vector<StagedSite*>& top_level,
-                                                const vector<StagedSite*>& sites) {
+struct AssemblyProposer::Selected {
+    StrandWalks walks;
+    /// The units, by their first site.
+    map<size_t, Unit> units;
+};
+
+AssemblyProposer::Selection::Selection() = default;
+AssemblyProposer::Selection::Selection(Selection&&) noexcept = default;
+AssemblyProposer::Selection& AssemblyProposer::Selection::operator=(Selection&&) noexcept = default;
+AssemblyProposer::Selection::~Selection() = default;
+
+AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
+                                                     const AlleleSplicer& splicer,
+                                                     const vector<StagedSite*>& top_level,
+                                                     const vector<StagedSite*>& sites) {
     counted = AssemblyCounts();
     counted.sites = sites.size();
-    vector<SiteProposals> proposed;
+    Selection selection;
     if (sites.empty()) {
-        return proposed;
+        return selection;
     }
+    selection.held = std::make_unique<Selected>();
     const PathPositionHandleGraph& graph = *parts.graph;
-    StrandWalks walks;
+    StrandWalks& walks = selection.held->walks;
     for (const StagedSite* site : top_level) {
         walks.entered[parts.sites->get_site_start(site->net)] = {site, false};
         walks.entered[graph.flip(parts.sites->get_site_end(site->net))] = {site, true};
@@ -640,13 +653,25 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts, const Allele
             }
         }
     }
-    map<size_t, Unit> units;
+    map<size_t, Unit>& units = selection.held->units;
     for (size_t k = 0; k < selected.size(); ++k) {
         Unit& unit = units[root(k)];
         unit.members.push_back(selected[k]);
         unit.windows.push_back(std::move(windows[k]));
     }
     counted.units = units.size();
+    return selection;
+}
+
+vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
+                                                const vector<StagedSite*>& sites,
+                                                Selection&& selection) {
+    vector<SiteProposals> proposed;
+    if (!selection.held) {
+        return proposed;
+    }
+    const StrandWalks& walks = selection.held->walks;
+    map<size_t, Unit>& units = selection.held->units;
     // Write each unit's read sets, assemble them, as many at once as the threads allow, and then
     // cut, place and align each unit's alleles, in the order of the units.
     vector<pair<Unit*, size_t>> jobs;

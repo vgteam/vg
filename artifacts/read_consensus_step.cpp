@@ -38,22 +38,6 @@ struct ReadConsensusStep::RunFinding {
     bool treats() const { return strands[0].consensus || strands[1].consensus; }
 };
 
-struct ReadConsensusStep::Alone {
-    /// Whether the site has a called sequence and enough spanning reads to be in a run.
-    bool measured = false;
-    /// Whether the span summary says the site's reads can gain `min_gain` nats by an allele.
-    bool can_disagree = false;
-    /// The most bases a called sequence has between the bounds.
-    size_t longest = 0;
-    /// One read's say for each spanning read that no allele explains.
-    double signal = 0.0;
-    /// The longest gap that enough reads to gain `min_gain` nats have inside the node of the
-    /// start bound or in the nodes before it, and inside that of the end bound or in the nodes
-    /// after it (`SpanSummary::start_gap`, `end_gap`).
-    size_t start_gap = 0;
-    size_t end_gap = 0;
-};
-
 ReadConsensusStep::Alone ReadConsensusStep::measure(const Parts& parts,
                                                     const AlleleSplicer& splicer,
                                                     const StagedSite& site) const {
@@ -627,31 +611,27 @@ bool ReadConsensusStep::spanned(const Parts& parts, const AlleleSplicer& splicer
     return alone.measured && alone.longest <= max_bases;
 }
 
-vector<SiteProposals> ReadConsensusStep::propose(const Parts& parts, const AlleleSplicer& splicer,
-                                                 const vector<StagedSite*>& snarls,
-                                                 const BuildSite& build) {
-    counted = ReadConsensusCounts();
-    counted.sites = snarls.size();
-    // The edit sites inside each node, which a run is not made one site across where a change
-    // is called at one.
-    index_edit_sites(parts);
-
+ReadConsensusStep::Selection ReadConsensusStep::select(const Parts& parts,
+                                                      const AlleleSplicer& splicer,
+                                                      const vector<StagedSite*>& snarls) {
     set_limits(parts);
     AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
     calculator.set_counted_fetches(false);
+    Selection selected;
     // What each site's span summary says of it on its own.
-    vector<Alone> alone(snarls.size());
+    selected.alone.resize(snarls.size());
 #pragma omp parallel for schedule(dynamic, 64)
     for (size_t i = 0; i < snarls.size(); ++i) {
-        alone[i] = measure(parts, splicer, *snarls[i]);
+        selected.alone[i] = measure(parts, splicer, *snarls[i]);
     }
+    calculator.set_counted_fetches(true);
 
     // The runs of several sites that are tested. Each site is in at most one.
-    const vector<Run> tested = find_runs(parts, snarls, alone);
+    selected.tested = find_runs(parts, snarls, selected.alone);
     const size_t none = std::numeric_limits<size_t>::max();
     vector<size_t> run_of(snarls.size(), none);
-    for (size_t r = 0; r < tested.size(); ++r) {
-        for (const size_t i : tested[r].members) {
+    for (size_t r = 0; r < selected.tested.size(); ++r) {
+        for (const size_t i : selected.tested[r].members) {
             run_of[i] = r;
         }
     }
@@ -660,8 +640,24 @@ vector<SiteProposals> ReadConsensusStep::propose(const Parts& parts, const Allel
     // own. They are taken in the order of the lowest node ID of a run's first bound, and of a
     // site's start bound, so that work on neighbouring sites is done together and finds their
     // reads cached.
-    const vector<Work> work = order_work(parts, snarls, alone, tested, run_of);
-    vector<SiteProposals> proposed = treat_all(parts, splicer, snarls, alone, tested, work, build);
+    selected.work = order_work(parts, snarls, selected.alone, selected.tested, run_of);
+    return selected;
+}
+
+vector<SiteProposals> ReadConsensusStep::propose(const Parts& parts, const AlleleSplicer& splicer,
+                                                 const vector<StagedSite*>& snarls,
+                                                 const Selection& selected,
+                                                 const BuildSite& build) {
+    counted = ReadConsensusCounts();
+    counted.sites = snarls.size();
+    // The edit sites inside each node, which a run is not made one site across where a change
+    // is called at one.
+    index_edit_sites(parts);
+    set_limits(parts);
+    AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
+    calculator.set_counted_fetches(false);
+    vector<SiteProposals> proposed = treat_all(parts, splicer, snarls, selected.alone,
+                                               selected.tested, selected.work, build);
     calculator.set_counted_fetches(true);
     edit_sites_on.clear();
     return proposed;

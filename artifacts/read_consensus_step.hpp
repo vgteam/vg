@@ -191,23 +191,24 @@ public:
     /// Makes the site of a run's proposals, while this thread holds the reads fetched for them.
     using BuildSite = function<void(SiteProposals&)>;
 
-    /**
-     * Propose alleles at `snarls`, the staged snarls with a phase and a call, and call `build` at
-     * each run that is treated.
-     *
-     * @return The treated runs with their proposals: the runs of several sites, then the sites on
-     * their own, each in the order of `snarls`.
-     */
-    vector<SiteProposals> propose(const Parts& parts, const AlleleSplicer& splicer,
-                                  const vector<StagedSite*>& snarls, const BuildSite& build);
-
-private:
     /// What the step knows of one site on its own.
-    struct Alone;
+    struct Alone {
+        /// Whether the site has a called sequence and enough spanning reads to be in a run.
+        bool measured = false;
+        /// Whether the span summary says the site's reads can gain `min_gain` nats by an allele.
+        bool can_disagree = false;
+        /// The most bases a called sequence has between the bounds.
+        size_t longest = 0;
+        /// One read's say for each spanning read that no allele explains.
+        double signal = 0.0;
+        /// The longest gap that enough reads to gain `min_gain` nats have inside the node of the
+        /// start bound or in the nodes before it, and inside that of the end bound or in the nodes
+        /// after it (`SpanSummary::start_gap`, `end_gap`).
+        size_t start_gap = 0;
+        size_t end_gap = 0;
+    };
     /// A run of neighbouring sites of one chain, or one site.
     using Run = SiteRun;
-    /// What the step found at one run.
-    struct RunFinding;
     /// One item of the work that is done in parallel: a tested run, or a site on its own.
     struct Work {
         /// The lowest node ID of the run's first bound, or of the site's start bound.
@@ -217,6 +218,33 @@ private:
         /// The index of the tested run, or of the site.
         size_t index;
     };
+    /// What selection gives the step at a list of snarls: what each one's span summary says of
+    /// it, the runs of several that are tested, and the work in the order it is taken.
+    struct Selection {
+        vector<Alone> alone;
+        vector<Run> tested;
+        vector<Work> work;
+    };
+
+    /// Select at `snarls`, the staged snarls with a phase and a call: measure each, find the
+    /// runs to test, and order the work (see the class's description).
+    Selection select(const Parts& parts, const AlleleSplicer& splicer,
+                     const vector<StagedSite*>& snarls);
+
+    /**
+     * Propose alleles at `snarls`, the staged snarls with a phase and a call, by the work
+     * `selected` selects there, and call `build` at each run that is treated.
+     *
+     * @return The treated runs with their proposals: the runs of several sites, then the sites on
+     * their own, each in the order of `snarls`.
+     */
+    vector<SiteProposals> propose(const Parts& parts, const AlleleSplicer& splicer,
+                                  const vector<StagedSite*>& snarls, const Selection& selected,
+                                  const BuildSite& build);
+
+private:
+    /// What the step found at one run.
+    struct RunFinding;
 
     /// Set `max_bases`, `max_alignments` and `clamp` from the genotyper's calculator.
     void set_limits(const Parts& parts);
