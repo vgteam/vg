@@ -788,6 +788,11 @@ public:
  * Both score the pairing they find by the rules above. Inside a node that the read and the allele
  * share, both use the mapper's edits and neither aligns bases again.
  */
+/// Return the file to write what is found of `site` to, for debugging, where the environment
+/// variable VG_DUMP_SITE names the ID of its start node and VG_DUMP_DIR a directory, or nothing.
+optional<string> site_dump_file(const HandleGraph& graph, const MaterializedSite& site,
+                                const string& kind);
+
 class GraphAlignedAlleleLikelihoodCalculator : public AlleleLikelihoodCalculator {
 public:
 
