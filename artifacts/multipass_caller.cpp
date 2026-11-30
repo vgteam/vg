@@ -1354,10 +1354,14 @@ StrandAcross MultiPassCaller::strand_across(const StagedSite& site) const {
         across.end = gbwt::Node::encode(graph.get_id(run.reference_walk.steps.back()),
                                         graph.get_is_reverse(run.reference_walk.steps.back()));
         for (size_t strand = 0; strand < 2 && strand < run.strands.size() && run.phase_set >= 0; ++strand) {
-            const vector<size_t>& starts = run.strands[strand].walk.starts;
-            if (starts.size() >= 3) {
-                across.strands[strand] = run.strands[strand].sequence.substr(
-                    starts[1], starts[starts.size() - 2] - starts[1]);
+            const SpelledWalk& walk = run.strands[strand].walk;
+            vector<string> steps;
+            for (size_t k = 0; k + 1 < walk.starts.size(); ++k) {
+                steps.push_back(run.strands[strand].sequence.substr(walk.starts[k], walk.starts[k + 1] - walk.starts[k]));
+            }
+            if (steps.size() >= 2) {
+                across.strands[strand] = bases_between_bounds(steps, graph.get_sequence(walk.steps.front()),
+                                                              graph.get_sequence(walk.steps.back()));
             }
         }
         return across;
@@ -1371,11 +1375,12 @@ StrandAcross MultiPassCaller::strand_across(const StagedSite& site) const {
         StepSequences steps;
         if (splicer.strand_traversal(site, strand) && splicer.strand_walk(site, strand, walk, steps)
             && walk.size() >= 2) {
-            string bases;
-            for (size_t k = 1; k + 1 < walk.size(); ++k) {
-                bases += steps.empty() ? graph.get_sequence(walk[k]) : steps[k];
+            vector<string> bases;
+            for (size_t k = 0; k < walk.size(); ++k) {
+                bases.push_back(steps.empty() ? graph.get_sequence(walk[k]) : steps[k]);
             }
-            across.strands[strand] = std::move(bases);
+            across.strands[strand] = bases_between_bounds(bases, graph.get_sequence(walk.front()),
+                                                          graph.get_sequence(walk.back()));
         }
     }
     return across;

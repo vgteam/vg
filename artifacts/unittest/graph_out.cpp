@@ -72,6 +72,27 @@ TEST_CASE("A strand's steps are cut into called paths", "[graph_out][mosaic]") {
     }
 }
 
+TEST_CASE("The bases between a site's bound nodes take what the bound steps add, not their changes",
+          "[graph_out]") {
+    // An insertion just after the start bound node, given with its step, as the splicer gives it.
+    REQUIRE(bases_between_bounds({"ACGTACGTAC", "GG", "TTTT"}, "ACGTACGT", "TTTT") == "ACGG");
+    // And one just before the end bound node.
+    REQUIRE(bases_between_bounds({"ACGTACGT", "GG", "CATTTT"}, "ACGTACGT", "TTTT") == "GGCA");
+    // A bound node whose own bases changed, as an edit site on it changes them, is left out.
+    REQUIRE(bases_between_bounds({"ACGTTCGT", "GG", "TTATT"}, "ACGTACGT", "TTTT") == "GG");
+    // On a path, bases after the start bound on no node are between the bounds too.
+    bdsg::HashGraph graph;
+    make_line(graph);
+    CalledPath path{"chr1", 0, 1, 1, {step(1), step(2), step(3)}};
+    path.steps[0].after = "AC";
+    const OutputGraph out(graph, {path}, false);
+    size_t compared = 0;
+    const vector<StrandAcross> across{StrandAcross{gbwt::Node::encode(1, false), gbwt::Node::encode(3, false),
+                                                   {bases_between_bounds({"ACGTACGTAC", "GG", "TTTT"}, "ACGTACGT", "TTTT"), std::nullopt}}};
+    REQUIRE(check_graph_out(out, {path}, graph, across, compared).empty());
+    REQUIRE(compared == 1);
+}
+
 TEST_CASE("A changed step becomes a new node with its bases, and identical changes share it",
           "[graph_out]") {
     bdsg::HashGraph graph;

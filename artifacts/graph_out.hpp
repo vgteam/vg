@@ -164,9 +164,19 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
                     const function<optional<pair<int, size_t>>(string_view)>& strand_of,
                     bool split);
 
+/**
+ * Return the bases a strand spells between a site's bound nodes, from the bases of each step of its
+ * walk across the site, `steps`, and the bases of its two bound nodes. Bases the first step has
+ * after its node's, as an insertion just after the start bound node, and bases the last step has
+ * before its node's, are between them; a bound step whose bases do not keep its node's is left out
+ * whole, so a change to the bound node itself, such as one of an edit site on it, is not.
+ */
+string bases_between_bounds(const vector<string>& steps, const string& start_node,
+                            const string& end_node);
+
 /// What each strand spells across one top-level site, or one run of flat records, between its
-/// start and end bound nodes (both left out), as the splicer spells it before the records are
-/// written.
+/// start and end bound nodes (see `bases_between_bounds`), as the splicer spells it before the
+/// records are written.
 struct StrandAcross {
     gbwt::node_type start = 0;
     gbwt::node_type end = 0;

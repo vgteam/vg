@@ -610,6 +610,26 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
     return counts;
 }
 
+string bases_between_bounds(const vector<string>& steps, const string& start_node,
+                            const string& end_node) {
+    string bases;
+    if (steps.size() < 2) {
+        return bases;
+    }
+    if (steps.front().compare(0, start_node.size(), start_node) == 0) {
+        bases += steps.front().substr(std::min(start_node.size(), steps.front().size()));
+    }
+    for (size_t k = 1; k + 1 < steps.size(); ++k) {
+        bases += steps[k];
+    }
+    const string& last = steps.back();
+    if (last.size() >= end_node.size()
+        && last.compare(last.size() - end_node.size(), end_node.size(), end_node) == 0) {
+        bases += last.substr(0, last.size() - end_node.size());
+    }
+    return bases;
+}
+
 vector<string> check_graph_out(const OutputGraph& graph, const vector<CalledPath>& paths,
                                const HandleGraph& input, const vector<StrandAcross>& across,
                                size_t& compared) {
