@@ -3,6 +3,7 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <ranges>
 #include <set>
 #include <unordered_set>
 #include <optional>
@@ -1630,6 +1631,8 @@ struct ParentSpan {
     size_t begin;
     size_t end;
     vector<bool> on;
+    /// The pieces of its strands' differences: a fragment and its steps from first to last.
+    vector<tuple<size_t, size_t, size_t>> pieces;
 };
 
 }
@@ -1711,29 +1714,44 @@ void BlockRecordWriter::route_flat(const HandleGraph& graph, FlatRun& run) const
             const auto pieces = pieces_in(s, bases[s][d].first, bases[s][d].second);
             if (std::ranges::any_of(pieces, [&](const auto& piece) { return nested.contains(piece.first); })) {
                 const FlatDifference& difference = run.strands[s].differences[d];
-                spans.push_back(ParentSpan{difference.ref_begin, difference.ref_end, vector<bool>(n, false)});
+                spans.push_back(ParentSpan{difference.ref_begin, difference.ref_end, vector<bool>(n, false), {}});
                 spans.back().on[s] = true;
+                for (const auto& piece : pieces) {
+                    spans.back().pieces.push_back(piece.first);
+                }
             }
         }
     }
     if (spans.empty()) {
         return;
     }
-    // Parents that overlap are one, which takes in each difference of its strands that touches
-    // it.
+    // Parents that overlap are one where they have a strand, or pieces of one fragment that
+    // overlap, in common. A parent takes in each difference of its strands that touches it.
+    auto joins = [&](const ParentSpan& a, const ParentSpan& b) {
+        const bool overlap = (a.begin < b.end && b.begin < a.end) || a.begin == b.begin;
+        return overlap && (std::ranges::any_of(std::views::iota((size_t)0, n), [&](size_t s) { return a.on[s] && b.on[s]; })
+                           || std::ranges::any_of(a.pieces, [&](const auto& p) {
+                                  return std::ranges::any_of(b.pieces, [&](const auto& q) {
+                                      return get<0>(p) == get<0>(q) && get<1>(p) <= get<2>(q) && get<1>(q) <= get<2>(p);
+                                  });
+                              }));
+    };
     for (bool changed = true; changed;) {
         changed = false;
-        std::ranges::sort(spans, {}, [](const ParentSpan& span) { return pair(span.begin, span.end); });
         vector<ParentSpan> joined;
         for (ParentSpan& span : spans) {
-            if (!joined.empty() && (span.begin < joined.back().end || span.begin == joined.back().begin)) {
-                joined.back().end = std::max(joined.back().end, span.end);
-                for (size_t s = 0; s < n; ++s) {
-                    joined.back().on[s] = joined.back().on[s] || span.on[s];
-                }
-            } else {
+            const auto into = std::ranges::find_if(joined, [&](const ParentSpan& other) { return joins(other, span); });
+            if (into == joined.end()) {
                 joined.push_back(std::move(span));
+                continue;
             }
+            into->begin = std::min(into->begin, span.begin);
+            into->end = std::max(into->end, span.end);
+            for (size_t s = 0; s < n; ++s) {
+                into->on[s] = into->on[s] || span.on[s];
+            }
+            into->pieces.insert(into->pieces.end(), span.pieces.begin(), span.pieces.end());
+            changed = true;
         }
         spans = std::move(joined);
         for (ParentSpan& span : spans) {
@@ -1766,7 +1784,7 @@ void BlockRecordWriter::route_flat(const HandleGraph& graph, FlatRun& run) const
     }
     for (const ParentSpan& span : spans) {
         bool written = false;
-        bool joins = false;
+        bool several = false;
         for (size_t s = 0; s < n; ++s) {
             if (!span.on[s]) {
                 continue;
@@ -1780,7 +1798,7 @@ void BlockRecordWriter::route_flat(const HandleGraph& graph, FlatRun& run) const
             }
             const auto first = (size_t)((int64_t)span.begin + shift);
             const auto past = (size_t)((int64_t)span.end + shift + inside);
-            joins = joins || std::ranges::none_of(run.strands[s].differences, [&](const FlatDifference& d) {
+            several = several || std::ranges::none_of(run.strands[s].differences, [&](const FlatDifference& d) {
                 return d.ref_begin == span.begin && d.ref_end == span.end;
             });
             const string& sequence = run.strands[s].sequence;
@@ -1808,7 +1826,7 @@ void BlockRecordWriter::route_flat(const HandleGraph& graph, FlatRun& run) const
             written = true;
         }
         parents += (size_t)written;
-        merged += (size_t)(written && joins);
+        merged += (size_t)(written && several);
     }
     // Each piece, cut against the fragment's bases there on the strands with it.
     vector<shared_ptr<FlatRun>> routes;
