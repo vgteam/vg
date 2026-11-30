@@ -647,6 +647,7 @@ bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refus
     }
     // The records are phased as the record of the run's first site is.
     run->phase_set = emit_phasing && orders_strands(phase) ? (int64_t)phase.phase_set : -1;
+    block_records.route_flat(graph, *run);
     // Whether the called genotype of a site of the run, or of a site under one, has an allele
     // built from the reads.
     auto note_consensus = [&](const StagedSite& at) {
@@ -1002,6 +1003,27 @@ static const char* const FL_HEADER_LINE =
     "the reference, or of a strand with the allele, that spells exactly the allele's bases, "
     "or . where no walk of whole nodes does\">";
 
+/// The header line of INFO/RT.
+static const char* const RT_HEADER_LINE =
+    "##INFO=<ID=RT,Number=A,Type=String,Description=\"Route of a parent flat record through "
+    "selected gRef fragments, per ALT, or . for an ALT with none. Pieces are joined by |, in ALT "
+    "order, each F:start-end@offset: the ALT has the bases start to end of contig F (1-based, "
+    "inclusive, in the fragment's unclipped coordinates) from its 0-based offset. A record is "
+    "a parent where a strand's difference from the reference holds a stretch of at least 50 "
+    "bases on F, and some strand on that stretch of F differs from F there. Its ALT is the "
+    "strand's bases with each such stretch given F's own bases, and the records on contig F "
+    "inside start-end, those of the strands that carry the ALT, give each strand's own bases "
+    "there. Every strand on that stretch of F has the parent, so two strands that differ only "
+    "inside it share an ALT. A parent's alleles keep their common first and last bases. Its AT "
+    "is . for an ALT with a route\">";
+
+void MultiPassCaller::index_route_fragments() {
+    route_fragments = vg::multipass::index_route_fragments(
+        graph, [&](const string& name) { return ref_paths.contains(name); },
+        [&](const string& name) { return (int64_t)ref_paths.offset_of(name); });
+    block_records.set_route_fragments(&route_fragments);
+}
+
 void MultiPassCaller::add_header_lines() {
     if (emit_phasing) {
         // FORMAT/PS is the VCF phase set, which phasing tools read. It is unrelated to INFO/PS,
@@ -1029,6 +1051,9 @@ void MultiPassCaller::add_header_lines() {
     }
     if (flatten_records) {
         output.add_info_line(FL_HEADER_LINE);
+    }
+    if (block_records.has_route_fragments()) {
+        output.add_info_line(RT_HEADER_LINE);
     }
 }
 
@@ -1648,6 +1673,9 @@ void MultiPassCaller::configure(const Settings& settings) {
         set_nested_calling(true);
     }
     set_off_reference_nesting(settings.off_reference_nesting);
+    if (flatten_records && off_reference_nesting) {
+        index_route_fragments();
+    }
     if (settings.linkage != nullptr) {
         set_linkage(settings.linkage, settings.gbwt, settings.sequence_to_haplotype);
         set_emit_phasing(settings.emit_phasing);

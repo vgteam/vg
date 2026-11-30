@@ -574,7 +574,8 @@ these cases:
   includes these sites, so genotyping these chains can change the phase written for other records
   and, under [`--regenotype`](#re-genotyping-from-the-phase), their genotypes.
 - When the reference paths include a [gRef fragment](#graph). A chain on a gRef fragment then gets
-  records, with the fragment as their contig.
+  records, with the fragment as their contig; with flat records, through a
+  [parent](#records-on-gref-fragments).
 
 ### Choosing among alleles that differ inside child chains
 
@@ -824,6 +825,54 @@ With the environment variable `VG_CHECK_FLAT_RECORDS` set, vg checks every run o
 have written their records: it puts the run's flat records back into the run's reference, taking
 for each strand the allele its GT entry names, and compares the result with the strand's sequence
 over the run. A `[vg call] flatten check:` line reports the runs checked and the runs that failed.
+For a run with [parents](#records-on-gref-fragments), the parents' ALTs are put in, so the result is
+compared with the strand's sequence with each route piece given the fragment's bases.
+
+#### Records on gRef fragments
+
+Where the reference paths include [gRef fragments](#graph), a flat record can be a **parent**, with
+records of its own on a fragment. A **stretch** of a strand on a selected fragment F is a longest
+part of the strand's walk that visits F's nodes forward, each further along F than the one
+before, with any other nodes between them except those of the contig the records are cut
+against; its bases on F are those from the first node of F it visits to the last. A stretch of
+fewer than 50 of F's bases is not one. A strand that leaves F for that contig, or goes back
+along F, and returns starts a new stretch.
+
+A difference of a strand is a parent where it holds bases of a stretch on F, and some strand
+with a stretch over the same bases of F, the **route**, differs from F there. Every strand on
+that route then has a parent, which covers the reference bases of the stretches of every strand
+on the route, and every difference of those strands that touches them, so that the strands on a
+route share the parent's REF. Parents that touch are one. The parent's ALT is the strand's bases
+over it with each of its stretches given F's own bases, so two strands that differ only inside
+their stretches share an ALT. `INFO/RT` gives the route of each ALT, `.` for an ALT with none:
+for each stretch, in ALT order, `F:start-end@offset`, where the ALT holds F's bases from `start`
+to `end` (1-based, inclusive, in F's unclipped coordinates under F's contig name) from its
+0-based `offset`. A parent's alleles keep the bases they share at their ends, so that the
+offsets hold, and its `INFO/AT` entry is `.` for an ALT with a route.
+
+The stretches on each route are then cut against F, as a run is cut against the reference, with
+F as the records' contig: each strand on the route is aligned to F's bases over the route between
+its steps on F's nodes that spell their nodes' bases. A strand not on the route has `.` in these
+records. They are made parents in turn where their strands follow another fragment. They belong
+to the parent's owner, and are numbered with its records.
+
+Every other difference is written as above: one that holds no stretch, and one whose strands on
+its routes all spell F there, whose bases are then F's already. A run is written without parents
+where its records cannot be made: where a strand follows one stretch of F twice, a parent would
+spell the reference or needs a base before the run's first, a stretch on a route lies partly in a
+parent, or a route's stretches cannot be aligned to F. A
+`[vg call] flatten routes:` line reports the stretches of 50 bases or more, those in a
+difference of their strand and those of these that differ from F, the parents and those that
+cover other reference bases than a strand's own difference would, the records on fragments, and
+the runs written without parents.
+
+With the environment variable `VG_CHECK_NESTED_RECORDS` set, vg checks the lines it writes on each
+contig against each strand of each run, and of each top-level site written without flat records.
+It first puts each parent back for each strand with an ALT that has a route: in each piece, the
+records on F inside it that give the strand an allele are applied to F's bases, themselves put
+back where they are parents. A record on a fragment that no parent applies is reported. The
+script `artifacts/scripts/expand_routes.py` puts parents back in the same way and writes a VCF
+with the records on fragments left out, for tools that read the reference contigs only.
 
 ### VCF fields
 
@@ -843,6 +892,7 @@ over the run. A `[vg call] flatten check:` line reports the runs checked and the
 | `FORMAT/PS` | the phase set |
 | `INFO/SB` | not strand bias: on a block record, its index counting from 0 among the site's block records, and the number of block records the site writes (see [Reporting each difference once](#reporting-each-difference-once)); likewise on a [flat record](#flat-records) |
 | `INFO/FL` | the record is a [flat record](#flat-records) |
+| `INFO/RT` | for each ALT of a [parent](#records-on-gref-fragments), its route through gRef fragments, `F:start-end@offset` per stretch joined by `\|`, or `.` |
 | `INFO/RC` | the called genotype of the record's snarl, or of its [merged site](#a-run-as-one-site), has an [allele built from the reads](#alleles-built-from-the-reads---read-consensus), written with `--read-consensus`; on a flat record, the called genotype of its top-level snarl or of a snarl nested in it has one |
 | `INFO/AS` | the called genotype of the record's snarl, or on a flat record of its top-level snarl or of a snarl nested in it, has an [allele assembled from the reads](#alleles-assembled-from-the-reads---assemble-alleles), written with `--assemble-alleles` |
 | `FILTER=noreads` | the site had no reads, so no genotype is called (`GT` is `./.`). Such a record is written only with `--genotype-snarls`, which also writes reference calls |

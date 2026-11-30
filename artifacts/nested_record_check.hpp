@@ -32,9 +32,13 @@ struct WrittenLine {
     string id;
     vector<string> alleles;
     string gt;
+    /// The route of each ALT through gRef fragments, from INFO/RT, or empty where the line has
+    /// none.
+    vector<string> routes;
 };
 
-/// Read a VCF line's contig, position, ID, alleles and first sample's GT, the first FORMAT key.
+/// Read a VCF line's contig, position, ID, alleles, INFO/RT and first sample's GT, the first
+/// FORMAT key.
 optional<WrittenLine> parse_written_line(const string& text);
 
 /**
@@ -47,6 +51,13 @@ optional<WrittenLine> parse_written_line(const string& text);
  * A top-level edit site is a region of its own, which holds the lines of its ID, or of its ID
  * with an index appended. The sites spell the nodes that hold edit sites as the reference, and
  * any other line is in the site that starts last at or before it.
+ *
+ * A parent, a line with a route through gRef fragments (INFO/RT), is first put back, for each
+ * strand with an ALT that has a route: in each piece `F:start-end@offset` of the route, the
+ * bases of the ALT from `offset`, which are F's bases start to end, are changed by applying the
+ * lines on contig F inside start-end that give the strand an allele, put back in turn where
+ * they are parents. A line on a fragment is then part of the parent that applied it, and so
+ * of the parent's region, and a line that no parent applies is in no region.
  */
 struct NestedRecordCheck {
     vector<StrandRegion> regions;

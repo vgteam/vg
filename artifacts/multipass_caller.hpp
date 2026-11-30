@@ -472,6 +472,10 @@ private:
     vector<pair<StagedSite*, size_t>> flat_owners(const FlatRunPlan& plan, const FlatRun& run,
                                                   size_t ploidy) const;
 
+    /// Index the selected gRef fragments, for the routes of flat records (see
+    /// `BlockRecordWriter::route_flat`).
+    void index_route_fragments();
+
     /// Return the objects the read-consensus step works with.
     ReadConsensusStep::Parts read_consensus_parts();
 
@@ -702,6 +706,8 @@ private:
     /// Writes sites as their difference blocks (see `set_atomize_blocks`), and counts the blocks
     /// for the report.
     BlockRecordWriter block_records;
+    /// The selected gRef fragments that flat records can route through.
+    RouteFragments route_fragments;
 
     /// Read phasing, if it is on.
     ReadPhaser read_phaser;

@@ -2,10 +2,15 @@
 #include <array>
 #include <limits>
 #include <map>
+#include <numeric>
+#include <set>
+#include <unordered_set>
 #include <optional>
 #include <stdexcept>
 
 #include "block_records.hpp"
+#include "../src/gref.hpp"
+#include "../src/path.hpp"
 #include "../src/utility.hpp"
 
 namespace vg::multipass {
@@ -110,6 +115,9 @@ struct ClusterSpelling {
     /// For each slot, the start nodes of the child chains inside its own difference blocks, which
     /// its allele spells by its own route.
     vector<vector<nid_t>> slot_chains;
+    /// Whether the alleles keep their common first and last bases, as those of a parent do, so
+    /// that its route still places the fragment's bases in its ALT.
+    bool keep_ends = false;
 };
 
 /**
@@ -512,6 +520,9 @@ public:
             spelling.slot_str.push_back(
                 own ? spell_reference(spelling.vb, (int)own->ref_begin) + own->alt
                     : (cut.star[s] ? "*" : spelling.ref_str));
+            // A strand not on the fragment a run is cut against has no allele there.
+            spelling.slot_marker[s] = s < run.absent.size() && run.absent[s];
+            spelling.keep_ends = spelling.keep_ends || (own && !own->route.empty());
         }
         return spelling;
     }
@@ -934,8 +945,10 @@ private:
         copy_site_evidence(b_var, record.variant, sample_name, block, gl_layout);
 
         b_var.updateAlleleIndexes();
-        vg::flatten_common_allele_ends(b_var, true, 0);
-        vg::flatten_common_allele_ends(b_var, false, 0);
+        if (!spelling.keep_ends) {
+            vg::flatten_common_allele_ends(b_var, true, 0);
+            vg::flatten_common_allele_ends(b_var, false, 0);
+        }
         return b_var;
     }
 
@@ -1048,6 +1061,17 @@ void BlockRecordWriter::report_flat() const {
              << " runs whose flat records were put into the reference, "
              << flat_counters.check_failed.load()
              << " FAILED to spell their strands" << endl;
+    }
+    if (has_route_fragments()) {
+        cerr << "[vg call] flatten routes: " << flat_counters.route_stretches.load()
+             << " stretches of strands on selected gRef fragments of " << RouteFragments::MIN_BASES
+             << " bases or more, " << flat_counters.route_held.load()
+             << " in a difference of their strand, " << flat_counters.route_nested.load()
+             << " of these differing from the fragment; " << flat_counters.route_parents.load()
+             << " parent records, " << flat_counters.route_moved.load()
+             << " covering other reference bases than a strand's difference; "
+             << flat_counters.route_lines.load() << " records on fragments; "
+             << flat_counters.route_refused.load() << " runs left without parents" << endl;
     }
 }
 
@@ -1341,20 +1365,24 @@ Traversal SpelledWalk::steps_spelling(size_t begin, size_t end) const {
 
 void FlatRun::cut_differences() {
     cuts.clear();
-    // Each difference, in the order of its reference bases and then of its bases.
-    map<tuple<size_t, size_t, string>, vector<size_t>> strands_of;
+    // Each difference, in the order of its reference bases, then of its bases and then of its
+    // route.
+    map<tuple<size_t, size_t, string, vector<size_t>>, vector<pair<size_t, const FlatDifference*>>> strands_of;
     for (size_t s = 0; s < strands.size(); ++s) {
         for (const FlatDifference& difference : strands[s].differences) {
-            strands_of[{difference.ref_begin, difference.ref_end, difference.alt}].push_back(s);
+            vector<size_t> route;
+            for (const RoutePiece& piece : difference.route) {
+                route.insert(route.end(), {piece.fragment, piece.begin, piece.end, piece.alt_offset});
+            }
+            strands_of[{difference.ref_begin, difference.ref_end, difference.alt, route}].emplace_back(s, &difference);
         }
     }
     vector<FlatCut> each;
-    for (const auto& [difference, on] : strands_of) {
-        each.push_back(FlatCut{{get<0>(difference), get<1>(difference), get<2>(difference)},
-                               vector<optional<FlatDifference>>(strands.size()),
+    for (const auto& [key, on] : strands_of) {
+        each.push_back(FlatCut{*on.front().second, vector<optional<FlatDifference>>(strands.size()),
                                vector<bool>(strands.size(), false)});
-        for (const size_t s : on) {
-            each.back().on_strand[s] = each.back().difference;
+        for (const auto& [s, difference] : on) {
+            each.back().on_strand[s] = *difference;
         }
     }
     // A gap starts at the base before it, so it comes before a difference at its first base.
@@ -1505,36 +1533,413 @@ shared_ptr<FlatRun> BlockRecordWriter::align_flat(
     return run;
 }
 
-int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const FlatSite& flat,
-                                  const string& sample_name, const NodeTranslation* translation,
-                                  const SiteRecord& record, GLLayout gl_layout,
-                                  const function<bool(vcflib::Variant&, size_t)>& add_line) const {
+namespace {
+
+/// A stretch of a strand's walk that follows a fragment: from its step `walk_first` to its step
+/// `walk_last`, on the fragment's steps `first` to `last`, spelling the strand's bases
+/// [begin, end).
+struct Stretch {
+    size_t fragment;
+    size_t first;
+    size_t last;
+    size_t walk_first;
+    size_t walk_last;
+    size_t begin;
+    size_t end;
+};
+
+/// Return the stretches of `walk` that follow a fragment of `fragments` over at least
+/// `RouteFragments::MIN_BASES` of its bases. A stretch goes on while the walk visits nodes of
+/// the fragment forward, each further along it than the one before, and other nodes between
+/// them. It ends where the walk visits a node of `parent`, the contig its run is cut against,
+/// or visits a node of the fragment otherwise.
+vector<Stretch> stretches_of(const HandleGraph& graph, const SpelledWalk& walk,
+                             const unordered_set<nid_t>& parent, const RouteFragments& fragments) {
+    vector<Stretch> stretches;
+    optional<Stretch> open;
+    auto close = [&]() {
+        if (open) {
+            const SpelledWalk& along = fragments.fragments[open->fragment].walk;
+            if (along.starts[open->last + 1] - along.starts[open->first] >= RouteFragments::MIN_BASES) {
+                stretches.push_back(*open);
+            }
+            open.reset();
+        }
+    };
+    for (size_t k = 0; k < walk.steps.size(); ++k) {
+        const nid_t id = graph.get_id(walk.steps[k]);
+        const auto found = fragments.step_of.find(id);
+        if (parent.contains(id)
+            || (found != fragments.step_of.end()
+                && fragments.fragments[found->second.first].walk.steps[found->second.second] != walk.steps[k])) {
+            close();
+            continue;
+        }
+        if (found == fragments.step_of.end()) {
+            continue;
+        }
+        const auto [fragment, step] = found->second;
+        if (open && open->fragment == fragment && step > open->last) {
+            open->last = step;
+            open->walk_last = k;
+            open->end = walk.starts[k + 1];
+            continue;
+        }
+        close();
+        open = Stretch{fragment, step, step, k, k, walk.starts[k], walk.starts[k + 1]};
+    }
+    close();
+    return stretches;
+}
+
+/// Return the bases [first, second) of a strand's sequence that each of its differences has.
+vector<pair<size_t, size_t>> strand_bases_of(const FlatStrand& strand) {
+    vector<pair<size_t, size_t>> bases;
+    int64_t shift = 0;
+    for (const FlatDifference& difference : strand.differences) {
+        const auto begin = (size_t)((int64_t)difference.ref_begin + shift);
+        bases.emplace_back(begin, begin + difference.own_size());
+        shift += (int64_t)difference.own_size() - (int64_t)(difference.ref_end - difference.ref_begin);
+    }
+    return bases;
+}
+
+/// A stretch of the reference that one parent record of each strand in `on` covers.
+struct ParentSpan {
+    size_t begin;
+    size_t end;
+    vector<bool> on;
+};
+
+}
+
+RouteFragments index_route_fragments(const PathHandleGraph& graph,
+                                     const function<bool(const string&)>& selected,
+                                     const function<int64_t(const string&)>& offset_of) {
+    RouteFragments index;
+    graph.for_each_path_handle([&](const path_handle_t& path) {
+        const string name = graph.get_path_name(path);
+        if (!GrefCover::is_gref_fragment(name) || !selected(name)) {
+            return;
+        }
+        // The fragment is named and placed as a record on it is (see `place_record`).
+        subrange_t subrange;
+        const string base = Paths::strip_subrange(name, &subrange);
+        const string locus = PathMetadata::parse_locus_name(base);
+        RouteFragment fragment;
+        fragment.contig = locus != PathMetadata::NO_LOCUS_NAME ? locus : base;
+        fragment.offset = offset_of(name) + (subrange == PathMetadata::NO_SUBRANGE ? 0 : (int64_t)subrange.first);
+        fragment.walk.starts.push_back(0);
+        graph.for_each_step_in_path(path, [&](const step_handle_t& step) {
+            const handle_t node = graph.get_handle_of_step(step);
+            index.step_of.try_emplace(graph.get_id(node), index.fragments.size(), fragment.walk.steps.size());
+            fragment.walk.steps.push_back(node);
+            fragment.walk.starts.push_back(fragment.walk.starts.back() + graph.get_length(node));
+        });
+        index.fragments.push_back(std::move(fragment));
+    });
+    return index;
+}
+
+void BlockRecordWriter::route_flat(const HandleGraph& graph, FlatRun& run) const {
+    if (route_fragments == nullptr || route_fragments->fragments.empty()) {
+        return;
+    }
+    const RouteFragments& fragments = *route_fragments;
+    const size_t n = run.strands.size();
+    unordered_set<nid_t> parent;
+    for (const handle_t& step : run.reference_walk.steps) {
+        parent.insert(graph.get_id(step));
+    }
+    auto fragment_bases = [&](size_t fragment, size_t first, size_t last) {
+        string bases;
+        for (size_t i = first; i <= last; ++i) {
+            bases += graph.get_sequence(fragments.fragments[fragment].walk.steps[i]);
+        }
+        return bases;
+    };
+    // The stretches on each route, by the fragment and its first and last step.
+    using Route = tuple<size_t, size_t, size_t>;
+    map<Route, vector<pair<size_t, Stretch>>> on_route;
+    // The routes a stretch of which lies in a difference of its strand, and those some strand
+    // differs from the fragment on.
+    set<Route> held;
+    set<Route> nested;
+    vector<vector<pair<size_t, size_t>>> bases(n);
+    vector<vector<Stretch>> stretches_on(n);
+    for (size_t s = 0; s < n; ++s) {
+        bases[s] = strand_bases_of(run.strands[s]);
+        stretches_on[s] = stretches_of(graph, run.strands[s].walk, parent, fragments);
+        for (const Stretch& stretch : stretches_on[s]) {
+            const Route route{stretch.fragment, stretch.first, stretch.last};
+            const bool in_difference = std::ranges::any_of(bases[s], [&](const pair<size_t, size_t>& own) {
+                return own.first == own.second ? stretch.begin < own.first && own.first < stretch.end
+                                               : stretch.begin < own.second && own.first < stretch.end;
+            });
+            const bool differs = run.strands[s].sequence.compare(
+                                     stretch.begin, stretch.end - stretch.begin,
+                                     fragment_bases(stretch.fragment, stretch.first, stretch.last))
+                                 != 0;
+            ++flat_counters.route_stretches;
+            flat_counters.route_held += (size_t)in_difference;
+            flat_counters.route_nested += (size_t)(in_difference && differs);
+            if (in_difference) {
+                held.insert(route);
+            }
+            if (differs) {
+                nested.insert(route);
+            }
+            on_route[route].emplace_back(s, stretch);
+        }
+    }
+    std::erase_if(on_route, [&](const auto& entry) {
+        return !held.contains(entry.first) || !nested.contains(entry.first);
+    });
+    if (on_route.empty()) {
+        return;
+    }
+    // The reference offset a strand offset is at, where a stretch begins or ends there. One
+    // inside a difference is at the difference's first or last base.
+    auto reference_at = [&](size_t s, size_t at, bool end) {
+        int64_t shift = 0;
+        for (size_t d = 0; d < bases[s].size(); ++d) {
+            const auto [first, past] = bases[s][d];
+            const FlatDifference& difference = run.strands[s].differences[d];
+            if (end ? at <= first : at < first) {
+                break;
+            }
+            if (end ? at <= past : at < past) {
+                return end ? difference.ref_end : difference.ref_begin;
+            }
+            shift += (int64_t)(past - first) - (int64_t)(difference.ref_end - difference.ref_begin);
+        }
+        return (size_t)((int64_t)at - shift);
+    };
+    // Each route's parent covers the reference bases of its stretches, on every strand on it.
+    vector<ParentSpan> spans;
+    for (const auto& [route, stretches] : on_route) {
+        ParentSpan span{std::numeric_limits<size_t>::max(), 0, vector<bool>(n, false)};
+        for (const auto& [s, stretch] : stretches) {
+            if (span.on[s]) {
+                // A strand that follows the same stretch of a fragment twice.
+                ++flat_counters.route_refused;
+                return;
+            }
+            span.on[s] = true;
+            span.begin = std::min(span.begin, reference_at(s, stretch.begin, false));
+            span.end = std::max(span.end, reference_at(s, stretch.end, true));
+        }
+        spans.push_back(std::move(span));
+    }
+    // Spans that touch are one parent, and a parent takes in each difference of a strand on it
+    // that touches it, so that no two differences of a strand touch.
+    for (bool changed = true; changed;) {
+        changed = false;
+        std::ranges::sort(spans, {}, &ParentSpan::begin);
+        vector<ParentSpan> joined;
+        for (ParentSpan& span : spans) {
+            if (!joined.empty() && span.begin <= joined.back().end) {
+                joined.back().end = std::max(joined.back().end, span.end);
+                for (size_t s = 0; s < n; ++s) {
+                    joined.back().on[s] = joined.back().on[s] || span.on[s];
+                }
+                changed = true;
+            } else {
+                joined.push_back(std::move(span));
+            }
+        }
+        spans = std::move(joined);
+        for (ParentSpan& span : spans) {
+            for (size_t s = 0; s < n; ++s) {
+                for (const FlatDifference& difference : run.strands[s].differences) {
+                    if (span.on[s] && difference.ref_begin <= span.end && span.begin <= difference.ref_end
+                        && (difference.ref_begin < span.begin || span.end < difference.ref_end)) {
+                        span.begin = std::min(span.begin, difference.ref_begin);
+                        span.end = std::max(span.end, difference.ref_end);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    // Each strand's parent: the strand's bases over the span, with each of its stretches on a
+    // route given the fragment's bases.
+    vector<vector<FlatDifference>> differences(n);
+    for (size_t s = 0; s < n; ++s) {
+        for (const FlatDifference& difference : run.strands[s].differences) {
+            if (!std::ranges::any_of(spans, [&](const ParentSpan& span) {
+                    return span.on[s] && span.begin <= difference.ref_begin && difference.ref_end <= span.end;
+                })) {
+                differences[s].push_back(difference);
+            }
+        }
+    }
+    size_t parents = 0;
+    size_t moved = 0;
+    for (const ParentSpan& span : spans) {
+        bool moves = false;
+        bool written = false;
+        for (size_t s = 0; s < n; ++s) {
+            if (!span.on[s]) {
+                continue;
+            }
+            int64_t shift = 0;
+            int64_t inside = 0;
+            vector<const FlatDifference*> held_here;
+            for (const FlatDifference& difference : run.strands[s].differences) {
+                const int64_t change = (int64_t)difference.own_size() - (int64_t)(difference.ref_end - difference.ref_begin);
+                if (difference.ref_end < span.begin) {
+                    shift += change;
+                } else if (difference.ref_begin <= span.end && span.begin <= difference.ref_end) {
+                    inside += change;
+                    held_here.push_back(&difference);
+                }
+            }
+            const auto first = (size_t)((int64_t)span.begin + shift);
+            const auto past = (size_t)((int64_t)span.end + shift + inside);
+            FlatDifference made{span.begin, span.end, string(), {}, run.strands[s].sequence.substr(first, past - first)};
+            // Every stretch of the strand in the parent is a piece of its route.
+            vector<Stretch> pieces;
+            for (const Stretch& stretch : stretches_on[s]) {
+                const bool whole = first <= stretch.begin && stretch.end <= past;
+                if (whole) {
+                    pieces.push_back(stretch);
+                } else if (stretch.begin < past && first < stretch.end
+                           && on_route.contains({stretch.fragment, stretch.first, stretch.last})) {
+                    ++flat_counters.route_refused;
+                    return;
+                }
+            }
+            size_t at = first;
+            for (const Stretch& piece : pieces) {
+                made.alt += run.strands[s].sequence.substr(at, piece.begin - at);
+                const SpelledWalk& along = fragments.fragments[piece.fragment].walk;
+                made.route.push_back(RoutePiece{piece.fragment, along.starts[piece.first],
+                                                along.starts[piece.last + 1], made.alt.size()});
+                made.alt += fragment_bases(piece.fragment, piece.first, piece.last);
+                at = piece.end;
+            }
+            made.alt += run.strands[s].sequence.substr(at, past - at);
+            moves = moves || held_here.size() != 1 || held_here.front()->ref_begin != span.begin
+                    || held_here.front()->ref_end != span.end;
+            if (run.reference.compare(span.begin, span.end - span.begin, made.alt) == 0) {
+                if (made.own != made.alt) {
+                    // The parent would not differ from the reference, though the strand does.
+                    ++flat_counters.route_refused;
+                    return;
+                }
+                continue;
+            }
+            if (made.needs_anchor() && span.begin == 0) {
+                ++flat_counters.route_refused;
+                return;
+            }
+            differences[s].push_back(std::move(made));
+            written = true;
+        }
+        parents += (size_t)written;
+        moved += (size_t)(written && moves);
+    }
+    // Each route's stretches, cut against the fragment, on the strands on the route.
+    vector<shared_ptr<FlatRun>> routes;
+    for (const auto& [route, stretches] : on_route) {
+        const auto [fragment, first, last] = route;
+        const SpelledWalk& along = fragments.fragments[fragment].walk;
+        string reference = fragment_bases(fragment, first, last);
+        vector<string> strands(n, reference);
+        vector<bool> absent(n, true);
+        for (const auto& [s, stretch] : stretches) {
+            strands[s] = run.strands[s].sequence.substr(stretch.begin, stretch.end - stretch.begin);
+            absent[s] = false;
+        }
+        // A strand's steps on the fragment that spell their nodes' bases.
+        auto anchors = [&](size_t s, const string&, const string& sequence) {
+            vector<FlatAnchor> found;
+            const SpelledWalk& walk = run.strands[s].walk;
+            const Stretch& stretch = std::ranges::find(stretches, s, &pair<size_t, Stretch>::first)->second;
+            for (size_t k = stretch.walk_first; k <= stretch.walk_last; ++k) {
+                const auto on = fragments.step_of.find(graph.get_id(walk.steps[k]));
+                const size_t length = walk.starts[k + 1] - walk.starts[k];
+                if (on != fragments.step_of.end() && on->second.first == fragment
+                    && length == graph.get_length(walk.steps[k])
+                    && sequence.compare(walk.starts[k] - stretch.begin, length, graph.get_sequence(walk.steps[k])) == 0) {
+                    found.push_back(FlatAnchor{along.starts[on->second.second] - along.starts[first],
+                                               walk.starts[k] - stretch.begin, length});
+                }
+            }
+            return found;
+        };
+        FlatRefusal refused{};
+        shared_ptr<FlatRun> cut = align_flat(std::move(reference), std::move(strands), refused, {}, anchors);
+        if (!cut) {
+            ++flat_counters.route_refused;
+            return;
+        }
+        cut->id = run.id;
+        cut->phase_set = run.phase_set;
+        cut->fragment = fragment;
+        cut->fragment_begin = along.starts[first];
+        cut->absent = std::move(absent);
+        auto part = [](const SpelledWalk& walk, size_t from, size_t to) {
+            SpelledWalk out;
+            out.steps.assign(walk.steps.begin() + (ptrdiff_t)from, walk.steps.begin() + (ptrdiff_t)to + 1);
+            for (size_t k = from; k <= to + 1; ++k) {
+                out.starts.push_back(walk.starts[k] - walk.starts[from]);
+            }
+            return out;
+        };
+        cut->reference_walk = part(along, first, last);
+        for (const auto& [s, stretch] : stretches) {
+            cut->strands[s].walk = part(run.strands[s].walk, stretch.walk_first, stretch.walk_last);
+        }
+        route_flat(graph, *cut);
+        routes.push_back(std::move(cut));
+    }
+    flat_counters.route_parents += parents;
+    flat_counters.route_moved += moved;
+    for (size_t s = 0; s < n; ++s) {
+        std::ranges::sort(differences[s], {}, [](const FlatDifference& d) { return pair(d.ref_begin, d.ref_end); });
+        run.strands[s].differences = std::move(differences[s]);
+    }
+    run.cut_differences();
+    run.routes = std::move(routes);
+    // Each parent record writes the runs of its routes.
+    for (FlatCut& cut : run.cuts) {
+        for (const optional<FlatDifference>& on : cut.on_strand) {
+            for (size_t p = 0; on && p < on->route.size(); ++p) {
+                for (size_t r = 0; r < run.routes.size(); ++r) {
+                    const FlatRun& route = *run.routes[r];
+                    if (*route.fragment == on->route[p].fragment && route.fragment_begin == on->route[p].begin
+                        && route.fragment_begin + route.reference.size() == on->route[p].end
+                        && std::ranges::find(cut.routes, r) == cut.routes.end()) {
+                        cut.routes.push_back(r);
+                    }
+                }
+            }
+        }
+    }
+}
+
+void BlockRecordWriter::cut_flat(const PathPositionHandleGraph& graph, const FlatSite& flat,
+                                 const SiteRecord& bare, const string& sample_name,
+                                 const NodeTranslation* translation, GLLayout gl_layout,
+                                 vector<vcflib::Variant>& built, vector<size_t>& cut_of) const {
     const FlatRun& run = *flat.run;
     const FlatAlignment alignment(flat);
-    vector<vcflib::Variant> built;
+    vector<vcflib::Variant> lines;
     vector<bool> built_one_to_one;
     vector<vector<pair<nid_t, int>>> built_spelled;
-    // Each record starts as a copy of the site record and replaces its alleles and their walks,
-    // which at a large site are millions of bases, so the copies are made without them.
-    SiteRecord bare = record;
-    bare.variant.ref.clear();
-    std::ranges::fill(bare.variant.alt, string());
-    std::ranges::fill(bare.variant.alleles, string());
-    bare.variant.info.erase("AT");
     const BlockCutter cutter(graph, alignment, bare, sample_name, translation, gl_layout);
-    if (cutter.cut(alignment.difference_clusters(), built, built_one_to_one, built_spelled)
-        || built.size() != flat.cuts.size()) {
+    if (cutter.cut(alignment.difference_clusters(), lines, built_one_to_one, built_spelled)
+        || lines.size() != flat.cuts.size()) {
         // Every record holds a difference, and the base before a difference that needs one, so
         // the cutter has no anchor base to look for and leaves no record out.
         throw std::logic_error("a flat record of " + run.id + " has an empty allele");
     }
     // The position of the run's first base.
-    const int64_t first_position = record.unflattened_position - (int64_t)flat.origin;
-    for (size_t i = 0; i < built.size(); ++i) {
-        vcflib::Variant& line = built[i];
-        // The records are numbered among the site's.
-        line.info["SB"] = {std::to_string(i), std::to_string(built.size())};
-        line.id = record.variant.id + "_" + line.info["SB"][0];
+    const int64_t first_position = bare.unflattened_position - (int64_t)flat.origin;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        vcflib::Variant& line = lines[i];
         line.infoFlags["FL"] = true;
         // The strands are those of the run, so the run says whether they are ordered.
         auto& fields = line.samples[sample_name];
@@ -1553,28 +1958,86 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
         add_allele_path_to_info(line, 0, visits_of(graph, run.reference_walk.steps_spelling(begin, begin + line.ref.size())),
                                 false, translation);
         const vector<int> alleles = gt_alleles(gt);
+        // The route of each ALT, where some ALT has one.
+        vector<string> routes(line.alt.size(), ".");
         for (int a = 1; a < (int)line.alleles.size(); ++a) {
             // The first strand with the allele, whose bases before the record match the
             // reference's up to its difference.
             const auto s = (size_t)(std::ranges::find(alleles, a) - alleles.begin());
+            const optional<FlatDifference>& own = s < cut.on_strand.size() ? cut.on_strand[s] : std::nullopt;
             Traversal spelling;
-            if (s < cut.on_strand.size() && cut.on_strand[s] && begin <= cut.on_strand[s]->ref_begin) {
+            if (own && !own->route.empty()) {
+                // A parent's ALT has the fragment's bases, which no walk of the strand spells.
+                string& route = routes[a - 1];
+                route.clear();
+                for (const RoutePiece& piece : own->route) {
+                    const RouteFragment& fragment = route_fragments->fragments[piece.fragment];
+                    route += (route.empty() ? "" : "|") + fragment.contig + ":"
+                             + std::to_string(fragment.offset + (int64_t)piece.begin + 1) + "-"
+                             + std::to_string(fragment.offset + (int64_t)piece.end) + "@"
+                             + std::to_string(line.alleles[a].size() - own->alt.size() + piece.alt_offset);
+                }
+            } else if (own && begin <= own->ref_begin) {
                 int64_t moved = 0;
                 for (const FlatDifference& before : run.strands[s].differences) {
-                    if (before.ref_begin >= cut.on_strand[s]->ref_begin) {
+                    if (before.ref_begin >= own->ref_begin) {
                         break;
                     }
-                    moved += (int64_t)before.alt.size() - (int64_t)(before.ref_end - before.ref_begin);
+                    moved += (int64_t)before.own_size() - (int64_t)(before.ref_end - before.ref_begin);
                 }
                 const auto at = (size_t)((int64_t)begin + moved);
                 spelling = run.strands[s].walk.steps_spelling(at, at + line.alleles[a].size());
             }
             add_allele_path_to_info(line, a, visits_of(graph, spelling), false, translation);
         }
+        if (std::ranges::any_of(routes, [](const string& route) { return route != "."; })) {
+            line.info["RT"] = routes;
+        }
+        built.push_back(std::move(line));
+        cut_of.push_back(run.fragment ? std::numeric_limits<size_t>::max() : flat.cuts[i]);
+        // The records of the parent's routes, on their fragments.
+        for (const size_t r : cut.routes) {
+            const FlatRun& route = *run.routes[r];
+            const RouteFragment& fragment = route_fragments->fragments[*route.fragment];
+            FlatSite on_fragment{run.routes[r], 0, flat.travs, vector<size_t>(route.cuts.size())};
+            std::iota(on_fragment.cuts.begin(), on_fragment.cuts.end(), 0);
+            SiteRecord placed = bare;
+            placed.variant.sequenceName = fragment.contig;
+            placed.unflattened_position = fragment.offset + (int64_t)route.fragment_begin + 1;
+            cut_flat(graph, on_fragment, placed, sample_name, translation, gl_layout, built, cut_of);
+        }
+    }
+}
+
+int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const FlatSite& flat,
+                                  const string& sample_name, const NodeTranslation* translation,
+                                  const SiteRecord& record, GLLayout gl_layout,
+                                  const function<bool(vcflib::Variant&, size_t)>& add_line) const {
+    const FlatRun& run = *flat.run;
+    // Each record starts as a copy of the site record and replaces its alleles and their walks,
+    // which at a large site are millions of bases, so the copies are made without them.
+    SiteRecord bare = record;
+    bare.variant.ref.clear();
+    std::ranges::fill(bare.variant.alt, string());
+    std::ranges::fill(bare.variant.alleles, string());
+    bare.variant.info.erase("AT");
+    vector<vcflib::Variant> built;
+    // The index in the run's records of each record, or none for a record on a fragment.
+    vector<size_t> cut_of;
+    cut_flat(graph, flat, bare, sample_name, translation, gl_layout, built, cut_of);
+    const size_t none = std::numeric_limits<size_t>::max();
+    for (size_t i = 0; i < built.size(); ++i) {
+        // The records are numbered among the site's.
+        built[i].info["SB"] = {std::to_string(i), std::to_string(built.size())};
+        built[i].id = record.variant.id + "_" + built[i].info["SB"][0];
     }
     if (flat_check) {
         std::scoped_lock lock(run.check_lock);
-        run.check_records.insert(run.check_records.end(), built.begin(), built.end());
+        for (size_t i = 0; i < built.size(); ++i) {
+            if (cut_of[i] != none) {
+                run.check_records.push_back(built[i]);
+            }
+        }
         if (--run.check_waiting == 0 && !run.check_records.empty()) {
             std::ranges::sort(run.check_records, {}, &vcflib::Variant::position);
             ++flat_counters.checked;
@@ -1587,9 +2050,13 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
         }
     }
     int added = 0;
+    // A record on a fragment is ordered after the run's records.
+    size_t on_fragment = run.cuts.size();
     for (size_t i = 0; i < built.size(); ++i) {
-        if (add_line(built[i], flat.cuts[i])) {
+        const bool routed = cut_of[i] == none;
+        if (add_line(built[i], routed ? on_fragment++ : cut_of[i])) {
             ++added;
+            flat_counters.route_lines += (size_t)routed;
         }
     }
     flat_counters.lines += (size_t)added;
@@ -1643,7 +2110,19 @@ bool BlockRecordWriter::flat_records_spell(const FlatRun& run,
             return false;
         }
         spelled += run.reference.substr(next);
-        if (spelled != run.strands[s].sequence) {
+        // A parent's ALT has the fragment's bases where the strand follows the fragment, which
+        // the records on the fragment change (see `NestedRecordCheck`).
+        const vector<FlatDifference>& differences = run.strands[s].differences;
+        string wanted;
+        if (std::ranges::any_of(differences, [](const FlatDifference& d) { return !d.route.empty(); })) {
+            next = 0;
+            for (const FlatDifference& difference : differences) {
+                wanted += run.reference.substr(next, difference.ref_begin - next) + difference.alt;
+                next = difference.ref_end;
+            }
+            wanted += run.reference.substr(next);
+        }
+        if (spelled != (wanted.empty() ? run.strands[s].sequence : wanted)) {
             return false;
         }
     }

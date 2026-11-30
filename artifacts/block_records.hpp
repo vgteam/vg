@@ -7,6 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "../src/handle.hpp"
@@ -60,6 +61,56 @@ struct AtomizeCounters {
     std::array<std::atomic<size_t>, (size_t)AtomizeRefusal::Count> refuse{};
 };
 
+/// A walk of the graph that spells a sequence, with where each step starts in it.
+struct SpelledWalk {
+    Traversal steps;
+    /// The offset in the sequence of the first base of each step, then the sequence's length.
+    vector<size_t> starts;
+
+    /// Return the steps that spell bases [begin, end) of the sequence, or none where `begin` or
+    /// `end` falls inside a step.
+    Traversal steps_spelling(size_t begin, size_t end) const;
+};
+
+/// A selected gRef fragment that a route can name (see `RoutePiece`).
+struct RouteFragment {
+    /// The fragment's VCF contig name.
+    string contig;
+    /// The coordinate on the contig of the path's first base, which is not 0 where the path is
+    /// a clipped subrange of the fragment.
+    int64_t offset = 0;
+    /// The steps of the fragment's path, and where each starts.
+    SpelledWalk walk;
+};
+
+/// The selected gRef fragments of at least `RouteFragments::MIN_BASES` bases, by node.
+struct RouteFragments {
+    /// The fewest bases a stretch of a strand on a fragment has for its difference to be a parent.
+    static constexpr size_t MIN_BASES = 50;
+    vector<RouteFragment> fragments;
+    /// The fragment and the step of it on each node of a fragment.
+    unordered_map<nid_t, pair<size_t, size_t>> step_of;
+};
+
+/**
+ * Index the gRef fragments among the paths of `graph` that `selected` takes, each named as a
+ * contig of the VCF is and placed in its unclipped coordinates, plus `offset_of` its name.
+ */
+RouteFragments index_route_fragments(const PathHandleGraph& graph,
+                                     const function<bool(const string&)>& selected,
+                                     const function<int64_t(const string&)>& offset_of);
+
+/// A stretch of a strand that follows a fragment, as a parent record names it: the fragment's
+/// bases [begin, end), counted along its path, are at `alt_offset` in the parent's ALT.
+struct RoutePiece {
+    size_t fragment;
+    size_t begin;
+    size_t end;
+    size_t alt_offset;
+
+    bool operator==(const RoutePiece&) const = default;
+};
+
 /// One place where a strand of a run of sites differs from the run's reference: a longest run of
 /// columns of their alignment that are not matches.
 struct FlatDifference {
@@ -68,8 +119,16 @@ struct FlatDifference {
     /// The offset in the reference after the last base the strand replaces, which is `ref_begin`
     /// where the strand only inserts bases.
     size_t ref_end;
-    /// The bases the strand has in their place, which are none where it only deletes bases.
+    /// The bases the strand has in their place, which are none where it only deletes bases. In a
+    /// parent, each stretch of `route` has the fragment's own bases.
     string alt;
+    /// Where the difference is a parent: the stretches of the strand on fragments that `alt`
+    /// gives the fragment's bases for, in ALT order, and the strand's own bases.
+    vector<RoutePiece> route;
+    string own;
+
+    /// Return the number of the strand's own bases the difference has.
+    size_t own_size() const { return route.empty() ? alt.size() : own.size(); }
 
     /// Return whether a record of the difference alone needs the reference base before it, as VCF
     /// requires where the reference or the strand has no bases.
@@ -86,6 +145,9 @@ struct FlatCut {
     /// Whether each strand without such a difference has one in another record of the run that
     /// covers some of the record's reference bases, so that its allele is "*".
     vector<bool> star;
+    /// The runs of the stretches of the strands on fragments that the record is a parent of
+    /// (indices in `FlatRun::routes`), which the record's owner writes.
+    vector<size_t> routes;
 
     /// Return the offset in the reference of the first base the record covers, which is the
     /// base before the difference where a record of it needs one.
@@ -94,16 +156,6 @@ struct FlatCut {
     }
 };
 
-/// A walk of the graph that spells a sequence, with where each step starts in it.
-struct SpelledWalk {
-    Traversal steps;
-    /// The offset in the sequence of the first base of each step, then the sequence's length.
-    vector<size_t> starts;
-
-    /// Return the steps that spell bases [begin, end) of the sequence, or none where `begin` or
-    /// `end` falls inside a step.
-    Traversal steps_spelling(size_t begin, size_t end) const;
-};
 
 /// Bases that a strand of a run and the run's reference both spell from one step of the graph.
 struct FlatAnchor {
@@ -143,6 +195,15 @@ struct FlatRun {
     int64_t phase_set = -1;
     /// The run's records, in reference order (see `cut_differences`).
     vector<FlatCut> cuts;
+    /// Of a run cut against a fragment: the fragment, and the offset along its path of the
+    /// first base of `reference`.
+    optional<size_t> fragment;
+    size_t fragment_begin = 0;
+    /// Of a run cut against a fragment: whether each strand is not on it, so has no allele.
+    vector<bool> absent;
+    /// The runs of the stretches of the strands on fragments that its records are parents of,
+    /// each cut against its fragment (see `BlockRecordWriter::route_flat`).
+    vector<shared_ptr<FlatRun>> routes;
     /// Whether the called genotype of a site of the run, or of a site nested in one, has an
     /// allele that is a consensus of reads.
     bool consensus_called = false;
@@ -218,6 +279,22 @@ struct FlatCounters {
     std::atomic<size_t> checked{0};
     /// Checked runs whose flat records do not spell their strands.
     std::atomic<size_t> check_failed{0};
+    /// Stretches of strands that follow a selected gRef fragment for at least
+    /// `RouteFragments::MIN_BASES` bases, those of them in a difference of their strand, and
+    /// those of these that differ from the fragment.
+    std::atomic<size_t> route_stretches{0};
+    std::atomic<size_t> route_held{0};
+    std::atomic<size_t> route_nested{0};
+    /// Parent records made, and those of them that cover other reference bases than the
+    /// difference of a strand on their route would.
+    std::atomic<size_t> route_parents{0};
+    std::atomic<size_t> route_moved{0};
+    /// Runs left without parents, because a strand follows a stretch twice, a parent would
+    /// spell the reference, needs a base before the run's first, or does not hold its
+    /// stretches, or a stretch cannot be aligned to its fragment.
+    std::atomic<size_t> route_refused{0};
+    /// Records written on fragments.
+    std::atomic<size_t> route_lines{0};
     /// Sites not written as flat records, by reason.
     std::array<std::atomic<size_t>, (size_t)FlatRefusal::Count> refuse{};
     /// Runs of two or more sites written as a run for each site, by reason.
@@ -369,6 +446,33 @@ public:
     /// site of the run has written its own, and counts the result for the report.
     void set_flat_check(bool on) { flat_check = on; }
 
+    /// Set the selected gRef fragments that `route_flat` makes parents for, which must outlive
+    /// the writer's use, or none.
+    void set_route_fragments(const RouteFragments* fragments) { route_fragments = fragments; }
+
+    /// Return whether gRef fragments are selected, so that records can have routes.
+    bool has_route_fragments() const {
+        return route_fragments != nullptr && !route_fragments->fragments.empty();
+    }
+
+    /**
+     * Make the differences of `run` whose strands follow a selected gRef fragment parents.
+     *
+     * A difference of a strand is a parent where it holds a stretch of the strand that follows
+     * a fragment F over at least `RouteFragments::MIN_BASES` of F's bases (see `stretches_of`),
+     * and some strand on that route, the same bases of F, differs from F there. The parent
+     * covers the reference bases of every strand's stretch on the route and each difference of
+     * those strands that touches them; its ALT is the strand's bases with each such stretch
+     * given F's bases, which `FlatDifference::route` places. Every strand on the route has
+     * such a parent, which strands with the same bases outside their stretches share. The
+     * stretches of each route are then cut against F, as a run of their own in `run.routes`
+     * that the parent's record writes, and made parents in turn. Where that cannot be done, the
+     * run is left as it is.
+     *
+     * `run`'s walks must be set. With no fragment selected, nothing changes.
+     */
+    void route_flat(const HandleGraph& graph, FlatRun& run) const;
+
     /// The cells by which the region a flat run's sites guide each strand's alignment in is
     /// widened on each side (see `align_guided`).
     static constexpr size_t FLAT_GUIDE_MARGIN = 256;
@@ -466,6 +570,16 @@ private:
     vector<AlignmentRun> align_anchored(const string& reference, const string& sequence,
                                         const vector<FlatAnchor>& anchors) const;
 
+    /**
+     * Cut the records of `flat` from `bare`, the site record without its alleles, placed at the
+     * first base of the site, and add them to `built`, each followed by the records of its
+     * routes on their fragments, and their index in the run's records to `cut_of`, or the
+     * largest `size_t` for a record on a fragment. See `write_flat`.
+     */
+    void cut_flat(const PathPositionHandleGraph& graph, const FlatSite& flat, const SiteRecord& bare,
+                  const string& sample_name, const NodeTranslation* translation, GLLayout gl_layout,
+                  vector<vcflib::Variant>& built, vector<size_t>& cut_of) const;
+
     /// Count a site declined for `reason`, and return -1, which `write` returns for it.
     int refuse(AtomizeRefusal reason) const;
 
@@ -495,6 +609,8 @@ private:
     mutable std::mutex flat_wide_lock;
     /// Whether `write_flat` checks the records it writes.
     bool flat_check = false;
+    /// The selected gRef fragments, if any.
+    const RouteFragments* route_fragments = nullptr;
     /// What the writer has done with flat records, for the report.
     mutable FlatCounters flat_counters;
 
