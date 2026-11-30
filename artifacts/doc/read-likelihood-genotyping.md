@@ -839,33 +839,35 @@ fewer than 50 of F's bases is not one. A strand that leaves F for that contig, o
 along F, and returns starts a new stretch. A stretch that lies in a longer one, such as one on a
 fragment that hangs off F, is found when the longer one is cut against its fragment.
 
-A difference of a strand is a parent where it holds bases of a stretch on F, and some strand
-with a stretch over the same bases of F, the **route**, differs from F there. Every strand on
-that route then has a parent, which covers the reference bases of the stretches of every strand
-on the route, and every difference of those strands that touches them, so that the strands on a
-route share the parent's REF. Parents that touch are one. The parent's ALT is the strand's bases
-over it with each of its stretches given F's own bases, so two strands that differ only inside
-their stretches share an ALT. `INFO/RT` gives the route of each ALT, `.` for an ALT with none:
-for each stretch, in ALT order, `F:start-end@offset`, where the ALT holds F's bases from `start`
+A **piece** of a difference is the part of it that a stretch on F follows, where that is at least
+50 of F's bases; its bases on F are those the strand follows inside the difference. A difference is
+a **parent** where it has a piece on a **route**, a stretch of F, on which some strand's difference
+differs from F. The parent keeps the reference bases the difference has, so that the records are
+cut where they are without parents. Its ALT is the strand's bases with each piece given F's own
+bases, so two strands that differ only inside their pieces share an ALT. Two parents that overlap
+are one, over the bases of both, and take in every difference of their strands that touches them,
+so that strands on one route share the parent's REF. Where a difference of the strand from F would
+reach past a parent into the difference beside it, which follows the same stretch, the two are one
+parent. `INFO/RT` gives the route of each ALT, `.` for an ALT with none:
+for each piece, in ALT order, `F:start-end@offset`, where the ALT holds F's bases from `start`
 to `end` (1-based, inclusive, in F's unclipped coordinates under F's contig name) from its
 0-based `offset`. A parent's alleles keep the bases they share at their ends, so that the
 offsets hold, and its `INFO/AT` entry is `.` for an ALT with a route.
 
-The stretches on each route are then cut against F, as a run is cut against the reference, with
-F as the records' contig: each strand on the route is aligned to F's bases over the route between
-its steps on F's nodes that spell their nodes' bases. A strand not on the route has `.` in these
-records. They are made parents in turn where their strands follow another fragment. They belong
-to the parent's owner, and are numbered with its records.
+The stretches on each route are aligned to F as a run is aligned to the reference, each strand
+between its steps on F's nodes that spell their nodes' bases, and the differences of each strand
+from F inside the pieces of its parents are cut into records with F as their contig. A strand
+with no piece on the route has `.` in these records. They are made parents in turn where their
+strands follow another fragment. The first parent with a piece on the route writes them, as its
+owner's records, numbered with them.
 
-Every other difference is written as above: one that holds no stretch, and one whose strands on
-its routes all spell F there, whose bases are then F's already. A run is written without parents
-where its records cannot be made: where a strand follows one stretch of F twice, a parent would
-spell the reference or needs a base before the run's first, a stretch on a route lies partly in a
-parent, or a route's stretches cannot be aligned to F. A
-`[vg call] flatten routes:` line reports the stretches of 50 bases or more, those in a
-difference of their strand and those of these that differ from F, the parents and those that
-cover other reference bases than a strand's own difference would, the records on fragments, and
-the runs written without parents.
+Every other difference is written as above. A run is written without parents where a strand
+follows one stretch of F twice, a route's stretches cannot be aligned to F, a difference from F
+would reach past a parent where no difference beside it follows the same stretch, or a parent
+would spell the reference. A `[vg call] flatten routes:` line reports the stretches of 50 bases or
+more that meet a difference of their strand, the records whose strand differs from F in one, the
+parents and those made of several records, the records on fragments, and the runs written
+without parents.
 
 With the environment variable `VG_CHECK_NESTED_RECORDS` set, vg checks the lines it writes on each
 contig against each strand of each run, and of each top-level site written without flat records.

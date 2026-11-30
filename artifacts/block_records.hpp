@@ -280,18 +280,17 @@ struct FlatCounters {
     /// Checked runs whose flat records do not spell their strands.
     std::atomic<size_t> check_failed{0};
     /// Stretches of strands that follow a selected gRef fragment for at least
-    /// `RouteFragments::MIN_BASES` bases, those of them in a difference of their strand, and
-    /// those of these that differ from the fragment.
+    /// `RouteFragments::MIN_BASES` bases and meet a difference of their strand, and the records
+    /// whose strand differs from the fragment in such a stretch.
     std::atomic<size_t> route_stretches{0};
-    std::atomic<size_t> route_held{0};
     std::atomic<size_t> route_nested{0};
-    /// Parent records made, and those of them that cover other reference bases than the
-    /// difference of a strand on their route would.
+    /// Parent records made, and those of them made of several records of a strand, or of
+    /// overlapping records of the strands.
     std::atomic<size_t> route_parents{0};
-    std::atomic<size_t> route_moved{0};
-    /// Runs left without parents, because a strand follows a stretch twice, a parent would
-    /// spell the reference, needs a base before the run's first, or does not hold its
-    /// stretches, or a stretch cannot be aligned to its fragment.
+    std::atomic<size_t> route_merged{0};
+    /// Runs left without parents, because a strand follows a stretch twice, a stretch cannot
+    /// be aligned to its fragment, a difference from a fragment would lie partly outside any
+    /// parent, or a parent would spell the reference.
     std::atomic<size_t> route_refused{0};
     /// Records written on fragments.
     std::atomic<size_t> route_lines{0};
@@ -456,18 +455,20 @@ public:
     }
 
     /**
-     * Make the differences of `run` whose strands follow a selected gRef fragment parents.
+     * Make the differences of `run` that hold variation nested in a selected gRef fragment
+     * parents, in place.
      *
-     * A difference of a strand is a parent where it holds a stretch of the strand that follows
-     * a fragment F over at least `RouteFragments::MIN_BASES` of F's bases (see `stretches_of`),
-     * and some strand on that route, the same bases of F, differs from F there. The parent
-     * covers the reference bases of every strand's stretch on the route and each difference of
-     * those strands that touches them; its ALT is the strand's bases with each such stretch
-     * given F's bases, which `FlatDifference::route` places. Every strand on the route has
-     * such a parent, which strands with the same bases outside their stretches share. The
-     * stretches of each route are then cut against F, as a run of their own in `run.routes`
-     * that the parent's record writes, and made parents in turn. Where that cannot be done, the
-     * run is left as it is.
+     * A piece of a difference is the part of it that a stretch of its strand on a fragment F
+     * (see `stretches_of`) follows, where that is at least `RouteFragments::MIN_BASES` of F's
+     * bases. A difference is a parent where it has a piece on a route, a stretch of F, on which
+     * some strand's difference differs from F. The parent keeps the difference's reference
+     * bases; its ALT is the strand's bases with each piece given F's bases, which
+     * `FlatDifference::route` places. Overlapping parents are one, which takes in the
+     * differences of its strands that touch it, and a parent takes in the difference beside it
+     * where a difference of the strand from F would reach into it. Each route's stretches are
+     * aligned to F, and the differences inside the parents' pieces are the records of a run of
+     * their own in `run.routes`, which a parent writes, and made parents in turn. Where that
+     * cannot be done, or a parent would spell the reference, the run is left as it is.
      *
      * `run`'s walks must be set. With no fragment selected, nothing changes.
      */

@@ -7,8 +7,10 @@ contig F (1-based, inclusive) from its 0-based offset. A strand with that ALT ha
 those bases, what the records on contig F inside start-end that give the strand an allele spell
 there, themselves put back where they are parents.
 
-Each parent is written with the ALT each strand then has, and without RT and AT. AD and GL are
-written as `.` where the number of ALTs changes. The records a parent applies are left out; every
+Each parent is written with the ALT each strand then has, and without RT and AT, with the bases
+all its alleles share at their ends trimmed as vg trims a record that is not a parent (last bases
+first, keeping one base of the shortest allele). AD and GL are written as `.` where the number of
+ALTs changes. The records a parent applies are left out; every
 other record is written as it is. Reads a VCF (plain or gzipped) and writes one to stdout.
 
 usage: expand_routes.py IN.vcf[.gz] > OUT.vcf
@@ -90,25 +92,41 @@ class Expander:
         return bases
 
 
+def trim_ends(f, alleles):
+    """Trim the bases all alleles share at their ends, as vg's flatten_common_allele_ends does."""
+    for backward in (True, False):
+        shortest = min(len(a) for a in alleles)
+        if shortest == 0:
+            return alleles
+        shared = 0
+        while shared < shortest - 1 and len({(a[-1 - shared] if backward else a[shared]).upper() for a in alleles}) == 1:
+            shared += 1
+        if backward:
+            alleles = [a[:len(a) - shared] for a in alleles]
+        else:
+            alleles = [a[shared:] for a in alleles]
+            f[1] = str(int(f[1]) + shared)
+    return alleles
+
+
 def expand(f, expander, i):
     """Record f (index i) with each strand's ALT put back."""
     gt = gt_of(f)
     old = entries(gt)
     alleles = [f[3]] + f[4].split(',')
-    new_alleles, new_gt = [f[3]], []
-    for strand, a in enumerate(old):
-        if a is None or a == 0:
-            new_gt.append(a)
-            continue
-        bases = alleles[a] if alleles[a] == '*' else expander.allele(i, a, strand)
-        if bases == f[3]:
-            new_gt.append(0)
-            continue
-        if bases not in new_alleles:
-            new_alleles.append(bases)
-        new_gt.append(new_alleles.index(bases))
+    # Each strand's bases, numbered in strand order as vg numbers them, with * last.
+    bases = [None if a is None or a == 0 else alleles[a] if alleles[a] == '*' else expander.allele(i, a, strand)
+             for strand, a in enumerate(old)]
+    new_alleles = [f[3]]
+    for b in sorted((b for b in bases if b not in (None, f[3])), key=lambda b: b == '*'):
+        if b not in new_alleles:
+            new_alleles.append(b)
+    new_gt = [None if a is None else 0 if b in (None, f[3]) else new_alleles.index(b) for a, b in zip(old, bases)]
     sep = '/' if '/' in gt else '|'
     f = list(f)
+    if len(new_alleles) > 1:
+        new_alleles = trim_ends(f, new_alleles)
+    f[3] = new_alleles[0]
     f[4] = ','.join(new_alleles[1:]) if len(new_alleles) > 1 else '.'
     f[7] = ';'.join(x for x in f[7].split(';') if not x.startswith(('RT=', 'AT='))) or '.'
     keys = f[8].split(':')

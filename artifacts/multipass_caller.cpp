@@ -1009,12 +1009,12 @@ static const char* const RT_HEADER_LINE =
     "selected gRef fragments, per ALT, or . for an ALT with none. Pieces are joined by |, in ALT "
     "order, each F:start-end@offset: the ALT has the bases start to end of contig F (1-based, "
     "inclusive, in the fragment's unclipped coordinates) from its 0-based offset. A record is "
-    "a parent where a strand's difference from the reference holds a stretch of at least 50 "
-    "bases on F, and some strand on that stretch of F differs from F there. Its ALT is the "
-    "strand's bases with each such stretch given F's own bases, and the records on contig F "
-    "inside start-end, those of the strands that carry the ALT, give each strand's own bases "
-    "there. Every strand on that stretch of F has the parent, so two strands that differ only "
-    "inside it share an ALT. A parent's alleles keep their common first and last bases. Its AT "
+    "a parent where its strand follows at least 50 bases of F inside it, and some strand's "
+    "record differs from F on that stretch of F. It keeps the reference bases it has without "
+    "routes; its ALT is the strand's bases with each such piece given F's own bases, and the "
+    "records on contig F inside start-end, those of the strands that carry the ALT, give each "
+    "strand's own bases there. Overlapping parents are one, so two strands that differ only "
+    "inside a piece share an ALT. A parent's alleles keep their common first and last bases. Its AT "
     "is . for an ALT with a route\">";
 
 void MultiPassCaller::index_route_fragments() {
