@@ -728,15 +728,6 @@ different site alleles carry one ALT, the block's `GT` is homozygous and its `GL
 the first strand's site allele, twice. Summing or averaging these fields over a site's records
 therefore counts the site's evidence more than once.
 
-When every crossing of a child chain by the alleles of the parent's settled genotype lies inside a
-block, the block's ALT spells out the chain. The records of the chain, and of the sites nested in
-it, would repeat that ALT, so they are not written. The chain is still genotyped and phased from
-the panel, and its sites get anchors. Each linkage pass decides again, from the parent's chosen
-genotype, whether a block spells the chain out. An ALT that both strands carry is spelled once, as
-the first strand has it, so it does not spell a site at which the two strands carry different
-alleles. Such a site keeps its record where the record that would spell it out is of a site whose
-two strands carry one walk.
-
 #### Flat records
 
 Flat records are the top-level sites written as the base-level differences of their called strands

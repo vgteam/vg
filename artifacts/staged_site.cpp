@@ -149,7 +149,7 @@ vector<StagedSite*> StagedSiteTable::in_order(bool with_off_reference) {
         }
     }
     for (StagedSite& site : nested_sites) {
-        if (site.dropped || site.placement.reported_inline) {
+        if (site.dropped) {
             continue;
         }
         if (site.reference.no_reference && !with_off_reference) {
@@ -215,12 +215,8 @@ StagedSiteTable::HandOff StagedSiteTable::hand_off() {
         if (site.dropped) {
             continue;
         }
-        if (site.placement.reported_inline || site.reference.no_reference) {
-            if (site.placement.reported_inline) {
-                ++out.inline_unrendered;
-            } else {
-                ++out.no_ref_unrendered;
-            }
+        if (site.reference.no_reference) {
+            ++out.no_ref_unrendered;
             // Keep the site for its parent's record, which spells its chosen allele, and free its
             // scores and its kept panel alleles.
             site.set_call(nullptr, nullptr);

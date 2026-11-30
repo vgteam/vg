@@ -60,9 +60,7 @@ matched to its site by its ID (`MultiPassCaller::record_id_of_site`).
 2. **Round 1.** The linkage pass (`GenotypeLinker::link`) has the linkage model choose the
    genotypes one level at a time, parents before children, and, when phasing is written, writes
    each site's phase to the `PhaseTable`. Between levels it sets each child's ploidy from its
-   parent's chosen pair and swaps in the child's answer at that ploidy. After each linkage pass,
-   `MultiPassCaller` tests again, through `BlockRecordWriter`, which chains a parent's block
-   record already spells, so that no chain is written twice. Read phasing (`ReadPhaser::phase`),
+   parent's chosen pair and swaps in the child's answer at that ploidy. Read phasing (`ReadPhaser::phase`),
    when it is on, then re-decides the phase from reads that span several sites: it swaps strands
    in the `PhaseTable` and fills the `ReadStrandTable`. With `--read-consensus`,
    `ProposalStep::run` then has `ReadConsensusStep::propose` compare the reads that span each

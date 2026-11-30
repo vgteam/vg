@@ -535,17 +535,8 @@ private:
     /// Run the linkage pass over the staged sites (see `GenotypeLinker::link`).
     void run_linkage_pass();
 
-    /// Decide again which chains an enclosing block spells (`StagedSite::reported_inline`), from
-    /// the chosen genotypes the render builds each parent's blocks from.
-    ///
-    /// A chain whose two strands carry different alleles is not spelled by a record that spells
-    /// one traversal for both strands, so its line is not held back.
-    ///
-    /// @return The number of chains whose flag changed.
-    size_t rederive_reported_inline();
-
     /// Report the memory kept for the staged sites, and what the linkage pass did.
-    void report_linkage_pass(const GenotypeLinker::PassCounts& counts, size_t inline_rederived);
+    void report_linkage_pass(const GenotypeLinker::PassCounts& counts);
 
     /// Feed the corrected likelihoods back to the linkage layer and run the linkage pass again.
     ///

@@ -98,9 +98,7 @@ void ReadPhaser::collect_sites(
 /**
  * List the phased sites of `staged` that are not dropped, with their parents and levels.
  *
- * A chain that an enclosing record spells inline (`reported_inline`) is included. It still has
- * anchors read from its strand, and the strands of its children depend on its own. A dropped
- * chain is left out, since the sample carries neither it nor anything inside it.
+ * A dropped chain is left out, since the sample carries neither it nor anything inside it.
  */
 static vector<PhaseTable::NestedLink> nested_links(
     StagedSiteTable& staged, const unordered_map<size_t, size_t>& phase_index) {

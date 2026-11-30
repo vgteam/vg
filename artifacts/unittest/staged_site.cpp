@@ -18,13 +18,13 @@ TEST_CASE("StagedSiteTable::hand_off frees the panel alleles of the sites it hol
     table.start(1);
 
     StagedSite site;
-    site.placement.reported_inline = true;
+    site.reference.no_reference = true;
     site.panel_cache = vector<int>{0, 1, -1, 1};
     table.add_nested(std::move(site));
     table.gather_nested();
 
     StagedSiteTable::HandOff counts = table.hand_off();
-    REQUIRE(counts.inline_unrendered == 1);
+    REQUIRE(counts.no_ref_unrendered == 1);
     REQUIRE(table.unrendered().size() == 1);
 
     const StagedSite& held = table.unrendered().front();

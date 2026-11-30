@@ -59,13 +59,6 @@ bool is_chain_step(const SymbolicStep& step, nid_t chain_start, nid_t chain_end)
     return step.is_chain() && step.id == chain_start && step.end_id == chain_end;
 }
 
-/// Return whether step `j` of an ALT projection lies inside one of `blocks`.
-bool in_a_block(const vector<DiffBlock>& blocks, size_t j) {
-    return std::ranges::any_of(blocks, [&](const DiffBlock& b) {
-        return (size_t)b.alt_begin <= j && j < (size_t)b.alt_end;
-    });
-}
-
 /// Return whether a projection crosses one chain more than once.
 bool crosses_a_chain_twice(const SymbolicAllele& sym) {
     set<pair<nid_t, nid_t>> chains;
@@ -1082,10 +1075,6 @@ void BlockRecordWriter::report() const {
          << counters.site_reversed.load()
          << " resolved as the reversal flip_snarl produces" << endl;
 
-    if (counters.child_inlined.load() > 0) {
-        cerr << "[vg call] atomize: " << counters.child_inlined.load()
-             << " child chains left without a line because a block ALT already spells them" << endl;
-    }
     report_refusals();
     if (counters.split_sites.load() > 0) {
         cerr << "[vg call] atomize: " << counters.split_sites.load()
@@ -1115,86 +1104,6 @@ void BlockRecordWriter::report_refusals() const {
         }
     }
     cerr << endl;
-}
-
-BlockRecordWriter::ChainInlineContext BlockRecordWriter::chain_inline_context(
-    const HandleGraph& graph, const SiteChildren& children, const vector<Traversal>& travs,
-    const vector<int>& genotype, int ref_trav_idx) const {
-    ChainInlineContext ctx;
-    // With one record per snarl, no chain is inside a block.
-    if (!enabled || !nested) {
-        return ctx;
-    }
-    if (ref_trav_idx < 0 || (size_t)ref_trav_idx >= travs.size() || genotype.empty()) {
-        return ctx;
-    }
-    // A snarl whose projection has no symbols would answer that no child is reported.
-    if (!children.known) {
-        return ctx;
-    }
-    // A strand that carries the reference allele matches every reference step, including the
-    // chain.
-    if (std::ranges::find(genotype, ref_trav_idx) != genotype.end()) {
-        return ctx;
-    }
-
-    ctx.sref = symbolic_allele(graph, travs[ref_trav_idx], children);
-
-    for (int allele : genotype) {
-        if (allele < 0 || (size_t)allele >= travs.size()) {
-            continue;
-        }
-        ChainInlineContext::Alt alt;
-        alt.salt = symbolic_allele(graph, travs[allele], children);
-        alt.blocks = symbolic_diff(ctx.sref, alt.salt);
-        ctx.alts.push_back(std::move(alt));
-    }
-    ctx.usable = true;
-    return ctx;
-}
-
-bool BlockRecordWriter::chain_reported_inline(const HandleGraph& graph,
-                                              const ChainInlineContext& ctx,
-                                              const ChildChain& chain) const {
-    if (!ctx.usable) {
-        return false;
-    }
-    const nid_t chain_start = graph.get_id(chain.start);
-    const nid_t chain_end = graph.get_id(chain.end);
-
-    // A chain the reference does not cross is for the caller to handle.
-    if (std::ranges::none_of(ctx.sref, [&](const SymbolicStep& step) {
-            return is_chain_step(step, chain_start, chain_end);
-        })) {
-        return false;
-    }
-
-    bool any_crossing = false;
-    for (const ChainInlineContext::Alt& alt : ctx.alts) {
-        // Look for the crossings of the chain in the projection of this strand itself. A strand
-        // that deletes the chain has none, so no block can report a copy of it, even when the
-        // step of the reference for the chain lies inside a block.
-        for (size_t j = 0; j < alt.salt.size(); ++j) {
-            if (!is_chain_step(alt.salt[j], chain_start, chain_end)) {
-                continue;
-            }
-            any_crossing = true;
-            if (!in_a_block(alt.blocks, j)) {
-                // The strand matches the reference here, so the record of the chain reports it.
-                return false;
-            }
-        }
-    }
-
-    if (!any_crossing) {
-        // No called strand crosses the chain, so no block ALT spells it.
-        return false;
-    }
-
-    // Every crossing by every called strand lies inside a difference block, whose ALT spells the
-    // route through the chain.
-    ++counters.child_inlined;
-    return true;
 }
 
 void BlockRecordWriter::count_site(const SiteChildren& children, const vector<Traversal>& travs,

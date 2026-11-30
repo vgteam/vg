@@ -55,8 +55,6 @@ struct AtomizeCounters {
     std::atomic<size_t> split_sites{0};
     /// Lines written for sites written as blocks.
     std::atomic<size_t> split_lines{0};
-    /// Chains whose own record is not written because the ALT of a block already spells them.
-    std::atomic<size_t> child_inlined{0};
     /// Sites `BlockRecordWriter::write` declined, by reason.
     std::array<std::atomic<size_t>, (size_t)AtomizeRefusal::Count> refuse{};
 };
@@ -316,12 +314,10 @@ inline vector<int> gt_alleles(const string& gt) {
 }
 
 /**
- * A writer that writes a site as block records instead of one site record, and decides which
- * child chains those blocks already report.
+ * A writer that writes a site as block records instead of one site record.
  *
  * A block record covers a cluster of difference blocks between the reference and the symbolic
- * alleles of the called strands. Deciding which chains the blocks report lets each variant be
- * reported once.
+ * alleles of the called strands.
  *
  * Block emission needs nested calling, without which no site has child chains to project. The
  * writer counts what it does, for the report. The counters are atomic, so the const methods can
@@ -337,50 +333,6 @@ public:
 
     /// Return whether block emission was turned on, for the VCF header.
     bool is_enabled() const { return enabled; }
-
-    /**
-     * The parts of the test of `chain_reported_inline` that are the same for every child of a
-     * site.
-     *
-     * These are the projection of the reference, the projection of each called ALT, and the
-     * difference blocks between them. They are built once per site, since aligning them is the
-     * costly part.
-     */
-    struct ChainInlineContext {
-        /// Whether the test can say yes for any child. It cannot when block emission is off, the
-        /// genotype is empty, the site does not resolve, or a strand carries the reference.
-        bool usable = false;
-        /// The projection of the reference traversal.
-        SymbolicAllele sref;
-        /// A called ALT, aligned to the reference.
-        struct Alt {
-            /// The projection of the ALT.
-            SymbolicAllele salt;
-            /// The difference blocks between `sref` and `salt`.
-            vector<DiffBlock> blocks;
-        };
-        /// The called ALTs, in genotype order.
-        vector<Alt> alts;
-    };
-
-    /// Build the parts of the inline test that are the same for every child of a site with
-    /// children `children` and genotype `genotype` over `travs`.
-    ChainInlineContext chain_inline_context(const HandleGraph& graph,
-                                            const SiteChildren& children,
-                                            const vector<Traversal>& travs,
-                                            const vector<int>& genotype,
-                                            int ref_trav_idx) const;
-
-    /// Return whether the block records of the site already report the child chain `chain`.
-    ///
-    /// They do when every called strand crosses the chain only inside a difference block, whose
-    /// ALT spells the route through it. A chain the reference does not cross is for the caller to
-    /// handle.
-    bool chain_reported_inline(const HandleGraph& graph, const ChainInlineContext& ctx,
-                               const ChildChain& chain) const;
-
-    /// Restart the count of chains reported inline, before a pass decides them all again.
-    void restart_inline_count() { counters.child_inlined = 0; }
 
     /// Count a site with children `children` for the report, before its record is built, by
     /// whether the decomposition knows it.

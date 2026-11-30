@@ -2,7 +2,6 @@
 #include <limits>
 
 #include "descent_policy.hpp"
-#include "block_records.hpp"
 #include "site_values.hpp"
 #include "symbolic_allele.hpp"
 
@@ -34,10 +33,9 @@ int DescentPolicy::child_ploidy(const vector<ChildCrossingFinder>& walks,
 
 void DescentPolicy::configure(const HandleGraph* new_graph,
                               const EditSnarlDecompositionOverlay* new_decomposition,
-                            const BlockRecordWriter* new_blocks, DescentCounters* new_counters) {
+                              DescentCounters* new_counters) {
     graph = new_graph;
     decomposition = new_decomposition;
-    blocks = new_blocks;
     counters = new_counters;
 }
 
@@ -72,10 +70,6 @@ void DescentPolicy::place(const Parent& parent, bool off_reference, bool keep_un
     }
     const vector<Traversal>& travs = parent.travs;
     const NestingPlacement& placement = parent.placement;
-    // Build once for the parent the parts of the test for an inline-reported chain that do not
-    // depend on the child.
-    const BlockRecordWriter::ChainInlineContext inline_ctx = blocks->chain_inline_context(
-        *graph, parent.nested.children, travs, parent.genotype, parent.ref_trav_idx);
     vector<ChildCrossingFinder> walks;
     walks.reserve(travs.size());
     for (const Traversal& t : travs) {
@@ -97,13 +91,6 @@ void DescentPolicy::place(const Parent& parent, bool off_reference, bool keep_un
             child_off_reference = true;
             ++counters->off_reference;
         }
-
-        // Under block emission, a difference block's ALT already spells a chain that every called
-        // strand crosses only inside that block. That holds back the chain's line, but the chain
-        // is still genotyped, filed and phased.
-        const bool child_reported_inline =
-            placement.reported_inline
-            || blocks->chain_reported_inline(*graph, inline_ctx, chain);
 
         const int copies = child_ploidy(walks, parent.genotype, child, parent.ploidy);
         bool retain_only = placement.retain_only;
@@ -135,7 +122,6 @@ void DescentPolicy::place(const Parent& parent, bool off_reference, bool keep_un
             placement.parent_offset
             + entry_bases_along_genotype(*decomposition, *graph, travs, parent.genotype, child,
                                          offset_finders);
-        next.reported_inline = child_reported_inline;
         next.chain_key = chain_key_of(*graph, out.chain);
         bool crossing_known = true;
         next.parent_crossing = crossing_mask(walks, child, &crossing_known);

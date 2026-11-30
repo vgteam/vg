@@ -1067,7 +1067,7 @@ void MultiPassCaller::install_widgets() {
     };
     linker.set_site_reader(reader);
     rescorer.set_site_reader(reader);
-    descent_policy.configure(&graph, &sites, &block_records, &descent_counters);
+    descent_policy.configure(&graph, &sites, &descent_counters);
 }
 
 void MultiPassCaller::rerun_linkage_pass() {
@@ -1226,7 +1226,7 @@ void MultiPassCaller::render_retained_records() {
         rescorer.params());
     // The phase, before any record is built, so that each record is phased as it is rendered. Also
     // before the hand-off, which collects anchors for the records that get no line
-    // (`reported_inline` and `no_reference`) and reads the frozen phase to order them. If read
+    // (`no_reference`) and reads the frozen phase to order them. If read
     // phasing ran, the phase table already carries its swaps.
     phase_table.freeze_for_render(emit_phasing);
     optional<NestedRecordCheck> nested_check;
@@ -1427,56 +1427,6 @@ bool MultiPassCaller::leave_spelled_strands(const StagedSite& site, vcflib::Vari
     return called;
 }
 
-size_t MultiPassCaller::rederive_reported_inline() {
-    if (!staged_sites.has_children()) {
-        return 0;
-    }
-    vector<StagedSite>& pending = staged_sites.nested();
-    size_t rederived = 0;
-    const unordered_map<size_t, StagedSite*> record_by_key = staged_sites.by_key();
-    // Count the chains held back from here, so that the report gives the chains held back now.
-    block_records.restart_inline_count();
-    // Whether the record that spells each chain held back spells one traversal for both strands.
-    unordered_map<size_t, bool> spelled_once;
-    // Visit parents before their children, so that a chain inherits its parent's final flag.
-    staged_sites.for_each_parent_top_down(record_by_key, [&](const StagedSite& parent,
-                                                             const vector<size_t>& children) {
-        if (parent.dropped) {
-            // Its children were dropped with it.
-            return;
-        }
-        const vector<int> parent_genotype = linker.chosen_genotype(parent);
-        const BlockRecordWriter::ChainInlineContext ctx = block_records.chain_inline_context(
-            graph, parent.children, parent.alleles.walks, parent_genotype,
-            parent.alleles.ref_allele);
-        // A record spells a traversal that both strands carry once, as the first strand has it.
-        // A chain whose strands differ is then not spelled for both, and keeps its line.
-        const bool once = parent.placement.reported_inline
-                              ? spelled_once[parent.record_key]
-                              : parent_genotype.size() == 2
-                                    && parent_genotype[0] == parent_genotype[1];
-        for (size_t ci : children) {
-            StagedSite& child = pending[ci];
-            if (child.dropped) {
-                continue;
-            }
-            const vector<int> genotype = linker.chosen_genotype(child);
-            const bool differs = genotype.size() == 2 && genotype[0] != genotype[1];
-            const bool was = child.placement.reported_inline;
-            child.placement.reported_inline =
-                !(once && differs)
-                && (parent.placement.reported_inline
-                    || block_records.chain_reported_inline(
-                        graph, ctx, chain_holding(sites, graph, child.net)));
-            spelled_once[child.record_key] = once;
-            if (was != child.placement.reported_inline) {
-                ++rederived;
-            }
-        }
-    });
-    return rederived;
-}
-
 /// Count the bytes of a map of genotype likelihoods, with an estimate of 48 bytes per map node.
 static size_t gl_bytes(const map<vector<int>, double>& gl) {
     size_t n = 0;
@@ -1534,8 +1484,7 @@ static void measure_staged(const StagedSite& rec, size_t& bytes, size_t& visits,
     }
 }
 
-void MultiPassCaller::report_linkage_pass(const GenotypeLinker::PassCounts& counts,
-                                          size_t inline_rederived) {
+void MultiPassCaller::report_linkage_pass(const GenotypeLinker::PassCounts& counts) {
     const vector<StagedSite>& pending = staged_sites.nested();
     // Walk the objects in parallel. The totals are sums, so they do not depend on how the walk is
     // split.
@@ -1574,11 +1523,6 @@ void MultiPassCaller::report_linkage_pass(const GenotypeLinker::PassCounts& coun
          << " whose parent's chosen pair could not be read, " << counts.unrenderable
          << " unrenderable so left unrevised, " << counts.ploidy_unscored
          << " stranded at a ploidy the direct pass never scored" << endl;
-    if (inline_rederived > 0) {
-        cerr << "[vg call] linkage pass: " << inline_rederived
-             << " children whose exactly-once suppression changed with their parent's"
-             << " chosen genotype" << endl;
-    }
     cerr << "[vg call] single direct pass: " << pending.size() << " nested chains retained over "
          << (counts.levels + 1) << " levels; " << counts.revised << " revised, "
          << counts.gained << " reachable only under the chosen parent, " << counts.retracted
@@ -1596,9 +1540,8 @@ void MultiPassCaller::report_linkage_pass(const GenotypeLinker::PassCounts& coun
 
 void MultiPassCaller::run_linkage_pass() {
     const GenotypeLinker::PassCounts counts = linker.link(staged_sites, phase_table, emit_phasing);
-    const size_t inline_rederived = rederive_reported_inline();
     if (show_progress) {
-        report_linkage_pass(counts, inline_rederived);
+        report_linkage_pass(counts);
     }
 }
 

@@ -95,9 +95,7 @@ struct StagedSite {
      * The linkage pass revises some fields of a nested chain from the genotype chosen for its
      * parent. It moves `parent_offset` to where the chain starts along that genotype, so that an
      * off-reference chain is placed along an allele of it. It computes `parent_crossing` and
-     * `crossing_known` again for the children of a chain it revises or first files. Under the
-     * linkage model it decides `reported_inline` again, which holds back the line of the site as
-     * `reference.no_reference` does.
+     * `crossing_known` again for the children of a chain it revises or first files.
      *
      * Its `no_reference` says that an ancestor chain is off the reference, which can hold even
      * when a reference path visits this site (see `reference`).
@@ -281,9 +279,8 @@ public:
      * List the sites a pass reads, in the order every pass visits them.
      *
      * The order is the render queues in turn, then the gathered nested list. Leave out the nested
-     * sites that are `dropped` or `placement.reported_inline`, which the hand-off will hold back,
-     * so that the list matches what is rendered. Both flags can change between linkage passes, so
-     * each call tests them again.
+     * sites that are `dropped`, which the hand-off will discard, so that the list matches what is
+     * rendered. The flag can change between linkage passes, so each call tests it again.
      *
      * @param with_off_reference Include sites with no reference path. They get no line, but they
      * are genotyped, get anchors, and have a meaningful strand.
@@ -312,8 +309,6 @@ public:
 
     /// The counts of sites that `hand_off` held back.
     struct HandOff {
-        /// Nested sites an enclosing block's ALT spells.
-        size_t inline_unrendered = 0;
         /// Nested sites with no reference path.
         size_t no_ref_unrendered = 0;
     };
@@ -321,8 +316,7 @@ public:
     /// Move every nested site that gets a line of its own into the render queues, spread over them
     /// in turn.
     ///
-    /// Discard the `dropped` sites. Keep the `placement.reported_inline` sites and those with no
-    /// reference path in `unrendered()`. Call it once, after the last linkage pass.
+    /// Discard the `dropped` sites. Keep those with no reference path in `unrendered()`. Call it once, after the last linkage pass.
     HandOff hand_off();
 
     /// Count the render queues.

@@ -161,26 +161,19 @@ void RecordRenderer::hand_off(StagedSiteTable& staged, bool show_progress) const
         return;
     }
     const vector<StagedSite>& pending = staged.nested();
-    // Collect anchors for the chains that get no line. Those are the chains whose variation the ALT
-    // of an enclosing block already spells, and the chains with no reference path, whose anchors
-    // are placed by node ID. The anchor writer sorts every anchor before writing, so the chains can
-    // be done on several threads.
+    // Collect anchors for the chains that get no line: the chains with no reference path, whose
+    // anchors are placed by node ID. The anchor writer sorts every anchor before writing, so the
+    // chains can be done on several threads.
 #pragma omp parallel for schedule(dynamic, 256)
     for (size_t i = 0; i < pending.size(); ++i) {
         const StagedSite& pr = pending[i];
-        if (anchors.is_enabled() && !pr.dropped
-            && (pr.placement.reported_inline || pr.reference.no_reference)) {
+        if (anchors.is_enabled() && !pr.dropped && pr.reference.no_reference) {
             collect_anchors(pr, linker.chosen_genotype(pr), WrittenAlleles());
         }
     }
     // Hand the other chains to the render queues, so that nested and top-level records are
     // written in one place from their chosen genotypes.
     const StagedSiteTable::HandOff held = staged.hand_off();
-    if (held.inline_unrendered > 0 && show_progress) {
-        cerr << "[vg call] block emission: " << held.inline_unrendered
-             << " chains genotyped, recorded and phased, but left unrendered because an enclosing"
-             << " block's ALT already spells them out" << endl;
-    }
     if (held.no_ref_unrendered > 0 && show_progress) {
         cerr << "[vg call] off-reference nested: " << held.no_ref_unrendered
              << " chains chosen and left unrendered, having no reference position to write" << endl;

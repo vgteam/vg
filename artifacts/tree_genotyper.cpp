@@ -267,9 +267,7 @@ void TreeGenotyper::record_nested_chain(SiteCall& call) const {
         }
         parts.descent_counters->no_ref_copies[copies < 3 ? copies : 2].fetch_add(1);
     } else if (!placement.retain_only) {
-        // Record the site. With `reported_inline`, an enclosing block's ALT already spells the
-        // chain, so it gets no line, but its allele pair still phases everything inside it.
-        // Otherwise the line is written after the linkage pass, from the chosen genotype.
+        // Record the site. Its line is written after the linkage pass, from the chosen genotype.
         parts.linker->file(*call.staged, placement.one_copy);
     }
     // A retain_only chain is crossed by no called parent allele, so it is not recorded yet. It is

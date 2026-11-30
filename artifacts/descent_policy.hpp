@@ -8,7 +8,6 @@
 #include <unordered_map>
 #include <vector>
 
-#include "block_records.hpp"
 #include "child_crossing_finder.hpp"
 #include "../src/handle.hpp"
 #include "site_values.hpp"
@@ -110,12 +109,6 @@ struct NestingPlacement {
     /// candidate finder still looks for a reference path through each site, since a descendant's
     /// bounds may lie on a reference path even when its parent's do not.
     bool no_reference = false;
-    /// Whether, under block emission, an enclosing block's ALT already spells the variation in
-    /// this chain.
-    ///
-    /// The chain is still genotyped and filed, and its line is held back when records are
-    /// rendered. Children inherit it.
-    bool reported_inline = false;
     /// The key of the chain (`chain_key_of`).
     ///
     /// The linkage model groups the sites of a chain by it, and puts no transitions between
@@ -153,10 +146,9 @@ public:
 
     /// Place children in `graph`, as `decomposition` nests them.
     ///
-    /// Test each against the difference blocks of `blocks`, and count what descent does in
-    /// `counters`. None is owned.
+    /// Count what descent does in `counters`. None is owned.
     void configure(const HandleGraph* graph, const EditSnarlDecompositionOverlay* decomposition,
-                   const BlockRecordWriter* blocks, DescentCounters* counters);
+                   DescentCounters* counters);
 
     /// The sites nested in a site.
     struct Nested {
@@ -226,8 +218,6 @@ private:
     const HandleGraph* graph = nullptr;
     /// Gives the children of each site.
     const EditSnarlDecompositionOverlay* decomposition = nullptr;
-    /// Says which child chains a difference block already spells.
-    const BlockRecordWriter* blocks = nullptr;
     /// Tallies what descent does.
     DescentCounters* counters = nullptr;
 };
