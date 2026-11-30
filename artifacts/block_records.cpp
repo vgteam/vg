@@ -1054,7 +1054,7 @@ void BlockRecordWriter::report_flat() const {
     cerr << "[vg call] flatten: " << runs_refused
          << " runs of two or more sites written site by site";
     report_flat_reasons(flat_counters.run_refuse);
-    cerr << "[vg call] flatten: " << refused << " sites written as without --flatten-records,"
+    cerr << "[vg call] flatten: " << refused << " sites not written as flat records,"
          << " with the sites nested in them";
     report_flat_reasons(flat_counters.refuse);
     if (has_route_fragments()) {

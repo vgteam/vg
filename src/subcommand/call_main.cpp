@@ -102,11 +102,9 @@ struct CallOptions {
     string gaf_out;
     bool graph_out_split = false;
     // Whether each top-level snarl is written as the base-level differences of its called
-    // haplotypes from its reference allele. Without --flatten-records, set_up_linkage turns it on
-    // with nested calling and phasing, unless the records are one per snarl (-a or
-    // --no-atomize-blocks).
+    // haplotypes from its reference allele. set_up_linkage turns it on with nested calling and
+    // phasing, unless the records are one per snarl (-a or --no-atomize-blocks).
     bool flatten_records = false;
-    size_t flatten_distance = 500;
     // The step that adds alleles built from the reads to snarls.
     vg::multipass::ReadConsensusOptions read_consensus;
     // The proposer that assembles the reads of each strand of a large site.
@@ -379,17 +377,6 @@ void help_call(char** argv) {
          << "                            a called allele and the reference, rather than one" << endl
          << "                            per snarl [on]" << endl
          << "      --no-atomize-blocks   write one record per snarl" << endl
-         << "      --flatten-records     write the top-level snarls as the base-level" << endl
-         << "                            differences of each called haplotype from the" << endl
-         << "                            reference, with the calls in their nested snarls" << endl
-         << "                            put in, over each run of neighbouring snarls:" << endl
-         << "                            one record per run of mismatches or gap, and" << endl
-         << "                            none for nested snarls [on with nested calling" << endl
-         << "                            and --phased, unless -a or --no-atomize-blocks]" << endl
-         << "      --flatten-distance N  put two snarls of a chain in one run of flat" << endl
-         << "                            records where the nodes from the end of one to" << endl
-         << "                            the start of the next have at most N bases;" << endl
-         << "                            with 0, each snarl is a run of its own [500]" << endl
          << "  read consensus:" << endl
          << "      --read-consensus      add to a snarl, or to a run of neighbouring" << endl
          << "                            snarls of a chain, the consensus of the reads of" << endl
@@ -736,10 +723,8 @@ constexpr int OPT_MOSAIC_PATCH = 1054;
 constexpr int OPT_NO_MOSAIC_NESTED = 1055;
 constexpr int OPT_MOSAIC_BREAK_UNEXPL = 1056;
 constexpr int OPT_MOSAIC_EXACT = 1124;
-constexpr int OPT_FLATTEN_RECORDS = 1125;
 constexpr int OPT_READ_CONSENSUS = 1126;
 constexpr int OPT_CONSENSUS_MIN_GAIN = 1127;
-constexpr int OPT_FLATTEN_DISTANCE = 1132;
 constexpr int OPT_ASSEMBLE_ALLELES = 1133;
 constexpr int OPT_GRAPH_OUT = 1134;
 constexpr int OPT_GAF_OUT = 1135;
@@ -845,7 +830,6 @@ static map<string, OptionGroup> call_option_groups() {
             {"no-group-candidates", no_argument, nullptr, OPT_NO_GROUP_CANDIDATES},
             {"atomize-blocks", no_argument, nullptr, OPT_ATOMIZE_BLOCKS},
             {"no-atomize-blocks", no_argument, nullptr, OPT_NO_ATOMIZE_BLOCKS},
-            {"flatten-records", no_argument, nullptr, OPT_FLATTEN_RECORDS},
             {"phased", no_argument, nullptr, OPT_PHASED},
             {"mosaic-out", required_argument, nullptr, OPT_MOSAIC_OUT},
             {"graph-out", required_argument, nullptr, OPT_GRAPH_OUT},
@@ -891,13 +875,6 @@ static map<string, OptionGroup> call_option_groups() {
         {"the output graph and GAF", {"--graph-out or --gaf-out", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return !opts.graph_out.empty() || !opts.gaf_out.empty(); }, {
             {"graph-out-split", no_argument, nullptr, OPT_GRAPH_OUT_SPLIT},
-        }}},
-        // Flat records are decided once the linkage model is set up, so their options are refused
-        // then.
-        {"flat records", {"--flatten-records (on by default with nested calling and --phased)",
-         "the read-likelihood genotyper",
-         [](const CallOptions& opts) { return opts.flatten_records; }, {
-            {"flatten-distance", required_argument, nullptr, OPT_FLATTEN_DISTANCE},
         }}},
         {"read consensus", {"--read-consensus", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.read_consensus.enabled; }, {
@@ -1106,12 +1083,6 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_NO_ATOMIZE_BLOCKS:
         opts.atomize_blocks = false;
-        break;
-    case OPT_FLATTEN_RECORDS:
-        opts.flatten_records = true;
-        break;
-    case OPT_FLATTEN_DISTANCE:
-        opts.flatten_distance = parse<size_t>(optarg);
         break;
     case OPT_READ_CONSENSUS:
         opts.read_consensus.enabled = true;
@@ -1582,12 +1553,6 @@ static void check_call_options(CallOptions& opts, const Logger& logger) {
                            << "would stop being sample-independent" << endl;
         }
         opts.atomize_blocks = false;
-    }
-
-    if (opts.flatten_records && opts.genotype_snarls) {
-        logger.error() << "--flatten-records cannot be combined with -a/--genotype-snarls: its "
-                       << "records depend on the called haplotypes, so the record set would stop "
-                       << "being sample-independent" << endl;
     }
 
     if (!opts.vcf_filename.empty() && opts.genotype_snarls) {
@@ -2252,7 +2217,7 @@ static void resolve_call_settings(CallOptions& opts,
 
 /**
  * Decide whether the linkage model runs, and with it phasing, under the haplotypes `gbwt_index`.
- * Refuse the mosaic, read consensus and flat records without phasing, and turn nested calling off
+ * Refuse the mosaic and read consensus without phasing, and turn nested calling off
  * where the linkage model runs without phasing. An explicit option that cannot apply
  * is a user error, which exits.
  */
@@ -2321,13 +2286,6 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
     const char* assembler = vg::multipass::AssemblyOptions::assembler;
     if (opts.assembly.enabled && !vg::find_program(assembler)) {
         logger.error() << "--assemble-alleles cannot find " << assembler << " on PATH" << endl;
-    }
-    if (opts.flatten_records && !opts.phased_output) {
-        // A flat record spells a strand, and the phase says which strand carries which
-        // allele at each site.
-        logger.error() << "--flatten-records needs the phase the linkage model gives each "
-                       << "site (--phased), which needs haplotype enumeration (-z or -g)"
-                       << endl;
     }
     if (opts.nested_calling && opts.linkage_weight > 0.0 && !opts.phased_output) {
         // Where the linkage model runs, a nested site's ploidy and strand come from its
@@ -2697,8 +2655,8 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
         }
         // Nested calling with phasing writes flat records, since the phase says which strand
         // carries each site's allele. With -a or --no-atomize-blocks each snarl keeps its record.
-        if (collector != nullptr && !opts.flatten_records && opts.nested_calling
-            && opts.atomize_blocks && opts.phased_output) {
+        if (collector != nullptr && opts.nested_calling && opts.atomize_blocks
+            && opts.phased_output) {
             opts.flatten_records = true;
         }
         if (opts.show_progress) {
@@ -2786,14 +2744,8 @@ int main_call(int argc, char** argv) {
         logger.error() << "--gaf-index requires --gaf-reads" << endl;
     }
 
-    // Refuse options for a subsystem that is off. Flat records are decided once the linkage model
-    // is set up, so their options are refused then.
-    unordered_set<int> flat_options;
-    unordered_set<int> other_options;
-    for (const int number : opts.options_seen) {
-        (opts.option_subsystem.at(number) == "flat records" ? flat_options : other_options).insert(number);
-    }
-    refuse_inactive_subsystem_options(logger, call_option_groups(), opts, other_options,
+    // Refuse options for a subsystem that is off.
+    refuse_inactive_subsystem_options(logger, call_option_groups(), opts, opts.options_seen,
                                       opts.option_name, opts.option_subsystem);
 
     // Refuse or turn off the options that start from the phase the linkage model gives each site:
@@ -3010,9 +2962,6 @@ int main_call(int argc, char** argv) {
     multipass_settings.nested_calling = opts.nested_calling;
     multipass_settings.atomize_blocks = opts.atomize_blocks;
     multipass_settings.flatten_records = opts.flatten_records;
-    multipass_settings.flatten_distance = opts.flatten_distance;
-    refuse_inactive_subsystem_options(logger, call_option_groups(), opts, flat_options,
-                                      opts.option_name, opts.option_subsystem);
 
     // The support-based genotyper, without --read-likelihood.
     unique_ptr<SupportBasedSnarlCaller> snarl_caller;

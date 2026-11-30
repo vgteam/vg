@@ -743,14 +743,13 @@ Flat records are the top-level sites written as the base-level differences of th
 from the reference. The sites nested in them have no records of their own, except a nested site
 with no genotype, which keeps its no-call record, since it says nothing about either strand. vg
 writes flat records with nested calling and `--phased`, unless `--genotype-snarls` or
-`--no-atomize-blocks` asks for a record per site; `--flatten-records` with `--no-atomize-blocks`
-writes them still. They need `--phased`, and cannot be combined with `--genotype-snarls`.
+`--no-atomize-blocks` asks for a record per site.
 
 The records are cut over a **run** of sites. A run is a longest series of top-level snarls that
 follow each other in one chain, where:
 
 - the nodes from one snarl's end boundary node to the next snarl's start boundary node, both
-  included, have at most `--flatten-distance` bases (500 by default). Two snarls that share a
+  included, have at most 500 bases. Two snarls that share a
   boundary node have the bases of that node between them;
 - one phase set holds all of them, they have the same ploidy, and each heterozygous one has a
   phased GT;
@@ -761,8 +760,7 @@ follow each other in one chain, where:
 A top-level [edit site](read-likelihood-direct-genotyping.md) in the nodes between two snarls of
 a run is in the run, and gets no records of its own. Where such an edit site cannot be, because
 it is in another phase set, has an unphased heterozygous GT, or has a node outside those nodes,
-the two snarls are in different runs. Every other top-level site is a run of its own, and with
-`--flatten-distance 0` every site is.
+the two snarls are in different runs. Every other top-level site is a run of its own.
 
 A strand's **sequence over a run** is spelled from the first site's start boundary node through
 the last site's end boundary node: the allele the strand carries at each site of the run, with
@@ -1534,7 +1532,7 @@ The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `-
 | [Alleles built from the reads](#alleles-built-from-the-reads---read-consensus) | `--read-consensus`, `--consensus-min-gain` |
 | [Alleles assembled from the reads](#alleles-assembled-from-the-reads---assemble-alleles) | `--assemble-alleles` |
 | [Linkage](read-likelihood-linkage-model.md) | `--linkage-weight`, `--linkage-scale`, `--linkage-prior`, `--linkage-mutation`, `--hp-prior`, `--hp-prior-run` |
-| [Nested sites](#nested-sites) | `--nested`, `--no-nested`, `--group-candidates`, `--no-group-candidates`, `--atomize-blocks`, `--no-atomize-blocks`, `--flatten-records`, `--flatten-distance`, `--no-off-ref-nesting` |
+| [Nested sites](#nested-sites) | `--nested`, `--no-nested`, `--group-candidates`, `--no-group-candidates`, `--atomize-blocks`, `--no-atomize-blocks`, `--no-off-ref-nesting` |
 | [Ploidy](#ploidy) | `--ploidy`, `--ploidy-regex`, `--ploidy-bed`, `--ploidy-preset` |
 | [Phasing](#phasing) | `--phased`, `--no-phased`, `--read-phasing`, `--no-read-phasing`, `--phase-min-q`, `--phase-coherence`, `--phase-coh-rounds`, `--phase-break`, `--phase-relink`, `--phase-hang`, `--phase-prior`, `--phase-cap` |
 | [Re-genotyping](#re-genotyping-from-the-phase) | `--regenotype`, `--no-regenotype`, `--regeno-temper`, `--regeno-ceiling`, `--regeno-passes`, `--regeno-haploid`, `--no-regeno-haploid` |

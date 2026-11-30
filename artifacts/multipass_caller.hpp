@@ -142,9 +142,8 @@ public:
         double linkage_min_confidence = 0.0;
         /// See `set_atomize_blocks`.
         bool atomize_blocks = false;
-        /// See `set_flatten_records` and `set_flatten_distance`.
+        /// See `set_flatten_records`.
         bool flatten_records = false;
-        size_t flatten_distance = 500;
         /// The read-consensus step, which runs where `read_consensus.enabled`.
         ReadConsensusOptions read_consensus;
         /// The assembly proposer, which runs where `assembly.enabled`.
@@ -261,11 +260,6 @@ private:
      * off, and so are the sites nested in it.
      */
     void set_flatten_records(bool on) { flatten_records = on; }
-
-    /// Set the most bases that the nodes from one site's end bound to the next site's start
-    /// bound, both included, can have for the two to be in one run of flat records. With 0,
-    /// every site is a run of its own.
-    void set_flatten_distance(size_t bases) { flatten_distance = bases; }
 
     /// File each site in the linkage model while calling, so that it can choose the genotypes
     /// afterwards.
@@ -385,13 +379,13 @@ private:
     /// numbered its alleles, or nothing where the site got no line.
     RecordRenderer::WrittenAlleles write_site(StagedSite& site, const vector<int>& genotype);
 
-    /// Return whether the records `site` has without `--flatten-records` are kept out of the
+    /// Return whether the records `site` has without flat records are kept out of the
     /// output: those of a site written as flat records, of a site nested in one, of an edit
     /// site between two sites of a run, and of a site under a merged site, which has no child
     /// chains and so spells its whole run.
     ///
     /// Such a site is still rendered, with its lines dropped, so that the linkage model, the
-    /// anchors and the mosaic are told what they are told without `--flatten-records`.
+    /// anchors and the mosaic are told what they are told without flat records.
     bool withholds_lines(const StagedSite& site) const {
         if (site.flat.has_value() || flat_withheld.contains(site.record_key)) {
             return true;
@@ -405,7 +399,7 @@ private:
         return false;
     }
 
-    /// A run of sites that `--flatten-records` writes together, before its strands are spelled.
+    /// A run of sites written together as flat records, before its strands are spelled.
     struct FlatRunPlan {
         /// The sites that write the run's records: neighbouring top-level snarls of one chain,
         /// in the order of the chain, or one top-level edit site.
@@ -433,7 +427,7 @@ private:
      * Group the top-level sites `roots` into the runs that are written as flat records.
      *
      * A run is a longest series of snarls that follow each other in a chain, where at most
-     * `flatten_distance` bases lie in the nodes from one's end bound to the next one's start
+     * `flat_run_join_bases` bases lie in the nodes from one's end bound to the next one's start
      * bound, one phase orders the strands of all of them, the reference path reads them one
      * after another, and the run's reference has no more than `flat_run_max_bases` bases. The
      * edit sites in the nodes between two sites of a run are in the run, and two snarls with an
@@ -671,8 +665,9 @@ private:
     AlleleSplicer splicer;
     /// Whether the top-level sites are written as flat records (see `set_flatten_records`).
     bool flatten_records = false;
-    /// See `set_flatten_distance`.
-    size_t flatten_distance = 500;
+    /// The most bases that the nodes from one site's end bound to the next site's start bound,
+    /// both included, can have for the two to be in one run of flat records.
+    static constexpr size_t flat_run_join_bases = 500;
     /// The most bases the reference of a run of several sites can have.
     static constexpr size_t flat_run_max_bases = 50000;
     /// The record keys of the sites in the render queues whose lines are kept out of the

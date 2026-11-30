@@ -235,7 +235,7 @@ struct FlatSite {
 };
 
 /// Why a site is not written as flat records, so that it and the sites nested in it are written
-/// as they are without `--flatten-records`, or why a run of several sites is not written as one,
+/// as they are without flat records, or why a run of several sites is not written as one,
 /// so that each of its sites is written as a run of its own. The value indexes
 /// `FlatCounters::refuse` and `FlatCounters::run_refuse`, and the report's list of reasons.
 enum class FlatRefusal : size_t {

@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 358
+plan tests 353
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -1139,17 +1139,15 @@ is $(awk -F'\t' '/^H\t/ && $3 == "0" && $11 != "." {n += $11} END {print n+0}' n
 is $(grep -c "collapsed sites phased with no line of their own" nestblk_mosaic.err) "0" \
    "and a site written as blocks is not reported as having no line"
 
-# --flatten-records writes the top-level site 1..6 as the base-level differences of its two strands
+# Flat records write the top-level site 1..6 as the base-level differences of its two strands
 # from its reference, with the calls of the sites nested in it put in. Strand 0 crosses the chain
 # with three substitutions, at the nested sites 2..5 and 5..9, and strand 1 deletes the chain. Each
 # difference is a record of its own strand: the deletion covers the substitutions, and the other
 # strand has allele 0 in each of them. The nested sites get no records.
 rm -f nestblk.flat.vcf nestblk.flat.err nestblk.flat.mosaic.tsv
-is "$(grep -c 'FL' nestblk.vcf)" "0" \
-   "without --flatten-records no header line or record has INFO/FL"
 VG_CHECK_FLAT_RECORDS=1 vg call nestblk.gbz --read-likelihood --gam nestblk.gam -t 1 -s samp --nested \
-    --phased --flatten-records --mosaic-out nestblk.flat.mosaic.tsv 2>nestblk.flat.err > nestblk.flat.vcf
-is "$?" 0 "vg call --flatten-records runs"
+    --phased --mosaic-out nestblk.flat.mosaic.tsv 2>nestblk.flat.err > nestblk.flat.vcf
+is "$?" 0 "vg call with flat records runs"
 is "$(bcftools view -H nestblk.flat.vcf 2>/dev/null | wc -l | tr -d ' ')/$(grep -c '^##INFO=<ID=FL,' nestblk.flat.vcf)" \
    "$(grep -vc '^#' nestblk.flat.vcf)/1" \
    "its VCF parses, and its header describes INFO/FL"
@@ -1171,7 +1169,7 @@ is "$(sed -n 's/.*flatten check: \([0-9]*\) runs.* \([0-9]*\) FAILED.*/\1,\2/p' 
    "1,0/2" \
    "the flat records put into the reference spell both strands, and stand in for the two nested sites"
 diff -q <(grep -v '^#graph' nestblk.flat.mosaic.tsv) <(grep -v '^#graph' nestblk.mosaic.tsv) >/dev/null
-is "$?" 0 "--flatten-records leaves the mosaic as it is"
+is "$?" 0 "flat records leave the mosaic as it is"
 rm -f nestblk.flat.vcf nestblk.flat.err nestblk.flat.mosaic.tsv
 
 # A site whose only difference outside its child chains is one block is written as that block, not
@@ -2495,27 +2493,16 @@ is "$($RCN_CALL --read-consensus --consensus-min-gain 1000 2>&1 >/dev/null | gre
 # With flat records, the record of the top-level snarl is a flat one, and is marked too.
 # The three snarls follow each other in their chain, each sharing a bound node of 30 bases with
 # the next, so their flat records are those of one run, named by its two outer bound nodes.
-VG_CHECK_FLAT_RECORDS=1 $RCN_CALL --read-consensus --flatten-records 2>rcn.flat.err > rcn.flat.vcf
+VG_CHECK_FLAT_RECORDS=1 $RCN_CALL --read-consensus 2>rcn.flat.err > rcn.flat.vcf
 is "$(grep -v '^#' rcn.flat.vcf | awk -F'\t' -v novel=$RCNOVEL '$5 == novel {print $2 "/" $3 "/" $4 "/" substr($10, 1, 3) "/" ($8 ~ /(^|;)RC(;|$)/) "/" ($8 ~ /(^|;)FL(;|$)/)}')" \
    "72/>1>10_1/C/0|1/1/1" \
-   "--read-consensus with --flatten-records writes the consensus as a marked flat record"
+   "--read-consensus with flat records writes the consensus as a marked flat record"
 is "$(grep -v '^#' rcn.flat.vcf | awk -F'\t' '{printf "%s/%s/%s ", $2, $3, substr($10, 1, 3)}')/$(grep -v '^#' rcn.flat.vcf | grep -c 'SB=[012],3')" \
    "41/>1>10_0/0|1 72/>1>10_1/0|1 103/>1>10_2/0|1 /3" \
    "the flat records of a run of sites are numbered along the run, each placed and phased as its site's"
 is "$(grep -c ' 1 runs of two or more sites;' rcn.flat.err)/$(sed -n 's/.*flatten check: \([0-9]*\) runs.* \([0-9]*\) FAILED.*/\1,\2/p' rcn.flat.err)" \
    "1/1,0" \
    "and the run's records, put into the run's reference together, spell both strands"
-is "$($RCN_CALL --read-consensus --flatten-records --flatten-distance 30 2>/dev/null | grep -v '^##' | diff - <(grep -v '^##' rcn.flat.vcf) | wc -l | tr -d ' ')" "0" \
-   "two sites are in one run where the nodes between them have --flatten-distance bases"
-$RCN_CALL --read-consensus --flatten-records --flatten-distance 29 2>rcn.flat.err > rcn.flat.vcf
-is "$(grep -v '^#' rcn.flat.vcf | awk -F'\t' '{printf "%s/%s/%s ", $2, $3, ($8 ~ /(^|;)RC(;|$)/)}')/$(grep -c ' 0 runs of two or more sites;' rcn.flat.err)" \
-   "41/>1>4_0/0 72/>4>7_0/1 103/>7>10_0/0 /1" \
-   "and each is a run of its own where they have more"
-is "$($RCN_CALL --read-consensus --flatten-records --flatten-distance 0 2>/dev/null | grep -v '^##' | diff - <(grep -v '^##' rcn.flat.vcf) | wc -l | tr -d ' ')" "0" \
-   "as every site is with --flatten-distance 0"
-$RCN_CALL --flatten-distance 5 >/dev/null 2>rcn.refuse.txt
-is "$(grep -c -- '--flatten-distance only applies to flat records, which --flatten-records turns on' rcn.refuse.txt)" "1" \
-   "--flatten-distance is refused without --flatten-records"
 # Return what the bases of the allele row of a mosaic on standard input spell, given the bases of
 # the nodes of its walk, in order, as arguments.
 rc_row_spells() {
@@ -2585,7 +2572,7 @@ is "$(python3 -B ../artifacts/scripts/mosaic_to_path.py --mosaic rcm.mos.tsv --g
 # The nesting tags of -A are found by walking the sites, which has to reach the one site.
 is "$($RCM_CALL --read-consensus -A 2>/dev/null | awk '$3 == ">4>10" {print ($8 ~ /;LV=0;/)}')" "1" \
    "with -A the one site's record gets nesting tags as a snarl's does"
-$RCM_CALL --read-consensus --flatten-records --mosaic-out rcm.fmos.tsv --mosaic-exact 2>/dev/null > rcm.flat.vcf
+$RCM_CALL --read-consensus --mosaic-out rcm.fmos.tsv --mosaic-exact 2>/dev/null > rcm.flat.vcf
 is "$(grep -v '^#' rcm.flat.vcf | cut -f3 | tr '\n' ' ')/$(grep -v '^#' rcm.flat.vcf | grep -c ';RC;')/$(grep -c "C${RCNOVEL}" rcm.flat.vcf)" \
    ">1>10_0 >1>10_1 >1>10_2 >1>10_3 /4/1" \
    "written as flat records, the two sites are one run of four differences from the reference, one of them the inserted bases"

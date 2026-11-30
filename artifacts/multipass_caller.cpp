@@ -424,7 +424,7 @@ vector<MultiPassCaller::FlatRunPlan> MultiPassCaller::flat_runs(
         size_t bases = 0;
         size_t found = none;
         if (!walk_to_next_site(
-                graph, sites.get_site_end(roots[i]->net), flatten_distance,
+                graph, sites.get_site_end(roots[i]->net), flat_run_join_bases,
                 [&](const handle_t& at) {
                     const auto starting = by_start.find(at);
                     if (starting == by_start.end() || starting->second == i) {
@@ -1774,7 +1774,6 @@ void MultiPassCaller::configure(const Settings& settings) {
     }
     if (settings.flatten_records) {
         set_flatten_records(true);
-        set_flatten_distance(settings.flatten_distance);
     }
     if (settings.read_consensus.enabled) {
         set_read_consensus(settings.read_consensus);
