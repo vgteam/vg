@@ -76,10 +76,12 @@ $(function() {
 <div class="textblock"><code>#include &quot;<a class="el" href="alignment__io_8hpp.html">vg/io/alignment_io.hpp</a>&quot;</code><br />
 <code>#include &quot;<a class="el" href="gafkluge_8hpp.html">vg/io/gafkluge.hpp</a>&quot;</code><br />
 <code>#include &quot;<a class="el" href="edit_8hpp.html">vg/io/edit.hpp</a>&quot;</code><br />
+<code>#include &quot;<a class="el" href="protobuf__iterator_8hpp.html">vg/io/protobuf_iterator.hpp</a>&quot;</code><br />
 <code>#include &lt;sstream&gt;</code><br />
 <code>#include &lt;regex&gt;</code><br />
 <code>#include &lt;cmath&gt;</code><br />
 <code>#include &lt;string&gt;</code><br />
+<code>#include &lt;stdexcept&gt;</code><br />
 </div><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="namespaces"></a>
 Namespaces</h2></td></tr>
@@ -90,6 +92,10 @@ Namespaces</h2></td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="func-members"></a>
 Functions</h2></td></tr>
+<tr class="memitem:ae7a6dac1da190864b312cd1c2e55909e"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#ae7a6dac1da190864b312cd1c2e55909e">vg::io::decode_diploid_tag</a> (Alignment &amp;alignment, const string &amp;name, char type, const string &amp;value)</td></tr>
+<tr class="separator:ae7a6dac1da190864b312cd1c2e55909e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a628f852db8b4185da833a3704c871fc0"><td class="memItemLeft" align="right" valign="top">vector&lt; tuple&lt; string, char, string &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#a628f852db8b4185da833a3704c871fc0">vg::io::encode_diploid_tags</a> (const Alignment &amp;alignment)</td></tr>
+<tr class="separator:a628f852db8b4185da833a3704c871fc0"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a10287ea72e1ef077bc659e85e0ff7c29"><td class="memItemLeft" align="right" valign="top">std::vector&lt; std::string &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#a10287ea72e1ef077bc659e85e0ff7c29">vg::io::read_gaf_header_lines</a> (const std::string &amp;filename)</td></tr>
 <tr class="separator:a10287ea72e1ef077bc659e85e0ff7c29"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aa357ed5eaa447e495149c7bd7df356b9"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#aa357ed5eaa447e495149c7bd7df356b9">vg::io::get_next_record_from_gaf</a> (function&lt; size_t(nid_t)&gt; node_to_length, function&lt; string(nid_t, bool)&gt; node_to_sequence, htsFile *fp, kstring_t &amp;s_buffer, <a class="el" href="structgafkluge_1_1GafRecord.html">gafkluge::GafRecord</a> &amp;record)</td></tr>
@@ -116,6 +122,13 @@ Functions</h2></td></tr>
 <tr class="separator:a44d7cb48aae7d9c3621fabc6b31faa6e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a63b12354bf13d6a19b5addc71fc512c7"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#a63b12354bf13d6a19b5addc71fc512c7">vg::io::gaf_paired_interleaved_for_each_parallel_after_wait</a> (const HandleGraph &amp;graph, const string &amp;filename, function&lt; void(Alignment &amp;, Alignment &amp;)&gt; lambda, function&lt; bool(void)&gt; single_threaded_until_true, uint64_t batch_size)</td></tr>
 <tr class="separator:a63b12354bf13d6a19b5addc71fc512c7"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad2936e82ab73edf3c7881ff0be2d736e"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#ad2936e82ab73edf3c7881ff0be2d736e">vg::io::gam_grouped_for_each_parallel</a> (std::istream &amp;in, function&lt; void(vector&lt; Alignment &gt; &amp;)&gt; lambda, uint64_t batch_size)</td></tr>
+<tr class="separator:ad2936e82ab73edf3c7881ff0be2d736e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a29c0239124b78cc34995ffbcf5e0b328"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#a29c0239124b78cc34995ffbcf5e0b328">vg::io::gaf_grouped_for_each_parallel</a> (function&lt; size_t(nid_t)&gt; node_to_length, function&lt; string(nid_t, bool)&gt; node_to_sequence, const string &amp;filename, function&lt; void(vector&lt; Alignment &gt; &amp;)&gt; lambda, uint64_t batch_size)</td></tr>
+<tr class="separator:a29c0239124b78cc34995ffbcf5e0b328"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:abbb98b15ad5a9b0043ea7bf0780ebf91"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#abbb98b15ad5a9b0043ea7bf0780ebf91">vg::io::gaf_grouped_for_each_parallel</a> (const HandleGraph &amp;graph, const string &amp;filename, function&lt; void(vector&lt; Alignment &gt; &amp;)&gt; lambda, uint64_t batch_size=DEFAULT_PARALLEL_BATCHSIZE)</td></tr>
+<tr class="memdesc:abbb98b15ad5a9b0043ea7bf0780ebf91"><td class="mdescLeft">&#160;</td><td class="mdescRight">Overload taking a HandleGraph directly instead of graph callbacks.  <a href="namespacevg_1_1io.html#abbb98b15ad5a9b0043ea7bf0780ebf91">More...</a><br /></td></tr>
+<tr class="separator:abbb98b15ad5a9b0043ea7bf0780ebf91"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae923857fa4a650fa5fe8446f4f1e79f3"><td class="memItemLeft" align="right" valign="top">string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#ae923857fa4a650fa5fe8446f4f1e79f3">vg::io::supplementary_tag_value</a> (const Alignment &amp;primary)</td></tr>
 <tr class="separator:ae923857fa4a650fa5fe8446f4f1e79f3"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a39d9d8b4c911451673599bc2817e7af2"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#a39d9d8b4c911451673599bc2817e7af2">vg::io::decode_supplementary_tag_value</a> (Alignment &amp;primary, const string &amp;tag_value, const function&lt; size_t(nid_t)&gt; &amp;node_to_length)</td></tr>

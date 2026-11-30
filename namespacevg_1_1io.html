@@ -222,6 +222,10 @@ Functions</h2></td></tr>
 <tr class="separator:a4b6ad53e3fc9e4c143221b213932db70"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a2f9f4db8b0374c57d2963881784c40d3"><td class="memItemLeft" align="right" valign="top">unique_ptr&lt; <a class="el" href="classvg_1_1io_1_1AlignmentEmitter.html">AlignmentEmitter</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#a2f9f4db8b0374c57d2963881784c40d3">get_non_hts_alignment_emitter</a> (const string &amp;filename, const string &amp;format, const map&lt; string, int64_t &gt; &amp;path_length, size_t max_threads, const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> *graph, const <a class="el" href="classhandlegraph_1_1NamedNodeBackTranslation.html">handlegraph::NamedNodeBackTranslation</a> *translate_through)</td></tr>
 <tr class="separator:a2f9f4db8b0374c57d2963881784c40d3"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae7a6dac1da190864b312cd1c2e55909e"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#ae7a6dac1da190864b312cd1c2e55909e">decode_diploid_tag</a> (<a class="el" href="structvg_1_1Alignment.html">Alignment</a> &amp;alignment, const string &amp;name, char type, const string &amp;value)</td></tr>
+<tr class="separator:ae7a6dac1da190864b312cd1c2e55909e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a628f852db8b4185da833a3704c871fc0"><td class="memItemLeft" align="right" valign="top">vector&lt; tuple&lt; string, char, string &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#a628f852db8b4185da833a3704c871fc0">encode_diploid_tags</a> (const <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &amp;alignment)</td></tr>
+<tr class="separator:a628f852db8b4185da833a3704c871fc0"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a10287ea72e1ef077bc659e85e0ff7c29"><td class="memItemLeft" align="right" valign="top">std::vector&lt; std::string &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#a10287ea72e1ef077bc659e85e0ff7c29">read_gaf_header_lines</a> (const std::string &amp;filename)</td></tr>
 <tr class="separator:a10287ea72e1ef077bc659e85e0ff7c29"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aa357ed5eaa447e495149c7bd7df356b9"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#aa357ed5eaa447e495149c7bd7df356b9">get_next_record_from_gaf</a> (function&lt; size_t(<a class="el" href="namespacevg.html#a26f660292f00451f15d1c95d9b8c6ffb">nid_t</a>)&gt; node_to_length, function&lt; string(<a class="el" href="namespacevg.html#a26f660292f00451f15d1c95d9b8c6ffb">nid_t</a>, bool)&gt; node_to_sequence, htsFile *fp, kstring_t &amp;s_buffer, <a class="el" href="structgafkluge_1_1GafRecord.html">gafkluge::GafRecord</a> &amp;record)</td></tr>
@@ -248,6 +252,13 @@ Functions</h2></td></tr>
 <tr class="separator:a44d7cb48aae7d9c3621fabc6b31faa6e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a63b12354bf13d6a19b5addc71fc512c7"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#a63b12354bf13d6a19b5addc71fc512c7">gaf_paired_interleaved_for_each_parallel_after_wait</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;graph, const string &amp;filename, function&lt; void(<a class="el" href="structvg_1_1Alignment.html">Alignment</a> &amp;, <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &amp;)&gt; lambda, function&lt; bool(void)&gt; single_threaded_until_true, uint64_t batch_size)</td></tr>
 <tr class="separator:a63b12354bf13d6a19b5addc71fc512c7"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad2936e82ab73edf3c7881ff0be2d736e"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#ad2936e82ab73edf3c7881ff0be2d736e">gam_grouped_for_each_parallel</a> (std::istream &amp;in, function&lt; void(vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt; &amp;)&gt; lambda, uint64_t batch_size)</td></tr>
+<tr class="separator:ad2936e82ab73edf3c7881ff0be2d736e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a29c0239124b78cc34995ffbcf5e0b328"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#a29c0239124b78cc34995ffbcf5e0b328">gaf_grouped_for_each_parallel</a> (function&lt; size_t(<a class="el" href="namespacevg.html#a26f660292f00451f15d1c95d9b8c6ffb">nid_t</a>)&gt; node_to_length, function&lt; string(<a class="el" href="namespacevg.html#a26f660292f00451f15d1c95d9b8c6ffb">nid_t</a>, bool)&gt; node_to_sequence, const string &amp;filename, function&lt; void(vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt; &amp;)&gt; lambda, uint64_t batch_size)</td></tr>
+<tr class="separator:a29c0239124b78cc34995ffbcf5e0b328"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:abbb98b15ad5a9b0043ea7bf0780ebf91"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#abbb98b15ad5a9b0043ea7bf0780ebf91">gaf_grouped_for_each_parallel</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;graph, const string &amp;filename, function&lt; void(vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt; &amp;)&gt; lambda, uint64_t batch_size=<a class="el" href="namespacevg_1_1io.html#aba1d6c41cb6ff7b47e64b6b584af0363">DEFAULT_PARALLEL_BATCHSIZE</a>)</td></tr>
+<tr class="memdesc:abbb98b15ad5a9b0043ea7bf0780ebf91"><td class="mdescLeft">&#160;</td><td class="mdescRight">Overload taking a HandleGraph directly instead of graph callbacks.  <a href="namespacevg_1_1io.html#abbb98b15ad5a9b0043ea7bf0780ebf91">More...</a><br /></td></tr>
+<tr class="separator:abbb98b15ad5a9b0043ea7bf0780ebf91"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae923857fa4a650fa5fe8446f4f1e79f3"><td class="memItemLeft" align="right" valign="top">string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#ae923857fa4a650fa5fe8446f4f1e79f3">supplementary_tag_value</a> (const <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &amp;primary)</td></tr>
 <tr class="separator:ae923857fa4a650fa5fe8446f4f1e79f3"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a39d9d8b4c911451673599bc2817e7af2"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#a39d9d8b4c911451673599bc2817e7af2">decode_supplementary_tag_value</a> (<a class="el" href="structvg_1_1Alignment.html">Alignment</a> &amp;primary, const string &amp;tag_value, const function&lt; size_t(<a class="el" href="namespacevg.html#a26f660292f00451f15d1c95d9b8c6ffb">nid_t</a>)&gt; &amp;node_to_length)</td></tr>
@@ -322,6 +333,9 @@ Functions</h2></td></tr>
 <tr class="memitem:af3c3dd4ad5c9b887fd3ee389e0b67ef6"><td class="memTemplParams" colspan="2">template&lt;typename T &gt; </td></tr>
 <tr class="memitem:af3c3dd4ad5c9b887fd3ee389e0b67ef6"><td class="memTemplItemLeft" align="right" valign="top">size_t&#160;</td><td class="memTemplItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#af3c3dd4ad5c9b887fd3ee389e0b67ef6">paired_for_each_parallel_after_wait</a> (function&lt; bool(T &amp;, T &amp;)&gt; get_pair_if_available, function&lt; void(T &amp;, T &amp;)&gt; lambda, function&lt; bool(void)&gt; single_threaded_until_true, uint64_t batch_size=<a class="el" href="namespacevg_1_1io.html#aba1d6c41cb6ff7b47e64b6b584af0363">DEFAULT_PARALLEL_BATCHSIZE</a>)</td></tr>
 <tr class="separator:af3c3dd4ad5c9b887fd3ee389e0b67ef6"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ac65b75e789a99c53695a25c159fb0b00"><td class="memTemplParams" colspan="2">template&lt;typename T &gt; </td></tr>
+<tr class="memitem:ac65b75e789a99c53695a25c159fb0b00"><td class="memTemplItemLeft" align="right" valign="top">size_t&#160;</td><td class="memTemplItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#ac65b75e789a99c53695a25c159fb0b00">grouped_for_each_parallel</a> (function&lt; bool(T &amp;)&gt; get_record_if_available, function&lt; string(const T &amp;)&gt; get_key, function&lt; void(vector&lt; T &gt; &amp;)&gt; lambda, uint64_t batch_size=<a class="el" href="namespacevg_1_1io.html#aba1d6c41cb6ff7b47e64b6b584af0363">DEFAULT_PARALLEL_BATCHSIZE</a>)</td></tr>
+<tr class="separator:ac65b75e789a99c53695a25c159fb0b00"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ab11e877e850b127b8004e7223cc77247"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#ab11e877e850b127b8004e7223cc77247">get_next_record_pair_from_gaf</a> (function&lt; size_t(<a class="el" href="namespacevg.html#a26f660292f00451f15d1c95d9b8c6ffb">nid_t</a>)&gt; node_to_length, function&lt; string(<a class="el" href="namespacevg.html#a26f660292f00451f15d1c95d9b8c6ffb">nid_t</a>, bool)&gt; node_to_sequence, htsFile *fp, kstring_t &amp;s_buffer, <a class="el" href="structgafkluge_1_1GafRecord.html">gafkluge::GafRecord</a> &amp;mate1, <a class="el" href="structgafkluge_1_1GafRecord.html">gafkluge::GafRecord</a> &amp;mate2)</td></tr>
 <tr class="separator:ab11e877e850b127b8004e7223cc77247"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a690e08ff39b483ad1e6d66365d309a90"><td class="memTemplParams" colspan="2">template&lt;typename Item &gt; </td></tr>
@@ -773,6 +787,47 @@ Variables</h2></td></tr>
 
 </div>
 </div>
+<a id="ae7a6dac1da190864b312cd1c2e55909e"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ae7a6dac1da190864b312cd1c2e55909e">&#9670;&nbsp;</a></span>decode_diploid_tag()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">bool vg::io::decode_diploid_tag </td>
+          <td>(</td>
+          <td class="paramtype"><a class="el" href="structvg_1_1Alignment.html">Alignment</a> &amp;&#160;</td>
+          <td class="paramname"><em>alignment</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const string &amp;&#160;</td>
+          <td class="paramname"><em>name</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">char&#160;</td>
+          <td class="paramname"><em>type</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const string &amp;&#160;</td>
+          <td class="paramname"><em>value</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Decode a diploid annotation tag into the alignment's typed annotation fields. Return true if the tag was recognized and stored, false otherwise. </p>
+
+</div>
+</div>
 <a id="a39d9d8b4c911451673599bc2817e7af2"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a39d9d8b4c911451673599bc2817e7af2">&#9670;&nbsp;</a></span>decode_supplementary_tag_value()</h2>
 
@@ -936,6 +991,25 @@ template&lt;typename Item &gt; </div>
       </table>
 </div><div class="memdoc">
 <p>Produce an std::function that can be invoked with Protobuf objects and save them to the given stream. Easy way to get a dumping callback to feed to something that wants a callback. The passed stream must outlive the resulting function. </p>
+
+</div>
+</div>
+<a id="a628f852db8b4185da833a3704c871fc0"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a628f852db8b4185da833a3704c871fc0">&#9670;&nbsp;</a></span>encode_diploid_tags()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">vector&lt; tuple&lt; string, char, string &gt; &gt; vg::io::encode_diploid_tags </td>
+          <td>(</td>
+          <td class="paramtype">const <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &amp;&#160;</td>
+          <td class="paramname"><em>alignment</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Convert typed diploid annotation fields in the alignment to (name, type, value) tag tuples suitable for SAM/GAF output. Throws invalid_argument if a field has an invalid type or value, including a non-integral or out-of-range quality. </p>
 
 </div>
 </div>
@@ -1223,6 +1297,95 @@ template&lt;typename T &gt; </div>
         </tr>
       </table>
 </div><div class="memdoc">
+
+</div>
+</div>
+<a id="abbb98b15ad5a9b0043ea7bf0780ebf91"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#abbb98b15ad5a9b0043ea7bf0780ebf91">&#9670;&nbsp;</a></span>gaf_grouped_for_each_parallel() <span class="overload">[1/2]</span></h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">size_t vg::io::gaf_grouped_for_each_parallel </td>
+          <td>(</td>
+          <td class="paramtype">const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;&#160;</td>
+          <td class="paramname"><em>graph</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const string &amp;&#160;</td>
+          <td class="paramname"><em>filename</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">function&lt; void(vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt; &amp;)&gt;&#160;</td>
+          <td class="paramname"><em>lambda</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">uint64_t&#160;</td>
+          <td class="paramname"><em>batch_size</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Overload taking a HandleGraph directly instead of graph callbacks. </p>
+
+</div>
+</div>
+<a id="a29c0239124b78cc34995ffbcf5e0b328"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a29c0239124b78cc34995ffbcf5e0b328">&#9670;&nbsp;</a></span>gaf_grouped_for_each_parallel() <span class="overload">[2/2]</span></h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">size_t vg::io::gaf_grouped_for_each_parallel </td>
+          <td>(</td>
+          <td class="paramtype">function&lt; size_t(<a class="el" href="namespacevg.html#a26f660292f00451f15d1c95d9b8c6ffb">nid_t</a>)&gt;&#160;</td>
+          <td class="paramname"><em>node_to_length</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">function&lt; string(<a class="el" href="namespacevg.html#a26f660292f00451f15d1c95d9b8c6ffb">nid_t</a>, bool)&gt;&#160;</td>
+          <td class="paramname"><em>node_to_sequence</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const string &amp;&#160;</td>
+          <td class="paramname"><em>filename</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">function&lt; void(vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt; &amp;)&gt;&#160;</td>
+          <td class="paramname"><em>lambda</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">uint64_t&#160;</td>
+          <td class="paramname"><em>batch_size</em> = <code><a class="el" href="namespacevg_1_1io.html#aba1d6c41cb6ff7b47e64b6b584af0363">DEFAULT_PARALLEL_BATCHSIZE</a></code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Process consecutive same-name GAF records together; conversion runs in worker tasks. Has the same ordering, batching, and group-count contract as the GAM reader. </p>
 
 </div>
 </div>
@@ -1722,6 +1885,41 @@ template&lt;typename T &gt; </div>
 
 </div>
 </div>
+<a id="ad2936e82ab73edf3c7881ff0be2d736e"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ad2936e82ab73edf3c7881ff0be2d736e">&#9670;&nbsp;</a></span>gam_grouped_for_each_parallel()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">size_t vg::io::gam_grouped_for_each_parallel </td>
+          <td>(</td>
+          <td class="paramtype">std::istream &amp;&#160;</td>
+          <td class="paramname"><em>in</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">function&lt; void(vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt; &amp;)&gt;&#160;</td>
+          <td class="paramname"><em>lambda</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">uint64_t&#160;</td>
+          <td class="paramname"><em>batch_size</em> = <code><a class="el" href="namespacevg_1_1io.html#aba1d6c41cb6ff7b47e64b6b584af0363">DEFAULT_PARALLEL_BATCHSIZE</a></code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Process consecutive same-name GAM records together, preserving within-group order. Input must be grouped by read name; separate runs of a name are not combined. Returns the number of groups. See grouped_for_each_parallel for threading and batching. </p>
+
+</div>
+</div>
 <a id="a0f27b2a472320e0e45a130b73827d1fd"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a0f27b2a472320e0e45a130b73827d1fd">&#9670;&nbsp;</a></span>get_next_interleaved_record_pair_from_gaf()</h2>
 
@@ -1963,6 +2161,57 @@ template&lt;typename T &gt; </div>
 </div><div class="memdoc">
 
 <p>Get the current offset in the input stream, or <a class="el" href="namespacestd.html#a032e2e35689ce96dfb488db853f83334" title="Allow maxing TracedScore.">std::numeric_limits&lt;size_t&gt;::max()</a> if unavailable. </p>
+
+</div>
+</div>
+<a id="ac65b75e789a99c53695a25c159fb0b00"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ac65b75e789a99c53695a25c159fb0b00">&#9670;&nbsp;</a></span>grouped_for_each_parallel()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<div class="memtemplate">
+template&lt;typename T &gt; </div>
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">size_t vg::io::grouped_for_each_parallel </td>
+          <td>(</td>
+          <td class="paramtype">function&lt; bool(T &amp;)&gt;&#160;</td>
+          <td class="paramname"><em>get_record_if_available</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">function&lt; string(const T &amp;)&gt;&#160;</td>
+          <td class="paramname"><em>get_key</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">function&lt; void(vector&lt; T &gt; &amp;)&gt;&#160;</td>
+          <td class="paramname"><em>lambda</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">uint64_t&#160;</td>
+          <td class="paramname"><em>batch_size</em> = <code><a class="el" href="namespacevg_1_1io.html#aba1d6c41cb6ff7b47e64b6b584af0363">DEFAULT_PARALLEL_BATCHSIZE</a></code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>Process each run of consecutive records with the same key as one group. Records retain their order within a group; group callbacks may run concurrently and finish out of input order. Repeated keys in separate runs are not combined. Callers needing all placements of a read must supply name-grouped input. The source and key callbacks run serially. batch_size counts groups and must be positive and even; it does not limit the number of records in a group. Returns the number of groups processed. </p>
 
 </div>
 </div>
