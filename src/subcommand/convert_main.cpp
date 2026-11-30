@@ -3,6 +3,8 @@
 #include "../utility.hpp"
 #include "xg.hpp"
 #include "../algorithms/gfaz_to_handle.hpp"
+#include <GFAz/compress/io/gfa_writer.hpp>
+#include <GFAz/core/codec/serialization.hpp>
 
 #include "../io/save_handle_graph.hpp"
 #include "../gfa.hpp"
@@ -349,6 +351,17 @@ int main_convert(int argc, char** argv) {
     else {
         if (input == input_handlegraph) {
             string input_graph_filename = get_input_file_name(optind, argc, argv);
+            if (output_format == "gfa" && gfa_output_algorithm == algorithm_auto
+                && rgfa_paths.empty() && rgfa_prefixes.empty() && !rgfa_pline && wline
+                && !drop_haplotypes && ref_samples.empty() && hap_locus.empty()
+                && new_sample.empty()
+                && vg::algorithms::GFAzParser::looks_like_gfaz(input_graph_filename)) {
+                // A GFAz container decodes to GFA with its own writer, as a
+                // GBZ does with the GBWTGraph one, so no graph is loaded.
+                gfaz::CompressedData data = gfaz::deserialize_compressed_data(input_graph_filename);
+                write_gfa_from_compressed_data(data, "/dev/stdout", num_threads);
+                return 0;
+            }
             input_graph = vg::io::VPKG::load_one<HandleGraph>(input_graph_filename);
         } else {
             throw std::runtime_error("Unimplemented input type");
