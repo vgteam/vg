@@ -74,6 +74,9 @@ struct CalledPath {
     int strand = 0;
     /// The VCF `PS` of the stretch.
     size_t phase_set = 0;
+    /// The stretch's phase block: its `PS` for the first stretch of its phase set on its strand,
+    /// and otherwise the position of its first phased site.
+    size_t phase_block = 0;
     vector<Step> steps;
 };
 
@@ -236,6 +239,7 @@ public:
     /// around a top-level site whose record has no phase, or which has one copy, on strand 1.
     /// Two stretches cut at a site share the visit of its start bound node; the stretch before
     /// an unphased site ends at its start bound and the next one starts at its end bound.
+    /// Stretches of one strand have different phase blocks (see `CalledPath::phase_block`).
     vector<CalledPath>& called_paths() { return paths; }
 
     /// The records whose genotypes are not phased, for `called_paths`.

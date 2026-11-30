@@ -214,8 +214,33 @@ void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<
             << index.tags.get(gbwtgraph::REFERENCE_SAMPLE_LIST_GBWT_TAG);
     }
     out << "\n";
+    // Only the components of the input graph that the called paths enter are written.
+    const nid_t first_id = graph.min_node_id();
+    vector<bool> kept(graph.max_node_id() - first_id + 1, false);
+    vector<handle_t> to_visit;
+    for (const CalledPath& path : paths) {
+        for (const CalledPath::Step& step : path.steps) {
+            if (!kept[gbwt::Node::id(step.node) - first_id]) {
+                kept[gbwt::Node::id(step.node) - first_id] = true;
+                to_visit.push_back(graph.get_handle(gbwt::Node::id(step.node)));
+            }
+        }
+    }
+    while (!to_visit.empty()) {
+        const handle_t here = to_visit.back();
+        to_visit.pop_back();
+        for (bool left : {false, true}) {
+            graph.follow_edges(here, left, [&](const handle_t& next) {
+                if (!kept[graph.get_id(next) - first_id]) {
+                    kept[graph.get_id(next) - first_id] = true;
+                    to_visit.push_back(graph.forward(next));
+                }
+            });
+        }
+    }
+    auto is_kept = [&](nid_t id) { return kept[id - first_id]; };
     for (nid_t id = graph.min_node_id(); id <= graph.max_node_id(); ++id) {
-        if (graph.has_node(id) && !pieces_of.contains(id)) {
+        if (graph.has_node(id) && is_kept(id) && !pieces_of.contains(id)) {
             out << "S\t" << id << "\t" << graph.get_sequence(graph.get_handle(id)) << "\n";
         }
     }
@@ -230,6 +255,9 @@ void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<
             << "\t0M\n";
     };
     graph.for_each_edge([&](const edge_t& edge) {
+        if (!is_kept(graph.get_id(edge.first))) {
+            return;
+        }
         vector<gbwt::node_type> from;
         vector<gbwt::node_type> to;
         translate(gbwt::Node::encode(graph.get_id(edge.first), graph.get_is_reverse(edge.first)), from);
@@ -275,8 +303,12 @@ void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<
                                        < metadata.samples();
     for (gbwt::size_type id = 0; id < metadata.paths(); ++id) {
         const gbwt::PathName& name = metadata.path(id);
+        const gbwt::vector_type steps = index.extract(gbwt::Path::encode(id, false));
+        if (steps.empty() || !is_kept(gbwt::Node::id(steps.front()))) {
+            continue;
+        }
         vector<gbwt::node_type> walk;
-        for (gbwt::node_type step : index.extract(gbwt::Path::encode(id, false))) {
+        for (gbwt::node_type step : steps) {
             translate(step, walk);
         }
         const string contig = metadata.contig(name.contig);
@@ -300,7 +332,7 @@ void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<
     }
     for (size_t k = 0; k < paths.size(); ++k) {
         out << "W\t" << sample << "\t" << paths[k].strand + 1 << "\t" << paths[k].contig << "\t"
-            << paths[k].phase_set << "\t" << paths[k].phase_set + walk_length(path_walks[k])
+            << paths[k].phase_block << "\t" << paths[k].phase_block + walk_length(path_walks[k])
             << "\t";
         write_walk(path_walks[k]);
         out << "\n";

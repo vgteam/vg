@@ -75,9 +75,10 @@ public:
     size_t split_nodes() const { return pieces_of.size(); }
 
     /**
-     * Write the graph as GFA: every node, every path of `index` (the input graph's GBWT) as its
-     * own W- or P-line, and each called path as a W-line of sample `sample` with haplotype
-     * strand + 1, the contig, and the PS as its start. The edges are those of the input graph,
+     * Write the graph as GFA: the components of the input graph that the called paths enter,
+     * with every path of `index` (the input graph's GBWT) in them as its own W- or P-line, the
+     * new nodes, and each called path as a W-line of sample `sample` with haplotype strand + 1,
+     * the contig, and its phase block as its start. The edges are those of the input graph,
      * those joining the pieces of a cut node, and those the called paths take besides.
      */
     void write_gfa(ostream& out, const gbwt::GBWT& index, const vector<CalledPath>& paths,

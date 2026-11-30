@@ -1198,9 +1198,9 @@ where the graph already has the new sample. The strands are those of the [exact
 mosaic](#called-alleles---mosaic-exact), which either option makes exact, so its paths are the
 strands `mosaic_to_path.py` rebuilds from the mosaic. The graph used for calling does not change.
 
-**The graph** is written as GFA, with the node IDs of the input graph. It has every node of the
-input graph, every path of the input GBZ as a W-line (a P-line for a generic path), new nodes, and
-the called paths. Its edges are the input graph's and those the called paths take besides. The
+**The graph** is written as GFA, with the node IDs of the input graph. It has the components of the
+input graph that the called paths enter, with every path of the input GBZ in them as a W-line (a
+P-line for a generic path), the new nodes, and the called paths. Its edges are the input graph's and those the called paths take besides. The
 command `vg gbwt -G FILE --max-node 0 --gbz-format -g GRAPH.gbz` makes it a GBZ.
 
 - A step of a strand whose bases are not its node's becomes new nodes with those bases, read the
@@ -1219,8 +1219,10 @@ command `vg gbwt -G FILE --max-node 0 --gbz-format -g GRAPH.gbz` makes it a GBZ.
 
 **The called paths.** The sample is `SAMPLE.vgcall`, for `--sample SAMPLE`. Haplotype 1 is strand
 0 and haplotype 2 strand 1; a haploid contig has haplotype 1 only. The contig is the VCF's. Each
-strand's walk is cut into stretches, each a path whose start field, the phase block of a GBZ path,
-is the VCF `PS` of its sites:
+strand's walk is cut into stretches, each a path whose start field is the phase block of a GBZ
+path. The first stretch of a phase set on a strand has the set's `PS` as its phase block, and a
+later stretch of the same set has the position of its own first phased site, as `PS` gives the
+position of a set's first; the VCF's `PS` says which stretches belong together. A walk is cut:
 
 - at the start bound node of a top-level site whose `PS` differs from the site before it, which
   both stretches visit;

@@ -737,8 +737,9 @@ void ContigRowWriter::add_called_paths(vector<Put>& puts) {
 
     // Where the stretches are cut: at the start bound of a top-level site whose PS differs from
     // the one before it, and around a top-level site with no phase, or, on strand 1, one copy.
-    // Each is (visit of the start bound, visit of the end bound, PS or NONE to leave it out).
-    vector<tuple<uint32_t, uint32_t, size_t>> cuts;
+    // Each is (visit of the start bound, visit of the end bound, PS or NONE to leave it out, the
+    // site's position).
+    vector<tuple<uint32_t, uint32_t, size_t, size_t>> cuts;
     const size_t no_phase = std::numeric_limits<size_t>::max();
     for (size_t t : strand_sites) {
         const PhaseCall& call = sites[t];
@@ -752,7 +753,7 @@ void ContigRowWriter::add_called_paths(vector<Put>& puts) {
             const gbwt::node_type end = gbwt::Node::encode(reversed ? call.start_node : call.end_node, reversed);
             for (const RowVisits::Crossing& crossing : visits.crossings(start, end)) {
                 cuts.emplace_back(crossing.first, crossing.second,
-                                  left_out ? no_phase : call.phase_set);
+                                  left_out ? no_phase : call.phase_set, call.position);
             }
         }
     }
@@ -766,9 +767,17 @@ void ContigRowWriter::add_called_paths(vector<Put>& puts) {
     auto step_at = [&](uint32_t visit) { return step_of_visit[visit]; };
     size_t from = 0;
     size_t open_ps = no_phase;
+    // A stretch's phase block is its PS if it is the first stretch of its phase set, and otherwise
+    // the position of its first phased site, so that no two stretches of a strand share a name.
+    size_t open_block = 0;
+    std::unordered_set<size_t> named;
+    auto open = [&](const auto& at) {
+        open_ps = get<2>(at);
+        open_block = named.insert(open_ps).second ? open_ps : get<3>(at);
+    };
     auto close = [&](size_t to) {
         if (open_ps != no_phase && to >= from && to < steps.size()) {
-            CalledPath path{sites.front().contig, strand, open_ps,
+            CalledPath path{sites.front().contig, strand, open_ps, open_block,
                             vector<CalledPath::Step>(steps.begin() + (ptrdiff_t)from,
                                                      steps.begin() + (ptrdiff_t)to + 1)};
             // Bases after the last step lie between it and a step of another stretch.
@@ -791,11 +800,11 @@ void ContigRowWriter::add_called_paths(vector<Put>& puts) {
                 close(step);
                 from = step_at(get<1>(*cut));
             } else if (open_ps == no_phase) {
-                open_ps = get<2>(*cut);
+                open(*cut);
             } else if (open_ps != get<2>(*cut)) {
                 close(step);
                 from = step;
-                open_ps = get<2>(*cut);
+                open(*cut);
             }
         }
     }

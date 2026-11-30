@@ -49,11 +49,11 @@ TEST_CASE("A changed step becomes a new node with its bases, and identical chang
           "[graph_out]") {
     bdsg::HashGraph graph;
     make_line(graph);
-    CalledPath first{"chr1", 0, 100, {step(1), changed(2, "GA"), step(3)}};
+    CalledPath first{"chr1", 0, 100, 100, {step(1), changed(2, "GA"), step(3)}};
     first.steps[2].after = "CC";
     // The same change read backwards, and node 2 deleted.
-    CalledPath second{"chr1", 1, 100, {step(3, true), changed(2, "TC", true), step(1, true)}};
-    CalledPath third{"chr1", 1, 200, {step(1), changed(2, ""), step(3)}};
+    CalledPath second{"chr1", 1, 100, 100, {step(3, true), changed(2, "TC", true), step(1, true)}};
+    CalledPath third{"chr1", 1, 200, 200, {step(1), changed(2, ""), step(3)}};
     const OutputGraph out(graph, {first, second, third}, false);
     REQUIRE(out.new_nodes() == 2);
     REQUIRE(out.split_nodes() == 0);
@@ -71,7 +71,7 @@ TEST_CASE("A long change is cut into nodes of at most the node length", "[graph_
     bdsg::HashGraph graph;
     make_line(graph);
     const string inserted(OutputGraph::max_node_length + 10, 'A');
-    const OutputGraph out(graph, {CalledPath{"chr1", 0, 1, {step(1), changed(2, "GG" + inserted), step(3)}}}, false);
+    const OutputGraph out(graph, {CalledPath{"chr1", 0, 1, 1, {step(1), changed(2, "GG" + inserted), step(3)}}}, false);
     REQUIRE(out.new_nodes() == 2);
     REQUIRE(out.length(4) == OutputGraph::max_node_length);
     REQUIRE(spell(out, out.walks()[0]) == "ACGTACGTGG" + inserted + "TTTT");
@@ -82,8 +82,8 @@ TEST_CASE("The split form cuts a node where a change begins and ends", "[graph_o
     make_line(graph);
     // The fifth base of ACGTACGT becomes T on strand 0, and the fourth becomes A on strand 1,
     // which reads the node backwards.
-    const vector<CalledPath> paths{CalledPath{"chr1", 0, 1, {changed(1, "ACGTTCGT"), step(2)}},
-                                   CalledPath{"chr1", 1, 1, {step(2, true), changed(1, "ACGTTCGT", true)}}};
+    const vector<CalledPath> paths{CalledPath{"chr1", 0, 1, 1, {changed(1, "ACGTTCGT"), step(2)}},
+                                   CalledPath{"chr1", 1, 1, 1, {step(2, true), changed(1, "ACGTTCGT", true)}}};
     const OutputGraph out(graph, paths, true);
     REQUIRE(out.split_nodes() == 1);
     // Pieces first: 4 ACG, 5 T, 6 A, 7 CGT; then the new nodes T (for the fifth base) and A.
@@ -102,7 +102,7 @@ TEST_CASE("The split form cuts a node where a change begins and ends", "[graph_o
     REQUIRE(table.str() == "1\t4,5,6,7\n");
 
     // Bases put at the end of a node that is not cut keep the node.
-    const vector<CalledPath> longer{CalledPath{"chr1", 0, 1, {step(1), changed(2, "GGAT"), step(3)}}};
+    const vector<CalledPath> longer{CalledPath{"chr1", 0, 1, 1, {step(1), changed(2, "GGAT"), step(3)}}};
     const OutputGraph grown(graph, longer, true);
     REQUIRE(grown.split_nodes() == 0);
     REQUIRE(spell(grown, grown.walks()[0]) == "ACGTACGTGGATTTTT");
@@ -128,20 +128,20 @@ TEST_CASE("The GFA has every input path and each called path as a walk of the ca
     index.metadata.setContigs({"chr1"});
     index.metadata.setHaplotypes(1);
     index.metadata.addPath(0, 0, 0, 0);
-    const vector<CalledPath> paths{CalledPath{"chr1", 1, 1234, {step(1), changed(2, "GA"), step(3)}}};
+    const vector<CalledPath> paths{CalledPath{"chr1", 1, 1234, 5678, {step(1), changed(2, "GA"), step(3)}}};
     const OutputGraph out(graph, paths, false);
     stringstream gfa;
     out.write_gfa(gfa, index, paths, "HG002.vgcall");
     REQUIRE(gfa.str() == "H\tVN:Z:1.1\nS\t1\tACGTACGT\nS\t2\tGG\nS\t3\tTTTT\nS\t4\tGA\n"
                          "L\t1\t+\t2\t+\t0M\nL\t2\t+\t3\t+\t0M\nL\t1\t+\t4\t+\t0M\nL\t3\t-\t4\t-\t0M\n"
                          "W\tREF\t0\tchr1\t0\t14\t>1>2>3\n"
-                         "W\tHG002.vgcall\t2\tchr1\t1234\t1248\t>1>4>3\n");
+                         "W\tHG002.vgcall\t2\tchr1\t5678\t5692\t>1>4>3\n");
 }
 
 TEST_CASE("An alignment to a rebuilt allele is put on the called path", "[graph_out]") {
     bdsg::HashGraph graph;
     make_line(graph);
-    const OutputGraph out(graph, {CalledPath{"chr1", 0, 1, {step(1), changed(2, "GA"), step(3)}}}, false);
+    const OutputGraph out(graph, {CalledPath{"chr1", 0, 1, 1, {step(1), changed(2, "GA"), step(3)}}}, false);
     auto sequence = [&](nid_t id, bool reverse) { return out.sequence(id, reverse); };
     // The allele with flanks is CC + ACGTACGTGATTTT; the read matches GTACGTGA, then has T for T
     // and a soft clip of 2.
@@ -206,7 +206,7 @@ TEST_CASE("The GAF tags reads with their strand and moves the reads of a rebuilt
           "[graph_out]") {
     bdsg::HashGraph graph;
     make_line(graph);
-    const vector<CalledPath> paths{CalledPath{"chr1", 0, 1, {step(1), changed(2, "GA"), step(3)}}};
+    const vector<CalledPath> paths{CalledPath{"chr1", 0, 1, 1, {step(1), changed(2, "GA"), step(3)}}};
     const OutputGraph out(graph, paths, false);
     char in_name[] = "graph_out_in_XXXXXX";
     close(mkstemp(in_name));
