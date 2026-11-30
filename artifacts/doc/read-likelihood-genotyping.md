@@ -842,9 +842,9 @@ bases; its bases on F are those of those nodes. A difference is
 a **parent** where it has a piece on a **route**, a stretch of F, on which some strand's difference
 differs from F. The parent keeps the reference bases the difference has, so that the records are
 cut where they are without parents. Its ALT is the strand's bases with each piece given F's own
-bases, so two strands that differ only inside their pieces share an ALT. Two parents that overlap
-are one, over the bases of both, and take in every difference of their strands that touches them,
-so that strands on one route share the parent's REF. `INFO/RT` gives the route of each ALT, `.` for an ALT with none:
+bases, so two strands that differ only inside their pieces share an ALT. A parent is the
+difference converted in place: it has the difference's REF, and is written as the difference would
+be. `INFO/RT` gives the route of each ALT, `.` for an ALT with none:
 for each piece, in ALT order, `F:start-end@offset`, where the ALT holds F's bases from `start`
 to `end` (1-based, inclusive, in F's unclipped coordinates under F's contig name) from its
 0-based `offset`. A parent's alleles keep the bases they share at their ends, so that the
@@ -862,7 +862,7 @@ Every other difference is written as above. A run is written without parents whe
 follows one piece of F twice, a piece cannot be aligned to F, or a parent would spell the
 reference. A `[vg call] flatten routes:` line reports the stretches of 50 bases or
 more that meet a difference of their strand, the records whose strand differs from F in one, the
-parents and those made of several records, the records on fragments, and the runs written
+parents, the records on fragments, and the runs written
 without parents.
 
 With the environment variable `VG_CHECK_NESTED_RECORDS` (or `VG_CHECK_FLAT_RECORDS`, the same

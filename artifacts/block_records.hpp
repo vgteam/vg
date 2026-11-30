@@ -271,10 +271,8 @@ struct FlatCounters {
     /// whose strand differs from the fragment.
     std::atomic<size_t> route_stretches{0};
     std::atomic<size_t> route_nested{0};
-    /// Parent records made, and those of them made of several records of a strand, or of
-    /// overlapping records of the strands.
+    /// Parent records made.
     std::atomic<size_t> route_parents{0};
-    std::atomic<size_t> route_merged{0};
     /// Runs left without parents, because a strand follows a piece twice, a piece cannot be
     /// aligned to its fragment, or a parent would spell the reference.
     std::atomic<size_t> route_refused{0};
