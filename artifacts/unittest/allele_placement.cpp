@@ -113,6 +113,20 @@ TEST_CASE("An allele is placed on the called walk as changes to its steps",
         REQUIRE(op_bases(placed, AlignmentOp::Deletion).first == 0);
         REQUIRE(placed.edits.size() == 1);
     }
+
+    SECTION("A stretch too large for the aligner, with no anchor in it, is one deletion and one "
+            "insertion") {
+        // 25,000 bases replaced by 25,000 others between two anchors: more cells than the
+        // aligner fills, and no 31-mer to anchor them again.
+        std::mt19937 wide(41);
+        const string flank0 = random_bases(1000, wide);
+        const string flank1 = random_bases(1000, wide);
+        const string removed = random_bases(25000, wide);
+        const string added = random_bases(25000, wide);
+        const Placement placed = place(flank0 + removed + flank1, flank0 + added + flank1);
+        REQUIRE(op_bases(placed, AlignmentOp::Deletion).second >= 20000);
+        REQUIRE(op_bases(placed, AlignmentOp::Insertion).second >= 20000);
+    }
 }
 
 TEST_CASE("An allele in a repeat with no unique k-mer is placed", "[allele_placement]") {
