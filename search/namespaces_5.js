@@ -1,4 +1,4 @@
 var searchData=
 [
-  ['zstdutil_8314',['zstdutil',['../namespacezstdutil.html',1,'']]]
+  ['zstdutil_8326',['zstdutil',['../namespacezstdutil.html',1,'']]]
 ];
