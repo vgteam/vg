@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 206
+plan tests 209
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -224,6 +224,15 @@ grep -v "^#" rl_autoz_full.vcf > rl_autoz.vcf
 grep -v "^#" callrl_nopack_z.vcf > rl_explicit_z.vcf
 is $(diff rl_explicit_z.vcf rl_autoz.vcf | wc -l | tr -d ' ') "0" \
    "the default enumeration mode is identical to an explicit -z"
+# With neither reads nor a pack there is nothing to call from, and the error names both.
+vg call x.gbz > /dev/null 2> noinput_err.txt
+is "$?" "1" "vg call with neither reads nor a pack is an error"
+is "$(grep -c -- '--gaf-reads, --gam or --gaf-base) for the read-likelihood path, or a pack (-k)' noinput_err.txt)" "1" \
+   "the error names reads and a pack"
+# Reads choose the read-likelihood path, so --read-likelihood is not needed.
+vg call x.gbz --gam sim.gam > rl_noflag_full.vcf 2>/dev/null
+is "$(diff <(grep -v "^##" rl_noflag_full.vcf) <(grep -v "^##" rl_autoz_full.vcf) | wc -l | tr -d ' ')" "0" \
+   "reads alone choose the read-likelihood path, with the output of --read-likelihood"
 # The thread count does not change the output.
 vg call x.gbz --read-likelihood --gam sim.gam -z -t 1 2>/dev/null | grep -v "^#" > rl_t1.vcf
 vg call x.gbz --read-likelihood --gam sim.gam -z -t 4 2>/dev/null | grep -v "^#" > rl_t4.vcf
@@ -353,7 +362,7 @@ is "$(calls_of nest_off_walks.vcf)" "29:2|1 47:1|2 71:1|2 " \
    "with --no-group-candidates a deletion is called on one strand, which is * in the other's records"
 
 rm -f x.vg x.gbz x.gbwt sim.gam x.pack call.vcf callg.vcf callz.vcf callg.6 callz.6 \
-      callrl_nopack.vcf callrl_nopack_z.vcf rl_autoz_full.vcf rl_autoz.vcf rl_explicit_z.vcf \
+      callrl_nopack.vcf callrl_nopack_z.vcf rl_autoz_full.vcf rl_autoz.vcf rl_explicit_z.vcf rl_noflag_full.vcf noinput_err.txt \
       rl_t1.vcf rl_t4.vcf rl_link_off.vcf rl_link_default.vcf \
       rl_default.vcf rl_mosaic.tsv rl_paths.gaf rl_graph.gfa rl_expand.txt \
       rl_anchors.tsv rl_anchors.vcf rl_anchors.err rl_fill0.tsv rl_fill0.vcf rl_fill20.tsv \
