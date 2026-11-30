@@ -2964,7 +2964,9 @@ int main_call(int argc, char** argv) {
     }
 
     if (!snarl_caller && !genotyper.read_likelihood_caller) {
-        logger.error() << "pack file (-k) is required" << endl;
+        logger.error() << "nothing to call from: give reads (--gaf-reads, --gam or --gaf-base) "
+                       << "for the read-likelihood path, or a pack (-k) for the pack-based path"
+                       << endl;
     }
 
     // Running without a pack file is only sound where nothing consults support.
