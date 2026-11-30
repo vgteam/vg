@@ -18,15 +18,22 @@ genotypes](#settling-genotypes) and [Phasing](#phasing). The source files that i
 and an order in which to read them, are described in
 [read-likelihood-architecture.md](read-likelihood-architecture.md).
 
-A minimal run takes a graph in
+A run takes a graph in
 [GBZ](https://github.com/vgteam/vg/wiki/Extra-details-on-vg-file-formats#gbz-gbwtgraph--gbz) format
-and reads aligned to it by `vg giraffe` in
-[GAM](https://github.com/vgteam/vg/wiki/Extra-details-on-vg-file-formats#gam-graph-alignment--map-vgs-bam)
-format, and writes the calls in [VCF](https://samtools.github.io/hts-specs/VCFv4.2.pdf) format:
+and reads aligned to it by `vg giraffe`, and writes the calls in
+[VCF](https://samtools.github.io/hts-specs/VCFv4.2.pdf) format. For a genome's reads, give them as
+GAF sorted with `vg gamsort -G`, compressed with `bgzip` and indexed with `tabix -p gaf`, so that
+each site's reads are fetched as it needs them, and a preset for the read type (`ont` or `hifi`):
 
 ```
-vg call graph.gbz --gam reads.gam > calls.vcf
+vg call graph.gbz --gaf-reads reads.gaf.gz --gaf-index reads.gaf.gz.tbi --preset ont > calls.vcf
 ```
+
+A small set of reads can be given unindexed, as GAF or
+[GAM](https://github.com/vgteam/vg/wiki/Extra-details-on-vg-file-formats#gam-graph-alignment--map-vgs-bam):
+`vg call graph.gbz --gam reads.gam > calls.vcf`. Phasing, and with it nested records and flat
+records, needs the graph's haplotypes (a GBZ, or `-g`) with at least two of them; without them the
+records are unphased [block records](#block-records).
 
 `vg call` finds the graph's sites itself. It can instead read them, with `--snarls`, from a file
 of [snarls](https://github.com/vgteam/vg/wiki/Snarls-and-chains#snarls) made by `vg snarls`.
@@ -640,8 +647,10 @@ starts from, from its parent's phase.
 
 A read that spans two phaseable sites shows directly whether their alleles lie on the same strand.
 `--read-phasing` uses such reads to re-decide the phase of each phaseable site, nested and
-off-reference sites included, within the phase sets the panel gave. It leaves out the chains that a
-[block record](#block-records) spells out. Read phasing changes phases and keeps every genotype. It
+off-reference sites included, within the phase sets the panel gave. It leaves out the child chains
+that their parent's difference blocks spell out (see [Reporting each difference
+once](#reporting-each-difference-once)), which is decided on the blocks whether or not block
+records are written. Read phasing changes phases and keeps every genotype. It
 is off by default and on under `--preset ont` and `--preset hifi`. It uses its own statistics, not
 the linkage model's, and is described in [Read
 phasing](read-likelihood-read-phasing.md#read-phasing).
@@ -650,7 +659,8 @@ phasing](read-likelihood-read-phasing.md#read-phasing).
 
 `--regenotype` uses the phase to give each read its own probabilities of having come from each
 strand, and so corrects each site's likelihoods, at the start of every round after the first (see
-[Rounds](#rounds)). Off-reference chains, and chains that a block record spells out, keep the
+[Rounds](#rounds)). Off-reference chains, and the child chains that their parent's difference
+blocks spell out (see [Reporting each difference once](#reporting-each-difference-once)), keep the
 likelihoods of the direct pass. It needs `--read-phasing` and, like it, is off by default and on
 under `--preset ont` and `--preset hifi`. The correction is described
 in [Re-genotyping from the phase](read-likelihood-read-phasing.md#re-genotyping-from-the-phase).
@@ -733,9 +743,8 @@ Flat records are the top-level sites written as the base-level differences of th
 from the reference. The sites nested in them have no records of their own, except a nested site
 with no genotype, which keeps its no-call record, since it says nothing about either strand. vg
 writes flat records with nested calling and `--phased`, unless `--genotype-snarls` or
-`--no-atomize-blocks` asks for a record per site. `--flatten-records` asks for them in the other
-modes; it needs `--phased`, and cannot be combined with `--genotype-snarls`. Only the records
-change: the genotypes, the phase, the anchors and the mosaic are what they are without them.
+`--no-atomize-blocks` asks for a record per site; `--flatten-records` with `--no-atomize-blocks`
+writes them still. They need `--phased`, and cannot be combined with `--genotype-snarls`.
 
 The records are cut over a **run** of sites. A run is a longest series of top-level snarls that
 follow each other in one chain, where:
@@ -891,7 +900,7 @@ with the records on fragments left out, for tools that read the reference contig
 | `DR` | the **depth ratio**: the site's effective read count over the expected read count of the genotype the record is written with (see [Depth term inputs](read-likelihood-direct-genotyping.md#depth-term-inputs)) |
 | `BL` | mean over reads of each read's best log-likelihood score at the site, $\max_a \ell_{ra}$, in nats (see [Relative likelihood](read-likelihood-direct-genotyping.md#relative-likelihood)) |
 | `FORMAT/PS` | the phase set |
-| `INFO/SB` | not strand bias: on a block record, its index counting from 0 among the site's block records, and the number of block records the site writes (see [Reporting each difference once](#reporting-each-difference-once)); likewise on a [flat record](#flat-records) |
+| `INFO/SB` | not strand bias: on a block record, its index counting from 0 among the site's block records, and the number of block records the site writes (see [Block records](#block-records)); likewise on a [flat record](#flat-records) |
 | `INFO/FL` | the record is a [flat record](#flat-records) |
 | `INFO/RT` | for each ALT of a [parent](#records-on-gref-fragments), its route through gRef fragments, `F:start-end@offset` per stretch joined by `\|`, or `.` |
 | `INFO/CR` | the called genotype of the record's snarl, or of its [merged site](#a-run-as-one-site), has an [allele built from the reads](#alleles-built-from-the-reads---read-consensus), written with `--read-consensus`; on a flat record, the called genotype of its top-level snarl or of a snarl nested in it has one |
@@ -1251,8 +1260,9 @@ strands `mosaic_to_path.py` rebuilds from the mosaic. The graph used for calling
 
 **The graph** is written as GFA, with the node IDs of the input graph. It has the components of the
 input graph that the called paths enter, with every path of the input GBZ in them as a W-line (a
-P-line for a generic path), the new nodes, and the called paths. Its edges are the input graph's and those the called paths take besides. The
-command `vg gbwt -G FILE --max-node 0 --gbz-format -g GRAPH.gbz` makes it a GBZ.
+P-line for a generic path), the new nodes, and the called paths. Its edges are the input graph's,
+those joining the pieces of a cut node, and those the called paths take besides, each written
+once. The command `vg gbwt -G FILE --max-node 0 --gbz-format -g GRAPH.gbz` makes it a GBZ.
 
 - A step of a strand whose bases are not its node's becomes new nodes with those bases, read the
   way the node is, and bases the strand has after a step on no node become new nodes there. A
@@ -1270,10 +1280,11 @@ command `vg gbwt -G FILE --max-node 0 --gbz-format -g GRAPH.gbz` makes it a GBZ.
 
 **The called paths.** The sample is `SAMPLE.vgcall`, for `--sample SAMPLE`. Haplotype 1 is strand
 0 and haplotype 2 strand 1; a haploid contig has haplotype 1 only. The contig is the VCF's. Each
-strand's walk is cut into stretches, each a path whose start field is the phase block of a GBZ
-path. The first stretch of a phase set on a strand has the set's `PS` as its phase block, and a
-later stretch of the same set has the position of its own first phased site, as `PS` gives the
-position of a set's first; the VCF's `PS` says which stretches belong together. A walk is cut:
+strand's walk is cut into stretches, each a W-line whose start field is the stretch's phase block,
+not a coordinate. In the GBZ each is the path `SAMPLE.vgcall#HAPLOTYPE#CONTIG#BLOCK`, such as
+`HG002.vgcall#1#chr20#14`. The phase block of the first stretch of a phase set on a strand is the
+set's `PS`; that of a later stretch of the same set is the `POS` of the stretch's first phased
+record. The VCF's `PS` says which stretches belong together. A walk is cut:
 
 - at the start bound node of a top-level site whose `PS` differs from the site before it, which
   both stretches visit;
@@ -1287,7 +1298,8 @@ The part of a walk with no phased top-level site is in no path.
 **The GAF** (BGZF) has every record of `--gaf-reads`, in order. A read has a strand where the sum of
 its strand log-odds over its sites (see [read phasing](#from-the-reads)), in one phase set, is not
 0: strand 0 where it is positive. Each record of such a read ends with `HP:i:` (1 for strand 0, 2
-for strand 1) and `PS:i:` with the phase set's `PS`; the records of other reads are as they were.
+for strand 1) and `PS:i:` with the phase set's `PS`, which is the VCF's `PS` and not the phase
+block of a later stretch's path; the records of other reads are as they were.
 
 At a top-level site where a strand is called with an [assembled
 allele](#alleles-assembled-from-the-reads---assemble-alleles), each read on that strand that was
@@ -1297,10 +1309,16 @@ flanks: an alignment's bases on the allele with flanks are the path's bases from
 bound node less the flank before it. The read is left as it was where an alignment leaves the
 path, the path does not have a base that the alignment matches, or has a base that it substitutes. Its sequence is the whole read,
 so a clipped end is the part of the read outside the aligned interval. With `--graph-out-split`
-every record's walk is given in the output nodes.
+every record's walk is given in the output nodes. A moved record stays where its read's record
+was, so a GAF with moved records is not sorted on the output graph: sort it again (`vg gamsort
+-G`) before compressing and indexing it.
 
-With `VG_CHECK_GRAPH_OUT` set, `vg call` checks that each called path spells its strand, and that
-each moved record reads back as an alignment on the output graph.
+With `VG_CHECK_GRAPH_OUT` set, `vg call` checks the outputs. Where a called path takes a top-level
+site's start bound node and then its end bound node, the output graph's bases between the two
+must be what the splicer spells across the site for the path's strand. Each moved record must lie
+on nodes of the output graph, within their bases, and align as many read bases as its alignment to
+the allele. A `[vg call] graph-out check:` line counts the paths, the sites compared, the records
+checked and the failures.
 
 ### Assembly anchors (`--anchors-out`)
 
@@ -1491,8 +1509,7 @@ lines describe them.
 `--preset ont` sets several of the options below to values suited to Oxford Nanopore reads, and
 `--preset hifi` to values suited to PacBio HiFi reads; `vg call --help` lists which, and each
 option's default. The `hifi` values are the `ont` ones with `--insertion-nats -1.8`, `--hp-prior 0`
-and `--linkage-weight 1`, chosen by F1 against the HG002 benchmark on Revio reads aligned to an HPRC
-graph sampled with the reads' k-mers. An option given explicitly overrides the preset. Where an
+and `--linkage-weight 1`. An option given explicitly overrides the preset. Where an
 option has a `--no-` form, the two set the same thing and the one given last wins, so a `--no-` form
 also turns off a setting that a preset turned on.
 
@@ -1520,7 +1537,7 @@ The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `-
 | [Nested sites](#nested-sites) | `--nested`, `--no-nested`, `--group-candidates`, `--no-group-candidates`, `--atomize-blocks`, `--no-atomize-blocks`, `--flatten-records`, `--flatten-distance`, `--no-off-ref-nesting` |
 | [Ploidy](#ploidy) | `--ploidy`, `--ploidy-regex`, `--ploidy-bed`, `--ploidy-preset` |
 | [Phasing](#phasing) | `--phased`, `--no-phased`, `--read-phasing`, `--no-read-phasing`, `--phase-min-q`, `--phase-coherence`, `--phase-coh-rounds`, `--phase-break`, `--phase-relink`, `--phase-hang`, `--phase-prior`, `--phase-cap` |
-| [Re-genotyping](#re-genotyping-from-the-phase) | `--regenotype`, `--no-regenotype`, `--regeno-temper`, `--regeno-ceiling`, `--regeno-passes`, `--regeno-haploid`, `--no-regeno-haploid`, `--regeno-ledger` |
+| [Re-genotyping](#re-genotyping-from-the-phase) | `--regenotype`, `--no-regenotype`, `--regeno-temper`, `--regeno-ceiling`, `--regeno-passes`, `--regeno-haploid`, `--no-regeno-haploid` |
 | [Quality fields](#options-that-change-the-fields) | `--no-share-quality`, `--depth-quality`, `--min-confidence` |
 | [Allele merging](#options-that-change-the-fields) | `--cluster`, `--cluster-min-len` |
 | [Mosaic](#mosaic---mosaic-out) | `--mosaic-out`, `--mosaic-patch-gaps`, `--no-mosaic-patch-gaps`, `--no-mosaic-nested`, `--mosaic-break-unexplained`, `--mosaic-exact` |
