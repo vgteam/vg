@@ -140,8 +140,6 @@ public:
         optional<PloidyRegions> ploidy_regions;
         /// See `set_linkage_min_confidence`.
         double linkage_min_confidence = 0.0;
-        /// See `set_atomize_blocks`.
-        bool atomize_blocks = false;
         /// See `set_flatten_records`.
         bool flatten_records = false;
         /// The read-consensus step, which runs where `read_consensus.enabled`.
@@ -243,10 +241,6 @@ private:
     /// Set whether groups of each site's walks, from `candidate_groups`, choose its genotype. The
     /// walks then choose within the chosen groups.
     void set_group_candidates(bool on) { group_candidates = on; }
-
-    /// Write one record per difference block between the reference and the symbolic allele of
-    /// each called strand, instead of one record per site.
-    void set_atomize_blocks(bool on) { block_records.set_enabled(on); }
 
     /**
      * Set whether the top-level sites are written as flat records: the base-level differences
@@ -572,8 +566,6 @@ private:
     /// site's anchors (see `RecordRenderer`).
     void render_retained_records();
 
-    /// Note that an enclosing record spells `site` and every site under it on GT field `field`.
-    void spelled_above(const StagedSite& site, int field) const;
     /// Give `line` of `site` "." in each GT field whose strand an enclosing record spells, and
     /// return whether it still gives some strand an ALT.
     bool leave_spelled_strands(const StagedSite& site, vcflib::Variant& line) const;
@@ -704,8 +696,7 @@ private:
     mutable unordered_set<size_t> unphased_records;
     /// Write the output graph and GAF from the mosaic's called paths.
     void write_graph_out();
-    /// Writes sites as their difference blocks (see `set_atomize_blocks`), and counts the blocks
-    /// for the report.
+    /// Writes the flat records (see `set_flatten_records`), and counts them for the report.
     BlockRecordWriter block_records;
     /// The selected gRef fragments that flat records can route through.
     RouteFragments route_fragments;

@@ -2216,9 +2216,25 @@ static void resolve_call_settings(CallOptions& opts,
 }
 
 /**
+ * Turn nested calling off, since it needs `needs`: a nested site's ploidy and strand come from
+ * its parent's phased genotype. An explicit --nested is an error; the default is turned off.
+ */
+static void turn_off_nested_calling(CallOptions& opts, const string& needs, const Logger& logger) {
+    if (opts.is_explicit("nested")) {
+        refuse("--nested needs " + needs + ", because a nested site's ploidy and strand come "
+               "from its parent's phased genotype");
+    }
+    opts.nested_calling = false;
+    if (opts.show_progress) {
+        logger.info() << "Nested calling is off: it needs " << needs << ", because a nested "
+                      << "site's ploidy and strand come from its parent's phased genotype" << endl;
+    }
+}
+
+/**
  * Decide whether the linkage model runs, and with it phasing, under the haplotypes `gbwt_index`.
  * Refuse the mosaic and read consensus without phasing, and turn nested calling off
- * where the linkage model runs without phasing. An explicit option that cannot apply
+ * without the linkage model or without phasing. An explicit option that cannot apply
  * is a user error, which exits.
  */
 static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_index,
@@ -2287,23 +2303,11 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
     if (opts.assembly.enabled && !vg::find_program(assembler)) {
         logger.error() << "--assemble-alleles cannot find " << assembler << " on PATH" << endl;
     }
-    if (opts.nested_calling && opts.linkage_weight > 0.0 && !opts.phased_output) {
-        // Where the linkage model runs, a nested site's ploidy and strand come from its
-        // parent's phased genotype, so nested calling needs phasing. An explicit --nested is
-        // an error. The default is turned off.
-        if (opts.is_explicit("nested")) {
-            refuse("--nested needs --phased where the linkage model runs, "
-                   "because a nested site's ploidy and strand come from its parent's phased "
-                   "genotype");
-        }
-        // Block records split the records of nested calling, so none can be written without
-        // it, and they are turned off with it.
-        opts.nested_calling = false;
-        opts.atomize_blocks = false;
-        if (opts.show_progress) {
-            logger.info() << "Nested calling is off under --no-phased: a nested site's ploidy "
-                          << "and strand come from its parent's phased genotype" << endl;
-        }
+    if (opts.nested_calling && opts.linkage_weight <= 0.0) {
+        turn_off_nested_calling(opts, "the linkage model, which needs haplotype enumeration "
+                                "(-z or -g) and reads", logger);
+    } else if (opts.nested_calling && !opts.phased_output) {
+        turn_off_nested_calling(opts, "--phased", logger);
     }
 }
 
@@ -2611,6 +2615,10 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
                  << hap_index.size() << " haplotype(s) and the model needs at least 2" << endl;
             opts.linkage_weight = 0.0;
             refuse_phase_dependents("and the linkage model needs at least 2 haplotypes");
+            if (opts.nested_calling) {
+                turn_off_nested_calling(opts, "the linkage model, which needs at least 2 "
+                                        "haplotypes", logger);
+            }
         } else {
             // The default weight suits panels of tens of haplotypes, and does little on very
             // small ones.
@@ -2958,9 +2966,8 @@ int main_call(int argc, char** argv) {
         set_up_linkage(opts, loaded, multipass_settings, linkage_collector,
                        linkage_sequence_to_haplotype, refuse_phase_dependents, logger);
     }
-    // Nested calling, block records and flat records are decided, so the caller takes them once.
+    // Nested calling and flat records are decided, so the caller takes them once.
     multipass_settings.nested_calling = opts.nested_calling;
-    multipass_settings.atomize_blocks = opts.atomize_blocks;
     multipass_settings.flatten_records = opts.flatten_records;
 
     // The support-based genotyper, without --read-likelihood.

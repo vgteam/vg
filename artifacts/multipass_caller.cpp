@@ -205,7 +205,7 @@ int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGra
                                                      const SiteRecord& record) {
     const StagedSite& staged = caller.rendered_site(site);
     if (staged.flat) {
-        // The flat records stand in for the site's record or blocks.
+        // The flat records stand in for the site's record.
         caller.block_records.write_flat(
             graph, *staged.flat, output.sample_name(), output.translation(), record, gl_layout,
             [this, &staged](vcflib::Variant& line, size_t cut) {
@@ -216,43 +216,14 @@ int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGra
                 return output.add_variant(line, cut, false, &order);
             });
     }
-    const bool withheld = caller.withholds_lines(staged);
-    if (withheld && caller.flatten_records) {
+    if (caller.flatten_records && caller.withholds_lines(staged)) {
         // Under flat records a site whose lines are kept out has a line where its record has an
         // ALT, which is where some strand differs from the reference. A record with no ALT goes
         // to the writer hidden, as the site record of any other site does, so that the records
         // nested in it can name it.
         return record.variant.alt.empty() ? -1 : 1;
     }
-    // The blocks spell the alleles the site record spells: the spliced ones, if the site has
-    // them, or else its own, by their step sequences where they have them.
-    AlleleSequences own_steps;
-    if (!staged.spliced && caller.block_records.is_enabled()) {
-        own_steps = staged.alleles.all_step_sequences(graph);
-    }
-    vector<pair<nid_t, int>> spelled;
-    const int lines = caller.block_records.write(
-        graph, staged.children, staged.spliced ? staged.spliced->travs : staged.alleles.walks,
-        site.genotype, site.ref_trav_idx, output.sample_name(), output.translation(), record,
-        gl_layout, genotype_snarls,
-        [this, withheld, &staged](vcflib::Variant& line, size_t block) {
-            caller.finish_moved_record(line);
-            return withheld || !caller.leave_spelled_strands(staged, line) || output.add_variant(line, block);
-        },
-        // A merged site's spliced steps are all its own changes, as no child chain is left to
-        // the sites under it.
-        staged.spliced ? &staged.spliced->sequences : &own_steps,
-        !staged.spliced || caller.sites.is_merged_site(staged.net), &spelled);
-    // A block that spells a child chain by a strand's own route spells the chain's sites there.
-    caller.splicer.for_each_under(staged.record_key, [&](const StagedSite& nested) {
-        const nid_t chain = caller.graph.get_id(chain_holding(caller.sites, caller.graph, nested.net).start);
-        for (const auto& [spelled_chain, field] : spelled) {
-            if (nested.placement.parent_record_key == staged.record_key && spelled_chain == chain && !withheld) {
-                caller.spelled_above(nested, field);
-            }
-        }
-    });
-    return lines;
+    return -1;
 }
 
 /// Whether the site record being written on this thread was left with no ALT on any strand.
@@ -855,9 +826,6 @@ void MultiPassCaller::plan_flat_records() {
 
 RecordRenderer::WrittenAlleles MultiPassCaller::write_site(StagedSite& site,
                                                            const vector<int>& genotype) {
-    if (nested_calling) {
-        block_records.count_site(site.children, site.alleles.walks, site.alleles.ref_allele);
-    }
     // A parent spells its children's chosen alleles.
     if (AlleleSplicer::SplicedAlleles spliced; splicer.splice(site, spliced)) {
         site.spliced = std::move(spliced);
@@ -1045,10 +1013,8 @@ void MultiPassCaller::add_header_lines() {
     if (assembly.enabled()) {
         output.add_info_line(AS_HEADER_LINE);
     }
-    if (block_records.is_enabled() || flatten_records) {
-        output.add_info_line(SB_HEADER_LINE);
-    }
     if (flatten_records) {
+        output.add_info_line(SB_HEADER_LINE);
         output.add_info_line(FL_HEADER_LINE);
     }
     if (block_records.has_route_fragments()) {
@@ -1401,14 +1367,6 @@ void MultiPassCaller::check_nested_records(NestedRecordCheck& regions) const {
     }
 }
 
-void MultiPassCaller::spelled_above(const StagedSite& site, int field) const {
-    if (flatten_records) {
-        return;
-    }
-    site.spelled_above |= (uint8_t)(1 << field);
-    splicer.for_each_under(site.record_key, [&](const StagedSite& nested) { nested.spelled_above |= (uint8_t)(1 << field); });
-}
-
 bool MultiPassCaller::leave_spelled_strands(const StagedSite& site, vcflib::Variant& line) const {
     vector<string>& gt = line.samples[sample_name]["GT"];
     if (site.spelled_above == 0 || gt.empty()) {
@@ -1712,9 +1670,6 @@ void MultiPassCaller::configure(const Settings& settings) {
         set_ploidy_regions(*settings.ploidy_regions);
     }
     set_linkage_min_confidence(settings.linkage_min_confidence);
-    if (settings.atomize_blocks) {
-        set_atomize_blocks(true);
-    }
     if (settings.flatten_records) {
         set_flatten_records(true);
     }
@@ -1755,7 +1710,6 @@ void MultiPassCaller::configure(const Settings& settings) {
 
 void MultiPassCaller::set_nested_calling(bool on) {
     nested_calling = on;
-    block_records.set_nested(on);
 }
 
 int64_t MultiPassCaller::phase_record_genotype(size_t record_key,

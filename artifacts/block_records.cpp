@@ -16,24 +16,6 @@
 
 namespace vg::multipass {
 
-// The names of the AtomizeRefusal reasons, in order. The initializer sets the size, so that the
-// check below fails when a name is missing as well as when one is extra.
-static constexpr auto g_atomize_refuse_name = std::to_array<const char*>({
-    "the genotyper returned no genotype: ploidy 0, or no read the matrix could place",
-    "no reference traversal",
-    "the snarl does not resolve",
-    "the reference projection is empty",
-    "the alignment's reference-to-alt step map has the wrong length",
-    "no difference blocks: every called haplotype takes the reference route here",
-    "an indel needs an anchor base and the snarl has none to its left",
-    "the visit left of the anchor has no sequence",
-    "every block spelled the reference's own bases: a route difference with no sequence difference",
-    "one block, saying what the site record already says",
-    "-L merged the called alleles, which blocks would spell apart again",
-    "one block that two strands' routes spell differently within one site allele, so the site cannot give it a genotype",
-    "one block, where a chain crossed more than once may leave its record short of what the site record says",
-    "a called allele puts bases of its own on a boundary node of the site, which no block spells",
-});
 /// A description of each `FlatRefusal`, in the order of the enum.
 static constexpr auto g_flat_refuse_name = std::to_array<const char*>({
     "no genotype is written",
@@ -47,52 +29,9 @@ static constexpr auto g_flat_refuse_name = std::to_array<const char*>({
 static_assert(g_flat_refuse_name.size() == (size_t)FlatRefusal::Count,
               "g_flat_refuse_name must have one entry per FlatRefusal value");
 
-static_assert(g_atomize_refuse_name.size() == (size_t)AtomizeRefusal::Count,
-              "each AtomizeRefusal must have a name in g_atomize_refuse_name, "
-              "and each name must have a reason");
-
 namespace {
 
-/// Return whether `step` is the symbol of the chain with boundary nodes `chain_start` and
-/// `chain_end`.
-bool is_chain_step(const SymbolicStep& step, nid_t chain_start, nid_t chain_end) {
-    return step.is_chain() && step.id == chain_start && step.end_id == chain_end;
-}
-
-/// Return whether a projection crosses one chain more than once.
-bool crosses_a_chain_twice(const SymbolicAllele& sym) {
-    set<pair<nid_t, nid_t>> chains;
-    for (const SymbolicStep& step : sym) {
-        if (step.is_chain() && !chains.insert(make_pair(step.id, step.end_id)).second) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/// Return the index of the handle of walk `t` at which step boundary `step` of its projection
-/// falls.
-///
-/// `ranges` gives the range of handles that each step of the projection covers. The ranges cover
-/// the walk in order, so boundary k falls at the first handle of step k, and the boundary after
-/// the last step falls at the end of the walk.
-int visit_of_step(const vector<pair<int, int>>& ranges, size_t step, const Traversal& t) {
-    return step < ranges.size() ? ranges[step].first : (int)t.size();
-}
-
-/// One slot of the genotype of a site, aligned to the reference traversal by symbolic projection.
-struct StrandAlignment {
-    /// The traversal the slot carries, or an allele marker.
-    int trav = -1;
-    /// The projection of the traversal.
-    SymbolicAllele sym;
-    /// For each step of `sym`, the range of handles of the traversal it covers.
-    vector<pair<int, int>> ranges;
-    /// The difference blocks between the reference projection and `sym`, in reference order.
-    vector<DiffBlock> blocks;
-};
-
-/// What the reference and each slot of the genotype spell over one cluster of difference blocks.
+/// What the reference and each strand spell over one flat record.
 struct ClusterSpelling {
     /// The first visit of the reference traversal in the cluster.
     int vb = 0;
@@ -106,380 +45,16 @@ struct ClusterSpelling {
     vector<string> slot_str;
     /// For each slot, whether it holds an allele marker, which spells nothing.
     vector<bool> slot_marker;
-    /// For each slot, the start nodes of the child chains inside its own difference blocks, which
-    /// its allele spells by its own route.
-    vector<vector<nid_t>> slot_chains;
     /// Whether the alleles keep their common first and last bases, as those of a parent do, so
     /// that its route still places the fragment's bases in its ALT.
     bool keep_ends = false;
 };
 
-/**
- * The slots of the genotype of a site, each aligned to the reference traversal by symbolic
- * projection.
- *
- * Block records are cut from this alignment. Its positions are boundaries between the steps of
- * the reference projection, which `visit_of_step` turns into visits of the reference traversal.
- */
-class SiteAlignment {
-public:
-    /// Align each slot of `genotype` to the reference traversal `called_traversals[ref_trav_idx]`.
-    ///
-    /// If the alignment cannot be made, `refusal()` says why. An allele of a slot is spelled by
-    /// its step sequences in `sequences`, where it has them. With `own_steps`, a step whose bases
-    /// differ from its node's differs from the reference, though the reference visits the node.
-    ///
-    /// @throws std::out_of_range if an entry of `genotype` is neither an allele marker nor the
-    /// number of a traversal in `called_traversals`.
-    SiteAlignment(const PathPositionHandleGraph& graph, const SiteChildren& children,
-                  const vector<Traversal>& called_traversals, const vector<int>& genotype,
-                  int ref_trav_idx, const AlleleSequences* sequences, bool own_steps)
-        : graph(graph), called_traversals(called_traversals), ref_trav_idx(ref_trav_idx),
-          sequences(sequences), ref_trav(called_traversals[ref_trav_idx]) {
-        sref = symbolic_allele(graph, ref_trav, children, &ref_ranges);
-        if (sref.empty() || ref_ranges.size() != sref.size()) {
-            failure = AtomizeRefusal::EmptyReferenceProjection;
-            return;
-        }
-        // The reference traversal is consecutive steps of the reference path, so the running sum
-        // of node lengths is the offset of each visit from the first base of the site.
-        ref_visit_off.assign(ref_trav.size() + 1, 0);
-        for (size_t v = 0; v < ref_trav.size(); ++v) {
-            ref_visit_off[v + 1] = ref_visit_off[v] + graph.get_length(ref_trav[v]);
-        }
-        slots.resize(genotype.size());
-        for (size_t s = 0; s < genotype.size(); ++s) {
-            slots[s].trav = genotype[s];
-            if (genotype[s] >= 0 && (size_t)genotype[s] >= called_traversals.size()) {
-                throw std::out_of_range("genotype entry " + std::to_string(genotype[s])
-                                        + " names no called traversal");
-            }
-            // A marker has nothing to align, and the reference matches itself everywhere.
-            if (genotype[s] < 0 || genotype[s] == ref_trav_idx) {
-                continue;
-            }
-            slots[s].sym = symbolic_allele(graph, called_traversals[genotype[s]], children,
-                                           &slots[s].ranges);
-            // A changed step is compared as node 0, which no walk visits.
-            SymbolicAllele compared = slots[s].sym;
-            const StepSequences* own = own_sequences(sequences, (size_t)genotype[s]);
-            for (size_t k = 0; own_steps && own != nullptr && k < compared.size(); ++k) {
-                for (int v = slots[s].ranges[k].first; v < slots[s].ranges[k].second; ++v) {
-                    if (own->at(v) != graph.get_sequence(called_traversals[genotype[s]][v])) {
-                        compared[k].id = 0;
-                    }
-                }
-            }
-            vector<int> alt_before_ref;
-            slots[s].blocks = symbolic_diff(sref, compared, &alt_before_ref);
-            if (alt_before_ref.size() != sref.size() + 1) {
-                failure = AtomizeRefusal::StepMapLength;
-                return;
-            }
-        }
-    }
-
-    /// The slots are in the order of the genotype, not of the strands of the site's phase.
-    static constexpr bool slots_are_strands = false;
-
-    /// Get why the alignment could not be made, if it could not.
-    optional<AtomizeRefusal> refusal() const { return failure; }
-
-    /// Get the number of slots of the genotype.
-    size_t slot_count() const { return slots.size(); }
-
-    /// Get the traversal slot `s` carries, or its allele marker.
-    int traversal_of(size_t s) const { return slots[s].trav; }
-
-    /// Get the offset of visit `v` of the reference traversal from the first base of the site.
-    size_t ref_offset(int v) const { return ref_visit_off[v]; }
-
-    /// A cluster of difference blocks, as a range of reference steps, and the slots that spell
-    /// their own alleles over it. The other slots spell the reference there.
-    struct Cluster {
-        int rb = 0;
-        int re = 0;
-        /// Whether each slot spells its own allele; empty where every slot does.
-        vector<bool> own;
-    };
-
-    /**
-     * Return the clusters of the difference blocks of all slots, as ranges of reference steps.
-     *
-     * Blocks whose ranges overlap or touch go in one cluster, so that a deletion on one strand
-     * next to an insertion on the other is one record. As two records, their alleles would
-     * disagree about the same reference span. The clusters are in reference order.
-     *
-     * A cluster that holds a child chain which a slot with blocks in it matches is cut per slot
-     * instead, into the slot's own blocks, joined where they touch, since the chain's own records
-     * report that slot's route through it. Slots with the same range share a cluster.
-     */
-    vector<Cluster> difference_clusters() const {
-        vector<Cluster> clusters;
-        for (const auto& [rb, re] : joined_blocks()) {
-            if (!holds_matched_chain(rb, re)) {
-                clusters.push_back(Cluster{rb, re, {}});
-                continue;
-            }
-            vector<Cluster> parts;
-            for (size_t s = 0; s < slots.size(); ++s) {
-                for (const auto& [b, e] : joined_blocks(s, rb, re)) {
-                    auto part = std::ranges::find_if(parts, [&](const Cluster& c) { return c.rb == b && c.re == e; });
-                    if (part == parts.end()) {
-                        part = parts.insert(parts.end(), Cluster{b, e, vector<bool>(slots.size(), false)});
-                    }
-                    part->own[s] = true;
-                }
-            }
-            std::ranges::sort(parts, {}, [](const Cluster& c) { return pair(c.rb, c.re); });
-            clusters.insert(clusters.end(), parts.begin(), parts.end());
-        }
-        return clusters;
-    }
-
-    /// Return whether reference steps [rb, re) hold a child chain that a slot with a block among
-    /// them matches outside its blocks and spells otherwise than the reference, so that the
-    /// chain's own records change that slot there.
-    bool holds_matched_chain(int rb, int re) const {
-        return std::ranges::any_of(slots, [&](const StrandAlignment& slot) {
-            auto blocked = [&](int a, int b) {
-                return std::ranges::any_of(slot.blocks, [&](const DiffBlock& d) { return d.ref_begin <= a && b <= d.ref_end; });
-            };
-            for (int j = rb; j < re && std::ranges::any_of(slot.blocks, [&](const DiffBlock& d) { return rb <= d.ref_begin && d.ref_end <= re; }); ++j) {
-                const auto k = std::ranges::find_if(slot.sym, [&](const SymbolicStep& step) {
-                    return sref[j].is_chain() && is_chain_step(step, sref[j].id, sref[j].end_id);
-                }) - slot.sym.begin();
-                if ((size_t)k < slot.sym.size() && !blocked(j, j + 1)
-                    && spell(called_traversals[slot.trav], slot.ranges[k].first, slot.ranges[k].second, own_sequences(sequences, slot.trav))
-                           != spell(ref_trav, ref_ranges[j].first, ref_ranges[j].second)) {
-                    return true;
-                }
-            }
-            return false;
-        });
-    }
-
-    /**
-     * Return the ranges of reference steps of the difference blocks of slot `s`, or of every slot
-     * if `s` is not given, that lie in steps [rb, re], joined where they overlap or touch, in
-     * reference order.
-     */
-    vector<pair<int, int>> joined_blocks(optional<size_t> s = std::nullopt, int rb = 0,
-                                         int re = std::numeric_limits<int>::max()) const {
-        vector<pair<int, int>> ivs;
-        for (size_t k = 0; k < slots.size(); ++k) {
-            for (const DiffBlock& b : slots[k].blocks) {
-                if ((!s || *s == k) && rb <= b.ref_begin && b.ref_end <= re) {
-                    ivs.emplace_back(b.ref_begin, b.ref_end);
-                }
-            }
-        }
-        if (ivs.empty()) {
-            return ivs;
-        }
-        std::ranges::sort(ivs);
-        vector<pair<int, int>> clusters;
-        clusters.push_back(ivs[0]);
-        for (size_t k = 1; k < ivs.size(); ++k) {
-            if (ivs[k].first <= clusters.back().second) {
-                clusters.back().second = std::max(clusters.back().second, ivs[k].second);
-            } else {
-                clusters.push_back(ivs[k]);
-            }
-        }
-        return clusters;
-    }
-
-    /**
-     * Return what the reference and each slot spell over the cluster from reference step `rb` to
-     * reference step `re`.
-     *
-     * A slot spells its own visits inside its difference blocks, and the visits of the reference
-     * over the steps it matches. A matched chain step is only the same chain, which the slot may
-     * cross by another route, and that route is for the record of the chain to report.
-     */
-    ClusterSpelling spell_cluster(const Cluster& cluster) const {
-        const auto rb = (size_t)cluster.rb;
-        const auto re = (size_t)cluster.re;
-        ClusterSpelling spelling;
-        spelling.vb = ref_visit(rb);
-        spelling.ve = ref_visit(re);
-        spelling.ref_str = spell(ref_trav, spelling.vb, spelling.ve);
-        spelling.slot_span.resize(slots.size());
-        spelling.slot_str.resize(slots.size());
-        spelling.slot_marker.assign(slots.size(), false);
-        spelling.slot_chains.resize(slots.size());
-        for (size_t s = 0; s < slots.size(); ++s) {
-            if (slots[s].trav < 0) {
-                spelling.slot_marker[s] = true;
-                continue;
-            }
-            Traversal& span = spelling.slot_span[s];
-            if (slots[s].trav == ref_trav_idx || (!cluster.own.empty() && !cluster.own[s])) {
-                append_visits(span, ref_trav, spelling.vb, spelling.ve);
-                spelling.slot_str[s] = spelling.ref_str;
-                continue;
-            }
-            spelling.slot_str[s] = spell_slot_over(s, rb, re, span, spelling.slot_chains[s]);
-        }
-        return spelling;
-    }
-
-    /// Return the sequence of visits [vb, ve) of the reference traversal.
-    string spell_reference(int vb, int ve) const { return spell(ref_trav, vb, ve); }
-
-    /// Return visits [vb, ve) of the reference traversal.
-    Traversal reference_visits(int vb, int ve) const {
-        Traversal ref_span;
-        for (int v = vb; v < ve && v < (int)ref_trav.size(); ++v) {
-            ref_span.push_back(ref_trav[v]);
-        }
-        return ref_span;
-    }
-
-    /// Return whether the reference, or the allele of a slot, crosses one chain more than once.
-    bool crosses_a_chain_twice() const {
-        if (multipass::crosses_a_chain_twice(sref)) {
-            return true;
-        }
-        return std::ranges::any_of(slots, [&](const StrandAlignment& slot) {
-            return slot.trav >= 0 && slot.trav != ref_trav_idx
-                   && multipass::crosses_a_chain_twice(slot.sym);
-        });
-    }
-
-    /**
-     * Return whether the site record spells the allele of some slot differently from one block.
-     *
-     * The site record spells the site allele of each slot in full. A block spells the visits of
-     * the reference over the steps the slot matches, including any child chain there, whose own
-     * record reports the route of the slot through it. So the site record says more exactly where
-     * the route of some slot through a matched chain spells other bases. `trav_to_allele` gives
-     * the site allele of each traversal.
-     */
-    bool site_says_more(const map<int, int>& trav_to_allele) const {
-        bool says_more = false;
-        for (size_t s = 0; s < slots.size(); ++s) {
-            if (slots[s].trav < 0 || slots[s].trav == ref_trav_idx) {
-                continue;
-            }
-            const Traversal& t = called_traversals[slots[s].trav];
-            const StepSequences* own = own_sequences(sequences, slots[s].trav);
-            string as_blocks;
-            size_t next = 0;
-            for (const DiffBlock& b : slots[s].blocks) {
-                as_blocks += spell(ref_trav, ref_visit(next), ref_visit((size_t)b.ref_begin));
-                as_blocks += spell(t, slot_visit(s, (size_t)b.alt_begin),
-                                   slot_visit(s, (size_t)b.alt_end), own);
-                next = (size_t)b.ref_end;
-            }
-            as_blocks += spell(ref_trav, ref_visit(next), (int)ref_trav.size());
-            // A route that differs from the reference only inside child chains has the reference
-            // as its site allele.
-            auto allele = trav_to_allele.find(slots[s].trav);
-            const string site_allele =
-                allele != trav_to_allele.end() && allele->second == 0
-                    ? spell(ref_trav, ref_visit(0), (int)ref_trav.size())
-                    : spell(t, slot_visit(s, 0), (int)t.size(), own);
-            says_more = says_more || as_blocks != site_allele;
-        }
-        return says_more;
-    }
-
-private:
-    /// Return the visit of the reference traversal at reference step boundary `step`.
-    int ref_visit(size_t step) const { return visit_of_step(ref_ranges, step, ref_trav); }
-
-    /// Return the visit of the traversal of slot `s` at boundary `step` of its projection.
-    int slot_visit(size_t s, size_t step) const {
-        return visit_of_step(slots[s].ranges, step, called_traversals[slots[s].trav]);
-    }
-
-    /// Return the sequence of visits [vb, ve) of walk `t`, spelled by `own` where it is given.
-    string spell(const Traversal& t, int vb, int ve, const StepSequences* own = nullptr) const {
-        string s;
-        // Start at 0 even if `vb` is negative, so that we never read t[-1].
-        for (int v = std::max(vb, 0); v < ve && v < (int)t.size(); ++v) {
-            s += own != nullptr ? own->at(v) : graph.get_sequence(t[v]);
-        }
-        return s;
-    }
-
-    /// Append visits [from, to) of walk `t` to `span`, and what they spell to `spelled`.
-    void append_visits(Traversal& span, const Traversal& t, int from, int to,
-                       string* spelled = nullptr, const StepSequences* own = nullptr) const {
-        for (int v = std::max(from, 0); v < to && v < (int)t.size(); ++v) {
-            span.push_back(t[v]);
-            if (spelled != nullptr) {
-                *spelled += own != nullptr ? own->at(v) : graph.get_sequence(t[v]);
-            }
-        }
-    }
-
-    /// Append to `span` the visits that spell the ALT of slot `s` over the cluster of reference
-    /// steps [rb, re], and return what they spell.
-    string spell_slot_over(size_t s, size_t rb, size_t re, Traversal& span, vector<nid_t>& chains) const {
-        const Traversal& t = called_traversals[slots[s].trav];
-        const StepSequences* own = own_sequences(sequences, slots[s].trav);
-        string spelled;
-        // Every block that overlaps or touches the cluster lies inside it, since the clusters are
-        // the unions of all blocks, so `next` walks the reference steps of the cluster in order.
-        size_t next = rb;
-        for (const DiffBlock& b : slots[s].blocks) {
-            if ((size_t)b.ref_begin <= re && rb <= (size_t)b.ref_end) {
-                append_visits(span, ref_trav, ref_visit(next), ref_visit((size_t)b.ref_begin),
-                              &spelled);
-                append_visits(span, t, slot_visit(s, (size_t)b.alt_begin),
-                              slot_visit(s, (size_t)b.alt_end), &spelled, own);
-                for (int k = b.alt_begin; k < b.alt_end; ++k) {
-                    if (slots[s].sym[k].is_chain()) {
-                        chains.push_back(slots[s].sym[k].id);
-                    }
-                }
-                next = (size_t)b.ref_end;
-            }
-        }
-        append_visits(span, ref_trav, ref_visit(next), ref_visit(re), &spelled);
-        return spelled;
-    }
-
-    const PathPositionHandleGraph& graph;
-    /// The traversals the genotype numbers.
-    const vector<Traversal>& called_traversals;
-    /// The number of the reference traversal.
-    int ref_trav_idx;
-    /// The step sequences of the alleles that have them, or null.
-    const AlleleSequences* sequences;
-    /// The reference traversal.
-    const Traversal& ref_trav;
-    /// The projection of the reference traversal.
-    SymbolicAllele sref;
-    /// For each step of `sref`, the range of visits of the reference traversal it covers.
-    vector<pair<int, int>> ref_ranges;
-    /// For each visit boundary of the reference traversal, its offset from the first base of the
-    /// site.
-    vector<size_t> ref_visit_off;
-    /// The alignment of each slot of the genotype.
-    vector<StrandAlignment> slots;
-    /// Why the alignment could not be made, if it could not.
-    optional<AtomizeRefusal> failure;
-};
-
-/**
- * The strands of a run of sites, each aligned base by base to the run's reference, as one site
- * of the run writes them.
- *
- * Flat records are cut from this alignment, as block records are cut from a `SiteAlignment`. Its
- * positions are offsets in the run's reference, and a slot is a strand of the phase. No walk
- * spells what it cuts, so its visits are empty.
- */
+/// The strands of the part of a flat run that one site writes, aligned to the run's reference.
 class FlatAlignment {
 public:
     /// Make the alignment of `flat`, which must outlive it.
     explicit FlatAlignment(const FlatSite& flat) : flat(flat), run(*flat.run) {}
-
-    /// The slots are the strands of the phase, in order.
-    static constexpr bool slots_are_strands = true;
 
     /// Get the number of strands.
     size_t slot_count() const { return run.strands.size(); }
@@ -566,10 +141,8 @@ struct BlockAlleles {
 /// as the site record does.
 ///
 /// Two strands that take different routes to the same sequence are then homozygous.
-/// `trav_to_allele` gives the site allele of each traversal. `alignment` is a `SiteAlignment` or
-/// a `FlatAlignment`.
-template<typename Alignment>
-BlockAlleles number_block_alleles(const ClusterSpelling& spelling, const Alignment& alignment,
+/// `trav_to_allele` gives the site allele of each traversal.
+BlockAlleles number_block_alleles(const ClusterSpelling& spelling, const FlatAlignment& alignment,
                                   const map<int, int>& trav_to_allele) {
     BlockAlleles block;
     map<string, int> allele_to_gt;
@@ -619,71 +192,6 @@ const string* site_gt_text(const vcflib::Variant& site, const string& sample_nam
     return &gt_field->second[0];
 }
 
-/// Match the slots of a diploid block to the phased site GT "left|right".
-///
-/// `s0` and `s1` are the site alleles the strands of slots 0 and 1 carry, or -1. Return false if
-/// the slots are in the order of the GT, true if they are swapped, or nothing if they do not match
-/// it.
-optional<bool> slots_swapped(const string& left, const string& right, int s0, int s1) {
-    int a = -1;
-    int b = -1;
-    try {
-        a = std::stoi(left);
-        b = std::stoi(right);
-    } catch (const std::logic_error&) {
-        // std::stoi throws std::invalid_argument or std::out_of_range.
-        a = -1;
-    }
-    if (a < 0 || s0 < 0 || s1 < 0) {
-        return std::nullopt;
-    }
-    if (s0 == a && s1 == b) {
-        return false;
-    }
-    if (s0 == b && s1 == a) {
-        return true;
-    }
-    return std::nullopt;
-}
-
-/// How the phase of a site GT carries over to a block record.
-struct BlockPhase {
-    /// Whether the block GT is phased, so that PS still applies.
-    bool keep_phase_set = false;
-    /// For a nested ploidy-1 block, which side of "a|." its allele sits on, or -1.
-    int nested_strand = -1;
-    /// For a diploid block, whether its two slots are in the reverse order of the site GT.
-    bool swapped = false;
-};
-
-/// Work out how the phase of the site GT `site_gt` carries over to a block with genotype
-/// `block_gt`, as `phase_block_genotype` describes.
-BlockPhase carry_site_phase(const string* site_gt, const vector<int>& block_gt,
-                            const vector<int>& slot_site_allele) {
-    BlockPhase phase;
-    if (site_gt == nullptr || site_gt->find('/') != string::npos) {
-        return phase;
-    }
-    const bool one_allele = block_gt.size() == 1 && block_gt[0] >= 0;
-    const size_t bar = site_gt->find('|');
-    if (bar == string::npos) {
-        phase.keep_phase_set = one_allele;
-        return phase;
-    }
-    const string left = site_gt->substr(0, bar);
-    const string right = site_gt->substr(bar + 1);
-    if (one_allele && (left == "." || right == ".")) {
-        phase.keep_phase_set = true;
-        phase.nested_strand = left == "." ? 1 : 0;
-    } else if (block_gt.size() == 2 && block_gt[0] >= 0 && block_gt[1] >= 0) {
-        const optional<bool> swapped =
-            slots_swapped(left, right, slot_site_allele[0], slot_site_allele[1]);
-        phase.keep_phase_set = swapped.has_value();
-        phase.swapped = swapped.value_or(false);
-    }
-    return phase;
-}
-
 /// The GT of a block record, and whether the record keeps the phase set of the site.
 struct BlockGenotype {
     /// The GT text.
@@ -691,42 +199,6 @@ struct BlockGenotype {
     /// Whether the GT is phased, so that PS still applies.
     bool keep_phase_set = false;
 };
-
-/**
- * Return the GT of a block record, keeping the phase of the site GT `site_gt` where it can.
- *
- * The site GT is in site alleles, and the slots of the block are in genotyper order, so each
- * slot is matched to the site allele its strand carries, which `slot_site_allele` gives. Three
- * forms of site GT carry a phase set:
- *
- *   - "a|b", a phased diploid pair, whose order carries over by slot.
- *   - "a|." or ".|a", a nested chain at ploidy 1, on one strand of its parent. A block of it is
- *     part of the same allele on the same strand, so the strand carries over.
- *   - "a", a haploid locus (chrY, or chrX outside the pseudoautosomal regions), with no order,
- *     whose PS still labels its phase set.
- *
- * A GT with "/" is unphased.
- */
-BlockGenotype phase_block_genotype(const string* site_gt, const vector<int>& block_gt,
-                                   const vector<int>& slot_site_allele) {
-    const BlockPhase phase = carry_site_phase(site_gt, block_gt, slot_site_allele);
-    BlockGenotype result;
-    result.keep_phase_set = phase.keep_phase_set;
-    if (phase.nested_strand >= 0) {
-        result.gt = nested_strand_genotype(block_gt[0], phase.nested_strand);
-        return result;
-    }
-    for (size_t s = 0; s < block_gt.size(); ++s) {
-        // With the slots swapped, the two entries of a diploid GT are written in reverse.
-        const size_t slot = phase.swapped ? block_gt.size() - 1 - s : s;
-        const int value = block_gt[slot];
-        result.gt += value == MISSING_ALLELE_MARKER ? string(".") : std::to_string(value);
-        if (s + 1 != block_gt.size()) {
-            result.gt += result.keep_phase_set ? '|' : '/';
-        }
-    }
-    return result;
-}
 
 /// Return the GT of a block record whose slots are the strands of the site's phase, in order.
 ///
@@ -821,44 +293,37 @@ void copy_site_evidence(vcflib::Variant& b_var, const vcflib::Variant& site,
 }
 
 /**
- * A cutter that cuts the record of a site into block records, one for each cluster of difference
- * blocks that some strand spells differently from the reference.
+ * A cutter that cuts the record of a site into flat records, one for each of the site's records
+ * of its run (`FlatAlignment`), which aligns the strands to the resolved reference base by base.
  *
- * The clusters come from `Alignment`: a `SiteAlignment`, which aligns the called alleles to the
- * reference by their symbolic projections, or a `FlatAlignment`, which aligns the strands to the
- * resolved reference base by base.
- *
- * Each block record copies every field of the site record that it does not redefine.
+ * Each record copies every field of the site record that it does not redefine.
  */
-template<typename Alignment>
 class BlockCutter {
 public:
     /// Make a cutter for the site record `record`, aligned as `alignment`.
     ///
     /// The block records are for `sample_name`, with nodes named by `translation` if it is not
     /// null. `gl_layout` is the order of GL in the site record.
-    BlockCutter(const PathPositionHandleGraph& graph, const Alignment& alignment,
+    BlockCutter(const PathPositionHandleGraph& graph, const FlatAlignment& alignment,
                 const SiteRecord& record, const string& sample_name,
                 const NodeTranslation* translation, GLLayout gl_layout)
         : graph(graph), alignment(alignment), record(record), sample_name(sample_name),
           translation(translation), gl_layout(gl_layout) {}
 
-    /// Cut each of `clusters`, from `difference_clusters()` of the alignment, into a block record,
-    /// and add it to `built`. Return why not, if a cluster cannot be cut.
+    /// Cut each of `clusters`, from `difference_clusters()` of the alignment, into a record, and
+    /// add it to `built`. Return false if a cluster cannot be cut, because an indel needs the
+    /// reference base before it and has none.
     ///
     /// A cluster every strand spells as the reference gets no record. For each record, add to
-    /// `one_to_one` whether no two of its alleles stand for one site allele, and to `spelled` the
-    /// child chains it spells by a strand's own route, each with that strand's GT field.
-    template<typename Clusters>
-    optional<AtomizeRefusal> cut(const Clusters& clusters, vector<vcflib::Variant>& built,
-                                 vector<bool>& one_to_one,
-                                 vector<vector<pair<nid_t, int>>>& spelled) const {
+    /// `one_to_one` whether no two of its alleles stand for one site allele.
+    bool cut(const vector<FlatCut>& clusters, vector<vcflib::Variant>& built,
+             vector<bool>& one_to_one) const {
         for (const auto& cluster : clusters) {
             ClusterSpelling spelling = alignment.spell_cluster(cluster);
             int64_t pos = record.unflattened_position + (int64_t)alignment.ref_offset(spelling.vb);
             if (needs_anchor_base(spelling)) {
-                if (optional<AtomizeRefusal> refused = add_anchor_base(spelling)) {
-                    return refused;
+                if (!add_anchor_base(spelling)) {
+                    return false;
                 }
                 pos -= 1;
             }
@@ -868,30 +333,20 @@ public:
             }
             built.push_back(block_record(spelling, block, pos, built.size()));
             one_to_one.push_back(block.one_to_one());
-            spelled.emplace_back();
-            const vector<int> fields = gt_alleles(built.back().samples[sample_name]["GT"].front());
-            for (int f = 0; f < (int)fields.size() && !spelling.slot_chains.empty(); ++f) {
-                const auto s = std::ranges::find(block.block_gt, fields[f]) - block.block_gt.begin();
-                for (size_t k = 0; fields[f] > 0 && k < spelling.slot_chains[s].size(); ++k) {
-                    spelled.back().emplace_back(spelling.slot_chains[s][k], f);
-                }
-            }
         }
-        return std::nullopt;
+        return true;
     }
 
 private:
     /// Put the reference base before the cluster at the start of the reference and of each
-    /// allele of `spelling`. Return why not, if there is no such base.
-    optional<AtomizeRefusal> add_anchor_base(ClusterSpelling& spelling) const {
+    /// allele of `spelling`. Return false if there is no such base.
+    bool add_anchor_base(ClusterSpelling& spelling) const {
         if (spelling.vb <= 0) {
-            // This also keeps us from reading the visit before the first, which a cluster at
-            // the first visit has when the start node appears twice in the reference traversal.
-            return AtomizeRefusal::NoAnchorBase;
+            return false;
         }
         string left = alignment.spell_reference(spelling.vb - 1, spelling.vb);
         if (left.empty()) {
-            return AtomizeRefusal::AnchorWithoutSequence;
+            return false;
         }
         string base(1, left.back());
         spelling.ref_str = base + spelling.ref_str;
@@ -900,7 +355,7 @@ private:
                 spelling.slot_str[s] = base + spelling.slot_str[s];
             }
         }
-        return std::nullopt;
+        return true;
     }
 
     /// Build block record number `index` of the site, at `pos`, and trim its alleles.
@@ -919,16 +374,8 @@ private:
 
         add_block_paths(b_var, spelling, block);
 
-        vector<int> slot_site_allele(block.block_gt.size());
-        for (size_t s = 0; s < block.block_gt.size(); ++s) {
-            auto found = record.trav_to_allele.find(alignment.traversal_of(s));
-            slot_site_allele[s] = found != record.trav_to_allele.end() ? found->second : -1;
-        }
-        const string* site_gt = site_gt_text(record.variant, sample_name);
         const BlockGenotype genotype =
-            Alignment::slots_are_strands
-                ? strand_block_genotype(site_gt, block.block_gt)
-                : phase_block_genotype(site_gt, block.block_gt, slot_site_allele);
+            strand_block_genotype(site_gt_text(record.variant, sample_name), block.block_gt);
         b_var.samples[sample_name]["GT"] = {genotype.gt};
         if (!genotype.keep_phase_set) {
             // PS labels a phase block, so it means nothing on an unphased genotype.
@@ -967,7 +414,7 @@ private:
 
     const PathPositionHandleGraph& graph;
     /// The alignment the clusters are cut from.
-    const Alignment& alignment;
+    const FlatAlignment& alignment;
     /// The finished site record.
     const SiteRecord& record;
     /// The sample the records are written for.
@@ -977,30 +424,6 @@ private:
     /// The order of GL in the site record.
     GLLayout gl_layout;
 };
-
-/// Return why a site that cuts into one block record keeps its site record instead, if it does.
-///
-/// `one_to_one` says whether no two alleles of the block stand for one site allele.
-optional<AtomizeRefusal> single_block_refusal(const SiteAlignment& alignment,
-                                              const SiteRecord& record, bool one_to_one) {
-    if (!alignment.site_says_more(record.trav_to_allele)) {
-        return AtomizeRefusal::SameAsSiteRecord;
-    }
-    // A chain is genotyped from the first crossing of it by each allele, so where the reference
-    // or a strand crosses a chain more than once, the record of the chain need not report the
-    // crossing the block leaves to it.
-    if (alignment.crosses_a_chain_twice()) {
-        return AtomizeRefusal::ChainCrossedTwice;
-    }
-    // The block takes its genotype, likelihoods and phase from the site, through the site allele
-    // each of its alleles stands for, so it cannot be written where two of its alleles stand for
-    // one. Two routes can spell one site allele and still differ here, where a difference outside
-    // a child chain is cancelled by one inside it.
-    if (!one_to_one) {
-        return AtomizeRefusal::StrandsDisagree;
-    }
-    return std::nullopt;
-}
 
 }
 
@@ -1023,7 +446,7 @@ static void report_flat_reasons(
     cerr << endl;
 }
 
-void BlockRecordWriter::report_flat() const {
+void BlockRecordWriter::report() const {
     size_t refused = 0;
     for (const std::atomic<size_t>& reason : flat_counters.refuse) {
         refused += reason.load();
@@ -1058,168 +481,6 @@ void BlockRecordWriter::report_flat() const {
              << " parent records; " << flat_counters.route_lines.load()
              << " records on fragments; " << flat_counters.route_refused.load() << " runs left without parents" << endl;
     }
-}
-
-void BlockRecordWriter::report() const {
-    report_flat();
-    // Report whenever block emission ran, even if it refused nothing.
-    if (counters.sites.load() == 0) {
-        return;
-    }
-
-    // The first number should be zero when every site is a snarl the manager knows, since a
-    // reversed one resolves through its reversed bounds. A chain called as a site is a
-    // constructed snarl the manager does not know.
-    cerr << "[vg call] atomize: " << counters.site_unresolvable.load()
-         << " sites where projection is inert because the snarl does not resolve, "
-         << counters.site_reversed.load()
-         << " resolved as the reversal flip_snarl produces" << endl;
-
-    report_refusals();
-    if (counters.split_sites.load() > 0) {
-        cerr << "[vg call] atomize: " << counters.split_sites.load()
-             << " sites written as their difference blocks rather than their site record, "
-             << counters.split_lines.load()
-             << " lines" << endl;
-    }
-}
-
-void BlockRecordWriter::report_refusals() const {
-    size_t total = 0;
-    for (const std::atomic<size_t>& refused : counters.refuse) {
-        total += refused.load();
-    }
-    if (total == 0) {
-        return;
-    }
-    cerr << "[vg call] atomize: " << total << " sites declined block emission, so the site"
-         << " record stands:";
-    // List only the reasons that occurred.
-    bool first = true;
-    for (size_t i = 0; i < counters.refuse.size(); ++i) {
-        size_t n = counters.refuse[i].load();
-        if (n > 0) {
-            cerr << (first ? " " : "; ") << n << " " << g_atomize_refuse_name[i];
-            first = false;
-        }
-    }
-    cerr << endl;
-}
-
-void BlockRecordWriter::count_site(const SiteChildren& children, const vector<Traversal>& travs,
-                                   int ref_trav_idx) const {
-    if (!nested || ref_trav_idx < 0 || (size_t)ref_trav_idx >= travs.size()) {
-        return;
-    }
-    ++counters.sites;
-    if (!children.known) {
-        // The projection would be a bare node list here.
-        ++counters.site_unresolvable;
-        return;
-    }
-    if (children.reversed) {
-        // Count it here, once per record, rather than where the projection is made, which can
-        // happen many times per record.
-        ++counters.site_reversed;
-    }
-}
-
-int BlockRecordWriter::refuse(AtomizeRefusal reason) const {
-    ++counters.refuse[(size_t)reason];
-    return -1;
-}
-
-int BlockRecordWriter::write(const PathPositionHandleGraph& graph, const SiteChildren& children,
-                             const vector<Traversal>& called_traversals,
-                             const vector<int>& genotype, int ref_trav_idx,
-                             const string& sample_name, const NodeTranslation* translation,
-                             const SiteRecord& record, GLLayout gl_layout, bool genotype_snarls,
-                             const function<bool(vcflib::Variant&, size_t)>& add_line,
-                             const AlleleSequences* sequences, bool own_steps,
-                             vector<pair<nid_t, int>>* spelled) const {
-    // Block emission being off is not a refusal, so it is not counted.
-    if (!enabled || !nested || genotype_snarls) {
-        return -1;
-    }
-    if (genotype.empty()) {
-        return refuse(AtomizeRefusal::NoGenotype);
-    }
-    if (record.alleles_merged) {
-        return refuse(AtomizeRefusal::AllelesMerged);
-    }
-    if (ref_trav_idx < 0 || (size_t)ref_trav_idx >= called_traversals.size()) {
-        return refuse(AtomizeRefusal::NoReferenceTraversal);
-    }
-    if (!children.known) {
-        // The projection would see no child chains here.
-        return refuse(AtomizeRefusal::Unresolvable);
-    }
-
-    const SiteAlignment alignment(graph, children, called_traversals, genotype, ref_trav_idx,
-                                  sequences, own_steps);
-    if (optional<AtomizeRefusal> refused = alignment.refusal()) {
-        return refuse(*refused);
-    }
-    const vector<SiteAlignment::Cluster> clusters = alignment.difference_clusters();
-    if (clusters.empty()) {
-        return refuse(AtomizeRefusal::NoDifferenceBlocks);
-    }
-    // Every allele visits the two boundary nodes of the site, so no block covers them, and a
-    // block takes them from the reference. An allele whose step sequences put other bases
-    // there, as a sequence allele does (see `add_sequence_allele`), is spelled only by the site
-    // record.
-    for (const int allele : genotype) {
-        const StepSequences* own = allele >= 0 ? own_sequences(sequences, (size_t)allele) : nullptr;
-        if (own == nullptr || own->empty()) {
-            continue;
-        }
-        const Traversal& walk = called_traversals[allele];
-        if (own->front() != graph.get_sequence(walk.front())
-            || own->back() != graph.get_sequence(walk.back())) {
-            return refuse(AtomizeRefusal::BoundChanged);
-        }
-    }
-
-    // Build every record before writing any, so that the decision to split is made on the
-    // finished set.
-    vector<vcflib::Variant> built;
-    vector<bool> built_one_to_one;
-    vector<vector<pair<nid_t, int>>> built_spelled;
-    const BlockCutter cutter(graph, alignment, record, sample_name, translation, gl_layout);
-    if (optional<AtomizeRefusal> refused = cutter.cut(clusters, built, built_one_to_one, built_spelled)) {
-        return refuse(*refused);
-    }
-    if (built.empty()) {
-        return refuse(AtomizeRefusal::ReferenceBasesOnly);
-    }
-    if (built.size() == 1) {
-        if (optional<AtomizeRefusal> refused = single_block_refusal(alignment, record,
-                                                                     built_one_to_one[0])) {
-            return refuse(*refused);
-        }
-    }
-
-    int added = 0;
-    size_t block_index = 0;
-    for (vcflib::Variant& b_var : built) {
-        // Count only the records the site writes, not the clusters every strand spells as the
-        // reference.
-        b_var.info["SB"][1] = std::to_string(built.size());
-        // VCF allows an ID on one record only, so each block record takes the ID of the site
-        // with its index appended. The name of a snarl has no '_', so the ID of the site can be
-        // read back from it (see block_site_name).
-        b_var.id += "_" + b_var.info["SB"][0];
-        if (add_line(b_var, block_index)) {
-            ++added;
-            if (spelled != nullptr) {
-                spelled->insert(spelled->end(), built_spelled[block_index].begin(), built_spelled[block_index].end());
-            }
-        }
-        ++block_index;
-    }
-    ++counters.split_sites;
-    counters.split_lines += (size_t)added;
-    return added;
 }
 
 /// Return the differences of a strand `sequence` from `reference` under the alignment `runs`:
@@ -1738,9 +999,8 @@ void BlockRecordWriter::cut_flat(const PathPositionHandleGraph& graph, const Fla
     const FlatAlignment alignment(flat);
     vector<vcflib::Variant> lines;
     vector<bool> built_one_to_one;
-    vector<vector<pair<nid_t, int>>> built_spelled;
     const BlockCutter cutter(graph, alignment, bare, sample_name, translation, gl_layout);
-    if (cutter.cut(alignment.difference_clusters(), lines, built_one_to_one, built_spelled)
+    if (!cutter.cut(alignment.difference_clusters(), lines, built_one_to_one)
         || lines.size() != flat.cuts.size()) {
         // Every record holds a difference, and the base before a difference that needs one, so
         // the cutter has no anchor base to look for and leaves no record out.
