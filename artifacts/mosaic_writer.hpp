@@ -80,6 +80,38 @@ struct CalledPath {
     vector<Step> steps;
 };
 
+/// A top-level site on a strand's steps, where the steps are cut into called paths: the steps of
+/// its start and end bound nodes, its `PS`, or `NO_PHASE` to leave it out of every path, and its
+/// position.
+struct PathCut {
+    static constexpr size_t NO_PHASE = std::numeric_limits<size_t>::max();
+    size_t start_step;
+    size_t end_step;
+    size_t phase_set;
+    size_t position;
+};
+
+/// A stretch of a strand's steps, [from, to], that is a called path, with its `PS` and its phase
+/// block (see `CalledPath`).
+struct PathStretch {
+    size_t from;
+    size_t to;
+    size_t phase_set;
+    size_t phase_block;
+};
+
+/**
+ * Cut a strand's steps, each on fragment `step_fragment[i]`, into the stretches that are its
+ * called paths, at `cuts`, in step order. A stretch is cut at the start bound of a site whose PS
+ * differs from the one before it, which both stretches take; around a site left out, the stretch
+ * before it ending at its start bound and the next starting at its end bound; and where the
+ * fragment changes. A stretch takes the PS of its first phased site, and one with none is left
+ * out. Its phase block is its PS where it is the first stretch of its PS, and otherwise the
+ * position of its first phased site.
+ */
+vector<PathStretch> cut_into_stretches(const vector<size_t>& step_fragment,
+                                       const vector<PathCut>& cuts);
+
 /**
  * What each strand carries at each top-level site, as the records spell it. The exact mosaic's
  * `A` rows are written from these.

@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <unistd.h>
 
@@ -14,6 +15,7 @@
 
 #include "../../src/unittest/catch.hpp"
 #include "../graph_out.hpp"
+#include "../mosaic_writer.hpp"
 
 namespace vg {
 namespace unittest {
@@ -43,6 +45,31 @@ static string spell(const OutputGraph& out, const vector<gbwt::node_type>& walk)
         bases += out.sequence(gbwt::Node::id(visit), gbwt::Node::is_reverse(visit));
     }
     return bases;
+}
+
+TEST_CASE("A strand's steps are cut into called paths", "[graph_out][mosaic]") {
+    const size_t none = PathCut::NO_PHASE;
+    auto as_tuples = [](const vector<PathStretch>& stretches) {
+        vector<tuple<size_t, size_t, size_t, size_t>> out;
+        for (const PathStretch& s : stretches) {
+            out.emplace_back(s.from, s.to, s.phase_set, s.phase_block);
+        }
+        return out;
+    };
+    SECTION("around a site left out, and a later stretch of a phase set is named by its position") {
+        const vector<size_t> fragments(10, 0);
+        REQUIRE(as_tuples(cut_into_stretches(fragments, {{1, 3, 100, 100}, {5, 6, none, 500}, {7, 8, 100, 700}}))
+                == vector<tuple<size_t, size_t, size_t, size_t>>{{0, 5, 100, 100}, {6, 9, 100, 700}});
+    }
+    SECTION("at the start bound of a site whose PS differs, which both stretches take") {
+        const vector<size_t> fragments(10, 0);
+        REQUIRE(as_tuples(cut_into_stretches(fragments, {{1, 2, 10, 10}, {4, 5, 20, 40}}))
+                == vector<tuple<size_t, size_t, size_t, size_t>>{{0, 4, 10, 10}, {4, 9, 20, 20}});
+    }
+    SECTION("where the fragment changes, and a stretch with no phased site is left out") {
+        REQUIRE(as_tuples(cut_into_stretches({0, 0, 0, 1, 1, 1}, {{1, 2, 5, 5}}))
+                == vector<tuple<size_t, size_t, size_t, size_t>>{{0, 2, 5, 5}});
+    }
 }
 
 TEST_CASE("A changed step becomes a new node with its bases, and identical changes share it",
@@ -149,6 +176,24 @@ TEST_CASE("The GFA has every input path and each called path as a walk of the ca
                          "L\t1\t+\t2\t+\t0M\nL\t2\t+\t3\t+\t0M\nL\t1\t+\t4\t+\t0M\nL\t3\t-\t4\t-\t0M\n"
                          "W\tREF\t0\tchr1\t0\t14\t>1>2>3\n"
                          "W\tHG002.vgcall\t2\tchr1\t5678\t5692\t>1>4>3\n");
+
+    SECTION("In the split form, each edge is written once") {
+        // The fifth base of node 1 becomes T: node 1 is cut into 4 ACGT, 5 A and 6 CGT, and 7 T
+        // is new. The path's edges 6-2 and 2-3 are the input graph's, on the pieces.
+        const vector<CalledPath> split_paths{CalledPath{"chr1", 0, 1, 1, {changed(1, "ACGTTCGT"), step(2), step(3)}}};
+        const OutputGraph split(graph, split_paths, true);
+        stringstream written;
+        split.write_gfa(written, index, split_paths, "HG002.vgcall");
+        std::multiset<string> links;
+        for (string line; getline(written, line);) {
+            if (line.rfind("L\t", 0) == 0) {
+                links.insert(line);
+            }
+        }
+        REQUIRE(links == std::multiset<string>{"L\t6\t+\t2\t+\t0M", "L\t2\t+\t3\t+\t0M",
+                                               "L\t4\t+\t5\t+\t0M", "L\t5\t+\t6\t+\t0M",
+                                               "L\t4\t+\t7\t+\t0M", "L\t6\t-\t7\t-\t0M"});
+    }
 }
 
 TEST_CASE("An alignment to a rebuilt allele is put on the called path", "[graph_out]") {

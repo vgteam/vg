@@ -762,54 +762,17 @@ void ContigRowWriter::add_called_paths(vector<Put>& puts) {
         return step_of_visit[get<0>(c)] == NONE || step_of_visit[get<1>(c)] == NONE;
     });
     std::ranges::sort(cuts);
-    // A stretch runs over steps [from, to]. One with no PS yet takes that of the next phased
-    // site, and is dropped where none follows in its fragment.
-    auto step_at = [&](uint32_t visit) { return step_of_visit[visit]; };
-    size_t from = 0;
-    size_t open_ps = no_phase;
-    // A stretch's phase block is its PS if it is the first stretch of its phase set, and otherwise
-    // the position of its first phased site, so that no two stretches of a strand share a name.
-    size_t open_block = 0;
-    std::unordered_set<size_t> named;
-    auto open = [&](const auto& at) {
-        open_ps = get<2>(at);
-        open_block = named.insert(open_ps).second ? open_ps : get<3>(at);
-    };
-    auto close = [&](size_t to) {
-        if (open_ps != no_phase && to >= from && to < steps.size()) {
-            CalledPath path{sites.front().contig, strand, open_ps, open_block,
-                            vector<CalledPath::Step>(steps.begin() + (ptrdiff_t)from,
-                                                     steps.begin() + (ptrdiff_t)to + 1)};
-            // Bases after the last step lie between it and a step of another stretch.
-            path.steps.back().after.clear();
-            exact->called->push_back(std::move(path));
-        }
-        open_ps = no_phase;
-    };
-    auto cut = cuts.begin();
-    for (size_t step = 0; step < steps.size(); ++step) {
-        if (step > 0 && step_fragment[step] != step_fragment[step - 1]) {
-            close(step - 1);
-            from = step;
-        }
-        for (; cut != cuts.end() && step_at(get<0>(*cut)) <= step; ++cut) {
-            if (step_at(get<0>(*cut)) != step) {
-                continue;
-            }
-            if (get<2>(*cut) == no_phase) {
-                close(step);
-                from = step_at(get<1>(*cut));
-            } else if (open_ps == no_phase) {
-                open(*cut);
-            } else if (open_ps != get<2>(*cut)) {
-                close(step);
-                from = step;
-                open(*cut);
-            }
-        }
+    vector<PathCut> at_steps;
+    for (const auto& [start, end, phase_set, position] : cuts) {
+        at_steps.push_back(PathCut{step_of_visit[start], step_of_visit[end], phase_set, position});
     }
-    if (!steps.empty()) {
-        close(steps.size() - 1);
+    for (const PathStretch& stretch : cut_into_stretches(step_fragment, at_steps)) {
+        CalledPath path{sites.front().contig, strand, stretch.phase_set, stretch.phase_block,
+                        vector<CalledPath::Step>(steps.begin() + (ptrdiff_t)stretch.from,
+                                                 steps.begin() + (ptrdiff_t)stretch.to + 1)};
+        // Bases after the last step lie between it and a step of another stretch.
+        path.steps.back().after.clear();
+        exact->called->push_back(std::move(path));
     }
 }
 
@@ -1409,6 +1372,56 @@ void report_allele_rows(const MosaicCounters& counters, const StrandAlleles& all
          << alleles.unphased_parents << " sites with sites under them have no phase" << endl;
 }
 
+}
+
+vector<PathStretch> cut_into_stretches(const vector<size_t>& step_fragment,
+                                       const vector<PathCut>& cuts) {
+    vector<PathStretch> stretches;
+    const size_t no_phase = PathCut::NO_PHASE;
+    // A stretch runs over steps [from, to]. One with no PS yet takes that of the next phased
+    // site, and is dropped where none follows in its fragment.
+    size_t from = 0;
+    size_t open_ps = no_phase;
+    // A stretch's phase block is its PS if it is the first stretch of its phase set, and otherwise
+    // the position of its first phased site, so that no two stretches of a strand share a name.
+    size_t open_block = 0;
+    std::unordered_set<size_t> named;
+    auto open = [&](const PathCut& at) {
+        open_ps = at.phase_set;
+        open_block = named.insert(open_ps).second ? open_ps : at.position;
+    };
+    auto close = [&](size_t to) {
+        if (open_ps != no_phase && to >= from && to < step_fragment.size()) {
+            stretches.push_back(PathStretch{from, to, open_ps, open_block});
+        }
+        open_ps = no_phase;
+    };
+    auto cut = cuts.begin();
+    for (size_t step = 0; step < step_fragment.size(); ++step) {
+        if (step > 0 && step_fragment[step] != step_fragment[step - 1]) {
+            close(step - 1);
+            from = step;
+        }
+        for (; cut != cuts.end() && cut->start_step <= step; ++cut) {
+            if (cut->start_step != step) {
+                continue;
+            }
+            if (cut->phase_set == no_phase) {
+                close(step);
+                from = cut->end_step;
+            } else if (open_ps == no_phase) {
+                open(*cut);
+            } else if (open_ps != cut->phase_set) {
+                close(step);
+                from = step;
+                open(*cut);
+            }
+        }
+    }
+    if (!step_fragment.empty()) {
+        close(step_fragment.size() - 1);
+    }
+    return stretches;
 }
 
 bool StrandAlleles::add_site(const HandleGraph& graph, size_t record_key, int strand,

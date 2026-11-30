@@ -230,6 +230,22 @@ TEST_CASE("A difference that holds variation nested in a gRef fragment is a pare
         REQUIRE(routed.records[0].samples.at("sample").at("GT").front() == "1|1");
     }
 
+    SECTION("A strand that follows one stretch of the fragment twice leaves the run without parents") {
+        RouteGraph fixture(FRAGMENT, {15, 10, 11, 14, 13});
+        fixture.graph.create_edge(fixture.graph.get_handle(2), fixture.graph.get_handle(10));
+        const RouteFragments fragments = index_route_fragments(
+            fixture.graph, [](const string&) { return true; }, [](const string&) { return (int64_t)0; });
+        BlockRecordWriter writer;
+        const RoutedRecords routed =
+            route_and_write(fixture, {{1, 10, 12, 14, 2, 10, 12, 14, 2, 3}, walks[1]}, writer, fragments);
+        REQUIRE(!routed.records.empty());
+        for (const vcflib::Variant& record : routed.records) {
+            REQUIRE(record.sequenceName == "chr1");
+            REQUIRE(!record.info.contains("RT"));
+        }
+        REQUIRE(check(routed).empty());
+    }
+
     SECTION("With no fragment selected, nothing is a parent") {
         RouteGraph fixture(FRAGMENT, {15, 10, 11, 14, 13});
         const RouteFragments fragments = index_route_fragments(
