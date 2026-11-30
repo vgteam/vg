@@ -96,6 +96,8 @@ void write_alignment_to_file(const Alignment& aln, const string& filename);
 /// 'M' (the default) to roll them into matches, or 'X' to mark mismatches as a
 /// different operation.
 void mapping_cigar(const Mapping& mapping, vector<pair<int, char> >& cigar, char mismatch_operation = 'M');
+/// Return a CIGAR as a string. Adjacent operations of the same
+/// type are merged. The CIGAR must not be empty.
 string cigar_string(const vector<pair<int, char> >& cigar);
 string mapping_string(const string& source, const Mapping& mapping);
 
@@ -279,6 +281,13 @@ void mapping_against_path(Alignment& alignment, const bam1_t *b,
 pair<int32_t, int32_t> compute_template_lengths(const int64_t& pos1, const vector<pair<int, char>>& cigar1,
     const int64_t& pos2, const vector<pair<int, char>>& cigar2);
 
+/// Return the start and end (end exclusive) of the reference region covered by
+/// the aligned bases in the CIGAR. Deletions in the middle are included;
+/// clips and deletions at the ends are not.
+/// If nothing is aligned, returns {INT64_MAX, INT64_MIN}.
+pair<int64_t, int64_t> reference_bounds(const int64_t& pos, const vector<pair<int, char>>& cigar);
+
+
 int32_t sam_flag(const Alignment& alignment, bool on_reverse_strand, bool paired);
 /// Populate a mapping from read group to sample name, given the text BAM header.
 void parse_rg_sample_map(char* hts_header, map<string, string>& rg_sample);
@@ -325,6 +334,10 @@ int softclip_end(const Alignment& alignment);
 int softclip_trim(Alignment& alignment);
 int query_overlap(const Alignment& aln1, const Alignment& aln2);
 int edit_count(const Alignment& alignment);
+/// Count the matched, mismatched, inserted and deleted bases in an Alignment's
+/// edits. A softclip counts as inserted bases.
+void count_edit_bases(const Alignment& aln, uint64_t& matches, uint64_t& mismatches,
+                      uint64_t& inserted, uint64_t& deleted);
 size_t to_length_after_pos(const Alignment& aln, const Position& pos);
 size_t from_length_after_pos(const Alignment& aln, const Position& pos);
 size_t to_length_before_pos(const Alignment& aln, const Position& pos);
