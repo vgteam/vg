@@ -1481,7 +1481,8 @@ vector<AlignmentRun> BlockRecordWriter::align_anchored(const string& reference,
 shared_ptr<FlatRun> BlockRecordWriter::align_flat(
     string reference, vector<string> strands, FlatRefusal& refused,
     const vector<vector<pair<size_t, size_t>>>& guides,
-    const function<vector<FlatAnchor>(size_t, const string&, const string&)>& anchors) const {
+    const function<vector<FlatAnchor>(size_t, const string&, const string&)>& anchors,
+    bool anchored) const {
     auto run = std::make_shared<FlatRun>();
     run->reference = std::move(reference);
     // Align a strand with `params`, inside the region its guide gives where it has one.
@@ -1495,8 +1496,9 @@ shared_ptr<FlatRun> BlockRecordWriter::align_flat(
         if (!run->strands.empty() && run->strands.front().sequence == strand.sequence) {
             strand.differences = run->strands.front().differences;
         } else if (strand.sequence != run->reference) {
-            optional<StringAlignment> aligned = align(s, strand.sequence, flat_aligner);
-            if (!aligned && flat_wide_cells > flat_aligner.max_cells) {
+            optional<StringAlignment> aligned =
+                anchored ? std::nullopt : align(s, strand.sequence, flat_aligner);
+            if (!aligned && !anchored && flat_wide_cells > flat_aligner.max_cells) {
                 StringAlignerParams wide = flat_aligner;
                 wide.max_cells = flat_wide_cells;
                 std::scoped_lock lock(flat_wide_lock);
@@ -1863,7 +1865,7 @@ void BlockRecordWriter::route_flat(const HandleGraph& graph, FlatRun& run) const
             return found;
         };
         FlatRefusal refused{};
-        shared_ptr<FlatRun> cut = align_flat(std::move(reference), std::move(strands), refused, {}, anchors);
+        shared_ptr<FlatRun> cut = align_flat(std::move(reference), std::move(strands), refused, {}, anchors, true);
         if (!cut) {
             ++flat_counters.route_refused;
             return;

@@ -484,7 +484,8 @@ public:
      * cells is made again with up to `flat_wide_cells`, one such alignment at a time, since the
      * aligner keeps a byte for each cell. Where that does not fit either and `anchors` is given,
      * the strand is aligned between the anchors that `anchors` returns for it, from the strand's
-     * index and sequence and the reference (see `align_anchored`).
+     * index and sequence and the reference (see `align_anchored`). With `anchored`, it is aligned
+     * between them straight away.
      *
      * @param refused Set to why, where nothing is returned.
      * @return Nothing if the aligner reaches its limit, or if a difference that needs the
@@ -493,8 +494,8 @@ public:
     shared_ptr<FlatRun> align_flat(
         string reference, vector<string> strands, FlatRefusal& refused,
         const vector<vector<pair<size_t, size_t>>>& guides = {},
-        const function<vector<FlatAnchor>(size_t, const string&, const string&)>& anchors = {})
-        const;
+        const function<vector<FlatAnchor>(size_t, const string&, const string&)>& anchors = {},
+        bool anchored = false) const;
 
     /// Count a site that is not written as flat records for `reason`.
     void count_flat_refusal(FlatRefusal reason) const { ++flat_counters.refuse[(size_t)reason]; }

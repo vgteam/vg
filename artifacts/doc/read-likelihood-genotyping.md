@@ -853,8 +853,9 @@ to `end` (1-based, inclusive, in F's unclipped coordinates under F's contig name
 0-based `offset`. A parent's alleles keep the bases they share at their ends, so that the
 offsets hold, and its `INFO/AT` entry is `.` for an ALT with a route.
 
-Each piece is aligned to F's bases there as a run is aligned to the reference, between the
-strand's steps on F's nodes that spell their nodes' bases, and the strand's differences from F
+Each piece is aligned to F's bases there between the strand's steps on F's nodes that spell their
+nodes' bases, which are matched, as a strand the aligner gives up on is aligned to a run's
+reference, and the strand's differences from F
 are cut into records with F as their contig, together for the strands with the same piece. A strand
 with no piece on the route has `.` in these records. They are made parents in turn where their
 strands follow another fragment. The first parent with the piece writes them, as its
