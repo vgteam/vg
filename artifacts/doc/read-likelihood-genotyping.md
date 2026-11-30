@@ -576,7 +576,8 @@ these cases:
   includes these sites, so genotyping these chains can change the phase written for other records
   and, under [`--regenotype`](#re-genotyping-from-the-phase), their genotypes.
 - When the reference paths include a [gRef fragment](#graph). A chain on a gRef fragment then gets
-  records, with the fragment as their contig.
+  records, with the fragment as their contig; with flat records, through a
+  [parent](#records-on-gref-fragments).
 
 ### Choosing among alleles that differ inside child chains
 
@@ -826,6 +827,56 @@ With the environment variable `VG_CHECK_FLAT_RECORDS` set, vg checks every run o
 have written their records: it puts the run's flat records back into the run's reference, taking
 for each strand the allele its GT entry names, and compares the result with the strand's sequence
 over the run. A `[vg call] flatten check:` line reports the runs checked and the runs that failed.
+For a run with [parents](#records-on-gref-fragments), the parents' ALTs are put in, so the result is
+compared with the strand's sequence with each route piece given the fragment's bases.
+
+#### Records on gRef fragments
+
+Where the reference paths include [gRef fragments](#graph), a flat record can be a **parent**, with
+records of its own on a fragment. A **stretch** of a strand on a selected fragment F is a longest
+part of the strand's walk that visits F's nodes forward, each further along F than the one
+before, with any other nodes between them except those of the contig the records are cut
+against; its bases on F are those from the first node of F it visits to the last. A stretch of
+fewer than 50 of F's bases is not one. A strand that leaves F for that contig, or goes back
+along F, and returns starts a new stretch. A stretch that lies in a longer one, such as one on a
+fragment that hangs off F, is found when the longer one is cut against its fragment.
+
+A **piece** of a difference is the steps of a stretch on F that lie whole in the difference's
+bases, from the first such step on F's nodes to the last, where they are at least 50 of F's
+bases; its bases on F are those of those nodes. A difference is
+a **parent** where it has a piece on a **route**, a stretch of F, on which some strand's difference
+differs from F. The parent keeps the reference bases the difference has, so that the records are
+cut where they are without parents. Its ALT is the strand's bases with each piece given F's own
+bases, so two strands that differ only inside their pieces share an ALT. Two parents that overlap
+are one, over the bases of both, and take in every difference of their strands that touches them,
+so that strands on one route share the parent's REF. `INFO/RT` gives the route of each ALT, `.` for an ALT with none:
+for each piece, in ALT order, `F:start-end@offset`, where the ALT holds F's bases from `start`
+to `end` (1-based, inclusive, in F's unclipped coordinates under F's contig name) from its
+0-based `offset`. A parent's alleles keep the bases they share at their ends, so that the
+offsets hold, and its `INFO/AT` entry is `.` for an ALT with a route.
+
+Each piece is aligned to F's bases there between the strand's steps on F's nodes that spell their
+nodes' bases, which are matched, as a strand the aligner gives up on is aligned to a run's
+reference, and the strand's differences from F
+are cut into records with F as their contig, together for the strands with the same piece. A strand
+with no piece on the route has `.` in these records. They are made parents in turn where their
+strands follow another fragment. The first parent with the piece writes them, as its
+owner's records, numbered with them.
+
+Every other difference is written as above. A run is written without parents where a strand
+follows one piece of F twice, a piece cannot be aligned to F, or a parent would spell the
+reference. A `[vg call] flatten routes:` line reports the stretches of 50 bases or
+more that meet a difference of their strand, the records whose strand differs from F in one, the
+parents and those made of several records, the records on fragments, and the runs written
+without parents.
+
+With the environment variable `VG_CHECK_NESTED_RECORDS` set, vg checks the lines it writes on each
+contig against each strand of each run, and of each top-level site written without flat records.
+It first puts each parent back for each strand with an ALT that has a route: in each piece, the
+records on F inside it that give the strand an allele are applied to F's bases, themselves put
+back where they are parents. A record on a fragment that no parent applies is reported. The
+script `artifacts/scripts/expand_routes.py` puts parents back in the same way and writes a VCF
+with the records on fragments left out, for tools that read the reference contigs only.
 
 ### VCF fields
 
@@ -845,6 +896,7 @@ over the run. A `[vg call] flatten check:` line reports the runs checked and the
 | `FORMAT/PS` | the phase set |
 | `INFO/SB` | not strand bias: on a block record, its index counting from 0 among the site's block records, and the number of block records the site writes (see [Reporting each difference once](#reporting-each-difference-once)); likewise on a [flat record](#flat-records) |
 | `INFO/FL` | the record is a [flat record](#flat-records) |
+| `INFO/RT` | for each ALT of a [parent](#records-on-gref-fragments), its route through gRef fragments, `F:start-end@offset` per stretch joined by `\|`, or `.` |
 | `INFO/RC` | the called genotype of the record's snarl, or of its [merged site](#a-run-as-one-site), has an [allele built from the reads](#alleles-built-from-the-reads---read-consensus), written with `--read-consensus`; on a flat record, the called genotype of its top-level snarl or of a snarl nested in it has one |
 | `INFO/AS` | the called genotype of the record's snarl, or on a flat record of its top-level snarl or of a snarl nested in it, has an [allele assembled from the reads](#alleles-assembled-from-the-reads---assemble-alleles), written with `--assemble-alleles` |
 | `FILTER=noreads` | the site had no reads, so no genotype is called (`GT` is `./.`). Such a record is written only with `--genotype-snarls`, which also writes reference calls |

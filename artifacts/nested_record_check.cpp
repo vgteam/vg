@@ -3,6 +3,7 @@
 #include "../src/utility.hpp"
 
 #include <algorithm>
+#include <map>
 #include <numeric>
 #include <unordered_map>
 
@@ -13,9 +14,17 @@ optional<WrittenLine> parse_written_line(const string& text) {
     if (fields.size() < 5) {
         return std::nullopt;
     }
-    WrittenLine line{fields[0], std::stoll(fields[1]), fields[2], split_delims(fields[3] + "," + fields[4], ","), "."};
+    WrittenLine line{fields[0], std::stoll(fields[1]), fields[2], split_delims(fields[3] + "," + fields[4], ","), ".", {}};
     if (fields.size() >= 10 && fields[8].starts_with("GT")) {
         line.gt = fields[9].substr(0, fields[9].find(':'));
+    }
+    if (fields.size() >= 8) {
+        const string& info = fields[7];
+        const size_t at = info.starts_with("RT=") ? 0 : info.find(";RT=");
+        if (at != string::npos) {
+            const size_t from = at == 0 ? 3 : at + 4;
+            line.routes = split_delims(info.substr(from, info.find(';', from) - from), ",");
+        }
     }
     return line;
 }
@@ -40,10 +49,131 @@ int64_t end_of(const StrandRegion& region) {
     return region.position + (int64_t)region.ref.size();
 }
 
+/// Puts parents back (see `NestedRecordCheck`), noting the lines on fragments it applies.
+struct RouteExpander {
+    const vector<WrittenLine>& lines;
+    /// The lines on each contig, by position.
+    map<string, vector<size_t>> on_contig;
+    vector<bool> applied;
+    vector<string> failures;
+
+    explicit RouteExpander(const vector<WrittenLine>& lines) : lines(lines), applied(lines.size(), false) {
+        for (size_t l = 0; l < lines.size(); ++l) {
+            on_contig[lines[l].contig].push_back(l);
+        }
+        for (auto& [contig, at] : on_contig) {
+            std::ranges::sort(at, {}, [&](size_t l) { return lines[l].position; });
+        }
+    }
+
+    /// Return allele `a` of line `l` as strand `strand` has it, with each route piece changed by
+    /// the lines on its fragment, or nothing where they do not apply.
+    optional<string> expand(size_t l, int a, int strand) {
+        const WrittenLine& line = lines[l];
+        string allele = line.alleles[a];
+        if ((size_t)a > line.routes.size() || line.routes[a - 1] == ".") {
+            return allele;
+        }
+        auto fail = [&](const string& why) {
+            failures.push_back(line.contig + ":" + std::to_string(line.position) + " strand " + std::to_string(strand)
+                               + ": " + why);
+            return std::nullopt;
+        };
+        // The pieces, last first, so that changing one leaves the offsets of those before it.
+        vector<string> pieces = split_delims(line.routes[a - 1], "|");
+        std::ranges::reverse(pieces);
+        for (const string& piece : pieces) {
+            const size_t colon = piece.rfind(':');
+            const size_t dash = piece.find('-', colon);
+            const size_t sign = piece.find('@', dash);
+            if (colon == string::npos || dash == string::npos || sign == string::npos) {
+                return fail("route piece " + piece + " is not F:start-end@offset");
+            }
+            const string contig = piece.substr(0, colon);
+            const int64_t start = std::stoll(piece.substr(colon + 1, dash - colon - 1));
+            const int64_t end = std::stoll(piece.substr(dash + 1, sign - dash - 1));
+            const size_t offset = std::stoul(piece.substr(sign + 1));
+            const auto length = (size_t)(end - start + 1);
+            if (offset + length > allele.size()) {
+                return fail("route piece " + piece + " is past the end of the ALT");
+            }
+            const string fragment = allele.substr(offset, length);
+            string spelled;
+            size_t next = 0;
+            const auto found = on_contig.find(contig);
+            for (size_t k = 0; found != on_contig.end() && k < found->second.size(); ++k) {
+                const size_t child = found->second[k];
+                const WrittenLine& on = lines[child];
+                const vector<int> alleles = gt_alleles(on.gt);
+                const int mine = (size_t)strand < alleles.size() ? alleles[strand] : -1;
+                if (on.position < start || on.position > end || mine <= 0 || mine >= (int)on.alleles.size()
+                    || on.alleles[mine] == "*") {
+                    continue;
+                }
+                const auto at = (size_t)(on.position - start);
+                const string& ref = on.alleles[0];
+                if (at < next || at + ref.size() > fragment.size() || fragment.compare(at, ref.size(), ref) != 0) {
+                    return fail("the line at " + contig + ":" + std::to_string(on.position)
+                                + " does not apply to the route piece " + piece);
+                }
+                const optional<string> bases = expand(child, mine, strand);
+                if (!bases) {
+                    return std::nullopt;
+                }
+                applied[child] = true;
+                spelled += fragment.substr(next, at - next) + *bases;
+                next = at + ref.size();
+            }
+            spelled += fragment.substr(next);
+            allele.replace(offset, length, spelled);
+        }
+        return allele;
+    }
+};
+
 }
 
 vector<string> NestedRecordCheck::check(size_t& unphased) const {
-    vector<string> failures;
+    // Each parent, put back as a line for each strand with an ALT, and the lines on fragments
+    // that the parents apply, left out.
+    RouteExpander expander(this->lines);
+    vector<WrittenLine> lines;
+    vector<vector<WrittenLine>> expanded(this->lines.size());
+    for (size_t l = 0; l < this->lines.size(); ++l) {
+        const WrittenLine& line = this->lines[l];
+        if (line.routes.empty()) {
+            continue;
+        }
+        const vector<int> alleles = gt_alleles(line.gt);
+        for (int strand = 0; strand < (int)alleles.size(); ++strand) {
+            const int a = alleles[strand];
+            if (a <= 0 || a >= (int)line.alleles.size() || line.alleles[a] == "*") {
+                continue;
+            }
+            const optional<string> allele = expander.expand(l, a, strand);
+            WrittenLine one = line;
+            one.alleles = {line.alleles[0], allele.value_or(line.alleles[a])};
+            one.routes.clear();
+            // Only this strand has the ALT.
+            one.gt.clear();
+            for (int other = 0; other < (int)alleles.size(); ++other) {
+                one.gt += (other > 0 ? string(1, line.gt.find('/') != string::npos ? '/' : '|') : string())
+                          + (other == strand ? "1" : "0");
+            }
+            expanded[l].push_back(std::move(one));
+        }
+    }
+    vector<string> failures = std::move(expander.failures);
+    for (size_t l = 0; l < this->lines.size(); ++l) {
+        if (expander.applied[l]) {
+            continue;
+        }
+        if (this->lines[l].routes.empty()) {
+            lines.push_back(this->lines[l]);
+        } else {
+            std::ranges::move(expanded[l], std::back_inserter(lines));
+        }
+    }
     unphased = 0;
     // The sites by place, then the edit sites, each a region of its own.
     vector<StrandRegion> all = regions;
