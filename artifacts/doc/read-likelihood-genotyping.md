@@ -804,7 +804,8 @@ The other fields follow the [block records](#block-records). The ID is the owner
 `_` and the record's index among the owner's records, and `INFO/SB` gives that index and the
 number of the owner's records. `QUAL`, `FILTER`, `DP`, `DR`, `BL`, `GQ`, `GQI`, `GQN` and `GP` are
 the owner's, and `AD` and `GL` are copied from the owner's record through the allele each strand
-carries at the owner. `INFO/FL` marks a flat record. The `INFO/AT` entry of an allele is the walk
+carries at the owner; where two of the record's alleles are carried as one allele of the owner,
+`AD` and `GL` are `.`. `INFO/FL` marks a flat record. The `INFO/AT` entry of an allele is the walk
 that spells exactly its bases: for `REF` the reference path's, and for an ALT the walk of the first
 strand that carries it. It is `.` where the allele starts or ends inside a node.
 

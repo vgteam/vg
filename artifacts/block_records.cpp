@@ -1933,6 +1933,15 @@ void BlockRecordWriter::cut_flat(const PathPositionHandleGraph& graph, const Fla
         line.infoFlags["FL"] = true;
         // The strands are those of the run, so the run says whether they are ordered.
         auto& fields = line.samples[sample_name];
+        if (!built_one_to_one[i]) {
+            // Two of the record's alleles stand for one allele of its owner, whose evidence
+            // cannot tell them apart.
+            for (const string key : {"AD", "GL"}) {
+                if (fields.contains(key)) {
+                    fields[key] = {"."};
+                }
+            }
+        }
         string& gt = fields["GT"].front();
         std::ranges::replace(gt, run.phase_set >= 0 ? '/' : '|', run.phase_set >= 0 ? '|' : '/');
         fields.erase("PS");
