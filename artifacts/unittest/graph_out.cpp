@@ -100,6 +100,13 @@ TEST_CASE("The split form cuts a node where a change begins and ends", "[graph_o
     stringstream table;
     out.write_translation(table);
     REQUIRE(table.str() == "1\t4,5,6,7\n");
+
+    // Bases put at the end of a node that is not cut keep the node.
+    const vector<CalledPath> longer{CalledPath{"chr1", 0, 1, {step(1), changed(2, "GGAT"), step(3)}}};
+    const OutputGraph grown(graph, longer, true);
+    REQUIRE(grown.split_nodes() == 0);
+    REQUIRE(spell(grown, grown.walks()[0]) == "ACGTACGTGGATTTTT");
+    REQUIRE(grown.walks()[0].size() == 4);
 }
 
 TEST_CASE("The GFA has every input path and each called path as a walk of the called sample",

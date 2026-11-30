@@ -152,28 +152,27 @@ OutputGraph::OutputGraph(const HandleGraph& graph, const vector<CalledPath>& pat
                 // Along the node's forward strand: the pieces before the change, the change,
                 // and the pieces after it.
                 vector<nid_t> forward;
-                const auto pieces = pieces_of.find(gbwt::Node::id(step.node));
+                // A node with no cut is one piece, as where bases are put at its start or end.
+                const nid_t id = gbwt::Node::id(step.node);
+                const auto cut = pieces_of.find(id);
+                const vector<nid_t> pieces = cut != pieces_of.end() ? cut->second : vector<nid_t>{id};
                 size_t at = 0;
-                if (pieces != pieces_of.end()) {
-                    for (nid_t piece : pieces->second) {
-                        if (at + added.at(piece).size() <= from) {
-                            forward.push_back(piece);
-                        }
-                        at += added.at(piece).size();
+                for (nid_t piece : pieces) {
+                    if (at + length(piece) <= from) {
+                        forward.push_back(piece);
                     }
+                    at += length(piece);
                 }
                 if (!bases.empty()) {
                     const vector<nid_t>& ids = nodes_for(key);
                     forward.insert(forward.end(), ids.begin(), ids.end());
                 }
                 at = 0;
-                if (pieces != pieces_of.end()) {
-                    for (nid_t piece : pieces->second) {
-                        if (at >= to) {
-                            forward.push_back(piece);
-                        }
-                        at += added.at(piece).size();
+                for (nid_t piece : pieces) {
+                    if (at >= to) {
+                        forward.push_back(piece);
                     }
+                    at += length(piece);
                 }
                 append_oriented(forward, reverse, walk);
             }
