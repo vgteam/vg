@@ -113,6 +113,9 @@ Public Member Functions</h2></td></tr>
 <tr class="separator:a6c2dbcf61c25fe6646b6753d51b73771"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a144167b8b9b973a113beb3950d8f64e7"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1HTSAlignmentEmitter.html#a144167b8b9b973a113beb3950d8f64e7">emit_mapped_pairs</a> (vector&lt; vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt;&gt; &amp;&amp;alns1_batch, vector&lt; vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt;&gt; &amp;&amp;alns2_batch, vector&lt; int64_t &gt; &amp;&amp;tlen_limit_batch)</td></tr>
 <tr class="separator:a144167b8b9b973a113beb3950d8f64e7"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad5ee963611a6cff10b4936626cd4f937"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1HTSAlignmentEmitter.html#ad5ee963611a6cff10b4936626cd4f937">emit_paired_group</a> (vector&lt; pair&lt; vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt;, vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt;&gt;&gt; &amp;&amp;alternatives, int64_t tlen_limit)</td></tr>
+<tr class="memdesc:ad5ee963611a6cff10b4936626cd4f937"><td class="mdescLeft">&#160;</td><td class="mdescRight">HTS implementation of the grouped paired-output contract above.  <a href="classvg_1_1HTSAlignmentEmitter.html#ad5ee963611a6cff10b4936626cd4f937">More...</a><br /></td></tr>
+<tr class="separator:ad5ee963611a6cff10b4936626cd4f937"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="inherit_header pub_methods_classvg_1_1io_1_1AlignmentEmitter"><td colspan="2" onclick="javascript:toggleInherit('pub_methods_classvg_1_1io_1_1AlignmentEmitter')"><img src="closed.png" alt="-"/>&#160;Public Member Functions inherited from <a class="el" href="classvg_1_1io_1_1AlignmentEmitter.html">vg::io::AlignmentEmitter</a></td></tr>
 <tr class="memitem:a4eb6186a8322603353d123295e0558f1 inherit pub_methods_classvg_1_1io_1_1AlignmentEmitter"><td class="memItemLeft" align="right" valign="top">virtual void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1io_1_1AlignmentEmitter.html#a4eb6186a8322603353d123295e0558f1">emit_extra_message</a> (const std::string &amp;tag, std::string &amp;&amp;data)</td></tr>
 <tr class="memdesc:a4eb6186a8322603353d123295e0558f1 inherit pub_methods_classvg_1_1io_1_1AlignmentEmitter"><td class="mdescLeft">&#160;</td><td class="mdescRight">Emit some extra type-tagged data, if the backing format supports it.  <a href="classvg_1_1io_1_1AlignmentEmitter.html#a4eb6186a8322603353d123295e0558f1">More...</a><br /></td></tr>
@@ -556,6 +559,36 @@ Additional Inherited Members</h2></td></tr>
 <p>Emit a batch of Alignments with secondaries. All secondaries must have is_secondary set already. </p>
 
 <p>Implements <a class="el" href="classvg_1_1io_1_1AlignmentEmitter.html#a3314c504ff0d278f5f44a316ec573b30">vg::io::AlignmentEmitter</a>.</p>
+
+</div>
+</div>
+<a id="ad5ee963611a6cff10b4936626cd4f937"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ad5ee963611a6cff10b4936626cd4f937">&#9670;&nbsp;</a></span>emit_paired_group()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void vg::HTSAlignmentEmitter::emit_paired_group </td>
+          <td>(</td>
+          <td class="paramtype">vector&lt; pair&lt; vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt;, vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt;&gt;&gt; &amp;&amp;&#160;</td>
+          <td class="paramname"><em>alternatives</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">int64_t&#160;</td>
+          <td class="paramname"><em>tlen_limit</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>HTS implementation of the grouped paired-output contract above. </p>
 
 </div>
 </div>

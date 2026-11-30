@@ -1094,6 +1094,8 @@ Functions</h2></td></tr>
 <tr class="separator:af1835dbfe02074c8030f5c02ff64a5fb"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a5575644e5d4cc1d387100eafaf28016f"><td class="memItemLeft" align="right" valign="top">string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a5575644e5d4cc1d387100eafaf28016f">graph_cs_cigar</a> (const <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &amp;aln, const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;graph, bool rev_strand)</td></tr>
 <tr class="separator:a5575644e5d4cc1d387100eafaf28016f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a4b514c28e6eab52d836b761f6e2c46a5"><td class="memItemLeft" align="right" valign="top">pair&lt; int64_t, int64_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a4b514c28e6eab52d836b761f6e2c46a5">reference_bounds</a> (const int64_t &amp;pos, const vector&lt; pair&lt; int, char &gt;&gt; &amp;cigar)</td></tr>
+<tr class="separator:a4b514c28e6eab52d836b761f6e2c46a5"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ad3824b96906cc229f270166a06a7a625"><td class="memItemLeft" align="right" valign="top">pair&lt; int32_t, int32_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#ad3824b96906cc229f270166a06a7a625">compute_template_lengths</a> (const int64_t &amp;pos1, const vector&lt; pair&lt; int, char &gt;&gt; &amp;cigar1, const int64_t &amp;pos2, const vector&lt; pair&lt; int, char &gt;&gt; &amp;cigar2)</td></tr>
 <tr class="separator:ad3824b96906cc229f270166a06a7a625"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae37c6d66a01cef6f92707d367ebf4cdb"><td class="memItemLeft" align="right" valign="top">int32_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#ae37c6d66a01cef6f92707d367ebf4cdb">sam_flag</a> (const <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &amp;alignment, bool on_reverse_strand, bool paired)</td></tr>
@@ -1788,6 +1790,8 @@ Functions</h2></td></tr>
 <tr class="separator:a81570e268131bf82c49afe7a33045691"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ab38586dd867111e675a7a8c09ea0df76"><td class="memItemLeft" align="right" valign="top"><a class="el" href="namespacevg.html#a1ff0e710c53111ed4cd2a7389df9c945">SequenceDictionary</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#ab38586dd867111e675a7a8c09ea0df76">get_sequence_dictionary</a> (const string &amp;filename, const vector&lt; string &gt; &amp;path_names, const std::unordered_set&lt; std::string &gt; &amp;reference_samples, const <a class="el" href="classhandlegraph_1_1PathPositionHandleGraph.html">PathPositionHandleGraph</a> &amp;graph)</td></tr>
 <tr class="separator:ab38586dd867111e675a7a8c09ea0df76"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ade30fe9058c9e35b81f2000cc36a116a"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#ade30fe9058c9e35b81f2000cc36a116a">emit_paired_group</a> (<a class="el" href="classvg_1_1io_1_1AlignmentEmitter.html">AlignmentEmitter</a> &amp;emitter, vector&lt; pair&lt; vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt;, vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt;&gt;&gt; &amp;&amp;alternatives, int64_t tlen_limit)</td></tr>
+<tr class="separator:ade30fe9058c9e35b81f2000cc36a116a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a1c2f1e37da37dda61d25e9d8bb6552d6"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a1c2f1e37da37dda61d25e9d8bb6552d6">copy_file</a> (const string &amp;from_fp, const string &amp;to_fp)</td></tr>
 <tr class="separator:a1c2f1e37da37dda61d25e9d8bb6552d6"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a53098c7c826c3d8d2aab804ba5500fd5"><td class="memItemLeft" align="right" valign="top">int64_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a53098c7c826c3d8d2aab804ba5500fd5">get_file_size</a> (const string &amp;filename)</td></tr>
@@ -10091,6 +10095,41 @@ template&lt;class RandomIt &gt; </div>
 </div><div class="memdoc">
 
 <p>Return true if two edits could be combined into one (assuming adjacency). </p>
+
+</div>
+</div>
+<a id="ade30fe9058c9e35b81f2000cc36a116a"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ade30fe9058c9e35b81f2000cc36a116a">&#9670;&nbsp;</a></span>emit_paired_group()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void vg::emit_paired_group </td>
+          <td>(</td>
+          <td class="paramtype"><a class="el" href="classvg_1_1io_1_1AlignmentEmitter.html">AlignmentEmitter</a> &amp;&#160;</td>
+          <td class="paramname"><em>emitter</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">vector&lt; pair&lt; vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt;, vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt;&gt;&gt; &amp;&amp;&#160;</td>
+          <td class="paramname"><em>alternatives</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">int64_t&#160;</td>
+          <td class="paramname"><em>tlen_limit</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Emit all alternatives of one already-surjected fragment as one output group. Each alternative contains mate 1 and mate 2, each principal first followed by its supplementary pieces. Both mate vectors must be nonempty. Flags, mate links, SA tags, and proper_pair annotations must already be set. HTS output calculates principal TLENs and writes supplementary TLEN as zero. Other formats retain the <a class="el" href="structvg_1_1Alignment.html">Alignment</a> metadata. The whole group is contiguous even with concurrent callers. </p>
 
 </div>
 </div>
@@ -24460,6 +24499,35 @@ template&lt;class Decoder &gt; </div>
       </table>
 </div><div class="memdoc">
 <p>Return the stretch of the reference that the REF of <code>record</code> covers, 1-based and end-inclusive, as VCF POS is. </p>
+
+</div>
+</div>
+<a id="a4b514c28e6eab52d836b761f6e2c46a5"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a4b514c28e6eab52d836b761f6e2c46a5">&#9670;&nbsp;</a></span>reference_bounds()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">pair&lt; int64_t, int64_t &gt; vg::reference_bounds </td>
+          <td>(</td>
+          <td class="paramtype">const int64_t &amp;&#160;</td>
+          <td class="paramname"><em>pos</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const vector&lt; pair&lt; int, char &gt;&gt; &amp;&#160;</td>
+          <td class="paramname"><em>cigar</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Return the start and end (end exclusive) of the reference region covered by the aligned bases in the CIGAR. Deletions in the middle are included; clips and deletions at the ends are not. If nothing is aligned, returns {INT64_MAX, INT64_MIN}. </p>
 
 </div>
 </div>
