@@ -566,9 +566,6 @@ private:
     /// site's anchors (see `RecordRenderer`).
     void render_retained_records();
 
-    /// Give `line` of `site` "." in each GT field whose strand an enclosing record spells, and
-    /// return whether it still gives some strand an ALT.
-    bool leave_spelled_strands(const StagedSite& site, vcflib::Variant& line) const;
 
     /// With `VG_CHECK_NESTED_RECORDS` (or its other name `VG_CHECK_FLAT_RECORDS`) set, check that the lines written apply to the reference
     /// bases of each run of flat records, and of each top-level site written without them, to

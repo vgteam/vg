@@ -226,31 +226,12 @@ int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGra
     return -1;
 }
 
-/// Whether the site record being written on this thread was left with no ALT on any strand.
-static thread_local bool record_left_bare = false;
-
 bool MultiPassCaller::StagedSiteEmitter::withholds_record(const CalledSite& site) {
-    const bool bare = record_left_bare;
-    record_left_bare = false;
-    return bare || caller.withholds_lines(caller.rendered_site(site));
+    return caller.withholds_lines(caller.rendered_site(site));
 }
 
-void MultiPassCaller::StagedSiteEmitter::finish_record(const CalledSite& site, vcflib::Variant& record) {
+void MultiPassCaller::StagedSiteEmitter::finish_record(const CalledSite&, vcflib::Variant& record) {
     caller.finish_moved_record(record);
-    const StagedSite& staged = caller.rendered_site(site);
-    record_left_bare = !caller.leave_spelled_strands(staged, record);
-    // A site record spells every site under it on each strand it gives an allele of its own, from
-    // strand 0's allele where both strands carry one.
-    const LinkageCollector::PhaseCall* phase = caller.phase_table.rendered(staged.record_key);
-    if (phase == nullptr || caller.withholds_lines(staged) || record.samples[output.sample_name()]["GT"].empty()) {
-        return;
-    }
-    const vector<int> alleles = gt_alleles(record.samples[output.sample_name()]["GT"].front());
-    for (int f = 0; f < (int)alleles.size(); ++f) {
-        if (alleles[f] > 0 && (f == 0 || phase->trav_second != phase->trav_first) && !caller.flatten_records) {
-            caller.splicer.for_each_under(staged.record_key, [&](const StagedSite& nested) { nested.spelled_above |= 1 << f; });
-        }
-    }
 }
 
 void MultiPassCaller::StagedSiteEmitter::on_site_done(const CalledSite& site,
@@ -1286,16 +1267,6 @@ void MultiPassCaller::render_retained_records() {
                     }
                 });
             }
-        },
-        // A site is written after the sites above it, whose records say which of its strands
-        // they spell (`StagedSite::spelled_above`).
-        [&](const StagedSite& site) {
-            size_t level = 0;
-            for (auto up = rendered_sites.find(site.placement.parent_record_key); up != rendered_sites.end();
-                 up = rendered_sites.find(up->second->placement.parent_record_key)) {
-                ++level;
-            }
-            return level;
         });
     if (nested_check) {
         check_nested_records(*nested_check);
@@ -1365,24 +1336,6 @@ void MultiPassCaller::check_nested_records(NestedRecordCheck& regions) const {
     for (const string& failure : failures) {
         cerr << "[vg call] nested check FAILED: " << failure << endl;
     }
-}
-
-bool MultiPassCaller::leave_spelled_strands(const StagedSite& site, vcflib::Variant& line) const {
-    vector<string>& gt = line.samples[sample_name]["GT"];
-    if (site.spelled_above == 0 || gt.empty()) {
-        return true;
-    }
-    const vector<int> alleles = gt_alleles(gt.front());
-    const size_t bar = gt.front().find_first_of("|/");
-    string left;
-    bool called = false;
-    for (size_t f = 0; f < alleles.size(); ++f) {
-        const int allele = alleles[f] > 0 && (site.spelled_above >> f & 1) ? -1 : alleles[f];
-        called = called || (allele > 0 && line.alleles[allele] != "*");
-        left += (f > 0 ? string(1, gt.front()[bar]) : string()) + (allele < 0 ? "." : std::to_string(allele));
-    }
-    gt.front() = left;
-    return called;
 }
 
 /// Count the bytes of a map of genotype likelihoods, with an estimate of 48 bytes per map node.

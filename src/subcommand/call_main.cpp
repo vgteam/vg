@@ -364,8 +364,9 @@ void help_call(char** argv) {
          << "                            --gam-index]" << endl
          << "      --read-min-mapq N     ignore reads with MAPQ below N [0]" << endl
          << "  nested snarls:" << endl
-         << "      --nested              genotype nested snarls in records of their own," << endl
-         << "                            not as part of the enclosing snarl's alleles [on]" << endl
+         << "      --nested              genotype nested snarls through their parents, and" << endl
+         << "                            write their variation in the flat records of the" << endl
+         << "                            top-level snarls; needs --phased [on]" << endl
          << "      --no-nested           report variation inside nested snarls as part of" << endl
          << "                            the enclosing snarl's alleles" << endl
          << "      --group-candidates    choose a snarl's genotype over groups of its" << endl
@@ -373,10 +374,12 @@ void help_call(char** argv) {
          << "                            then the alleles within the chosen groups [on]" << endl
          << "      --no-group-candidates" << endl
          << "                            choose a snarl's genotype over its alleles alone" << endl
-         << "      --atomize-blocks      write one record per separate difference between" << endl
-         << "                            a called allele and the reference, rather than one" << endl
-         << "                            per snarl [on]" << endl
-         << "      --no-atomize-blocks   write one record per snarl" << endl
+         << "      --atomize-blocks      with nested calling and --phased, write the" << endl
+         << "                            top-level snarls as flat records: one record per" << endl
+         << "                            difference of the called haplotypes from the" << endl
+         << "                            reference [on]" << endl
+         << "      --no-atomize-blocks   write one record per top-level snarl, with nested" << endl
+         << "                            calling off" << endl
          << "  read consensus:" << endl
          << "      --read-consensus      add to a snarl, or to a run of neighbouring" << endl
          << "                            snarls of a chain, the consensus of the reads of" << endl
@@ -2187,6 +2190,16 @@ static void resolve_call_settings(CallOptions& opts,
             refuse("-A/--all-snarls calls every snarl independently while"
                    " --nested calls children through their parent; they are alternatives, not a"
                    " combination");
+        }
+        opts.nested_calling = false;
+    }
+    // Nested sites are written as flat records only. -a and --no-atomize-blocks write one site
+    // record per snarl, so they call the snarls at the top level, with the variation of the
+    // snarls nested in them in their alleles.
+    if (opts.nested_calling && (opts.genotype_snarls || !opts.atomize_blocks)) {
+        if (opts.is_explicit("nested")) {
+            refuse("--nested writes nested sites as flat records, which -a/--genotype-snarls and"
+                   " --no-atomize-blocks replace with one site record per snarl");
         }
         opts.nested_calling = false;
     }
