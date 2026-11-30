@@ -3,6 +3,7 @@
 #include "vg/io/gafkluge.hpp"
 #include "annotation.hpp"
 #include <vg/io/stream.hpp>
+#include <vg/io/alignment_io.hpp>
 
 #include <sstream>
 #include <chrono>
@@ -1042,125 +1043,131 @@ bam1_t* alignment_to_bam_internal(bam_hdr_t* header,
         bam_aux_append(bam, "NR", 'Z', pos.size() + 1, (uint8_t*) pos.c_str());
     }
     
-    // TODO: it would be nice wrap htslib and set the other tags this way as well
+    map<string, pair<char, string>> tags;
     if (has_annotation(alignment, "tags")) {
-        // encode the alignments SAM tags
-        auto parsed_tags = parse_sam_tags(get_annotation<string>(alignment, "tags"));
-        for (const auto& tag : parsed_tags) {
-            
-            if (get<0>(tag) == "AS" || get<0>(tag) == "RG" || get<0>(tag) == "SS" || get<0>(tag) == "GR" || get<0>(tag) == "NR") {
-                // we handle these tags separately
-                continue;
-            }
-
-            // This is already guaranteed to be exactly 2 characters by parse_sam_tags()
-            const char* tag_id = get<0>(tag).c_str();
-            char tag_type = get<1>(tag);
-            // The value may be empty (in cases like a string tag with an empty string value)
-            const string& tag_val = get<2>(tag);
-            
-            switch (tag_type) {
-                case 'A':
-                    // character
-                    if (tag_val.size() != 1) {
-                        cerr << ("error: SAM tag of type 'A' is not a single character: " + tag_val + "\n");
-                        exit(1);
-                    }
-                    bam_aux_append(bam, tag_id, tag_type, sizeof(char), (uint8_t*) &tag_val[0]);
-                    break;
-                case 'c':
-                {
-                    int8_t val = parse<int8_t>(tag_val);
-                    bam_aux_append(bam, tag_id, tag_type, sizeof(int8_t), (uint8_t*) &val);
-                    break;
-                }
-                case 'C':
-                {
-                    uint8_t val = parse<uint8_t>(tag_val);
-                    bam_aux_append(bam, tag_id, tag_type, sizeof(uint8_t), (uint8_t*) &val);
-                    break;
-                }
-                case 's':
-                {
-                    int16_t val = parse<int16_t>(tag_val);
-                    bam_aux_append(bam, tag_id, tag_type, sizeof(int16_t), (uint8_t*) &val);
-                    break;
-                }
-                case 'S':
-                {
-                    uint16_t val = parse<uint16_t>(tag_val);
-                    bam_aux_append(bam, tag_id, tag_type, sizeof(uint16_t), (uint8_t*) &val);
-                    break;
-                }
-                case 'i':
-                {
-                    int32_t val = parse<int32_t>(tag_val);
-                    bam_aux_append(bam, tag_id, tag_type, sizeof(int32_t), (uint8_t*) &val);
-                    break;
-                }
-                case 'I':
-                {
-                    uint32_t val = parse<uint32_t>(tag_val);
-                    bam_aux_append(bam, tag_id, tag_type, sizeof(uint32_t), (uint8_t*) &val);
-                    break;
-                }
-                case 'f':
-                {
-                    float val = parse<float>(tag_val);
-                    bam_aux_append(bam, tag_id, tag_type, sizeof(float), (uint8_t*) &val);
-                    break;
-                }
-                case 'Z':
-                    // string
-                case 'H':
-                    // hex strings are copied as raw strings
-                    bam_aux_append(bam, tag_id, tag_type, tag_val.size() + 1, (uint8_t*) tag_val.c_str());
-                    break;
-                case 'B':
-                {
-                    // the array of values has its own sub-type for entries
-                    if (tag_val.empty()) {
-                        std::cerr << "error: SAM array tag " << get<0>(tag) << " is missing an item type" << std::endl;
-                        exit(1);
-                    }
-                    char subtype = tag_val.front();
-                    switch (subtype) {
-                        case 'c':
-                            write_array_to_aux<int8_t>(bam, tag_id, tag_val);
-                            break;
-                        case 'C':
-                            write_array_to_aux<uint8_t>(bam, tag_id, tag_val);
-                            break;
-                        case 's':
-                            write_array_to_aux<int16_t>(bam, tag_id, tag_val);
-                            break;
-                        case 'S':
-                            write_array_to_aux<uint16_t>(bam, tag_id, tag_val);
-                            break;
-                        case 'i':
-                            write_array_to_aux<int32_t>(bam, tag_id, tag_val);
-                            break;
-                        case 'I':
-                            write_array_to_aux<uint32_t>(bam, tag_id, tag_val);
-                            break;
-                        case 'f':
-                            write_array_to_aux<float>(bam, tag_id, tag_val);
-                            break;
-                        default:
-                            cerr << ("error: unrecognized array type '" + string(1, subtype) + "' in 'B' type SAM tag\n");
-                            exit(1);
-                            break;
-                    }
-                    break;
-                }
-                default:
-                    cerr << ("error: unrecognized SAM tag type '" + string(1, tag_type) + "'\n");
-                    exit(1);
-                    break;
-            }
+        for (const auto& tag : parse_sam_tags(get_annotation<string>(alignment, "tags"))) {
+            tags[get<0>(tag)] = {get<1>(tag), get<2>(tag)};
         }
     }
-    
+    // Typed diploid annotations override stored tags with the same names.
+    for (const auto& tag : io::encode_diploid_tags(alignment)) {
+        tags[get<0>(tag)] = {get<1>(tag), get<2>(tag)};
+    }
+
+    // TODO: it would be nice to wrap htslib and set the other tags this way as well
+    for (const auto& tag : tags) {
+        const string& name = tag.first;
+        if (name == "AS" || name == "RG" || name == "SS" || name == "GR" || name == "NR") {
+            // These tags are written separately above.
+            continue;
+        }
+
+        const char* tag_id = name.c_str();
+        char tag_type = tag.second.first;
+        // The value may be empty (in cases like a string tag with an empty string value).
+        const string& tag_val = tag.second.second;
+
+        switch (tag_type) {
+            case 'A':
+                // character
+                if (tag_val.size() != 1) {
+                    cerr << ("error: SAM tag of type 'A' is not a single character: " + tag_val + "\n");
+                    exit(1);
+                }
+                bam_aux_append(bam, tag_id, tag_type, sizeof(char), (uint8_t*) &tag_val[0]);
+                break;
+            case 'c':
+            {
+                int8_t val = parse<int8_t>(tag_val);
+                bam_aux_append(bam, tag_id, tag_type, sizeof(int8_t), (uint8_t*) &val);
+                break;
+            }
+            case 'C':
+            {
+                uint8_t val = parse<uint8_t>(tag_val);
+                bam_aux_append(bam, tag_id, tag_type, sizeof(uint8_t), (uint8_t*) &val);
+                break;
+            }
+            case 's':
+            {
+                int16_t val = parse<int16_t>(tag_val);
+                bam_aux_append(bam, tag_id, tag_type, sizeof(int16_t), (uint8_t*) &val);
+                break;
+            }
+            case 'S':
+            {
+                uint16_t val = parse<uint16_t>(tag_val);
+                bam_aux_append(bam, tag_id, tag_type, sizeof(uint16_t), (uint8_t*) &val);
+                break;
+            }
+            case 'i':
+            {
+                int32_t val = parse<int32_t>(tag_val);
+                bam_aux_append(bam, tag_id, tag_type, sizeof(int32_t), (uint8_t*) &val);
+                break;
+            }
+            case 'I':
+            {
+                uint32_t val = parse<uint32_t>(tag_val);
+                bam_aux_append(bam, tag_id, tag_type, sizeof(uint32_t), (uint8_t*) &val);
+                break;
+            }
+            case 'f':
+            {
+                float val = parse<float>(tag_val);
+                bam_aux_append(bam, tag_id, tag_type, sizeof(float), (uint8_t*) &val);
+                break;
+            }
+            case 'Z':
+                // string
+            case 'H':
+                // hex strings are copied as raw strings
+                bam_aux_append(bam, tag_id, tag_type, tag_val.size() + 1, (uint8_t*) tag_val.c_str());
+                break;
+            case 'B':
+            {
+                // the array of values has its own sub-type for entries
+                if (tag_val.empty()) {
+                    std::cerr << "error: SAM array tag " << get<0>(tag) << " is missing an item type" << std::endl;
+                    exit(1);
+                }
+                char subtype = tag_val.front();
+                switch (subtype) {
+                    case 'c':
+                        write_array_to_aux<int8_t>(bam, tag_id, tag_val);
+                        break;
+                    case 'C':
+                        write_array_to_aux<uint8_t>(bam, tag_id, tag_val);
+                        break;
+                    case 's':
+                        write_array_to_aux<int16_t>(bam, tag_id, tag_val);
+                        break;
+                    case 'S':
+                        write_array_to_aux<uint16_t>(bam, tag_id, tag_val);
+                        break;
+                    case 'i':
+                        write_array_to_aux<int32_t>(bam, tag_id, tag_val);
+                        break;
+                    case 'I':
+                        write_array_to_aux<uint32_t>(bam, tag_id, tag_val);
+                        break;
+                    case 'f':
+                        write_array_to_aux<float>(bam, tag_id, tag_val);
+                        break;
+                    default:
+                        cerr << ("error: unrecognized array type '" + string(1, subtype) + "' in 'B' type SAM tag\n");
+                        exit(1);
+                        break;
+                }
+                break;
+            }
+            default:
+                cerr << ("error: unrecognized SAM tag type '" + string(1, tag_type) + "'\n");
+                exit(1);
+                break;
+        }
+    }
+
     // TODO: this does not seem to be a standardized field (https://samtools.github.io/hts-specs/SAMtags.pdf)
 //    if (!alignment.sample_name()) {
 //
@@ -3117,7 +3124,11 @@ Alignment bam_to_alignment(const bam1_t *b,
     for (size_t i = 0; i < tags.size(); ++i) {
         auto& tag = tags[i];
         auto tag_name = tag.substr(0, 2);
-        if (tag_name == "RG") {
+        // Restore hp/hq/aq as diploid annotations.
+        if (io::decode_diploid_tag(alignment, tag_name, tag.at(3), tag.substr(5))) {
+            ++removed;
+        }
+        else if (tag_name == "RG") {
             string read_group = tag.substr(5, string::npos);
             alignment.set_read_group(read_group);
             auto it = rg_sample.find(read_group);
