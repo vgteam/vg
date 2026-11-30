@@ -257,7 +257,7 @@ TEST_CASE("A snarl whose reads on one strand carry 60 bases no walk spells gains
         REQUIRE(called.committed.runs_treated == 0);
         // Only the snarl with the 60 bases has its reads fetched again.
         REQUIRE(called.counts.tested == 1);
-        REQUIRE(called.header.find("##INFO=<ID=RC,") != string::npos);
+        REQUIRE(called.header.find("##INFO=<ID=CR,") != string::npos);
         const string record = record_of(called.records, ">4>7");
         REQUIRE(!record.empty());
         // The 60 bases replace the one base between the bounds on one strand.
@@ -265,22 +265,22 @@ TEST_CASE("A snarl whose reads on one strand carry 60 bases no walk spells gains
         REQUIRE(field(record, 4) == NOVEL);
         const string genotype = field(record, 9).substr(0, 3);
         REQUIRE((genotype == "0|1" || genotype == "1|0"));
-        REQUIRE((";" + field(record, 7) + ";").find(";RC;") != string::npos);
+        REQUIRE((";" + field(record, 7) + ";").find(";CR;") != string::npos);
         // The strand with the 60 bases is the one that takes T at the first snarl.
         const string first = field(record_of(called.records, ">1>4"), 9).substr(0, 3);
         REQUIRE(first == genotype);
         // The other records are not marked.
-        REQUIRE(field(record_of(called.records, ">1>4"), 7).find("RC") == string::npos);
-        REQUIRE(field(record_of(called.records, ">7>10"), 7).find("RC") == string::npos);
+        REQUIRE((";" + field(record_of(called.records, ">1>4"), 7) + ";").find(";CR;") == string::npos);
+        REQUIRE((";" + field(record_of(called.records, ">7>10"), 7) + ";").find(";CR;") == string::npos);
     }
 
     SECTION("with the step off, the snarl has no such allele and no record is marked") {
         const Called called = call_chain(reads, false);
         REQUIRE(called.counts.sites == 0);
-        REQUIRE(called.header.find("ID=RC") == string::npos);
+        REQUIRE(called.header.find("ID=CR") == string::npos);
         for (const string& record : called.records) {
             REQUIRE(record.find(NOVEL) == string::npos);
-            REQUIRE(field(record, 7).find("RC") == string::npos);
+            REQUIRE((";" + field(record, 7) + ";").find(";CR;") == string::npos);
         }
     }
 
@@ -298,7 +298,7 @@ TEST_CASE("A snarl whose reads on one strand carry 60 bases no walk spells gains
         }
         REQUIRE(!record.empty());
         REQUIRE(field(record, 2).rfind(">4>7_", 0) == 0);
-        REQUIRE((";" + field(record, 7) + ";").find(";RC;") != string::npos);
+        REQUIRE((";" + field(record, 7) + ";").find(";CR;") != string::npos);
         REQUIRE((";" + field(record, 7) + ";").find(";FL;") != string::npos);
     }
 }
@@ -509,7 +509,7 @@ void require_first_two_merged(const Called& called, const Alignment& plain,
     // by the site that holds each difference.
     const string merged = record_of(called.records, ">1>7");
     REQUIRE(!merged.empty());
-    REQUIRE((";" + field(merged, 7) + ";").find(";RC;") != string::npos);
+    REQUIRE((";" + field(merged, 7) + ";").find(";CR;") != string::npos);
     REQUIRE(((";" + field(merged, 7) + ";").find(";FL;") != string::npos) == flatten);
     REQUIRE(!record_of(called.records, ">7>10").empty());
     const string first = spelled_flat(plain.sequence(), called.records, 0);

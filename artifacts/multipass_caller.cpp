@@ -910,7 +910,7 @@ RecordRenderer::WrittenAlleles MultiPassCaller::write_site(StagedSite& site,
                 record.infoFlags["OP"] = true;
             }
             if (consensus_called) {
-                record.infoFlags["RC"] = true;
+                record.infoFlags["CR"] = true;
             }
             if (assembled_called) {
                 record.infoFlags["AS"] = true;
@@ -953,9 +953,9 @@ static const char* const AS_HEADER_LINE =
     "allele assembled from the reads of one called haplotype. Its AT is the walk the strand is "
     "called as, whose bases the allele changes.\">";
 
-/// The header line of INFO/RC.
-static const char* const RC_HEADER_LINE =
-    "##INFO=<ID=RC,Number=0,Type=Flag,Description=\"Read consensus (--read-consensus): the "
+/// The header line of INFO/CR.
+static const char* const CR_HEADER_LINE =
+    "##INFO=<ID=CR,Number=0,Type=Flag,Description=\"Read consensus (--read-consensus): the "
     "called genotype of the record's snarl has an allele that is the consensus of the reads "
     "spanning the snarl. Its AT is the walk the strand is called as, whose bases the allele "
     "changes, or the snarl's two bound nodes alone where the allele is given as its bases. The "
@@ -1038,7 +1038,7 @@ void MultiPassCaller::add_header_lines() {
         output.add_info_line(OP_HEADER_LINE);
     }
     if (read_consensus.enabled()) {
-        output.add_info_line(RC_HEADER_LINE);
+        output.add_info_line(CR_HEADER_LINE);
     }
     if (assembly.enabled()) {
         output.add_info_line(AS_HEADER_LINE);

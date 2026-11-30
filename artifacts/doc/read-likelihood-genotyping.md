@@ -457,7 +457,7 @@ the [depth term](read-likelihood-direct-genotyping.md#depth-term) or to the off-
 so both are as the direct pass left them.
 
 A site with such an allele called at it is written as any other site, and its records have
-`INFO/RC`. A consensus allele that is a walk with changes differs from the reference allele at the
+`INFO/CR`. A consensus allele that is a walk with changes differs from the reference allele at the
 steps it changes, so [block records](#block-records) cut the site there. One given as its bases
 puts them after the start bound's node, which no block covers, so its site is written as one site
 record, whose `AT` walk for that allele is the two bound nodes alone. vg reports on standard error how many
@@ -893,7 +893,7 @@ with the records on fragments left out, for tools that read the reference contig
 | `INFO/SB` | not strand bias: on a block record, its index counting from 0 among the site's block records, and the number of block records the site writes (see [Reporting each difference once](#reporting-each-difference-once)); likewise on a [flat record](#flat-records) |
 | `INFO/FL` | the record is a [flat record](#flat-records) |
 | `INFO/RT` | for each ALT of a [parent](#records-on-gref-fragments), its route through gRef fragments, `F:start-end@offset` per stretch joined by `\|`, or `.` |
-| `INFO/RC` | the called genotype of the record's snarl, or of its [merged site](#a-run-as-one-site), has an [allele built from the reads](#alleles-built-from-the-reads---read-consensus), written with `--read-consensus`; on a flat record, the called genotype of its top-level snarl or of a snarl nested in it has one |
+| `INFO/CR` | the called genotype of the record's snarl, or of its [merged site](#a-run-as-one-site), has an [allele built from the reads](#alleles-built-from-the-reads---read-consensus), written with `--read-consensus`; on a flat record, the called genotype of its top-level snarl or of a snarl nested in it has one |
 | `INFO/AS` | the called genotype of the record's snarl, or on a flat record of its top-level snarl or of a snarl nested in it, has an [allele assembled from the reads](#alleles-assembled-from-the-reads---assemble-alleles), written with `--assemble-alleles` |
 | `FILTER=noreads` | the site had no reads, so no genotype is called (`GT` is `./.`). Such a record is written only with `--genotype-snarls`, which also writes reference calls |
 | `FILTER=lowconf` | `GQN` is below `--min-confidence`, when that is above 0 |
