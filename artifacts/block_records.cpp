@@ -1057,12 +1057,6 @@ void BlockRecordWriter::report_flat() const {
     cerr << "[vg call] flatten: " << refused << " sites written as without --flatten-records,"
          << " with the sites nested in them";
     report_flat_reasons(flat_counters.refuse);
-    if (flat_check) {
-        cerr << "[vg call] flatten check: " << flat_counters.checked.load()
-             << " runs whose flat records were put into the reference, "
-             << flat_counters.check_failed.load()
-             << " FAILED to spell their strands" << endl;
-    }
     if (has_route_fragments()) {
         cerr << "[vg call] flatten routes: " << flat_counters.route_stretches.load()
              << " pieces of differences on selected gRef fragments, of " << RouteFragments::MIN_BASES
@@ -1649,12 +1643,10 @@ RouteFragments index_route_fragments(const PathHandleGraph& graph,
             return;
         }
         // The fragment is named and placed as a record on it is (see `place_record`).
-        subrange_t subrange;
-        const string base = Paths::strip_subrange(name, &subrange);
-        const string locus = PathMetadata::parse_locus_name(base);
+        const auto [contig, subrange_offset] = record_contig(name);
         RouteFragment fragment;
-        fragment.contig = locus != PathMetadata::NO_LOCUS_NAME ? locus : base;
-        fragment.offset = offset_of(name) + (subrange == PathMetadata::NO_SUBRANGE ? 0 : (int64_t)subrange.first);
+        fragment.contig = contig;
+        fragment.offset = offset_of(name) + subrange_offset;
         fragment.walk.starts.push_back(0);
         graph.for_each_step_in_path(path, [&](const step_handle_t& step) {
             const handle_t node = graph.get_handle_of_step(step);
@@ -1696,12 +1688,13 @@ void BlockRecordWriter::route_flat(const HandleGraph& graph, FlatRun& run) const
     };
     // A difference is a parent where it has a piece on a route on which some strand's
     // difference differs from the fragment.
-    vector<vector<pair<size_t, size_t>>> bases(n);
+    // The pieces of each difference of each strand.
+    vector<vector<vector<pair<Route, Stretch>>>> pieces_of(n);
     set<Route> nested;
     for (size_t s = 0; s < n; ++s) {
-        bases[s] = strand_bases_of(run.strands[s]);
-        for (const auto& [first, past] : bases[s]) {
-            for (const auto& [route, piece] : pieces_in(s, first, past)) {
+        for (const auto& [first, past] : strand_bases_of(run.strands[s])) {
+            pieces_of[s].push_back(pieces_in(s, first, past));
+            for (const auto& [route, piece] : pieces_of[s].back()) {
                 ++flat_counters.route_stretches;
                 if (run.strands[s].sequence.compare(piece.begin, piece.end - piece.begin, fragment_bases(piece)) != 0) {
                     ++flat_counters.route_nested;
@@ -1712,8 +1705,8 @@ void BlockRecordWriter::route_flat(const HandleGraph& graph, FlatRun& run) const
     }
     vector<ParentSpan> spans;
     for (size_t s = 0; s < n; ++s) {
-        for (size_t d = 0; d < bases[s].size(); ++d) {
-            const auto pieces = pieces_in(s, bases[s][d].first, bases[s][d].second);
+        for (size_t d = 0; d < pieces_of[s].size(); ++d) {
+            const auto& pieces = pieces_of[s][d];
             if (std::ranges::any_of(pieces, [&](const auto& piece) { return nested.contains(piece.first); })) {
                 const FlatDifference& difference = run.strands[s].differences[d];
                 spans.push_back(ParentSpan{difference.ref_begin, difference.ref_end, vector<bool>(n, false), {}});
@@ -2028,24 +2021,6 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
         built[i].info["SB"] = {std::to_string(i), std::to_string(built.size())};
         built[i].id = record.variant.id + "_" + built[i].info["SB"][0];
     }
-    if (flat_check) {
-        std::scoped_lock lock(run.check_lock);
-        for (size_t i = 0; i < built.size(); ++i) {
-            if (cut_of[i] != none) {
-                run.check_records.push_back(built[i]);
-            }
-        }
-        if (--run.check_waiting == 0 && !run.check_records.empty()) {
-            std::ranges::sort(run.check_records, {}, &vcflib::Variant::position);
-            ++flat_counters.checked;
-            if (!flat_records_spell(run, run.check_records,
-                                    record.unflattened_position - (int64_t)flat.origin,
-                                    sample_name)) {
-                ++flat_counters.check_failed;
-            }
-            run.check_records.clear();
-        }
-    }
     int added = 0;
     // A record on a fragment is ordered after the run's records.
     size_t on_fragment = run.cuts.size();
@@ -2058,72 +2033,6 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
     }
     flat_counters.lines += (size_t)added;
     return added;
-}
-
-bool BlockRecordWriter::flat_records_spell(const FlatRun& run,
-                                           const vector<vcflib::Variant>& records,
-                                           int64_t first_position, const string& sample_name) {
-    for (size_t s = 0; s < run.strands.size(); ++s) {
-        string spelled;
-        // The offset in the reference after the last record.
-        size_t next = 0;
-        for (const vcflib::Variant& line : records) {
-            const string* gt = site_gt_text(line, sample_name);
-            if (gt == nullptr || line.position < first_position) {
-                return false;
-            }
-            // The entry of the GT for this strand.
-            vector<string> entries(1);
-            for (const char c : *gt) {
-                if (c == '|' || c == '/') {
-                    entries.emplace_back();
-                } else {
-                    entries.back() += c;
-                }
-            }
-            if (entries.size() != run.strands.size()
-                || !std::ranges::all_of(entries[s], [](unsigned char c) { return isdigit(c); })
-                || entries[s].empty()) {
-                return false;
-            }
-            const size_t allele = std::stoul(entries[s]);
-            const auto at = (size_t)(line.position - first_position);
-            if (allele >= line.alleles.size() || at + line.ref.size() > run.reference.size()
-                || run.reference.compare(at, line.ref.size(), line.ref) != 0) {
-                return false;
-            }
-            if (allele == 0 || line.alleles[allele] == "*") {
-                // The strand has the reference here, or another record's difference.
-                continue;
-            }
-            if (at < next) {
-                return false;
-            }
-            spelled += run.reference.substr(next, at - next);
-            spelled += line.alleles[allele];
-            next = at + line.ref.size();
-        }
-        if (next > run.reference.size()) {
-            return false;
-        }
-        spelled += run.reference.substr(next);
-        // A parent's ALT has the fragment's bases where the strand follows the fragment, which
-        // the records on the fragment change (see `NestedRecordCheck`).
-        const vector<FlatDifference>& differences = run.strands[s].differences;
-        string wanted;
-        if (std::ranges::any_of(differences, [](const FlatDifference& d) { return !d.route.empty(); })) {
-            next = 0;
-            for (const FlatDifference& difference : differences) {
-                wanted += run.reference.substr(next, difference.ref_begin - next) + difference.alt;
-                next = difference.ref_end;
-            }
-            wanted += run.reference.substr(next);
-        }
-        if (spelled != (wanted.empty() ? run.strands[s].sequence : wanted)) {
-            return false;
-        }
-    }
-    return true;
 }
 
 }

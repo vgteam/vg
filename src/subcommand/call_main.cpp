@@ -1548,6 +1548,11 @@ static SupportThresholds parse_support_thresholds(const CallOptions& opts, const
  * makes it inapplicable. A conflict is a user error, which exits.
  */
 static void check_call_options(CallOptions& opts, const Logger& logger) {
+    if (!opts.read_likelihood && opts.pack_filename.empty()) {
+        logger.error() << "nothing to call from: give reads (--gaf-reads, --gam or --gaf-base) "
+                       << "for the read-likelihood path, or a pack (-k) for the pack-based path"
+                       << endl;
+    }
     if (opts.trav_padding > 0 && opts.traversals_only == false) {
         logger.error() << "-M option can only be used in conjunction with -T" << endl;
     }
@@ -2168,8 +2173,8 @@ static void build_read_likelihood_genotyper(ReadLikelihoodGenotyper& built, Call
 
 /**
  * Decide the settings of nested calling, re-genotyping, block records, flat records and read
- * consensus, now that the caller is built, and copy them into the MultiPassCaller's `settings`,
- * if there is one. An explicit option that cannot apply is a user error, which exits; one that a
+ * consensus, now that the caller is built, and copy those of read consensus and assembly into the
+ * MultiPassCaller's `settings`, if there is one. An explicit option that cannot apply is a user error, which exits; one that a
  * default or a preset turned on is turned off.
  */
 static void resolve_call_settings(CallOptions& opts,
@@ -2227,31 +2232,20 @@ static void resolve_call_settings(CallOptions& opts,
             }
             opts.atomize_blocks = false;
         }
-        if (opts.atomize_blocks && settings != nullptr) {
-            settings->atomize_blocks = true;
-        }
     }
 
-    if (opts.flatten_records && settings != nullptr) {
-        settings->flatten_records = true;
-        settings->flatten_distance = opts.flatten_distance;
-    }
     if (opts.read_consensus.enabled && settings != nullptr) {
         settings->read_consensus = opts.read_consensus;
     }
     if (opts.assembly.enabled && settings != nullptr) {
         settings->assembly = opts.assembly;
     }
-
-    if (opts.nested_calling && settings != nullptr) {
-        settings->nested_calling = true;
-    }
 }
 
 /**
  * Decide whether the linkage model runs, and with it phasing, under the haplotypes `gbwt_index`.
  * Refuse the mosaic, read consensus and flat records without phasing, and turn nested calling off
- * in `settings` where the linkage model runs without phasing. An explicit option that cannot apply
+ * where the linkage model runs without phasing. An explicit option that cannot apply
  * is a user error, which exits.
  */
 static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_index,
@@ -2336,13 +2330,10 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
                    "because a nested site's ploidy and strand come from its parent's phased "
                    "genotype");
         }
-        // resolve_call_settings turned nested calling on in `settings`, so it is turned off
-        // there too. Block records split the records of nested calling, so none can be written
-        // without it, and they are turned off with it.
+        // Block records split the records of nested calling, so none can be written without
+        // it, and they are turned off with it.
         opts.nested_calling = false;
-        settings.nested_calling = false;
         opts.atomize_blocks = false;
-        settings.atomize_blocks = false;
         if (opts.show_progress) {
             logger.info() << "Nested calling is off under --no-phased: a nested site's ploidy "
                           << "and strand come from its parent's phased genotype" << endl;
@@ -2701,8 +2692,6 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
         if (collector != nullptr && !opts.flatten_records && opts.nested_calling
             && opts.atomize_blocks && opts.phased_output) {
             opts.flatten_records = true;
-            settings.flatten_records = true;
-            settings.flatten_distance = opts.flatten_distance;
         }
         if (opts.show_progress) {
             logger.info() << "Linkage: " << hap_index.size() << " panel haplotypes over "
@@ -3002,6 +2991,11 @@ int main_call(int argc, char** argv) {
         set_up_linkage(opts, loaded, multipass_settings, linkage_collector,
                        linkage_sequence_to_haplotype, refuse_phase_dependents, logger);
     }
+    // Nested calling, block records and flat records are decided, so the caller takes them once.
+    multipass_settings.nested_calling = opts.nested_calling;
+    multipass_settings.atomize_blocks = opts.atomize_blocks;
+    multipass_settings.flatten_records = opts.flatten_records;
+    multipass_settings.flatten_distance = opts.flatten_distance;
 
     // The support-based genotyper, without --read-likelihood.
     unique_ptr<SupportBasedSnarlCaller> snarl_caller;
@@ -3019,12 +3013,6 @@ int main_call(int argc, char** argv) {
     } else if (!opts.pack_filename.empty()) {
         snarl_caller = make_support_caller(support, opts, loaded.graph, *snarl_manager, thresholds,
                                            logger);
-    }
-
-    if (!snarl_caller && !genotyper.read_likelihood_caller) {
-        logger.error() << "nothing to call from: give reads (--gaf-reads, --gam or --gaf-base) "
-                       << "for the read-likelihood path, or a pack (-k) for the pack-based path"
-                       << endl;
     }
 
     // Running without a pack file is only sound where nothing consults support.

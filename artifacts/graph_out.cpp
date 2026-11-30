@@ -248,8 +248,13 @@ void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<
         out << "S\t" << id << "\t" << added.at(id) << "\n";
     }
     // The edges: the input graph's, between the pieces of a cut node, and those the called paths
-    // take that the input graph has not. A GFA reader finds the graph's components from them.
+    // take, each once. A GFA reader finds the graph's components from them.
+    std::set<pair<gbwt::node_type, gbwt::node_type>> written;
     auto write_edge = [&](gbwt::node_type from, gbwt::node_type to) {
+        // An edge read backwards is the same edge.
+        if (!written.insert(std::min(make_pair(from, to), make_pair(gbwt::Node::reverse(to), gbwt::Node::reverse(from)))).second) {
+            return;
+        }
         out << "L\t" << gbwt::Node::id(from) << "\t" << (gbwt::Node::is_reverse(from) ? '-' : '+')
             << "\t" << gbwt::Node::id(to) << "\t" << (gbwt::Node::is_reverse(to) ? '-' : '+')
             << "\t0M\n";
@@ -269,20 +274,11 @@ void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<
             write_edge(gbwt::Node::encode(pieces[k - 1], false), gbwt::Node::encode(pieces[k], false));
         }
     }
-    std::set<pair<gbwt::node_type, gbwt::node_type>> taken;
     for (const vector<gbwt::node_type>& walk : path_walks) {
         for (size_t k = 1; k < walk.size(); ++k) {
-            const nid_t from = gbwt::Node::id(walk[k - 1]);
-            const nid_t to = gbwt::Node::id(walk[k]);
-            const bool input = from <= graph.max_node_id() && to <= graph.max_node_id()
-                               && graph.has_edge(graph.get_handle(from, gbwt::Node::is_reverse(walk[k - 1])),
-                                                 graph.get_handle(to, gbwt::Node::is_reverse(walk[k])));
-            // An edge read backwards is the same edge.
             const auto edge = std::min(make_pair(walk[k - 1], walk[k]),
                                        make_pair(gbwt::Node::reverse(walk[k]), gbwt::Node::reverse(walk[k - 1])));
-            if (!input && taken.insert(edge).second) {
-                write_edge(edge.first, edge.second);
-            }
+            write_edge(edge.first, edge.second);
         }
     }
     auto write_walk = [&](const vector<gbwt::node_type>& walk) {
@@ -303,10 +299,12 @@ void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<
                                        < metadata.samples();
     for (gbwt::size_type id = 0; id < metadata.paths(); ++id) {
         const gbwt::PathName& name = metadata.path(id);
-        const gbwt::vector_type steps = index.extract(gbwt::Path::encode(id, false));
-        if (steps.empty() || !is_kept(gbwt::Node::id(steps.front()))) {
+        // A path is extracted only where its first node is kept.
+        const gbwt::node_type first = index.start(gbwt::Path::encode(id, false)).first;
+        if (first == gbwt::ENDMARKER || !is_kept(gbwt::Node::id(first))) {
             continue;
         }
+        const gbwt::vector_type steps = index.extract(gbwt::Path::encode(id, false));
         vector<gbwt::node_type> walk;
         for (gbwt::node_type step : steps) {
             translate(step, walk);

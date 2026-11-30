@@ -217,12 +217,6 @@ struct FlatRun {
      * where a record of another of its differences covers some of those bases.
      */
     void cut_differences();
-
-    /// The records that the sites of the run have written, and the number of sites still to
-    /// write theirs, for the check of the run's records. A site adds its records under the lock.
-    mutable std::mutex check_lock;
-    mutable vector<vcflib::Variant> check_records;
-    mutable size_t check_waiting = 0;
 };
 
 /// The part of the flat records of a run that one site writes: the records it owns (see
@@ -273,10 +267,6 @@ struct FlatCounters {
     /// Edit sites in the nodes between two sites of a run, with no line because the run's flat
     /// records spell them.
     std::atomic<size_t> withheld_between{0};
-    /// Runs whose flat records were checked against their strands.
-    std::atomic<size_t> checked{0};
-    /// Checked runs whose flat records do not spell their strands.
-    std::atomic<size_t> check_failed{0};
     /// Pieces of differences on selected gRef fragments (see `route_flat`), and those of them
     /// whose strand differs from the fragment.
     std::atomic<size_t> route_stretches{0};
@@ -437,10 +427,6 @@ public:
         flat_wide_cells = std::max(params.max_cells, wide_cells);
     }
 
-    /// Set whether `write_flat` checks each run's records with `flat_records_spell`, once every
-    /// site of the run has written its own, and counts the result for the report.
-    void set_flat_check(bool on) { flat_check = on; }
-
     /// Set the selected gRef fragments that `route_flat` makes parents for, which must outlive
     /// the writer's use, or none.
     void set_route_fragments(const RouteFragments* fragments) { route_fragments = fragments; }
@@ -543,17 +529,6 @@ public:
                    const SiteRecord& record, GLLayout gl_layout,
                    const function<bool(vcflib::Variant&, size_t)>& add_line) const;
 
-    /**
-     * Return whether `records`, in position order, spell every strand of `run`.
-     *
-     * Each strand is rebuilt from the reference of `run`, whose first base is at position
-     * `first_position`, by putting in place of the REF of each record whose GT gives the strand
-     * an ALT that ALT. The entries of the GT of `sample_name` are taken as the strands in
-     * order, whichever separator it has.
-     */
-    static bool flat_records_spell(const FlatRun& run, const vector<vcflib::Variant>& records,
-                                   int64_t first_position, const string& sample_name);
-
     /// Print the counters to stderr. Print nothing when no site was counted.
     void report() const;
 
@@ -604,8 +579,6 @@ private:
     /// with a deletion of 10,000 of its 14,000 reference bases needs 140 million cells.
     size_t flat_wide_cells = (size_t)1 << 30;
     mutable std::mutex flat_wide_lock;
-    /// Whether `write_flat` checks the records it writes.
-    bool flat_check = false;
     /// The selected gRef fragments, if any.
     const RouteFragments* route_fragments = nullptr;
     /// What the writer has done with flat records, for the report.

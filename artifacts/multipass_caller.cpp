@@ -216,9 +216,12 @@ int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGra
                 return output.add_variant(line, cut, false, &order);
             });
     }
-    // A site whose lines are kept out is still cut into blocks, so that it is reported as it is
-    // without flat records.
     const bool withheld = caller.withholds_lines(staged);
+    if (withheld && caller.flatten_records) {
+        // Under flat records a site whose lines are kept out has a line where its record has an
+        // ALT, which is where some strand differs from the reference.
+        return record.variant.alt.empty() ? 0 : 1;
+    }
     // The blocks spell the alleles the site record spells: the spliced ones, if the site has
     // them, or else its own, by their step sequences where they have them.
     AlleleSequences own_steps;
@@ -303,11 +306,6 @@ void MultiPassCaller::StagedSiteEmitter::on_site_done(const CalledSite& site,
 
 const StagedSite& MultiPassCaller::rendered_site(const CalledSite& site) const {
     return *rendered_sites.at(record_key_of(*site.id));
-}
-
-void MultiPassCaller::set_flatten_records(bool on) {
-    flatten_records = on;
-    block_records.set_flat_check(on && getenv("VG_CHECK_FLAT_RECORDS") != nullptr);
 }
 
 bool MultiPassCaller::can_flatten(const StagedSite& site) const {
@@ -676,7 +674,6 @@ bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refus
         const auto& [owner, origin] = owners[cut];
         parts.try_emplace(owner, FlatSite{run, origin, {}, {}}).first->second.cuts.push_back(cut);
     }
-    run->check_waiting = parts.size();
     for (auto& [site, flat] : parts) {
         for (int strand = 0; strand < (int)ploidy; ++strand) {
             flat.travs.push_back(*splicer.strand_traversal(*site, strand));
@@ -1231,7 +1228,8 @@ void MultiPassCaller::render_retained_records() {
     // phasing ran, the phase table already carries its swaps.
     phase_table.freeze_for_render(emit_phasing);
     optional<NestedRecordCheck> nested_check;
-    if (nested_calling && getenv("VG_CHECK_NESTED_RECORDS") != nullptr) {
+    if (nested_calling && (getenv("VG_CHECK_NESTED_RECORDS") != nullptr
+                           || getenv("VG_CHECK_FLAT_RECORDS") != nullptr)) {
         nested_check.emplace();
     }
     record_renderer.render(

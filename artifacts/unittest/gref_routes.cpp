@@ -94,12 +94,10 @@ RoutedRecords route_and_write(RouteGraph& fixture, const vector<vector<nid_t>>& 
         out.run->strands[s].walk = fixture.walk(walks[s]);
     }
     writer.set_route_fragments(&fragments);
-    writer.set_flat_check(true);
     writer.route_flat(fixture.graph, *out.run);
     vector<size_t> cuts(out.run->cuts.size());
     std::iota(cuts.begin(), cuts.end(), 0);
     const FlatSite flat{out.run, 0, {0, 1}, cuts};
-    out.run->check_waiting = 1;
     SiteRecord record{};
     record.variant.sequenceName = "chr1";
     record.variant.position = 1;

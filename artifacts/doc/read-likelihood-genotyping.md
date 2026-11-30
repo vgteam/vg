@@ -824,13 +824,6 @@ lines written, the sites in the runs, the runs of several sites, the nested site
 sites between sites left without a line, the runs of several sites written site by site, by
 reason, and the sites not flattened, by reason.
 
-With the environment variable `VG_CHECK_FLAT_RECORDS` set, vg checks every run once all its sites
-have written their records: it puts the run's flat records back into the run's reference, taking
-for each strand the allele its GT entry names, and compares the result with the strand's sequence
-over the run. A `[vg call] flatten check:` line reports the runs checked and the runs that failed.
-For a run with [parents](#records-on-gref-fragments), the parents' ALTs are put in, so the result is
-compared with the strand's sequence with each route piece given the fragment's bases.
-
 #### Records on gRef fragments
 
 Where the reference paths include [gRef fragments](#graph), a flat record can be a **parent**, with
@@ -871,8 +864,10 @@ more that meet a difference of their strand, the records whose strand differs fr
 parents and those made of several records, the records on fragments, and the runs written
 without parents.
 
-With the environment variable `VG_CHECK_NESTED_RECORDS` set, vg checks the lines it writes on each
-contig against each strand of each run, and of each top-level site written without flat records.
+With the environment variable `VG_CHECK_NESTED_RECORDS` (or `VG_CHECK_FLAT_RECORDS`, the same
+check) set, vg checks the lines it writes on each contig against each strand of each run, and of
+each top-level site written without flat records: the lines that give the strand an allele, applied
+in order to the reference bases, must spell the strand.
 It first puts each parent back for each strand with an ALT that has a route: in each piece, the
 records on F inside it that give the strand an allele are applied to F's bases, themselves put
 back where they are parents. A record on a fragment that no parent applies is reported. The

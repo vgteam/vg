@@ -11,12 +11,37 @@
 
 #include "../../src/unittest/catch.hpp"
 #include "../block_records.hpp"
+#include "../nested_record_check.hpp"
 #include "support/staged_nested_sites.hpp"
 
 namespace vg {
 namespace unittest {
 
 using namespace vg::multipass;
+
+/// Return whether `records` spell every strand of `run`, whose reference's first base is at
+/// position `first_position`, by the check `vg call` makes with `VG_CHECK_NESTED_RECORDS`. The
+/// entries of each GT are taken as the strands in order, whichever separator it has.
+static bool records_spell(const FlatRun& run, const vector<vcflib::Variant>& records,
+                          int64_t first_position) {
+    NestedRecordCheck check;
+    StrandRegion region{.id = run.id, .contig = "chr1", .position = first_position,
+                        .ref = run.reference};
+    for (size_t s = 0; s < run.strands.size() && s < 2; ++s) {
+        region.strands[s] = run.strands[s].sequence;
+    }
+    check.regions.push_back(region);
+    for (const vcflib::Variant& record : records) {
+        WrittenLine line{.contig = "chr1", .position = record.position, .id = record.id,
+                         .alleles = {record.ref},
+                         .gt = record.samples.at("sample").at("GT").front()};
+        std::ranges::replace(line.gt, '/', '|');
+        line.alleles.insert(line.alleles.end(), record.alt.begin(), record.alt.end());
+        check.lines.push_back(std::move(line));
+    }
+    size_t unphased = 0;
+    return check.check(unphased).empty() && unphased == 0;
+}
 
 /// The flat records of the top site of a `StagedNestedSites`, and what they were cut from.
 struct TopSiteFlatRecords {
@@ -95,7 +120,7 @@ TEST_CASE("Flat records put into the resolved reference spell each strand", "[fl
         const TopSiteFlatRecords top = flatten_top_site(fixture, writer, "0|0");
         REQUIRE(top.flat);
         REQUIRE(top.written == 2);
-        REQUIRE(BlockRecordWriter::flat_records_spell(*top.flat->run, top.records, 101, "sample"));
+        REQUIRE(records_spell(*top.flat->run, top.records, 101));
         // Strand 1 has T for eight bases, and strand 0 lacks four of them. A strand has allele
         // * in the record of the other strand's difference, which covers its own.
         const vcflib::Variant& line = top.records[0];
@@ -129,7 +154,7 @@ TEST_CASE("Flat records put into the resolved reference spell each strand", "[fl
         fixture.index();
         const TopSiteFlatRecords top = flatten_top_site(fixture, writer, "0|0");
         REQUIRE(top.written == 1);
-        REQUIRE(BlockRecordWriter::flat_records_spell(*top.flat->run, top.records, 101, "sample"));
+        REQUIRE(records_spell(*top.flat->run, top.records, 101));
         REQUIRE(top.records[0].position == 105);
         REQUIRE(top.records[0].ref == "GCTGA");
         REQUIRE(top.records[0].alt == vector<string>{"G"});
@@ -143,7 +168,7 @@ TEST_CASE("Flat records put into the resolved reference spell each strand", "[fl
         fixture.index();
         const TopSiteFlatRecords top = flatten_top_site(fixture, writer, "0|0");
         REQUIRE(top.written == 1);
-        REQUIRE(BlockRecordWriter::flat_records_spell(*top.flat->run, top.records, 101, "sample"));
+        REQUIRE(records_spell(*top.flat->run, top.records, 101));
         REQUIRE(top.records[0].position == 107);
         REQUIRE(top.records[0].ref == "T");
         REQUIRE(top.records[0].alt == vector<string>{"A"});
@@ -152,7 +177,7 @@ TEST_CASE("Flat records put into the resolved reference spell each strand", "[fl
         // The check fails for records that spell something else.
         vector<vcflib::Variant> wrong = top.records;
         wrong[0].samples["sample"]["GT"] = {"1|0"};
-        REQUIRE(!BlockRecordWriter::flat_records_spell(*top.flat->run, wrong, 101, "sample"));
+        REQUIRE(!records_spell(*top.flat->run, wrong, 101));
     }
     SECTION("Separate differences are separate records, unphased where the run is") {
         // Strand 0 deletes the middle site's nodes, from node 1 to node 8. Strand 1 has the
@@ -164,7 +189,7 @@ TEST_CASE("Flat records put into the resolved reference spell each strand", "[fl
         fixture.index();
         const TopSiteFlatRecords top = flatten_top_site(fixture, writer, "1/0");
         REQUIRE(top.flat);
-        REQUIRE(BlockRecordWriter::flat_records_spell(*top.flat->run, top.records, 101, "sample"));
+        REQUIRE(records_spell(*top.flat->run, top.records, 101));
         // The deletion covers the changed base, and each is a record of its strand, in which the
         // other strand is *.
         REQUIRE(top.written == 2);
@@ -238,7 +263,7 @@ TEST_CASE("Flat records of a run of two sites are cut from one alignment of each
         REQUIRE(writer.write_flat(positioned, flat, "sample", nullptr,
                                   site_record(">1>2", 1, "1|2"), GLLayout::IMajor, keep)
                 == 3);
-        REQUIRE(BlockRecordWriter::flat_records_spell(*run, records, 1, "sample"));
+        REQUIRE(records_spell(*run, records, 1));
         // The mismatch, on both strands.
         REQUIRE(records[0].position == 5);
         REQUIRE(records[0].ref == "A");
@@ -269,7 +294,7 @@ TEST_CASE("Flat records of a run of two sites are cut from one alignment of each
                                   site_record(">1>2", 1, "1|2"), GLLayout::IMajor, keep)
                 == 2);
         std::ranges::sort(records, {}, &vcflib::Variant::position);
-        REQUIRE(BlockRecordWriter::flat_records_spell(*run, records, 1, "sample"));
+        REQUIRE(records_spell(*run, records, 1));
         REQUIRE(records[0].position == 5);
         REQUIRE(records[1].position == 9);
         REQUIRE(records[2].ref.size() == 4);
@@ -282,7 +307,7 @@ TEST_CASE("Flat records of a run of two sites are cut from one alignment of each
         REQUIRE(records[2].info.at("SB") == vector<string>{"0", "1"});
         // One site's records alone do not spell the strands.
         records.pop_back();
-        REQUIRE(!BlockRecordWriter::flat_records_spell(*run, records, 1, "sample"));
+        REQUIRE(!records_spell(*run, records, 1));
     }
     SECTION("Strands are aligned at the costs of an alignment of two assemblies") {
         // The strand has GGG five bases before where the reference has it. Five of the eight

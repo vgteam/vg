@@ -259,12 +259,8 @@ private:
      *
      * A site whose strands cannot be aligned to its reference is written as it is with this
      * off, and so are the sites nested in it.
-     *
-     * With the environment variable `VG_CHECK_FLAT_RECORDS` set, the flat records of each run
-     * are put back into its reference and compared with its strands, and the report counts the
-     * runs checked and the runs that failed.
      */
-    void set_flatten_records(bool on);
+    void set_flatten_records(bool on) { flatten_records = on; }
 
     /// Set the most bases that the nodes from one site's end bound to the next site's start
     /// bound, both included, can have for the two to be in one run of flat records. With 0,
@@ -597,7 +593,7 @@ private:
     /// return whether it still gives some strand an ALT.
     bool leave_spelled_strands(const StagedSite& site, vcflib::Variant& line) const;
 
-    /// With `VG_CHECK_NESTED_RECORDS` set, check that the lines written apply to the reference
+    /// With `VG_CHECK_NESTED_RECORDS` (or its other name `VG_CHECK_FLAT_RECORDS`) set, check that the lines written apply to the reference
     /// bases of each run of flat records, and of each top-level site written without them, to
     /// spell each strand there (see `NestedRecordCheck`), and report what it found. `regions`
     /// holds the runs and the sites, noted before their records were rendered.
