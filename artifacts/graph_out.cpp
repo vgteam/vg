@@ -1,0 +1,567 @@
+#include "graph_out.hpp"
+
+#include <algorithm>
+#include <set>
+#include <sstream>
+#include <unordered_set>
+
+#include <omp.h>
+
+#include <gbwtgraph/utils.h>
+#include <htslib/bgzf.h>
+#include <htslib/kstring.h>
+#include <vg/io/alignment_io.hpp>
+
+#include "../src/alignment.hpp"
+#include "../src/utility.hpp"
+
+namespace vg::multipass {
+
+namespace {
+
+/// The bases of a step of a called path, read along the step.
+string step_bases(const HandleGraph& graph, const CalledPath::Step& step) {
+    return step.changed ? step.bases
+                        : graph.get_sequence(graph.get_handle(gbwt::Node::id(step.node),
+                                                              gbwt::Node::is_reverse(step.node)));
+}
+
+/// Return the oriented nodes `ids`, read forward or backward.
+void append_oriented(const vector<nid_t>& ids, bool reverse, vector<gbwt::node_type>& out) {
+    if (reverse) {
+        for (auto id = ids.rbegin(); id != ids.rend(); ++id) {
+            out.push_back(gbwt::Node::encode(*id, true));
+        }
+    } else {
+        for (nid_t id : ids) {
+            out.push_back(gbwt::Node::encode(id, false));
+        }
+    }
+}
+
+}
+
+pair<size_t, size_t> OutputGraph::changed_part(const CalledPath::Step& step) const {
+    const handle_t node = graph.get_handle(gbwt::Node::id(step.node));
+    const string own = graph.get_sequence(node);
+    const string bases = gbwt::Node::is_reverse(step.node) ? reverse_complement(step.bases)
+                                                           : step.bases;
+    size_t front = 0;
+    while (front < own.size() && front < bases.size() && own[front] == bases[front]) {
+        ++front;
+    }
+    size_t back = 0;
+    while (back + front < own.size() && back + front < bases.size()
+           && own[own.size() - 1 - back] == bases[bases.size() - 1 - back]) {
+        ++back;
+    }
+    return {front, back};
+}
+
+OutputGraph::OutputGraph(const HandleGraph& graph, const vector<CalledPath>& paths, bool split)
+    : graph(graph) {
+    nid_t next_id = graph.max_node_id() + 1;
+    // A changed step whose bases are its node's changes nothing.
+    auto changes = [&](const CalledPath::Step& step) {
+        return step.changed && step.bases != step_bases(graph, CalledPath::Step{.node = step.node});
+    };
+    // Split form: cut each changed node where a change begins and ends.
+    if (split) {
+        map<nid_t, std::set<size_t>> cuts;
+        for (const CalledPath& path : paths) {
+            for (const CalledPath::Step& step : path.steps) {
+                if (!changes(step) || step.bases.empty()) {
+                    continue;
+                }
+                const nid_t id = gbwt::Node::id(step.node);
+                const size_t length = graph.get_length(graph.get_handle(id));
+                const auto [front, back] = changed_part(step);
+                for (size_t at : {front, length - back}) {
+                    if (at > 0 && at < length) {
+                        cuts[id].insert(at);
+                    }
+                }
+            }
+        }
+        for (const auto& [id, at] : cuts) {
+            const string own = graph.get_sequence(graph.get_handle(id));
+            size_t from = 0;
+            for (size_t to : at) {
+                added[next_id] = own.substr(from, to - from);
+                pieces_of[id].push_back(next_id++);
+                from = to;
+            }
+            added[next_id] = own.substr(from);
+            pieces_of[id].push_back(next_id++);
+        }
+    }
+    // The new nodes, keyed by the change, in the order of the input node they replace or
+    // follow: (anchor node, order seen, key, forward bases).
+    vector<tuple<nid_t, size_t, string, string>> wanted;
+    unordered_set<string> seen;
+    auto want = [&](nid_t anchor, string key, string bases) {
+        if (!bases.empty() && seen.insert(key).second) {
+            wanted.emplace_back(anchor, wanted.size(), std::move(key), std::move(bases));
+        }
+    };
+    // The key and forward bases of a changed step's new nodes.
+    auto change_of = [&](const CalledPath::Step& step) {
+        const nid_t id = gbwt::Node::id(step.node);
+        string bases = gbwt::Node::is_reverse(step.node) ? reverse_complement(step.bases)
+                                                         : step.bases;
+        size_t from = 0;
+        size_t to = graph.get_length(graph.get_handle(id));
+        if (split && !bases.empty()) {
+            const auto [front, back] = changed_part(step);
+            bases = bases.substr(front, bases.size() - front - back);
+            from = front;
+            to -= back;
+        }
+        return make_tuple("c" + to_string(id) + ":" + to_string(from) + "-" + to_string(to) + ":" + bases,
+                          bases, from, to);
+    };
+    for (const CalledPath& path : paths) {
+        for (const CalledPath::Step& step : path.steps) {
+            if (changes(step)) {
+                auto [key, bases, from, to] = change_of(step);
+                want(gbwt::Node::id(step.node), key, bases);
+            }
+            if (!step.after.empty()) {
+                want(gbwt::Node::id(step.node), "a" + to_string(step.node) + ":" + step.after,
+                     step.after);
+            }
+        }
+    }
+    std::ranges::sort(wanted);
+    for (auto& [anchor, order, key, bases] : wanted) {
+        vector<nid_t>& ids = made[key];
+        for (size_t at = 0; at < bases.size(); at += max_node_length) {
+            added[next_id] = bases.substr(at, max_node_length);
+            ids.push_back(next_id++);
+        }
+    }
+    // The walks.
+    for (const CalledPath& path : paths) {
+        vector<gbwt::node_type>& walk = path_walks.emplace_back();
+        for (const CalledPath::Step& step : path.steps) {
+            const bool reverse = gbwt::Node::is_reverse(step.node);
+            if (!changes(step)) {
+                translate(step.node, walk);
+            } else if (!step.bases.empty()) {
+                auto [key, bases, from, to] = change_of(step);
+                // Along the node's forward strand: the pieces before the change, the change,
+                // and the pieces after it.
+                vector<nid_t> forward;
+                const auto pieces = pieces_of.find(gbwt::Node::id(step.node));
+                size_t at = 0;
+                if (pieces != pieces_of.end()) {
+                    for (nid_t piece : pieces->second) {
+                        if (at + added.at(piece).size() <= from) {
+                            forward.push_back(piece);
+                        }
+                        at += added.at(piece).size();
+                    }
+                }
+                if (!bases.empty()) {
+                    const vector<nid_t>& ids = nodes_for(key);
+                    forward.insert(forward.end(), ids.begin(), ids.end());
+                }
+                at = 0;
+                if (pieces != pieces_of.end()) {
+                    for (nid_t piece : pieces->second) {
+                        if (at >= to) {
+                            forward.push_back(piece);
+                        }
+                        at += added.at(piece).size();
+                    }
+                }
+                append_oriented(forward, reverse, walk);
+            }
+            if (!step.after.empty()) {
+                append_oriented(nodes_for("a" + to_string(step.node) + ":" + step.after), false,
+                                walk);
+            }
+        }
+    }
+}
+
+void OutputGraph::translate(gbwt::node_type visit, vector<gbwt::node_type>& out) const {
+    const auto pieces = pieces_of.find(gbwt::Node::id(visit));
+    if (pieces == pieces_of.end()) {
+        out.push_back(visit);
+    } else {
+        append_oriented(pieces->second, gbwt::Node::is_reverse(visit), out);
+    }
+}
+
+size_t OutputGraph::length(nid_t id) const {
+    const auto found = added.find(id);
+    return found != added.end() ? found->second.size() : graph.get_length(graph.get_handle(id));
+}
+
+string OutputGraph::sequence(nid_t id, bool reverse) const {
+    const auto found = added.find(id);
+    if (found == added.end()) {
+        return graph.get_sequence(graph.get_handle(id, reverse));
+    }
+    return reverse ? reverse_complement(found->second) : found->second;
+}
+
+void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<CalledPath>& paths,
+                            const string& sample) const {
+    out << "H\tVN:Z:1.1";
+    if (index.tags.contains(gbwtgraph::REFERENCE_SAMPLE_LIST_GBWT_TAG)) {
+        out << "\t" << gbwtgraph::REFERENCE_SAMPLE_LIST_GFA_TAG << ":Z:"
+            << index.tags.get(gbwtgraph::REFERENCE_SAMPLE_LIST_GBWT_TAG);
+    }
+    out << "\n";
+    for (nid_t id = graph.min_node_id(); id <= graph.max_node_id(); ++id) {
+        if (graph.has_node(id) && !pieces_of.contains(id)) {
+            out << "S\t" << id << "\t" << graph.get_sequence(graph.get_handle(id)) << "\n";
+        }
+    }
+    for (nid_t id = graph.max_node_id() + 1; added.contains(id); ++id) {
+        out << "S\t" << id << "\t" << added.at(id) << "\n";
+    }
+    auto write_walk = [&](const vector<gbwt::node_type>& walk) {
+        for (gbwt::node_type step : walk) {
+            out << (gbwt::Node::is_reverse(step) ? '<' : '>') << gbwt::Node::id(step);
+        }
+    };
+    auto walk_length = [&](const vector<gbwt::node_type>& walk) {
+        size_t bases = 0;
+        for (gbwt::node_type step : walk) {
+            bases += length(gbwt::Node::id(step));
+        }
+        return bases;
+    };
+    const gbwt::Metadata& metadata = index.metadata;
+    const bool generic_sample = metadata.hasSampleNames()
+                                && metadata.sample(gbwtgraph::GENERIC_PATH_SAMPLE_NAME)
+                                       < metadata.samples();
+    for (gbwt::size_type id = 0; id < metadata.paths(); ++id) {
+        const gbwt::PathName& name = metadata.path(id);
+        vector<gbwt::node_type> walk;
+        for (gbwt::node_type step : index.extract(gbwt::Path::encode(id, false))) {
+            translate(step, walk);
+        }
+        const string contig = metadata.contig(name.contig);
+        if (generic_sample && name.sample == metadata.sample(gbwtgraph::GENERIC_PATH_SAMPLE_NAME)) {
+            out << "P\t" << contig;
+            if (name.count != 0) {
+                out << "[" << name.count << "]";
+            }
+            out << "\t";
+            for (size_t k = 0; k < walk.size(); ++k) {
+                out << (k > 0 ? "," : "") << gbwt::Node::id(walk[k])
+                    << (gbwt::Node::is_reverse(walk[k]) ? '-' : '+');
+            }
+            out << "\t*\n";
+        } else {
+            out << "W\t" << metadata.sample(name.sample) << "\t" << name.phase << "\t" << contig
+                << "\t" << name.count << "\t" << name.count + walk_length(walk) << "\t";
+            write_walk(walk);
+            out << "\n";
+        }
+    }
+    for (size_t k = 0; k < paths.size(); ++k) {
+        out << "W\t" << sample << "\t" << paths[k].strand + 1 << "\t" << paths[k].contig << "\t"
+            << paths[k].phase_set << "\t" << paths[k].phase_set + walk_length(path_walks[k])
+            << "\t";
+        write_walk(path_walks[k]);
+        out << "\n";
+    }
+}
+
+void OutputGraph::write_translation(ostream& out) const {
+    for (const auto& [id, pieces] : pieces_of) {
+        out << id << "\t";
+        for (size_t k = 0; k < pieces.size(); ++k) {
+            out << (k > 0 ? "," : "") << pieces[k];
+        }
+        out << "\n";
+    }
+}
+
+bool place_on_walk(const Alignment& forward, int64_t shift, const vector<gbwt::node_type>& walk,
+                   const function<string(nid_t, bool)>& sequence, Alignment& out) {
+    // The bases of the walk, and where each step starts.
+    vector<size_t> starts{0};
+    string bases;
+    for (gbwt::node_type step : walk) {
+        bases += sequence(gbwt::Node::id(step), gbwt::Node::is_reverse(step));
+        starts.push_back(bases.size());
+    }
+    out = forward;
+    Path& path = *out.mutable_path();
+    path.clear_mapping();
+    Mapping* mapping = nullptr;
+    size_t step = 0;
+    size_t read_at = 0;
+    // Start a mapping on the step that holds walk offset `at`, or on the one that ends there
+    // where `at` is past the last base.
+    auto mapping_at = [&](size_t at) -> Mapping* {
+        size_t found = (size_t)(std::upper_bound(starts.begin(), starts.end(), at) - starts.begin()) - 1;
+        found = std::min(found, walk.size() - 1);
+        if (mapping == nullptr || found != step) {
+            step = found;
+            mapping = path.add_mapping();
+            mapping->mutable_position()->set_node_id(gbwt::Node::id(walk[step]));
+            mapping->mutable_position()->set_is_reverse(gbwt::Node::is_reverse(walk[step]));
+            mapping->mutable_position()->set_offset((int64_t)(at - starts[step]));
+            mapping->set_rank(path.mapping_size());
+        }
+        return mapping;
+    };
+    for (const Mapping& source : forward.path().mapping()) {
+        const int64_t on = (source.position().node_id() - 1) * (int64_t)RealignedReads::node_length
+                           + source.position().offset() + shift;
+        int64_t at = on;
+        for (const Edit& edit : source.edit()) {
+            if (at < 0 || at + edit.from_length() > (int64_t)bases.size() || walk.empty()) {
+                return false;
+            }
+            if (edit.from_length() == 0) {
+                *mapping_at((size_t)at)->add_edit() = edit;
+            }
+            // An edit over several steps is cut at their starts.
+            for (int64_t done = 0; done < edit.from_length();) {
+                Mapping* into = mapping_at((size_t)(at + done));
+                const int64_t take = std::min<int64_t>(edit.from_length() - done,
+                                                       (int64_t)starts[step + 1] - (at + done));
+                Edit* part = into->add_edit();
+                part->set_from_length((int32_t)take);
+                if (edit.to_length() == edit.from_length()) {
+                    part->set_to_length((int32_t)take);
+                    if (!edit.sequence().empty()) {
+                        part->set_sequence(edit.sequence().substr((size_t)done, (size_t)take));
+                    } else if (forward.sequence().compare(read_at + (size_t)done, (size_t)take, bases,
+                                                          (size_t)(at + done), (size_t)take) != 0) {
+                        return false;
+                    }
+                } else if (done == 0) {
+                    part->set_to_length(edit.to_length());
+                    part->set_sequence(edit.sequence());
+                }
+                done += take;
+            }
+            at += edit.from_length();
+            read_at += (size_t)edit.to_length();
+        }
+    }
+    return path.mapping_size() > 0;
+}
+
+GafCounts write_gaf(const string& in, const string& out, const OutputGraph& graph,
+                    const vector<CalledPath>& paths, const vector<RebuiltSiteReads>& rebuilt,
+                    const function<optional<pair<int, size_t>>(string_view)>& strand_of,
+                    bool split) {
+    GafCounts counts;
+    const bool check = getenv("VG_CHECK_GRAPH_OUT") != nullptr;
+    auto output_sequence = [&](nid_t id, bool reverse) { return graph.sequence(id, reverse); };
+    auto output_length = [&](nid_t id) { return graph.length(id); };
+    // The alignments of each read to be moved, put on the output graph, by read name.
+    map<string, vector<Alignment>> moved;
+    for (const RebuiltSiteReads& site : rebuilt) {
+        // The called path of the site's strand that crosses it, and where its start bound node
+        // begins on the path.
+        optional<pair<size_t, size_t>> found;
+        for (size_t k = 0; k < paths.size() && !found; ++k) {
+            if (paths[k].strand != site.strand) {
+                continue;
+            }
+            size_t offset = 0;
+            optional<size_t> start;
+            for (const CalledPath::Step& step : paths[k].steps) {
+                if (step.node == site.start && !start) {
+                    start = offset;
+                } else if (step.node == site.end && start) {
+                    found = make_pair(k, *start);
+                    break;
+                }
+                offset += (step.changed ? step.bases.size() : graph.length(gbwt::Node::id(step.node)))
+                          + step.after.size();
+            }
+        }
+        if (!found) {
+            counts.not_moved += site.reads->by_read.size();
+            continue;
+        }
+        const vector<gbwt::node_type>& walk = graph.walks()[found->first];
+        const int64_t shift = (int64_t)found->second - (int64_t)site.reads->site_from;
+        for (const auto& [name, records] : site.reads->by_read) {
+            const optional<pair<int, size_t>> strand = strand_of(name);
+            if (!strand || strand->first != site.strand || moved.contains(name)) {
+                continue;
+            }
+            vector<Alignment> placed;
+            for (const Alignment& record : records) {
+                Alignment forward = record;
+                const bool backward = record.path().mapping_size() > 0
+                                      && record.path().mapping(0).position().is_reverse();
+                if (backward) {
+                    const size_t total = site.reads->length;
+                    forward = reverse_complement_alignment(record, [&](nid_t id) {
+                        const size_t begin = (size_t)(id - 1) * RealignedReads::node_length;
+                        return (int64_t)std::min(RealignedReads::node_length,
+                                                 total > begin ? total - begin : 0);
+                    });
+                }
+                Alignment on_walk;
+                if (!place_on_walk(forward, shift, walk, output_sequence, on_walk)) {
+                    break;
+                }
+                placed.push_back(backward ? reverse_complement_alignment(on_walk, [&](nid_t id) {
+                    return (int64_t)graph.length(id);
+                }) : on_walk);
+            }
+            if (placed.size() == records.size()) {
+                moved[name] = std::move(placed);
+            } else {
+                ++counts.not_moved;
+            }
+        }
+    }
+    // A read is moved only where the GAF has exactly the records that were aligned.
+    auto each_line = [&](const function<void(string&)>& visit) {
+        BGZF* file = bgzf_open(in.c_str(), "r");
+        if (file == nullptr) {
+            throw std::runtime_error("cannot read " + in);
+        }
+        kstring_t line{0, 0, nullptr};
+        while (bgzf_getline(file, '\n', &line) >= 0) {
+            string text(line.s, line.l);
+            visit(text);
+        }
+        free(line.s);
+        bgzf_close(file);
+    };
+    if (!moved.empty()) {
+        map<string, size_t> records_of;
+        each_line([&](string& text) {
+            const string name = text.substr(0, text.find('\t'));
+            if (moved.contains(name)) {
+                ++records_of[name];
+            }
+        });
+        std::erase_if(moved, [&](const auto& read) {
+            const bool keep = records_of[read.first] == read.second.size();
+            counts.not_moved += (size_t)!keep;
+            return !keep;
+        });
+    }
+    BGZF* written = bgzf_open(out.c_str(), "w");
+    if (written == nullptr) {
+        throw std::runtime_error("cannot write " + out);
+    }
+    bgzf_mt(written, std::max(1, omp_get_max_threads()), 256);
+    auto put = [&](const string& text) {
+        if (bgzf_write(written, text.data(), text.size()) < 0) {
+            throw std::runtime_error("cannot write " + out);
+        }
+    };
+    unordered_set<string> done;
+    each_line([&](string& text) {
+        if (text.empty() || text[0] == '@') {
+            put(text + "\n");
+            return;
+        }
+        ++counts.records;
+        const string name = text.substr(0, text.find('\t'));
+        const optional<pair<int, size_t>> strand = strand_of(name);
+        const string tags = strand ? "\tHP:i:" + to_string(strand->first + 1) + "\tPS:i:"
+                                         + to_string(strand->second)
+                                   : string();
+        counts.tagged += (size_t)strand.has_value();
+        if (const auto found = moved.find(name); found != moved.end()) {
+            if (done.insert(name).second) {
+                ++counts.moved_reads;
+                for (const Alignment& aln : found->second) {
+                    stringstream record;
+                    record << vg::io::alignment_to_gaf(output_length, output_sequence, aln);
+                    put(record.str() + tags + "\n");
+                    ++counts.moved_records;
+                    if (check) {
+                        // The record read back must be the alignment, on nodes of the graph.
+                        Alignment back;
+                        gafkluge::GafRecord parsed;
+                        gafkluge::parse_gaf_record(record.str(), parsed);
+                        vg::io::gaf_to_alignment(output_length, output_sequence, parsed, back);
+                        if (back.sequence() != aln.sequence() || back.path().mapping_size() == 0) {
+                            cerr << "[vg call] graph-out check FAILED: moved record of " << name
+                                 << " does not read back" << endl;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if (split) {
+            // Give the record's walk in the output nodes, dropping pieces it does not reach.
+            vector<string> field = split_delims_keep_empty(text, "\t");
+            if (field.size() > 8 && !field[5].empty() && (field[5][0] == '>' || field[5][0] == '<')) {
+                vector<gbwt::node_type> walk;
+                for (size_t at = 0; at < field[5].size();) {
+                    const size_t next = field[5].find_first_of("<>", at + 1);
+                    const nid_t id = std::stoll(field[5].substr(at + 1, next - at - 1));
+                    graph.translate(gbwt::Node::encode(id, field[5][at] == '<'), walk);
+                    at = next == string::npos ? field[5].size() : next;
+                }
+                size_t start = std::stoull(field[7]);
+                size_t end = std::stoull(field[8]);
+                size_t total = 0;
+                for (gbwt::node_type step : walk) {
+                    total += graph.length(gbwt::Node::id(step));
+                }
+                while (walk.size() > 1 && graph.length(gbwt::Node::id(walk.front())) <= start) {
+                    const size_t gone = graph.length(gbwt::Node::id(walk.front()));
+                    start -= gone;
+                    end -= gone;
+                    total -= gone;
+                    walk.erase(walk.begin());
+                }
+                while (walk.size() > 1 && total - graph.length(gbwt::Node::id(walk.back())) >= end) {
+                    total -= graph.length(gbwt::Node::id(walk.back()));
+                    walk.pop_back();
+                }
+                field[5].clear();
+                for (gbwt::node_type step : walk) {
+                    field[5] += (gbwt::Node::is_reverse(step) ? "<" : ">") + to_string(gbwt::Node::id(step));
+                }
+                field[6] = to_string(total);
+                field[7] = to_string(start);
+                field[8] = to_string(end);
+                text = join_delim(field, '\t');
+            }
+        }
+        put(text + tags + "\n");
+    });
+    if (bgzf_close(written) != 0) {
+        throw std::runtime_error("cannot write " + out);
+    }
+    return counts;
+}
+
+vector<string> check_graph_out(const OutputGraph& graph, const vector<CalledPath>& paths,
+                               const HandleGraph& input) {
+    vector<string> failures;
+    for (size_t k = 0; k < paths.size(); ++k) {
+        string expected;
+        for (const CalledPath::Step& step : paths[k].steps) {
+            expected += step_bases(input, step) + step.after;
+        }
+        string spelled;
+        for (gbwt::node_type step : graph.walks()[k]) {
+            spelled += graph.sequence(gbwt::Node::id(step), gbwt::Node::is_reverse(step));
+        }
+        if (spelled != expected) {
+            failures.push_back(paths[k].contig + " strand " + to_string(paths[k].strand) + " PS "
+                               + to_string(paths[k].phase_set) + ": the path spells "
+                               + to_string(spelled.size()) + " bases, not the strand's "
+                               + to_string(expected.size()));
+        }
+    }
+    return failures;
+}
+
+}

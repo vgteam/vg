@@ -1,3 +1,4 @@
+#include <cmath>
 #include <limits>
 
 #include "read_strand_table.hpp"
@@ -65,6 +66,21 @@ bool ReadStrandTable::site_own_strand_log_odds(size_t record_key,
     }
     site_own_log_odds(*site->second, phase_flips.contains(record_key), out);
     return true;
+}
+
+optional<pair<int, size_t>> ReadStrandTable::read_strand_of(std::string_view read_name) const {
+    if (lambda.empty() || calibration.temper <= 0.0) {
+        return std::nullopt;
+    }
+    const auto found = lambda.find((uint64_t)std::hash<std::string_view>{}(read_name));
+    if (found == lambda.end() || found->second.multi_phase_set) {
+        return std::nullopt;
+    }
+    const double log_odds = read_strand(found->second, NO_RUN, false, 0.0).log_odds;
+    if (log_odds == 0.0 || std::isnan(log_odds)) {
+        return std::nullopt;
+    }
+    return make_pair(log_odds > 0.0 ? 0 : 1, found->second.phase_set);
 }
 
 double ReadStrandTable::read_strand_log_odds(size_t record_key, std::string_view read_name,

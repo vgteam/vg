@@ -97,6 +97,10 @@ struct CallOptions {
     bool mosaic_connect_unexplained = true;
     // Whether the mosaic also gives the called allele wherever a strand's haplotype spells another.
     bool mosaic_exact = false;
+    // The output graph (as GFA) and GAF, and whether the graph's nodes are split at changes.
+    string graph_out;
+    string gaf_out;
+    bool graph_out_split = false;
     // Whether each top-level snarl is written as the base-level differences of its called
     // haplotypes from its reference allele. Without --flatten-records, set_up_linkage turns it on
     // with nested calling and phasing, unless the records are one per snarl (-a or
@@ -547,6 +551,14 @@ void help_call(char** argv) {
          << "      --no-mosaic-patch-gaps" << endl
          << "                            leave a gap where no haplotype can be followed," << endl
          << "                            instead of filling it with the reference" << endl
+         << "  output graph and GAF:" << endl
+         << "      --graph-out FILE      write the input graph with the called strands as" << endl
+         << "                            paths of sample <sample>.vgcall to FILE, as GFA" << endl
+         << "      --gaf-out FILE        write the --gaf-reads records to FILE (BGZF), with" << endl
+         << "                            each read's strand, and the reads of a rebuilt" << endl
+         << "                            allele aligned to it" << endl
+         << "      --graph-out-split     split input nodes where a called change begins or" << endl
+         << "                            ends, writing FILE.translation" << endl
          << "  quality reporting (does not change genotypes):" << endl
          << "      --no-share-quality    do not scale GQ by the fraction of reads the" << endl
          << "                            called genotype explains (GQI is never scaled)" << endl
@@ -725,6 +737,9 @@ constexpr int OPT_READ_CONSENSUS = 1126;
 constexpr int OPT_CONSENSUS_MIN_GAIN = 1127;
 constexpr int OPT_FLATTEN_DISTANCE = 1132;
 constexpr int OPT_ASSEMBLE_ALLELES = 1133;
+constexpr int OPT_GRAPH_OUT = 1134;
+constexpr int OPT_GAF_OUT = 1135;
+constexpr int OPT_GRAPH_OUT_SPLIT = 1136;
 
 /// Return the long options of vg call, grouped by the subsystem they configure, by its name.
 /// Every subsystem with a switch is part of the read-likelihood genotyper.
@@ -829,6 +844,8 @@ static map<string, OptionGroup> call_option_groups() {
             {"flatten-records", no_argument, nullptr, OPT_FLATTEN_RECORDS},
             {"phased", no_argument, nullptr, OPT_PHASED},
             {"mosaic-out", required_argument, nullptr, OPT_MOSAIC_OUT},
+            {"graph-out", required_argument, nullptr, OPT_GRAPH_OUT},
+            {"gaf-out", required_argument, nullptr, OPT_GAF_OUT},
             {"anchors-out", required_argument, nullptr, OPT_ANCHORS_OUT},
             {"read-min-mapq", required_argument, nullptr, OPT_READ_MIN_MAPQ},
             {"gam-index", required_argument, nullptr, OPT_GAM_INDEX},
@@ -866,6 +883,10 @@ static map<string, OptionGroup> call_option_groups() {
             {"no-mosaic-nested", no_argument, nullptr, OPT_NO_MOSAIC_NESTED},
             {"mosaic-break-unexplained", no_argument, nullptr, OPT_MOSAIC_BREAK_UNEXPL},
             {"mosaic-exact", no_argument, nullptr, OPT_MOSAIC_EXACT},
+        }}},
+        {"the output graph and GAF", {"--graph-out or --gaf-out", "the read-likelihood genotyper",
+         [](const CallOptions& opts) { return !opts.graph_out.empty() || !opts.gaf_out.empty(); }, {
+            {"graph-out-split", no_argument, nullptr, OPT_GRAPH_OUT_SPLIT},
         }}},
         // Re-genotyping needs read phasing, so it is off without it, even where a preset turned it
         // on.
@@ -962,6 +983,15 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_NO_MOSAIC_NESTED:
         opts.mosaic_keep_nested = false;
+        break;
+    case OPT_GRAPH_OUT:
+        opts.graph_out = optarg;
+        break;
+    case OPT_GAF_OUT:
+        opts.gaf_out = optarg;
+        break;
+    case OPT_GRAPH_OUT_SPLIT:
+        opts.graph_out_split = true;
         break;
     case OPT_MOSAIC_EXACT:
         opts.mosaic_exact = true;
@@ -2239,6 +2269,15 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
         logger.error() << "--mosaic-out needs the linkage model, which needs haplotype "
                        << "enumeration (-z or -g) and --read-likelihood" << endl;
     }
+    if ((!opts.graph_out.empty() || !opts.gaf_out.empty())
+        && (opts.linkage_weight <= 0.0 || !opts.phased_output)) {
+        // The called paths are the strands of the phase, as the exact mosaic rebuilds them.
+        logger.error() << "--graph-out and --gaf-out need the phase the linkage model gives each "
+                       << "site (--phased), which needs haplotype enumeration (-z or -g)" << endl;
+    }
+    if (!opts.gaf_out.empty() && opts.reads.gaf.empty()) {
+        logger.error() << "--gaf-out needs --gaf-reads, whose records it writes" << endl;
+    }
     if (!opts.mosaic_out.empty() && opts.is_explicit("phased") && !opts.phased_output) {
         // The mosaic is written from the phasing, so it cannot be written without it.
         logger.error() << "--mosaic-out cannot be combined with --no-phased, because the mosaic "
@@ -2638,7 +2677,14 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
                 .patch_gaps = opts.mosaic_patch_gaps,
                 .keep_nested = opts.mosaic_keep_nested,
                 .connect_unexplained = opts.mosaic_connect_unexplained,
-                .exact = opts.mosaic_exact,
+                .exact = opts.mosaic_exact || !opts.graph_out.empty() || !opts.gaf_out.empty(),
+                .called_paths = !opts.graph_out.empty() || !opts.gaf_out.empty(),
+            };
+            settings.graph_out = multipass::GraphOutParams{
+                .graph_path = opts.graph_out,
+                .gaf_path = opts.gaf_out,
+                .split = opts.graph_out_split,
+                .reads_gaf = opts.reads.gaf,
             };
         }
         // Nested calling with phasing writes flat records, since the phase says which strand
@@ -2902,6 +2948,18 @@ int main_call(int argc, char** argv) {
     }
 
     ReferenceSelection refs = select_reference_paths(opts, loaded, logger);
+
+    // The output graph is the input GBZ with a new sample, which it must not have already.
+    if (!opts.graph_out.empty() || !opts.gaf_out.empty()) {
+        if (!loaded.gbz_graph || loaded.gbwt_index != &loaded.gbz_graph->gbz.index) {
+            logger.error() << "--graph-out and --gaf-out need a GBZ whose haplotypes are the panel" << endl;
+        }
+        const gbwt::Metadata& metadata = loaded.gbz_graph->gbz.index.metadata;
+        if (metadata.hasSampleNames()
+            && metadata.sample(opts.sample_name + ".vgcall") < metadata.samples()) {
+            logger.error() << "the graph already has sample " << opts.sample_name << ".vgcall" << endl;
+        }
+    }
 
     // Load or compute the snarls
     unique_ptr<SnarlManager> snarl_manager = find_call_snarls(opts, loaded.graph, logger);

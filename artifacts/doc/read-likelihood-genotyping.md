@@ -1189,6 +1189,66 @@ does not cross, and two records of edit sites that take one base are the other r
 record with no allele for a strand says that the strand does not cross the site, so a strand that
 crosses such a site is reported as a difference.
 
+### Output graph and GAF (`--graph-out`, `--gaf-out`)
+
+`--graph-out FILE` writes the input graph with the sample's strands as paths of a new sample, and
+`--gaf-out FILE` writes the input alignments with the strand of each read. Each can be used
+alone. Both need a GBZ whose haplotypes are the panel and the phase (`--phased`); the run is refused
+where the graph already has the new sample. The strands are those of the [exact
+mosaic](#called-alleles---mosaic-exact), which either option makes exact, so its paths are the
+strands `mosaic_to_path.py` rebuilds from the mosaic. The graph used for calling does not change.
+
+**The graph** is written as GFA, with the node IDs of the input graph. It has every node of the
+input graph, every path of the input GBZ as a W-line (a P-line for a generic path), new nodes, and
+the called paths. It has no L-lines: as in a GBZ, its edges are the steps of its paths. The
+command `vg gbwt -G FILE --max-node 0 --gbz-format -g GRAPH.gbz` makes it a GBZ.
+
+- A step of a strand whose bases are not its node's becomes new nodes with those bases, read the
+  way the node is, and bases the strand has after a step on no node become new nodes there. A
+  node whose bases are all deleted is left out of the path, which then takes a new edge.
+- With `--graph-out-split`, an input node with such a change is cut where the change begins and
+  ends: its first and last changed bases, found as the bases the step's bases and the node's
+  share at the front and at the back. The pieces take new IDs, every path through the node takes
+  the pieces, and a new node holds only the changed bases. `FILE.translation` gives each cut node
+  and its pieces in order, one per line, tab-separated, the pieces separated by commas.
+  Otherwise every input node keeps its ID and bases, and a new node repeats the unchanged bases of
+  its node.
+- New IDs follow the largest input ID: pieces first, in the order of the input nodes, then new
+  nodes, in the order of the input node they replace or follow. Two identical changes to one node
+  share their new nodes. No new node is longer than 1024 bases.
+
+**The called paths.** The sample is `SAMPLE.vgcall`, for `--sample SAMPLE`. Haplotype 1 is strand
+0 and haplotype 2 strand 1; a haploid contig has haplotype 1 only. The contig is the VCF's. Each
+strand's walk is cut into stretches, each a path whose start field, the phase block of a GBZ path,
+is the VCF `PS` of its sites:
+
+- at the start bound node of a top-level site whose `PS` differs from the site before it, which
+  both stretches visit;
+- around a top-level site whose record has no phase, and, on strand 1, around a top-level site
+  with one copy: the stretch before it ends at its start bound node and the next starts at its
+  end bound node;
+- where the walk ends, as at a gap in the mosaic.
+
+The part of a walk with no phased top-level site is in no path.
+
+**The GAF** (BGZF) has every record of `--gaf-reads`, in order. A read has a strand where the sum of
+its strand log-odds over its sites (see [read phasing](#from-the-reads)), in one phase set, is not
+0: strand 0 where it is positive. Each record of such a read ends with `HP:i:` (1 for strand 0, 2
+for strand 1) and `PS:i:` with the phase set's `PS`; the records of other reads are as they were.
+
+At a top-level site where a strand is called with an [assembled
+allele](#alleles-assembled-from-the-reads---assemble-alleles), each read on that strand that was
+aligned to the allele by each of its records, and has no other record in the GAF, is written as
+those alignments in place of its records. They are put on the strand's path from the allele's
+flanks: an alignment's bases on the allele with flanks are the path's bases from the site's start
+bound node less the flank before it. The read is left as it was where an alignment leaves the
+path, or the path does not have a base that the alignment matches. Its sequence is the whole read,
+so a clipped end is the part of the read outside the aligned interval. With `--graph-out-split`
+every record's walk is given in the output nodes.
+
+With `VG_CHECK_GRAPH_OUT` set, `vg call` checks that each called path spells its strand, and that
+each moved record reads back as an alignment on the output graph.
+
 ### Assembly anchors (`--anchors-out`)
 
 The anchor file records, for each genotyped site, which reads support which of the sample's
@@ -1385,8 +1445,8 @@ also turns off a setting that a preset turned on.
 
 The table includes general `vg call` options: `--pack`, `--gbwt`, `--gbz`, `--max-snarl-edges`,
 the Ploidy row, `--cluster` and `--cluster-min-len`. Its other options are rejected without `--read-likelihood`. The options
-that modify `--anchors-out` (`--no-off-ref-nesting` among them), `--mosaic-out` and `--regenotype`
-are also rejected when those are not in use. Other general options used on this page, such as
+that modify `--anchors-out` (`--no-off-ref-nesting` among them), `--mosaic-out`, `--graph-out` or
+`--gaf-out`, and `--regenotype` are also rejected when those are not in use. Other general options used on this page, such as
 `--genotype-snarls`, `--sample`, `--snarls`, `--ref-path`, `--path-prefix`, `--ref-sample`,
 `--all-snarls`, `--translation` and `--gbz-translation`, are described by `vg call --help`.
 `--read-likelihood` cannot be combined with `--bottom-up`, `--top-down`, `--star-allele`,
@@ -1410,6 +1470,7 @@ are also rejected when those are not in use. Other general options used on this 
 | [Quality fields](#options-that-change-the-fields) | `--no-share-quality`, `--depth-quality`, `--min-confidence` |
 | [Allele merging](#options-that-change-the-fields) | `--cluster`, `--cluster-min-len` |
 | [Mosaic](#mosaic---mosaic-out) | `--mosaic-out`, `--mosaic-patch-gaps`, `--no-mosaic-patch-gaps`, `--no-mosaic-nested`, `--mosaic-break-unexplained`, `--mosaic-exact` |
+| [Output graph and GAF](#output-graph-and-gaf---graph-out---gaf-out) | `--graph-out`, `--gaf-out`, `--graph-out-split` |
 | [Anchors](#assembly-anchors---anchors-out) | `--anchors-out`, `--anchors-fill`, `--anchors-reads`, `--anchors-min-gqn`, `--anchors-min-q`, `--anchors-het-only`, `--anchors-leaf-only`, `--anchors-keep-off-call`, `--anchors-end-new`, `--anchors-phase-hets`, `--no-anchors-phase-hets`, `--anchors-hom-split`, `--split-min-q`, `--split-min-side` |
 | Presets | `--preset` |
 

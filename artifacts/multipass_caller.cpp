@@ -1271,6 +1271,15 @@ void MultiPassCaller::render_retained_records() {
                         if (!edit_site) {
                             splicer.strand_walk(site, strand, walk, steps);
                             kept.add_site(graph, site.record_key, strand, walk, steps);
+                            if (graph_out.enabled() && !walk.empty()
+                                && *trav < (int)site.alleles.realigned.size()
+                                && site.alleles.realigned[*trav] != nullptr) {
+                                rebuilt_reads.push_back(RebuiltSiteReads{
+                                    strand,
+                                    gbwt::Node::encode(graph.get_id(walk.front()), graph.get_is_reverse(walk.front())),
+                                    gbwt::Node::encode(graph.get_id(walk.back()), graph.get_is_reverse(walk.back())),
+                                    site.alleles.realigned[*trav]});
+                            }
                         } else if (!site.alleles.spelled_by_walk(*trav)) {
                             kept.add_edit_site(graph, site.record_key, strand,
                                                site.alleles.walks[*trav],
@@ -1600,8 +1609,58 @@ void MultiPassCaller::finalise_linkage_outputs() {
         }
         // An exact mosaic also covers the genotyped sites with no record, since a strand's
         // haplotype can take another allele than the called one there too.
+        mosaic_writer.unphased_records() = std::move(unphased_records);
         mosaic_writer.write(written, panel_lookup, sample_name, &phase_table.calls(), &graph);
+        if (graph_out.enabled()) {
+            write_graph_out();
+        }
     }
+}
+
+void MultiPassCaller::write_graph_out() {
+    const vector<CalledPath>& paths = mosaic_writer.called_paths();
+    OutputGraph out(graph, paths, graph_out.split);
+    cerr << "[vg call] graph-out: " << paths.size() << " called paths, " << out.new_nodes()
+         << " new nodes, " << out.split_nodes() << " nodes split" << endl;
+    if (getenv("VG_CHECK_GRAPH_OUT") != nullptr) {
+        const vector<string> failures = check_graph_out(out, paths, graph);
+        cerr << "[vg call] graph-out check: " << paths.size() << " paths, " << failures.size()
+             << " FAILED" << endl;
+        for (const string& failure : failures) {
+            cerr << "[vg call] graph-out check FAILED: " << failure << endl;
+        }
+    }
+    if (!graph_out.graph_path.empty()) {
+        ofstream file(graph_out.graph_path);
+        out.write_gfa(file, *panel_lookup.gbwt(), paths, sample_name + ".vgcall");
+        if (graph_out.split) {
+            ofstream table(graph_out.graph_path + ".translation");
+            out.write_translation(table);
+        }
+    }
+    if (!graph_out.gaf_path.empty()) {
+        // A read's PS is the VCF's, which names its phase set within the contig.
+        vector<size_t> phase_set_of(phase_set_ids.size());
+        for (const auto& [contig_and_ps, id] : phase_set_ids) {
+            phase_set_of[id] = contig_and_ps.second;
+        }
+        const GafCounts counts = write_gaf(
+            graph_out.reads_gaf, graph_out.gaf_path, out, paths, rebuilt_reads,
+            [&](string_view name) -> optional<pair<int, size_t>> {
+                optional<pair<int, size_t>> found = read_strands.read_strand_of(name);
+                if (found && found->second < phase_set_of.size()) {
+                    found->second = phase_set_of[found->second];
+                    return found;
+                }
+                return std::nullopt;
+            },
+            graph_out.split);
+        cerr << "[vg call] gaf-out: " << counts.records << " records, " << counts.tagged
+             << " with a strand; " << counts.moved_reads << " reads moved to a rebuilt allele as "
+             << counts.moved_records << " records, " << counts.not_moved << " left as they were"
+             << endl;
+    }
+    rebuilt_reads.clear();
 }
 
 bool MultiPassCaller::is_symbolically_reference(const StagedSite& site, int trav_idx,
@@ -1652,6 +1711,7 @@ void MultiPassCaller::configure(const Settings& settings) {
         set_linkage(settings.linkage, settings.gbwt, settings.sequence_to_haplotype);
         set_emit_phasing(settings.emit_phasing);
         set_mosaic_out(settings.mosaic);
+        graph_out = settings.graph_out;
     }
     if (!settings.anchors_path.empty()) {
         set_anchors_out(settings.anchors_path, settings.anchor_params, settings.anchors_graph_name,
@@ -1686,12 +1746,20 @@ int64_t MultiPassCaller::phase_record_genotype(size_t record_key,
         return -1;
     }
     const LinkageCollector::PhaseCall& phase = *found;
-    if (!orders_strands(phase)) {
+    // The output graph's paths break where a record has no phase.
+    auto unphased = [&]() {
+        if (graph_out.enabled()) {
+            std::lock_guard<std::mutex> lock(unphased_mutex);
+            unphased_records.insert(record_key);
+        }
         return -1;
+    };
+    if (!orders_strands(phase)) {
+        return unphased();
     }
     if (!phased_gt(phase, site_genotype, trav_to_allele, gt)) {
         ++phase_declined;
-        return -1;
+        return unphased();
     }
     return (int64_t)phase.phase_set;
 }

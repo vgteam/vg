@@ -1,0 +1,236 @@
+/// \file graph_out.cpp
+///
+/// Unit tests for the output graph and GAF.
+
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <unistd.h>
+
+#include <bdsg/hash_graph.hpp>
+#include <gbwt/dynamic_gbwt.h>
+#include <htslib/bgzf.h>
+#include <htslib/kstring.h>
+
+#include "../../src/unittest/catch.hpp"
+#include "../graph_out.hpp"
+
+namespace vg {
+namespace unittest {
+
+using namespace vg::multipass;
+
+/// The graph 1 ACGTACGT -> 2 GG -> 3 TTTT.
+static void make_line(bdsg::HashGraph& graph) {
+    const handle_t a = graph.create_handle("ACGTACGT", 1);
+    const handle_t b = graph.create_handle("GG", 2);
+    const handle_t c = graph.create_handle("TTTT", 3);
+    graph.create_edge(a, b);
+    graph.create_edge(b, c);
+}
+
+static CalledPath::Step step(nid_t id, bool reverse = false) {
+    return CalledPath::Step{.node = gbwt::Node::encode(id, reverse)};
+}
+
+static CalledPath::Step changed(nid_t id, const string& bases, bool reverse = false) {
+    return CalledPath::Step{.node = gbwt::Node::encode(id, reverse), .changed = true, .bases = bases};
+}
+
+static string spell(const OutputGraph& out, const vector<gbwt::node_type>& walk) {
+    string bases;
+    for (gbwt::node_type visit : walk) {
+        bases += out.sequence(gbwt::Node::id(visit), gbwt::Node::is_reverse(visit));
+    }
+    return bases;
+}
+
+TEST_CASE("A changed step becomes a new node with its bases, and identical changes share it",
+          "[graph_out]") {
+    bdsg::HashGraph graph;
+    make_line(graph);
+    CalledPath first{"chr1", 0, 100, {step(1), changed(2, "GA"), step(3)}};
+    first.steps[2].after = "CC";
+    // The same change read backwards, and node 2 deleted.
+    CalledPath second{"chr1", 1, 100, {step(3, true), changed(2, "TC", true), step(1, true)}};
+    CalledPath third{"chr1", 1, 200, {step(1), changed(2, ""), step(3)}};
+    const OutputGraph out(graph, {first, second, third}, false);
+    REQUIRE(out.new_nodes() == 2);
+    REQUIRE(out.split_nodes() == 0);
+    // New identifiers follow the input's, in the order of the input node changed or followed.
+    REQUIRE(out.walks()[0] == vector<gbwt::node_type>{gbwt::Node::encode(1, false), gbwt::Node::encode(4, false),
+                                                       gbwt::Node::encode(3, false), gbwt::Node::encode(5, false)});
+    REQUIRE(out.sequence(4, false) == "GA");
+    REQUIRE(spell(out, out.walks()[0]) == "ACGTACGTGATTTTCC");
+    REQUIRE(out.walks()[1][1] == gbwt::Node::encode(4, true));
+    REQUIRE(out.walks()[2] == vector<gbwt::node_type>{gbwt::Node::encode(1, false), gbwt::Node::encode(3, false)});
+    REQUIRE(check_graph_out(out, {first, second, third}, graph).empty());
+}
+
+TEST_CASE("A long change is cut into nodes of at most the node length", "[graph_out]") {
+    bdsg::HashGraph graph;
+    make_line(graph);
+    const string inserted(OutputGraph::max_node_length + 10, 'A');
+    const OutputGraph out(graph, {CalledPath{"chr1", 0, 1, {step(1), changed(2, "GG" + inserted), step(3)}}}, false);
+    REQUIRE(out.new_nodes() == 2);
+    REQUIRE(out.length(4) == OutputGraph::max_node_length);
+    REQUIRE(spell(out, out.walks()[0]) == "ACGTACGTGG" + inserted + "TTTT");
+}
+
+TEST_CASE("The split form cuts a node where a change begins and ends", "[graph_out]") {
+    bdsg::HashGraph graph;
+    make_line(graph);
+    // The fifth base of ACGTACGT becomes T on strand 0, and the fourth becomes A on strand 1,
+    // which reads the node backwards.
+    const vector<CalledPath> paths{CalledPath{"chr1", 0, 1, {changed(1, "ACGTTCGT"), step(2)}},
+                                   CalledPath{"chr1", 1, 1, {step(2, true), changed(1, "ACGTTCGT", true)}}};
+    const OutputGraph out(graph, paths, true);
+    REQUIRE(out.split_nodes() == 1);
+    // Pieces first: 4 ACG, 5 T, 6 A, 7 CGT; then the new nodes T (for the fifth base) and A.
+    REQUIRE(out.sequence(4, false) == "ACG");
+    REQUIRE(out.sequence(7, false) == "CGT");
+    vector<gbwt::node_type> pieces;
+    out.translate(gbwt::Node::encode(1, true), pieces);
+    REQUIRE(pieces == vector<gbwt::node_type>{gbwt::Node::encode(7, true), gbwt::Node::encode(6, true),
+                                              gbwt::Node::encode(5, true), gbwt::Node::encode(4, true)});
+    REQUIRE(spell(out, out.walks()[0]) == "ACGTTCGTGG");
+    REQUIRE(out.walks()[0].size() == 5);
+    REQUIRE(spell(out, out.walks()[1]) == "CCACGTTCGT");
+    REQUIRE(check_graph_out(out, paths, graph).empty());
+    stringstream table;
+    out.write_translation(table);
+    REQUIRE(table.str() == "1\t4,5,6,7\n");
+}
+
+TEST_CASE("The GFA has every input path and each called path as a walk of the called sample",
+          "[graph_out]") {
+    bdsg::HashGraph graph;
+    make_line(graph);
+    gbwt::vector_type text;
+    for (gbwt::node_type visit : {gbwt::Node::encode(1, false), gbwt::Node::encode(2, false),
+                                  gbwt::Node::encode(3, false), gbwt::node_type(gbwt::ENDMARKER),
+                                  gbwt::Node::encode(3, true), gbwt::Node::encode(2, true),
+                                  gbwt::Node::encode(1, true), gbwt::node_type(gbwt::ENDMARKER)}) {
+        text.push_back((gbwt::vector_type::value_type)visit);
+    }
+    gbwt::DynamicGBWT dynamic_gbwt;
+    dynamic_gbwt.insert(text, true);
+    gbwt::GBWT index(dynamic_gbwt);
+    index.addMetadata();
+    index.metadata.setSamples({"REF"});
+    index.metadata.setContigs({"chr1"});
+    index.metadata.setHaplotypes(1);
+    index.metadata.addPath(0, 0, 0, 0);
+    const vector<CalledPath> paths{CalledPath{"chr1", 1, 1234, {step(1), changed(2, "GA"), step(3)}}};
+    const OutputGraph out(graph, paths, false);
+    stringstream gfa;
+    out.write_gfa(gfa, index, paths, "HG002.vgcall");
+    REQUIRE(gfa.str() == "H\tVN:Z:1.1\nS\t1\tACGTACGT\nS\t2\tGG\nS\t3\tTTTT\nS\t4\tGA\n"
+                         "W\tREF\t0\tchr1\t0\t14\t>1>2>3\n"
+                         "W\tHG002.vgcall\t2\tchr1\t1234\t1248\t>1>4>3\n");
+}
+
+TEST_CASE("An alignment to a rebuilt allele is put on the called path", "[graph_out]") {
+    bdsg::HashGraph graph;
+    make_line(graph);
+    const OutputGraph out(graph, {CalledPath{"chr1", 0, 1, {step(1), changed(2, "GA"), step(3)}}}, false);
+    auto sequence = [&](nid_t id, bool reverse) { return out.sequence(id, reverse); };
+    // The allele with flanks is CC + ACGTACGTGATTTT; the read matches GTACGTGA, then has T for T
+    // and a soft clip of 2.
+    Alignment read;
+    read.set_sequence("GTACGTGATGG");
+    Mapping* mapping = read.mutable_path()->add_mapping();
+    mapping->mutable_position()->set_node_id(1);
+    mapping->mutable_position()->set_offset(4);
+    Edit* match = mapping->add_edit();
+    match->set_from_length(9);
+    match->set_to_length(9);
+    Edit* clip = mapping->add_edit();
+    clip->set_to_length(2);
+    clip->set_sequence("GG");
+    Alignment placed;
+    REQUIRE(place_on_walk(read, -2, out.walks()[0], sequence, placed));
+    // Node 1 from offset 2, all of node 4, and the first base of node 3, where the clip goes.
+    REQUIRE(placed.path().mapping_size() == 3);
+    REQUIRE(placed.path().mapping(0).position().node_id() == 1);
+    REQUIRE(placed.path().mapping(0).position().offset() == 2);
+    REQUIRE(placed.path().mapping(1).position().node_id() == 4);
+    REQUIRE(placed.path().mapping(2).position().node_id() == 3);
+    REQUIRE(placed.path().mapping(2).edit_size() == 2);
+    REQUIRE(placed.path().mapping(2).edit(1).sequence() == "GG");
+    // A matched base that the path does not have.
+    read.set_sequence("GTACGTGGTGG");
+    REQUIRE(!place_on_walk(read, -2, out.walks()[0], sequence, placed));
+    // Off the end of the path.
+    read.set_sequence("GTACGTGATGG");
+    REQUIRE(!place_on_walk(read, 20, out.walks()[0], sequence, placed));
+}
+
+/// Return the lines of a BGZF file.
+static vector<string> read_lines(const string& path) {
+    vector<string> lines;
+    BGZF* file = bgzf_open(path.c_str(), "r");
+    kstring_t line{0, 0, nullptr};
+    while (bgzf_getline(file, '\n', &line) >= 0) {
+        lines.emplace_back(line.s, line.l);
+    }
+    free(line.s);
+    bgzf_close(file);
+    return lines;
+}
+
+TEST_CASE("The GAF tags reads with their strand and moves the reads of a rebuilt allele whole",
+          "[graph_out]") {
+    bdsg::HashGraph graph;
+    make_line(graph);
+    const vector<CalledPath> paths{CalledPath{"chr1", 0, 1, {step(1), changed(2, "GA"), step(3)}}};
+    const OutputGraph out(graph, paths, false);
+    char in_name[] = "graph_out_in_XXXXXX";
+    close(mkstemp(in_name));
+    {
+        ofstream in(in_name);
+        in << "kept\t4\t0\t4\t+\t>1\t8\t0\t4\t4\t4\t60\n"
+           << "moved\t4\t0\t4\t+\t>2\t2\t0\t2\t2\t2\t60\n"
+           << "plain\t4\t0\t4\t+\t>3\t4\t0\t4\t4\t4\t60\n";
+    }
+    // The read "moved", aligned to the allele with 2 bases of flank, CC + ACGTACGTGATTTT.
+    auto reads = make_shared<RealignedReads>();
+    reads->site_from = 2;
+    reads->site_to = 16;
+    reads->length = 16;
+    Alignment aligned;
+    aligned.set_name("moved");
+    aligned.set_sequence("GTGATT");
+    Mapping* mapping = aligned.mutable_path()->add_mapping();
+    mapping->mutable_position()->set_node_id(1);
+    mapping->mutable_position()->set_offset(8);
+    Edit* match = mapping->add_edit();
+    match->set_from_length(6);
+    match->set_to_length(6);
+    reads->by_read["moved"] = {aligned};
+    const vector<RebuiltSiteReads> rebuilt{RebuiltSiteReads{0, gbwt::Node::encode(1, false),
+                                                            gbwt::Node::encode(3, false), reads}};
+    auto strand_of = [](string_view name) -> optional<pair<int, size_t>> {
+        if (name == "plain") {
+            return std::nullopt;
+        }
+        return make_pair(0, (size_t)1);
+    };
+    const string out_name = string(in_name) + ".gaf.gz";
+    const GafCounts counts = write_gaf(in_name, out_name, out, paths, rebuilt, strand_of, false);
+    const vector<string> lines = read_lines(out_name);
+    std::remove(in_name);
+    std::remove(out_name.c_str());
+    REQUIRE(counts.records == 3);
+    REQUIRE(counts.tagged == 2);
+    REQUIRE(counts.moved_reads == 1);
+    REQUIRE(lines.size() == 3);
+    REQUIRE(lines[0] == "kept\t4\t0\t4\t+\t>1\t8\t0\t4\t4\t4\t60\tHP:i:1\tPS:i:1");
+    REQUIRE(lines[1].substr(0, lines[1].find('\t')) == "moved");
+    REQUIRE(lines[1].find("\t>1>4>3\t") != string::npos);
+    REQUIRE(lines[1].ends_with("\tHP:i:1\tPS:i:1"));
+    REQUIRE(lines[2] == "plain\t4\t0\t4\t+\t>3\t4\t0\t4\t4\t4\t60");
+}
+
+}
+}

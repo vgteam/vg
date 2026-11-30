@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "linkage_model.hpp"
@@ -47,6 +48,33 @@ struct MosaicParams {
     /// haplotypes spell, so that the strand rebuilt from the file is the strand the records
     /// describe. The `H` rows are the same either way.
     bool exact = false;
+    /// Rebuild each strand as the exact mosaic gives it and keep its phased stretches as called
+    /// paths (see `MosaicWriter::called_paths`), for the output graph. Needs `exact`. The file is
+    /// written only where `path` is set.
+    bool called_paths = false;
+};
+
+/**
+ * One phased stretch of one strand, as the exact mosaic rebuilds the strand: a walk with the
+ * bases of its steps. It is a path of the called sample in the output graph.
+ */
+struct CalledPath {
+    /// One step of the walk.
+    struct Step {
+        /// The oriented node.
+        gbwt::node_type node = 0;
+        /// Whether `bases` replaces the node's bases, read along the step.
+        bool changed = false;
+        string bases;
+        /// Bases that lie after the step on no node, before the next step.
+        string after;
+    };
+    string contig;
+    /// The strand, 0 or 1.
+    int strand = 0;
+    /// The VCF `PS` of the stretch.
+    size_t phase_set = 0;
+    vector<Step> steps;
 };
 
 /**
@@ -196,10 +224,22 @@ public:
     void set_params(MosaicParams new_params) { params = std::move(new_params); }
 
     /// Whether a mosaic is to be written.
-    bool is_enabled() const { return !params.path.empty(); }
+    bool is_enabled() const { return !params.path.empty() || params.called_paths; }
 
     /// Whether the mosaic is to be exact, which needs `strand_alleles()` filled before `write`.
     bool is_exact() const { return is_enabled() && params.exact; }
+
+    /// The phased stretches of every strand, in the order of the contigs and then of each
+    /// strand's walk, once `write` has run with `MosaicParams::called_paths`.
+    ///
+    /// A strand's walk is cut into stretches where the `PS` of its top-level sites changes, and
+    /// around a top-level site whose record has no phase, or which has one copy, on strand 1.
+    /// Two stretches cut at a site share the visit of its start bound node; the stretch before
+    /// an unphased site ends at its start bound and the next one starts at its end bound.
+    vector<CalledPath>& called_paths() { return paths; }
+
+    /// The records whose genotypes are not phased, for `called_paths`.
+    std::unordered_set<size_t>& unphased_records() { return unphased; }
 
     /// What each strand carries at each top-level site, which an exact mosaic's `A` rows are
     /// written from.
@@ -220,6 +260,8 @@ private:
     MosaicParams params;
     MosaicCounters counters;
     StrandAlleles alleles;
+    vector<CalledPath> paths;
+    std::unordered_set<size_t> unphased;
 };
 
 }

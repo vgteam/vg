@@ -261,6 +261,10 @@ struct ExactInputs {
     const StrandAlleles* alleles = nullptr;
     /// The graph, for the sequences of nodes.
     const HandleGraph* graph = nullptr;
+    /// Where to put the strands' phased stretches, or null for none, and the records whose
+    /// genotypes are not phased.
+    vector<CalledPath>* called = nullptr;
+    const unordered_set<size_t>* unphased = nullptr;
 };
 
 /**
@@ -310,6 +314,9 @@ public:
 
     /// Count the visits.
     size_t size() const { return node.size(); }
+
+    /// Return the oriented node of visit `visit`.
+    gbwt::node_type node_at(uint32_t visit) const { return node[visit]; }
 
     /// Return the fragment of the row that visit `visit` is from.
     size_t fragment_of(uint32_t visit) const { return piece_fragment[piece[visit]]; }
@@ -514,6 +521,19 @@ private:
     /// An `A` row to print, with the visit its walk starts at.
     using AlleleRow = pair<uint32_t, string>;
 
+    /// A walk with bases put on a stretch of `visits`, from visit `first` to visit `last`, as
+    /// an `A` row puts it there.
+    struct Put {
+        uint32_t first;
+        uint32_t last;
+        vector<gbwt::node_type> walk;
+        vector<StrandAlleles::StepBases> changed;
+    };
+
+    /// Rebuild the current strand from `visits` with `puts` on it, as a reader of the file
+    /// rebuilds it, and add its phased stretches to `exact->called`.
+    void add_called_paths(vector<Put>& puts);
+
     /// Add an `A` row that puts `walk`, with the bases `changed` gives, on the crossings
     /// `found`, for each fragment that has a crossing the row changes.
     ///
@@ -587,6 +607,7 @@ void ContigRowWriter::write_allele_rows() {
     }
 
     vector<AlleleRow> rows;
+    vector<Put> puts;
     // Whether each visit lies inside a top-level snarl, between its two bounds.
     vector<uint8_t> inside(visits.size(), 0);
     // The changes the strand's edit sites make, by node.
@@ -615,6 +636,11 @@ void ContigRowWriter::write_allele_rows() {
         }
         for (const RowVisits::Crossing& crossing : found) {
             std::fill(inside.begin() + crossing.first + 1, inside.begin() + crossing.second, 1);
+            if (exact->called != nullptr) {
+                puts.push_back(Put{crossing.first, crossing.second,
+                                   {allele.walk.begin(), allele.walk.end()},
+                                   {allele.changed.begin(), allele.changed.end()}});
+            }
         }
         const size_t added = add_allele_rows(found, allele.walk, allele.changed, rows);
         if (written.count(call.record_key) == 0) {
@@ -637,6 +663,10 @@ void ContigRowWriter::write_allele_rows() {
             const StrandAlleles::StepBases changed{
                 0, reversed ? reverse_complement(bases[0]) : bases[0]};
             added += add_allele_rows(found, std::span(&visited, 1), std::span(&changed, 1), rows);
+            for (const RowVisits::Crossing& at : exact->called != nullptr ? found
+                                                 : vector<RowVisits::Crossing>()) {
+                puts.push_back(Put{at.first, at.first, {visited}, {changed}});
+            }
         }
         counters.allele_rows_node += added;
         counters.node_changes_unwritten += (size_t)(added == 0);
@@ -647,6 +677,131 @@ void ContigRowWriter::write_allele_rows() {
         out << row.second;
     }
     counters.allele_rows += rows.size();
+    if (exact->called != nullptr) {
+        add_called_paths(puts);
+    }
+}
+
+void ContigRowWriter::add_called_paths(vector<Put>& puts) {
+    // The strand's steps, as `mosaic_to_path.py` rebuilds them: a put's walk replaces the visits
+    // between its two bounds, and each step takes its entry of bases. Of two puts that change one
+    // visit, the first is kept.
+    constexpr uint32_t NONE = std::numeric_limits<uint32_t>::max();
+    std::ranges::sort(puts, {}, [](const Put& put) { return make_pair(put.first, put.last); });
+    vector<CalledPath::Step> steps;
+    vector<size_t> step_fragment;
+    vector<uint32_t> step_of_visit(visits.size(), NONE);
+    uint32_t at = 0;
+    int64_t site_end = -1;
+    int64_t node_row = -1;
+    auto take = [&](uint32_t to) {
+        for (; at < to; ++at) {
+            step_of_visit[at] = (uint32_t)steps.size();
+            steps.push_back(CalledPath::Step{.node = visits.node_at(at)});
+            step_fragment.push_back(visits.fragment_of(at));
+        }
+    };
+    for (const Put& put : puts) {
+        if ((int64_t)put.first < site_end || (put.first == put.last && put.first == node_row)) {
+            continue;
+        }
+        take(put.first + 1);
+        vector<size_t> of_step{steps.size() - 1};
+        if (put.first == put.last) {
+            node_row = put.first;
+        } else {
+            for (size_t k = 1; k + 1 < put.walk.size(); ++k) {
+                of_step.push_back(steps.size());
+                steps.push_back(CalledPath::Step{.node = put.walk[k]});
+                step_fragment.push_back(step_fragment.back());
+            }
+            at = put.last;
+            take(put.last + 1);
+            of_step.push_back(steps.size() - 1);
+            site_end = put.last;
+        }
+        for (const StrandAlleles::StepBases& entry : put.changed) {
+            CalledPath::Step& step = steps[of_step[entry.step]];
+            const size_t plus = entry.entry.find('+');
+            const string own = entry.entry.substr(0, plus);
+            if (own != "*") {
+                step.changed = true;
+                step.bases = own;
+            }
+            if (plus != string::npos) {
+                step.after = entry.entry.substr(plus + 1);
+            }
+        }
+    }
+    take((uint32_t)visits.size());
+
+    // Where the stretches are cut: at the start bound of a top-level site whose PS differs from
+    // the one before it, and around a top-level site with no phase, or, on strand 1, one copy.
+    // Each is (visit of the start bound, visit of the end bound, PS or NONE to leave it out).
+    vector<tuple<uint32_t, uint32_t, size_t>> cuts;
+    const size_t no_phase = std::numeric_limits<size_t>::max();
+    for (size_t t : strand_sites) {
+        const PhaseCall& call = sites[t];
+        if (call.level > 0) {
+            continue;
+        }
+        const bool left_out = exact->unphased->contains(call.record_key)
+                              || (strand == 1 && call.ploidy == 1);
+        for (bool reversed : {false, true}) {
+            const gbwt::node_type start = gbwt::Node::encode(reversed ? call.end_node : call.start_node, reversed);
+            const gbwt::node_type end = gbwt::Node::encode(reversed ? call.start_node : call.end_node, reversed);
+            for (const RowVisits::Crossing& crossing : visits.crossings(start, end)) {
+                cuts.emplace_back(crossing.first, crossing.second,
+                                  left_out ? no_phase : call.phase_set);
+            }
+        }
+    }
+    // A bound that the walk of another site replaced is no step of the strand.
+    std::erase_if(cuts, [&](const auto& c) {
+        return step_of_visit[get<0>(c)] == NONE || step_of_visit[get<1>(c)] == NONE;
+    });
+    std::ranges::sort(cuts);
+    // A stretch runs over steps [from, to]. One with no PS yet takes that of the next phased
+    // site, and is dropped where none follows in its fragment.
+    auto step_at = [&](uint32_t visit) { return step_of_visit[visit]; };
+    size_t from = 0;
+    size_t open_ps = no_phase;
+    auto close = [&](size_t to) {
+        if (open_ps != no_phase && to >= from && to < steps.size()) {
+            CalledPath path{sites.front().contig, strand, open_ps,
+                            vector<CalledPath::Step>(steps.begin() + (ptrdiff_t)from,
+                                                     steps.begin() + (ptrdiff_t)to + 1)};
+            // Bases after the last step lie between it and a step of another stretch.
+            path.steps.back().after.clear();
+            exact->called->push_back(std::move(path));
+        }
+        open_ps = no_phase;
+    };
+    auto cut = cuts.begin();
+    for (size_t step = 0; step < steps.size(); ++step) {
+        if (step > 0 && step_fragment[step] != step_fragment[step - 1]) {
+            close(step - 1);
+            from = step;
+        }
+        for (; cut != cuts.end() && step_at(get<0>(*cut)) <= step; ++cut) {
+            if (step_at(get<0>(*cut)) != step) {
+                continue;
+            }
+            if (get<2>(*cut) == no_phase) {
+                close(step);
+                from = step_at(get<1>(*cut));
+            } else if (open_ps == no_phase) {
+                open_ps = get<2>(*cut);
+            } else if (open_ps != get<2>(*cut)) {
+                close(step);
+                from = step;
+                open_ps = get<2>(*cut);
+            }
+        }
+    }
+    if (!steps.empty()) {
+        close(steps.size() - 1);
+    }
 }
 
 size_t ContigRowWriter::add_allele_rows(const vector<RowVisits::Crossing>& found,
@@ -1328,12 +1483,18 @@ std::span<const StrandAlleles::NodeChange> StrandAlleles::changes_of(size_t reco
 void MosaicWriter::write(const vector<PhaseCall>& phasing, const PanelLookup& panel,
                          const string& sample_name, const vector<PhaseCall>* genotyped,
                          const HandleGraph* graph) {
-    ofstream out(params.path);
-    if (!out) {
-        cerr << "error [vg call]: could not open " << params.path << " for the mosaic output"
-             << endl;
-        return;
+    // Without a file, the rows are made only for the called paths, and written nowhere.
+    ofstream file;
+    std::ostream nowhere(nullptr);
+    if (!params.path.empty()) {
+        file.open(params.path);
+        if (!file) {
+            cerr << "error [vg call]: could not open " << params.path << " for the mosaic output"
+                 << endl;
+            return;
+        }
     }
+    ostream& out = params.path.empty() ? nowhere : file;
     write_header(out, params, sample_name);
 
     const size_t reference_hap = reference_haplotype(params);
@@ -1369,6 +1530,7 @@ void MosaicWriter::write(const vector<PhaseCall>& phasing, const PanelLookup& pa
     vector<string> rows(contigs.size());
     vector<size_t> segments(contigs.size(), 0);
     vector<size_t> unexplained(contigs.size(), 0);
+    vector<vector<CalledPath>> called(params.called_paths ? contigs.size() : 0);
 #pragma omp parallel for schedule(dynamic, 1)
     for (size_t k = 0; k < order.size(); ++k) {
         const size_t c = order[k];
@@ -1379,6 +1541,8 @@ void MosaicWriter::write(const vector<PhaseCall>& phasing, const PanelLookup& pa
             exact.genotyped = std::span<const PhaseCall>(*genotyped).subspan(first, past - first);
             exact.alleles = &alleles;
             exact.graph = graph;
+            exact.called = params.called_paths ? &called[c] : nullptr;
+            exact.unphased = &unphased;
         }
         ContigRowWriter writer(
             std::span<const PhaseCall>(phasing).subspan(contigs[c].first,
@@ -1396,6 +1560,9 @@ void MosaicWriter::write(const vector<PhaseCall>& phasing, const PanelLookup& pa
         out << rows[c];
         total_segments += segments[c];
         unexplained_segments += unexplained[c];
+        if (params.called_paths) {
+            std::ranges::move(called[c], std::back_inserter(paths));
+        }
     }
     cerr << "[vg call] mosaic: " << total_segments << " segments over " << phasing.size()
          << " sites, written to " << params.path << endl;

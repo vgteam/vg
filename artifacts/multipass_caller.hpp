@@ -6,6 +6,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -29,6 +30,7 @@
 #include "../src/graph_caller.hpp"
 #include "linkage_model.hpp"
 #include "mosaic_writer.hpp"
+#include "graph_out.hpp"
 #include "nested_record_check.hpp"
 #include "off_panel_ledger.hpp"
 #include "panel_lookup.hpp"
@@ -158,6 +160,8 @@ public:
         /// Under the linkage model: see `set_emit_phasing` and `set_mosaic_out`.
         bool emit_phasing = false;
         MosaicParams mosaic;
+        /// The output graph and GAF, which need the linkage model and an exact mosaic.
+        GraphOutParams graph_out;
         /// Where to write the anchors, or empty for none, and how (see `set_anchors_out`).
         string anchors_path;
         AnchorParams anchor_params;
@@ -699,6 +703,14 @@ private:
 
     /// Writes the mosaic file, if one was asked for.
     MosaicWriter mosaic_writer;
+    /// The output graph and GAF, the reads aligned to each strand's rebuilt allele at a top-level
+    /// site, kept before the sites are freed, and the records written with no phase.
+    GraphOutParams graph_out;
+    vector<RebuiltSiteReads> rebuilt_reads;
+    mutable std::mutex unphased_mutex;
+    mutable unordered_set<size_t> unphased_records;
+    /// Write the output graph and GAF from the mosaic's called paths.
+    void write_graph_out();
     /// Writes sites as their difference blocks (see `set_atomize_blocks`), and counts the blocks
     /// for the report.
     BlockRecordWriter block_records;
