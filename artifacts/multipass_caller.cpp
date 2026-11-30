@@ -1228,6 +1228,7 @@ void MultiPassCaller::render_retained_records() {
     // phasing ran, the phase table already carries its swaps.
     phase_table.freeze_for_render(emit_phasing);
     optional<NestedRecordCheck> nested_check;
+    const bool check_paths = graph_out.enabled() && getenv("VG_CHECK_GRAPH_OUT") != nullptr;
     if (nested_calling && (getenv("VG_CHECK_NESTED_RECORDS") != nullptr
                            || getenv("VG_CHECK_FLAT_RECORDS") != nullptr)) {
         nested_check.emplace();
@@ -1240,7 +1241,7 @@ void MultiPassCaller::render_retained_records() {
             splicer.index(staged_sites, emit_phasing);
             rendered_sites = staged_sites.by_key();
             plan_flat_records();
-            if (nested_check) {
+            if (nested_check || check_paths) {
                 // Each strand at each top-level site, as the splicer spells it, before the sites
                 // are freed as they are rendered.
                 // A run of flat records is one region, from its first site; its strands are
@@ -1249,6 +1250,12 @@ void MultiPassCaller::render_retained_records() {
                     if (site.placement.parent_record_key != 0 || site.alleles.ref_allele < 0
                         || (site.flat && site.flat->origin > 0)
                         || flat_withheld.contains(site.record_key)) {
+                        return;
+                    }
+                    if (check_paths && !sites.is_edit(site.net)) {
+                        strands_across.push_back(strand_across(site));
+                    }
+                    if (!nested_check) {
                         return;
                     }
                     // The site is placed as its record is, for its contig and position.
@@ -1334,6 +1341,42 @@ void MultiPassCaller::render_retained_records() {
     });
     splicer.clear();
     staged_sites.release_unrendered();
+}
+
+StrandAcross MultiPassCaller::strand_across(const StagedSite& site) const {
+    StrandAcross across;
+    if (site.flat) {
+        const FlatRun& run = *site.flat->run;
+        across.start = gbwt::Node::encode(graph.get_id(run.reference_walk.steps.front()),
+                                          graph.get_is_reverse(run.reference_walk.steps.front()));
+        across.end = gbwt::Node::encode(graph.get_id(run.reference_walk.steps.back()),
+                                        graph.get_is_reverse(run.reference_walk.steps.back()));
+        for (size_t strand = 0; strand < 2 && strand < run.strands.size() && run.phase_set >= 0; ++strand) {
+            const vector<size_t>& starts = run.strands[strand].walk.starts;
+            if (starts.size() >= 3) {
+                across.strands[strand] = run.strands[strand].sequence.substr(
+                    starts[1], starts[starts.size() - 2] - starts[1]);
+            }
+        }
+        return across;
+    }
+    const handle_t start = sites.get_site_start(site.net);
+    const handle_t end = sites.get_site_end(site.net);
+    across.start = gbwt::Node::encode(graph.get_id(start), graph.get_is_reverse(start));
+    across.end = gbwt::Node::encode(graph.get_id(end), graph.get_is_reverse(end));
+    for (int strand = 0; strand < 2; ++strand) {
+        Traversal walk;
+        StepSequences steps;
+        if (splicer.strand_traversal(site, strand) && splicer.strand_walk(site, strand, walk, steps)
+            && walk.size() >= 2) {
+            string bases;
+            for (size_t k = 1; k + 1 < walk.size(); ++k) {
+                bases += steps.empty() ? graph.get_sequence(walk[k]) : steps[k];
+            }
+            across.strands[strand] = std::move(bases);
+        }
+    }
+    return across;
 }
 
 void MultiPassCaller::check_nested_records(NestedRecordCheck& regions) const {
@@ -1645,14 +1688,15 @@ void MultiPassCaller::write_graph_out() {
     OutputGraph out(graph, paths, graph_out.split);
     cerr << "[vg call] graph-out: " << paths.size() << " called paths, " << out.new_nodes()
          << " new nodes, " << out.split_nodes() << " nodes split" << endl;
-    if (getenv("VG_CHECK_GRAPH_OUT") != nullptr) {
-        const vector<string> failures = check_graph_out(out, paths, graph);
-        cerr << "[vg call] graph-out check: " << paths.size() << " paths, " << failures.size()
-             << " FAILED" << endl;
-        for (const string& failure : failures) {
-            cerr << "[vg call] graph-out check FAILED: " << failure << endl;
-        }
+    const bool check = getenv("VG_CHECK_GRAPH_OUT") != nullptr;
+    size_t compared = 0;
+    const vector<string> failures =
+        check ? check_graph_out(out, paths, graph, strands_across, compared) : vector<string>();
+    strands_across.clear();
+    for (const string& failure : failures) {
+        cerr << "[vg call] graph-out check FAILED: " << failure << endl;
     }
+    GafCounts counts;
     if (!graph_out.graph_path.empty()) {
         ofstream file(graph_out.graph_path);
         out.write_gfa(file, *panel_lookup.gbwt(), paths, sample_name + ".vgcall");
@@ -1667,7 +1711,7 @@ void MultiPassCaller::write_graph_out() {
         for (const auto& [contig_and_ps, id] : phase_set_ids) {
             phase_set_of[id] = contig_and_ps.second;
         }
-        const GafCounts counts = write_gaf(
+        counts = write_gaf(
             graph_out.reads_gaf, graph_out.gaf_path, out, paths, rebuilt_reads,
             [&](string_view name) -> optional<pair<int, size_t>> {
                 optional<pair<int, size_t>> found = read_strands.read_strand_of(name);
@@ -1682,6 +1726,11 @@ void MultiPassCaller::write_graph_out() {
              << " with a strand; " << counts.moved_reads << " reads moved to a rebuilt allele as "
              << counts.moved_records << " records, " << counts.not_moved << " left as they were"
              << endl;
+    }
+    if (check) {
+        cerr << "[vg call] graph-out check: " << paths.size() << " paths, " << compared
+             << " site strands compared, " << counts.moved_records << " moved records checked; "
+             << failures.size() + counts.check_failed << " FAILED" << endl;
     }
     rebuilt_reads.clear();
 }

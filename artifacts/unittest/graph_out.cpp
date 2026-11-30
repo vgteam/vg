@@ -64,7 +64,16 @@ TEST_CASE("A changed step becomes a new node with its bases, and identical chang
     REQUIRE(spell(out, out.walks()[0]) == "ACGTACGTGATTTTCC");
     REQUIRE(out.walks()[1][1] == gbwt::Node::encode(4, true));
     REQUIRE(out.walks()[2] == vector<gbwt::node_type>{gbwt::Node::encode(1, false), gbwt::Node::encode(3, false)});
-    REQUIRE(check_graph_out(out, {first, second, third}, graph).empty());
+    // The check compares each path with what its strand spells between a site's bounds, here
+    // GA on both strands between nodes 1 and 3.
+    const vector<StrandAcross> across{StrandAcross{gbwt::Node::encode(1, false), gbwt::Node::encode(3, false), {"GA", "GA"}}};
+    size_t compared = 0;
+    REQUIRE(check_graph_out(out, {first, second}, graph, across, compared).empty());
+    REQUIRE(compared == 2);
+    // The third path, which deletes node 2, is not what strand 1 spells.
+    const OutputGraph wrong(graph, {third}, false);
+    REQUIRE(check_graph_out(wrong, {third}, graph, across, compared).size() == 1);
+    REQUIRE(compared == 1);
 }
 
 TEST_CASE("A long change is cut into nodes of at most the node length", "[graph_out]") {
@@ -96,7 +105,6 @@ TEST_CASE("The split form cuts a node where a change begins and ends", "[graph_o
     REQUIRE(spell(out, out.walks()[0]) == "ACGTTCGTGG");
     REQUIRE(out.walks()[0].size() == 5);
     REQUIRE(spell(out, out.walks()[1]) == "CCACGTTCGT");
-    REQUIRE(check_graph_out(out, paths, graph).empty());
     stringstream table;
     out.write_translation(table);
     REQUIRE(table.str() == "1\t4,5,6,7\n");
@@ -107,6 +115,11 @@ TEST_CASE("The split form cuts a node where a change begins and ends", "[graph_o
     REQUIRE(grown.split_nodes() == 0);
     REQUIRE(spell(grown, grown.walks()[0]) == "ACGTACGTGGATTTTT");
     REQUIRE(grown.walks()[0].size() == 4);
+    size_t compared = 0;
+    REQUIRE(check_graph_out(grown, longer, graph,
+                            {StrandAcross{gbwt::Node::encode(1, false), gbwt::Node::encode(3, false), {"GGAT", std::nullopt}}},
+                            compared).empty());
+    REQUIRE(compared == 1);
 }
 
 TEST_CASE("The GFA has every input path and each called path as a walk of the called sample",

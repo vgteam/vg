@@ -7,6 +7,7 @@
  * their read.
  */
 
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
@@ -65,6 +66,11 @@ public:
 
     /// Append the oriented output nodes that spell oriented input node `visit` to `out`.
     void translate(gbwt::node_type visit, vector<gbwt::node_type>& out) const;
+
+    /// Return whether the output graph has a node with ID `id`.
+    bool has_node(nid_t id) const {
+        return added.contains(id) || (graph.has_node(id) && !pieces_of.contains(id));
+    }
 
     /// The length and the bases of an output node.
     size_t length(nid_t id) const;
@@ -133,9 +139,12 @@ struct GafCounts {
     size_t tagged = 0;
     size_t moved_reads = 0;
     size_t moved_records = 0;
-    /// Reads at a rebuilt allele on their strand that were left as they were: the records do
-    /// not match those aligned to the allele, or an alignment could not be put on the path.
+    /// Reads at a rebuilt allele on their strand that were left as they were: the GAF has more
+    /// than one record of the read, or its alignment could not be put on the path.
     size_t not_moved = 0;
+    /// With `VG_CHECK_GRAPH_OUT`, the moved records that are not walks of the output graph or
+    /// do not hold the bases their alignment to the allele aligned.
+    size_t check_failed = 0;
 };
 
 /**
@@ -143,23 +152,37 @@ struct GafCounts {
  *
  * A record whose read has a strand (`strand_of`, giving 0 or 1 and the PS) gets `HP:i:` (strand +
  * 1) and `PS:i:`. A read on the strand of a rebuilt allele in `rebuilt`, which was aligned to the
- * allele by each of its records, is written as those alignments, put on the called path of that
- * strand in place of its records. With a split graph, each record's walk is given in the output
- * nodes.
+ * allele and has one record, is written as that alignment, put on the called path of that strand
+ * in place of its record. With a split graph, each record's walk is given in the output nodes.
+ *
+ * With `VG_CHECK_GRAPH_OUT` set, each moved record is checked against the output graph: each
+ * mapping is on a node of it, within the node's bases, and the record aligns as many read bases
+ * as its alignment to the allele did.
  */
 GafCounts write_gaf(const string& in, const string& out, const OutputGraph& graph,
                     const vector<CalledPath>& paths, const vector<RebuiltSiteReads>& rebuilt,
                     const function<optional<pair<int, size_t>>(string_view)>& strand_of,
                     bool split);
 
+/// What each strand spells across one top-level site, or one run of flat records, between its
+/// start and end bound nodes (both left out), as the splicer spells it before the records are
+/// written.
+struct StrandAcross {
+    gbwt::node_type start = 0;
+    gbwt::node_type end = 0;
+    array<optional<string>, 2> strands;
+};
+
 /**
- * Check the outputs: each called path's walk spells its steps, and each moved record is a walk of
- * the output graph whose bases account for the read's aligned bases.
+ * Check the called paths against `across`: where a path takes a site's start bound node and then
+ * its end bound node, either way round, the output graph's bases between the two must be what the
+ * path's strand spells across the site. Count the sites compared in `compared`.
  *
  * @return A description of each failure.
  */
 vector<string> check_graph_out(const OutputGraph& graph, const vector<CalledPath>& paths,
-                               const HandleGraph& input);
+                               const HandleGraph& input, const vector<StrandAcross>& across,
+                               size_t& compared);
 
 }
 

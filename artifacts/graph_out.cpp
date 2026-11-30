@@ -431,8 +431,10 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
     const bool check = getenv("VG_CHECK_GRAPH_OUT") != nullptr;
     auto output_sequence = [&](nid_t id, bool reverse) { return graph.sequence(id, reverse); };
     auto output_length = [&](nid_t id) { return graph.length(id); };
-    // The alignment of each read to be moved, put on the output graph, by read name.
+    // The alignment of each read to be moved, put on the output graph, and the read bases it
+    // aligns, by read name.
     map<string, Alignment> moved;
+    map<string, size_t> aligned_bases;
     for (const RebuiltSiteReads& site : rebuilt) {
         // The called path of the site's strand that crosses it, and where its start bound node
         // begins on the path.
@@ -484,6 +486,7 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
             moved[name] = backward ? reverse_complement_alignment(on_walk, [&](nid_t id) {
                 return (int64_t)graph.length(id);
             }) : on_walk;
+            aligned_bases[name] = (size_t)alignment_to_length(record);
         }
     }
     // A read is moved only where the GAF has one record of it.
@@ -546,14 +549,16 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
                 put(record.str() + tags + "\n");
                 ++counts.moved_records;
                 if (check) {
-                    // The record read back must be the alignment, on nodes of the graph.
-                    Alignment back;
-                    gafkluge::GafRecord parsed;
-                    gafkluge::parse_gaf_record(record.str(), parsed);
-                    vg::io::gaf_to_alignment(output_length, output_sequence, parsed, back);
-                    if (back.sequence() != aln.sequence() || back.path().mapping_size() == 0) {
-                        cerr << "[vg call] graph-out check FAILED: moved record of " << name
-                             << " does not read back" << endl;
+                    // Each mapping is on a node of the output graph, within its bases, and the
+                    // record aligns as many read bases as the alignment to the allele.
+                    bool fits = aln.path().mapping_size() > 0;
+                    for (const Mapping& mapping : aln.path().mapping()) {
+                        const nid_t id = mapping.position().node_id();
+                        fits = fits && graph.has_node(id)
+                               && (size_t)(mapping.position().offset() + mapping_from_length(mapping)) <= graph.length(id);
+                    }
+                    if (!fits || alignment_to_length(aln) != aligned_bases.at(name)) {
+                        ++counts.check_failed;
                     }
                 }
             }
@@ -606,22 +611,58 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
 }
 
 vector<string> check_graph_out(const OutputGraph& graph, const vector<CalledPath>& paths,
-                               const HandleGraph& input) {
+                               const HandleGraph& input, const vector<StrandAcross>& across,
+                               size_t& compared) {
     vector<string> failures;
+    compared = 0;
     for (size_t k = 0; k < paths.size(); ++k) {
-        string expected;
-        for (const CalledPath::Step& step : paths[k].steps) {
-            expected += step_bases(input, step) + step.after;
-        }
+        const CalledPath& path = paths[k];
+        // The output graph's bases along the path, and where each step of the path starts and
+        // ends in them.
         string spelled;
         for (gbwt::node_type step : graph.walks()[k]) {
             spelled += graph.sequence(gbwt::Node::id(step), gbwt::Node::is_reverse(step));
         }
-        if (spelled != expected) {
-            failures.push_back(paths[k].contig + " strand " + to_string(paths[k].strand) + " PS "
-                               + to_string(paths[k].phase_set) + ": the path spells "
-                               + to_string(spelled.size()) + " bases, not the strand's "
-                               + to_string(expected.size()));
+        vector<size_t> begin;
+        vector<size_t> end;
+        unordered_map<gbwt::node_type, size_t> first_step;
+        size_t at = 0;
+        for (size_t i = 0; i < path.steps.size(); ++i) {
+            begin.push_back(at);
+            at += step_bases(input, path.steps[i]).size();
+            end.push_back(at);
+            at += path.steps[i].after.size();
+            first_step.try_emplace(path.steps[i].node, i);
+        }
+        for (const StrandAcross& site : across) {
+            const optional<string>& strand = site.strands[path.strand];
+            if (!strand) {
+                continue;
+            }
+            for (const bool backward : {false, true}) {
+                const gbwt::node_type from = backward ? gbwt::Node::reverse(site.end) : site.start;
+                const gbwt::node_type to = backward ? gbwt::Node::reverse(site.start) : site.end;
+                const auto found = first_step.find(from);
+                if (found == first_step.end()) {
+                    continue;
+                }
+                size_t j = found->second + 1;
+                while (j < path.steps.size() && path.steps[j].node != to) {
+                    ++j;
+                }
+                if (j == path.steps.size()) {
+                    continue;
+                }
+                ++compared;
+                const size_t i = found->second;
+                if (spelled.compare(end[i], begin[j] - end[i], backward ? reverse_complement(*strand) : *strand) != 0) {
+                    failures.push_back(path.contig + " strand " + to_string(path.strand) + " PS "
+                                       + to_string(path.phase_set) + ": the path does not spell the strand between "
+                                       + to_string(gbwt::Node::id(site.start)) + " and "
+                                       + to_string(gbwt::Node::id(site.end)));
+                }
+                break;
+            }
         }
     }
     return failures;

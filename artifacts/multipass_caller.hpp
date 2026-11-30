@@ -599,6 +599,10 @@ private:
     /// holds the runs and the sites, noted before their records were rendered.
     void check_nested_records(NestedRecordCheck& regions) const;
 
+    /// Return what each strand spells across top-level site `site`, or across the run of flat
+    /// records that it is the first site of, between its bound nodes.
+    StrandAcross strand_across(const StagedSite& site) const;
+
     const PathPositionHandleGraph& graph;
 
     /// The read-likelihood genotyper, which also writes its fields into each record.
@@ -707,6 +711,9 @@ private:
     /// site, kept before the sites are freed, and the records written with no phase.
     GraphOutParams graph_out;
     vector<RebuiltSiteReads> rebuilt_reads;
+    /// With `VG_CHECK_GRAPH_OUT`, what each strand spells across each top-level site, for the
+    /// check of the called paths (see `check_graph_out`).
+    vector<StrandAcross> strands_across;
     mutable std::mutex unphased_mutex;
     mutable unordered_set<size_t> unphased_records;
     /// Write the output graph and GAF from the mosaic's called paths.
