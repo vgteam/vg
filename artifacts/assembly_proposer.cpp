@@ -398,13 +398,14 @@ bool has_large_change(const Placement& placed) {
     });
 }
 
-array<bool, 2> strands_to_propose(const array<optional<Placement>, 2>& placed) {
+array<bool, 2> strands_to_propose(const array<optional<Placement>, 2>& placed,
+                                  const array<bool, 2>& differs) {
     const bool large = std::ranges::any_of(placed, [](const optional<Placement>& strand) {
         return strand && has_large_change(*strand);
     });
     array<bool, 2> proposed{false, false};
     for (size_t strand = 0; strand < 2; ++strand) {
-        proposed[strand] = large && placed[strand] && !placed[strand]->edits.empty();
+        proposed[strand] = large && placed[strand] && differs[strand];
     }
     return proposed;
 }
@@ -806,6 +807,9 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
         // Each strand's allele and where it is placed on the strand's called walk.
         array<optional<Placement>, 2> placements;
         string alleles[2];
+        // Whether each strand's allele differs from the bases it is called as, those of its
+        // steps.
+        array<bool, 2> differs{false, false};
         for (int strand = 0; strand < 2; ++strand) {
             if (!both[strand]) {
                 continue;
@@ -813,11 +817,11 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
             const int set = unit.one_walk ? 0 : strand;
             const Window& window = *both[strand];
             optional<string> allele;
+            string called;
+            for (size_t step = 1; step + 1 < window.steps.size(); ++step) {
+                called += window.steps[step];
+            }
             if (!contigs[set].empty()) {
-                string called;
-                for (size_t step = 1; step + 1 < window.steps.size(); ++step) {
-                    called += window.steps[step];
-                }
                 allele = anchored_cut(window.before, called, window.after, contigs[set]);
             }
             optional<Placement> placed;
@@ -830,11 +834,12 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
                 ++counted.refused;
             } else {
                 ++counted.alleles;
+                differs[strand] = *allele != called;
                 alleles[strand] = std::move(*allele);
                 placements[strand] = std::move(placed);
             }
         }
-        const array<bool, 2> kept = strands_to_propose(placements);
+        const array<bool, 2> kept = strands_to_propose(placements, differs);
         for (int strand = 0; strand < 2; ++strand) {
             if (!placements[strand]) {
                 continue;

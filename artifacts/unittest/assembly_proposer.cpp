@@ -82,17 +82,21 @@ TEST_CASE("Both strands' alleles are proposed where either has a large insertion
     same.runs = {{AlignmentOp::Match, 1000}};
 
     SECTION("a strand with a small change is proposed beside one with a large change") {
-        REQUIRE(strands_to_propose({small, large}) == array<bool, 2>{true, true});
+        REQUIRE(strands_to_propose({small, large}, {true, true}) == array<bool, 2>{true, true});
     }
-    SECTION("a strand that spells its called walk is not") {
-        REQUIRE(strands_to_propose({large, same}) == array<bool, 2>{true, false});
+    SECTION("a strand whose allele is the bases it is called as is not") {
+        REQUIRE(strands_to_propose({large, same}, {true, false}) == array<bool, 2>{true, false});
+    }
+    SECTION("a strand whose allele differs from its called bases, though not from its walk's "
+            "nodes, is") {
+        REQUIRE(strands_to_propose({large, same}, {true, true}) == array<bool, 2>{true, true});
     }
     SECTION("without a large change on either strand, neither is") {
-        REQUIRE(strands_to_propose({small, small}) == array<bool, 2>{false, false});
-        REQUIRE(strands_to_propose({small, std::nullopt}) == array<bool, 2>{false, false});
+        REQUIRE(strands_to_propose({small, small}, {true, true}) == array<bool, 2>{false, false});
+        REQUIRE(strands_to_propose({small, std::nullopt}, {true, false}) == array<bool, 2>{false, false});
     }
     SECTION("a strand with no allele is not") {
-        REQUIRE(strands_to_propose({std::nullopt, large}) == array<bool, 2>{false, true});
+        REQUIRE(strands_to_propose({std::nullopt, large}, {false, true}) == array<bool, 2>{false, true});
     }
 }
 

@@ -494,7 +494,7 @@ It runs in the same step as read consensus, before it.
    anchor gets no allele.
 5. **The test.** The allele is placed on the strand's called walk as changes to its steps. Where
    either strand's changes hold an insertion or deletion of 50 bases or more, each strand's allele
-   that has any change is kept; otherwise neither is.
+   that differs from the bases the strand is called as is kept; otherwise neither is.
 6. **Scoring.** The reads with a record on the snarl's nodes are aligned with giraffe to each kept
    allele with 100 kb of its strand on either side; a read with more than one record is not
    aligned. Such a read is scored against the new allele by that alignment and against the other
