@@ -181,6 +181,21 @@ TEST_CASE("A difference that holds variation nested in a gRef fragment is a pare
         REQUIRE(check(routed).empty());
     }
 
+    SECTION("A strand that visits another fragment's node between two of F's is still on F") {
+        RouteGraph fixture(FRAGMENT, {15, 10, 11, 14, 13});
+        fixture.graph.append_step(fixture.graph.create_path_handle("gref_CHM13#0#chr1_2_alt"),
+                                  fixture.graph.get_handle(12));
+        const RouteFragments fragments = index_route_fragments(
+            fixture.graph, [](const string&) { return true; }, [](const string&) { return (int64_t)0; });
+        REQUIRE(fragments.fragments.size() == 2);
+        BlockRecordWriter writer;
+        const RoutedRecords routed = route_and_write(fixture, walks, writer, fragments);
+        REQUIRE(routed.records.size() == 2);
+        REQUIRE(routed.records[0].info.at("RT") == vector<string>{"chr1_1_alt:21-81@0|chr1_1_alt:82-141@62"});
+        REQUIRE(routed.records[1].sequenceName == "chr1_1_alt");
+        REQUIRE(check(routed).empty());
+    }
+
     SECTION("A clipped fragment keeps its name, and its route is in the unclipped coordinates") {
         RouteGraph fixture(FRAGMENT + "[100]", {15, 10, 11, 14, 13});
         const RouteFragments fragments = index_route_fragments(

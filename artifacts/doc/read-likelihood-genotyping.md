@@ -836,7 +836,8 @@ part of the strand's walk that visits F's nodes forward, each further along F th
 before, with any other nodes between them except those of the contig the records are cut
 against; its bases on F are those from the first node of F it visits to the last. A stretch of
 fewer than 50 of F's bases is not one. A strand that leaves F for that contig, or goes back
-along F, and returns starts a new stretch.
+along F, and returns starts a new stretch. A stretch that lies in a longer one, such as one on a
+fragment that hangs off F, is found when the longer one is cut against its fragment.
 
 A difference of a strand is a parent where it holds bases of a stretch on F, and some strand
 with a stretch over the same bases of F, the **route**, differs from F there. Every strand on

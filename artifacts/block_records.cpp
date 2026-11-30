@@ -1549,47 +1549,66 @@ struct Stretch {
 };
 
 /// Return the stretches of `walk` that follow a fragment of `fragments` over at least
-/// `RouteFragments::MIN_BASES` of its bases. A stretch goes on while the walk visits nodes of
-/// the fragment forward, each further along it than the one before, and other nodes between
-/// them. It ends where the walk visits a node of `parent`, the contig its run is cut against,
-/// or visits a node of the fragment otherwise.
+/// `RouteFragments::MIN_BASES` of its bases, and lie in no longer one, in walk order. A stretch
+/// on a fragment goes on while the walk visits nodes of the fragment forward, each further along
+/// it than the one before, whatever other nodes it visits between them. It ends where the walk
+/// visits a node of `parent`, the contig its run is cut against, or visits a node of the fragment
+/// otherwise.
 vector<Stretch> stretches_of(const HandleGraph& graph, const SpelledWalk& walk,
                              const unordered_set<nid_t>& parent, const RouteFragments& fragments) {
     vector<Stretch> stretches;
-    optional<Stretch> open;
-    auto close = [&]() {
-        if (open) {
-            const SpelledWalk& along = fragments.fragments[open->fragment].walk;
-            if (along.starts[open->last + 1] - along.starts[open->first] >= RouteFragments::MIN_BASES) {
-                stretches.push_back(*open);
-            }
-            open.reset();
+    map<size_t, Stretch> open;
+    auto close = [&](size_t fragment) {
+        const auto found = open.find(fragment);
+        if (found == open.end()) {
+            return;
         }
+        const Stretch& stretch = found->second;
+        const SpelledWalk& along = fragments.fragments[fragment].walk;
+        if (along.starts[stretch.last + 1] - along.starts[stretch.first] >= RouteFragments::MIN_BASES) {
+            stretches.push_back(stretch);
+        }
+        open.erase(found);
     };
     for (size_t k = 0; k < walk.steps.size(); ++k) {
         const nid_t id = graph.get_id(walk.steps[k]);
-        const auto found = fragments.step_of.find(id);
-        if (parent.contains(id)
-            || (found != fragments.step_of.end()
-                && fragments.fragments[found->second.first].walk.steps[found->second.second] != walk.steps[k])) {
-            close();
+        if (parent.contains(id)) {
+            while (!open.empty()) {
+                close(open.begin()->first);
+            }
             continue;
         }
+        const auto found = fragments.step_of.find(id);
         if (found == fragments.step_of.end()) {
             continue;
         }
         const auto [fragment, step] = found->second;
-        if (open && open->fragment == fragment && step > open->last) {
-            open->last = step;
-            open->walk_last = k;
-            open->end = walk.starts[k + 1];
+        const auto on = open.find(fragment);
+        const bool forward = fragments.fragments[fragment].walk.steps[step] == walk.steps[k];
+        if (forward && on != open.end() && step > on->second.last) {
+            on->second.last = step;
+            on->second.walk_last = k;
+            on->second.end = walk.starts[k + 1];
             continue;
         }
-        close();
-        open = Stretch{fragment, step, step, k, k, walk.starts[k], walk.starts[k + 1]};
+        close(fragment);
+        if (forward) {
+            open.emplace(fragment, Stretch{fragment, step, step, k, k, walk.starts[k], walk.starts[k + 1]});
+        }
     }
-    close();
-    return stretches;
+    while (!open.empty()) {
+        close(open.begin()->first);
+    }
+    // A stretch inside a longer one is found when that one is cut against its fragment.
+    std::ranges::stable_sort(stretches, std::greater<>(), [](const Stretch& s) { return s.end - s.begin; });
+    vector<Stretch> outer;
+    for (const Stretch& stretch : stretches) {
+        if (std::ranges::none_of(outer, [&](const Stretch& o) { return stretch.begin < o.end && o.begin < stretch.end; })) {
+            outer.push_back(stretch);
+        }
+    }
+    std::ranges::sort(outer, {}, &Stretch::begin);
+    return outer;
 }
 
 /// Return the bases [first, second) of a strand's sequence that each of its differences has.
