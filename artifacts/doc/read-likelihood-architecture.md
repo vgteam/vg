@@ -97,7 +97,8 @@ Every mode is this sequence with parts switched off. Without a panel, `GenotypeL
 collector and chooses nothing: each nested chain keeps the ploidy the direct pass gave it from its
 parent's direct call, and read phasing and re-genotyping do not run. Where the linkage model runs
 but phasing is not written (`--no-phased`), the `PhaseTable` stays empty, so read phasing and
-re-genotyping do nothing, and nested calling is off. Without nested calling, `DescentPolicy` lists
+re-genotyping do nothing, and nested calling is off, as it is without the linkage model, with
+`--genotype-snarls` and with `--no-atomize-blocks`. Without nested calling, `DescentPolicy` lists
 no children. By default, `SiteWalker` walks the children of a top-level site that cannot be
 genotyped as top-level sites; `--all-snarls` makes it walk the children of every site, and turns
 nested calling off.
@@ -162,8 +163,7 @@ flowchart TD
 ```
 
 `MultiPassCaller` holds every box and calls the widgets in the order above, and some widgets
-call others they are given. `TreeGenotyper` uses the classes named in its box. `DescentPolicy` asks
-`BlockRecordWriter` which chains a block record spells. `RecordRenderer` reads the chosen
+call others they are given. `TreeGenotyper` uses the classes named in its box. `RecordRenderer` reads the chosen
 genotypes and the moved quality from `GenotypeLinker`, builds records through the output, and
 hands anchors to `AnchorCollector`. The linker, the rescorer and the renderer read each staged
 site's score through a `SiteReader` that `MultiPassCaller` gives them, and `resync` gives the
@@ -203,14 +203,14 @@ grouped by the step they serve; the driver and its walk come first.
 | | `allele_proposal.hpp`, `proposal_step.hpp` | `AlleleProposal`, a new allele for one strand of a site; `ProposalStep`, which makes each proposed-for site one site with its proposals as alleles, genotypes it, and files it in place of the old entries |
 | | `off_panel_ledger.hpp` | `OffPanelLedger`, which records what became of each off-panel candidate and writes the summary |
 | | `sorted_vcf_writer.hpp`, `site_emitter.hpp`, `vcf_record.hpp` | `SortedVCFWriter`, the record buffer and VCF writer that vg's callers hold; `SiteEmitter`, which builds one site's record from the caller's allele and field callbacks, and which a caller subclasses to change its decisions; and the helpers that build a record |
-| | `symbolic_allele.hpp`, `block_records.hpp` | symbolic alleles and difference blocks, which let a nested site's variation be reported once, and `BlockRecordWriter`, which writes a site as its difference blocks, or as flat records |
+| | `symbolic_allele.hpp`, `block_records.hpp` | symbolic alleles, which let a nested site's variation be reported once, and `BlockRecordWriter`, which writes the flat records |
 | | `anchor.hpp`, `fill_pins.hpp`, `mosaic_writer.hpp` | the anchor file (`AnchorCollector`, `AnchorWriter`), the fill anchors in it (`FillAnchors`), and the mosaic file (`MosaicWriter`) |
 | Command line | `subcommand/call_main.cpp` | the options, grouped by subsystem, the `--preset` table, and the construction of every object above |
 
 ## Words the headers use
 
 - **Record key.** A hash of the site's ID (`StagedSite::id`): the record's VCF `ID` column, without
-  the `_<index>` suffix of a block record. A site the decomposition holds is named by its printed
+  the `_<index>` suffix of a flat record. A site the decomposition holds is named by its printed
   bounds. Most tables that follow a site from pass to pass are keyed by it.
 - **Level.** How deep in the descent a site was genotyped: 0 for a site the direct pass calls as
   top-level (including the children of a snarl it could not genotype), and its parent's level plus
@@ -258,7 +258,7 @@ grouped by the step they serve; the driver and its walk come first.
 
 | State | Written by | Read by |
 |---|---|---|
-| `StagedSite`s, in the `StagedSiteTable` | the direct pass; every linkage pass revises the nested sites' ploidy, genotype and score (the direct pass's answer at the new ploidy), crossing masks, dropped flag and offsets, and which chains a block record spells | the linkage pass, read phasing, re-genotyping, the render |
+| `StagedSite`s, in the `StagedSiteTable` | the direct pass; every linkage pass revises the nested sites' ploidy, genotype and score (the direct pass's answer at the new ploidy), crossing masks, dropped flag and offsets | the linkage pass, read phasing, re-genotyping, the render |
 | `SiteScore`, one per staged site: every genotype's likelihood, the quality fields, the per-read evidence, and the answer at the other ploidy | `ReadLikelihoodSnarlCaller`, in the direct pass; the linkage pass exchanges it with the other ploidy's answer; re-genotyping corrects both | the linkage pass, the later rounds, the render |
 | `LinkageCollector` entries | the direct pass (`GenotypeLinker::add`); the linkage pass retracts an entry and records it again when it changes a child's ploidy, and records a child it brings back; re-genotyping replaces the likelihoods and direct call of each corrected site's entry (`GenotypeLinker::resync`); the render records whether each site got a line and how each allele was written | the linkage pass, the render, the mosaic |
 | `PhaseTable`, the chosen pair (`PhaseCall`) of each site | every linkage pass rebuilds it; read phasing swaps pairs in place; the render freezes a copy keyed by record | the linkage pass (parents), re-genotyping (nested strands), the render, the mosaic |
@@ -306,7 +306,7 @@ that explains them.
 11. **`symbolic_allele.hpp`, `block_records.hpp` and `record_renderer.hpp`, then
     `site_emitter.hpp`, `sorted_vcf_writer.hpp` and `vcf_record.hpp`.** `symbolic_allele.hpp`
     compares a parent site's allele with the reference allele when its differences lie inside
-    child chains, and cuts it into difference blocks, which `BlockRecordWriter` writes.
+    child chains; `BlockRecordWriter` aligns the strands of runs of sites and writes flat records.
     `RecordRenderer` builds each staged site's records with a `MultiPassCaller::StagedSiteEmitter`,
     the caller's subclass of `SiteEmitter`, and `SortedVCFWriter` buffers them, gives them the
     nesting tags, sorts them and writes them.

@@ -31,9 +31,9 @@ vg call graph.gbz --gaf-reads reads.gaf.gz --gaf-index reads.gaf.gz.tbi --preset
 
 A small set of reads can be given unindexed, as GAF or
 [GAM](https://github.com/vgteam/vg/wiki/Extra-details-on-vg-file-formats#gam-graph-alignment--map-vgs-bam):
-`vg call graph.gbz --gam reads.gam > calls.vcf`. Phasing, and with it nested records and flat
-records, needs the graph's haplotypes (a GBZ, or `-g`) with at least two of them; without them the
-records are unphased [block records](#block-records).
+`vg call graph.gbz --gam reads.gam > calls.vcf`. Phasing, and with it nested calling and flat
+records, needs the graph's haplotypes (a GBZ, or `-g`) with at least two of them; without them
+each top-level site has one unphased site record.
 
 `vg call` finds the graph's sites itself. It can instead read them, with `--snarls`, from a file
 of [snarls](https://github.com/vgteam/vg/wiki/Snarls-and-chains#snarls) made by `vg snarls`.
@@ -465,9 +465,8 @@ so both are as the direct pass left them.
 
 A site with such an allele called at it is written as any other site, and its records have
 `INFO/CR`. A consensus allele that is a walk with changes differs from the reference allele at the
-steps it changes, so [block records](#block-records) cut the site there. One given as its bases
-puts them after the start bound's node, which no block covers, so its site is written as one site
-record, whose `AT` walk for that allele is the two bound nodes alone. vg reports on standard error how many
+steps it changes, so [flat records](#flat-records) cut the site there. One given as its bases
+puts them after the start bound's node; written as a site record, its `AT` walk for that allele is the two bound nodes alone. vg reports on standard error how many
 snarls in no treated run it tested on their own and how many strands were candidates at them, how many runs were
 treated as runs of several and how many of those became one site, how many sites were made of a
 run, of one snarl or of several, and how many of them are called with such an allele, how many
@@ -647,10 +646,7 @@ starts from, from its parent's phase.
 
 A read that spans two phaseable sites shows directly whether their alleles lie on the same strand.
 `--read-phasing` uses such reads to re-decide the phase of each phaseable site, nested and
-off-reference sites included, within the phase sets the panel gave. It leaves out the child chains
-that their parent's difference blocks spell out (see [Reporting each difference
-once](#reporting-each-difference-once)), which is decided on the blocks whether or not block
-records are written. Read phasing changes phases and keeps every genotype. It
+off-reference sites included, within the phase sets the panel gave. Read phasing changes phases and keeps every genotype. It
 is off by default and on under `--preset ont` and `--preset hifi`. It uses its own statistics, not
 the linkage model's, and is described in [Read
 phasing](read-likelihood-read-phasing.md#read-phasing).
@@ -659,9 +655,7 @@ phasing](read-likelihood-read-phasing.md#read-phasing).
 
 `--regenotype` uses the phase to give each read its own probabilities of having come from each
 strand, and so corrects each site's likelihoods, at the start of every round after the first (see
-[Rounds](#rounds)). Off-reference chains, and the child chains that their parent's difference
-blocks spell out (see [Reporting each difference once](#reporting-each-difference-once)), keep the
-likelihoods of the direct pass. It needs `--read-phasing` and, like it, is off by default and on
+[Rounds](#rounds)). Off-reference chains keep the likelihoods of the direct pass. It needs `--read-phasing` and, like it, is off by default and on
 under `--preset ont` and `--preset hifi`. The correction is described
 in [Re-genotyping from the phase](read-likelihood-read-phasing.md#re-genotyping-from-the-phase).
 
@@ -669,11 +663,10 @@ in [Re-genotyping from the phase](read-likelihood-read-phasing.md#re-genotyping-
 
 ### Records
 
-From the settled genotypes vg writes the **records**, the lines of the VCF. With nested calling
-and `--phased`, they are [flat records](#flat-records): each strand's differences from the
-reference, cut from one alignment of the strand over a run of top-level sites. Otherwise a site
-usually has one record, and under nested calling it can have one for each place where it differs
-from the reference allele (the next two sections). A site has no record when every allele of its
+From the settled genotypes vg writes the **records**, the lines of the VCF. With nested calling,
+they are [flat records](#flat-records): each strand's differences from the reference, cut from one
+alignment of the strand over a run of top-level sites. Otherwise, and for a site that flat records
+cannot write, a site has one **site record**. A site has no record when every allele of its
 settled genotype is written as the reference allele, unless `--genotype-snarls` is given.
 
 #### Reporting each difference once
@@ -686,55 +679,14 @@ reference allele at this site, and the records of the child chain's sites report
 When every called allele is written as the reference allele, the site has no record of its own,
 and the records of its child chains' sites report all its differences.
 
-#### Block records
-
-A called allele can also differ from the reference allele in several places, separated by nodes that
-both share. Where the records are not flat records, `--atomize-blocks`, on by default with nested
-calling, then writes one record per difference. `--no-atomize-blocks` turns it off, and so does `--genotype-snarls`, which writes the
-same records for every sample. vg aligns the symbolic form of each called allele to that of the
-reference allele, minimising edit distance. A step of a called allele whose bases the allele
-changes, as an [allele built from the reads](#alleles-built-from-the-reads---read-consensus) does,
-matches no step of the reference allele. Each maximal stretch of nodes and chain symbols that the
-alignment does not match is a **block**, and becomes a record. A block record's `GT` gives the
-allele that each strand carries over that block. A strand's block allele spells the strand's own
-walk inside its blocks and the reference's over the steps it matches. A matched chain symbol says
-only that the strand crosses the same chain, perhaps by another walk, and the records of that
-chain's sites report that walk.
-
-Blocks of the two strands that overlap or touch on the reference become one record, so that each
-stretch of reference appears in at most one record. Where that makes more than one record, the
-blocks replace the record for the whole site. Where it makes one record, the block replaces it only
-where the site's record would say more than the block does: where a strand's site allele crosses a
-matched chain by a walk that spells other bases. That chain's own records report the walk, so the
-site's record would report it a second time. The block is still not written where two of its
-alleles would stand for one site allele (see below), which happens where two strands' walks spell
-one site allele but differ in the block, nor where the reference or a strand crosses a chain more
-than once, since the chain is genotyped from each allele's first crossing only. Otherwise, where
-the site cannot be split into blocks, and where `-L` merged two of the site's called alleles, vg
-writes one record for the whole site.
-
-`INFO/SB` gives each block record's index among the site's block records, counting from 0, and the
-number of block records the site writes. A block record's ID (the VCF `ID` column) is the site's ID
-followed by `_` and that index, so that no two records share an ID. The block records share the
-site's evidence, because the likelihood is computed for the whole site. Their `GQ`, `GQI`, `GQN`,
-`GP`, `QUAL`, `DP`, `DR` and `BL` are the site's values (see [VCF fields](#vcf-fields)), except
-that where the linkage model moved the site, settling a genotype other than its direct call, each
-block record's `GQN` and `lowconf` come from its own `GL` (see
-[Linkage and re-genotyping](#linkage-and-re-genotyping)). Each block allele stands for one site
-allele: the block's REF for the site's reference allele, and each ALT for the site allele of the
-first strand that carries the ALT. The block record copies its `AD` and `GL` entries from the site
-record, reading each block allele as the site allele it stands for. So where both strands'
-different site alleles carry one ALT, the block's `GT` is homozygous and its `GL` entry is that of
-the first strand's site allele, twice. Summing or averaging these fields over a site's records
-therefore counts the site's evidence more than once.
-
 #### Flat records
 
 Flat records are the top-level sites written as the base-level differences of their called strands
 from the reference. The sites nested in them have no records of their own, except a nested site
 with no genotype, which keeps its no-call record, since it says nothing about either strand. vg
-writes flat records with nested calling and `--phased`, unless `--genotype-snarls` or
-`--no-atomize-blocks` asks for a record per site.
+writes flat records wherever nested calling is on. Nested calling needs `--phased` and the linkage
+model; `--genotype-snarls` and `--no-atomize-blocks`, which ask for one site record per snarl, turn
+it off.
 
 The records are cut over a **run** of sites. A run is a longest series of top-level snarls that
 follow each other in one chain, where:
@@ -798,7 +750,8 @@ boundary node can, the owner is the site they are nested in. Where no candidate 
 the nodes between two sites of the run, or only top-level sites side by side do, the owner is the
 run's first site.
 
-The other fields follow the [block records](#block-records). The ID is the owner's ID followed by
+A flat record copies every field of the owner's site record that it does not redefine, since the
+likelihood is computed for the whole site. The ID is the owner's ID followed by
 `_` and the record's index among the owner's records, and `INFO/SB` gives that index and the
 number of the owner's records. `QUAL`, `FILTER`, `DP`, `DR`, `BL`, `GQ`, `GQI`, `GQN` and `GP` are
 the owner's, and `AD` and `GL` are copied from the owner's record through the allele each strand
@@ -889,7 +842,7 @@ with the records on fragments left out, for tools that read the reference contig
 | `DR` | the **depth ratio**: the site's effective read count over the expected read count of the genotype the record is written with (see [Depth term inputs](read-likelihood-direct-genotyping.md#depth-term-inputs)) |
 | `BL` | mean over reads of each read's best log-likelihood score at the site, $\max_a \ell_{ra}$, in nats (see [Relative likelihood](read-likelihood-direct-genotyping.md#relative-likelihood)) |
 | `FORMAT/PS` | the phase set |
-| `INFO/SB` | not strand bias: on a block record, its index counting from 0 among the site's block records, and the number of block records the site writes (see [Block records](#block-records)); likewise on a [flat record](#flat-records) |
+| `INFO/SB` | not strand bias: on a [flat record](#flat-records), its index counting from 0 among its owner's records, and the number of the owner's records |
 | `INFO/FL` | the record is a [flat record](#flat-records) |
 | `INFO/RT` | for each ALT of a [parent](#records-on-gref-fragments), its route through gRef fragments, `F:start-end@offset` per stretch joined by `\|`, or `.` |
 | `INFO/CR` | the called genotype of the record's snarl, or of its [merged site](#a-run-as-one-site), has an [allele built from the reads](#alleles-built-from-the-reads---read-consensus), written with `--read-consensus`; on a flat record, the called genotype of its top-level snarl or of a snarl nested in it has one |
@@ -1004,8 +957,7 @@ INFO tags:
   deletes it. When the reference paths include gRef fragments, a site that only inserted sequence
   holds is reported on one, so its `INFO/CH` is at least 1.
 - `INFO/PS` (parent snarl) is the ID of the nearest enclosing site that has a record. Where that
-  site is written as [block records](#block-records), or owns [flat records](#flat-records), their
-  IDs carry it before the `_`. It is
+  site owns [flat records](#flat-records), their IDs carry it before the `_`. It is
   unrelated to `FORMAT/PS`.
 - `INFO/RC`, `INFO/RS` and `INFO/RD` give a contig, start and end at which to look the record up,
   normally those of its outermost enclosing site; the VCF header gives the details.
@@ -1114,9 +1066,8 @@ rows for strand 0 only. In a haploid region of a diploid contig, strand 1 names 
 A strand's sites include the nested sites on its walk, so a change of panel haplotype at a nested
 site starts a new segment. Where read phasing reversed a site's order, the two strands' panel
 haplotypes are swapped there too, so each strand keeps the haplotype that carries its allele, and
-can start a new segment there. Only sites with a record count, whether written as one record or as
-[block records](#block-records), and a site written as [flat records](#flat-records) counts where
-it would have one without them; a site with no record is left out, so `--genotype-snarls`, which
+can start a new segment there. Only sites with a record count, and a site written as
+[flat records](#flat-records) counts where its site record would have an ALT; a site with no record is left out, so `--genotype-snarls`, which
 writes records for more sites, can change the segments.
 
 Between two consecutive segments, the walk follows the first segment's panel haplotype if that
@@ -1224,8 +1175,8 @@ the records:
 - For each site with records, top-level or nested, the reference from the first base of the start
   bound node to the last base of the end bound node, with the strand's allele of each of the
   site's records put in, must be what the strand has there. The two bound nodes count with their
-  own bases. A site written as [flat records](#flat-records) or as block records is compared with
-  all its records together.
+  own bases. A site written as [flat records](#flat-records) is compared with all its records
+  together.
 - For the nodes that the records of edit sites change, the reference over those nodes, with the
   strand's alleles put in, must be what the strand's visits of those nodes have.
 - Where an `A` row makes a strand differ from the reference, a record must lie there.
