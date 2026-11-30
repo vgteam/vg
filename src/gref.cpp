@@ -7,6 +7,8 @@
 #include <queue>
 #include <limits>
 #include <iomanip>
+#include <cctype>
+#include <tuple>
 
 //#define debug
 
@@ -109,9 +111,6 @@ void GrefCover::compute(const PathHandleGraph* graph,
     this->interval_snarl_bounds.clear();
     this->node_to_interval.clear();
     this->graph = graph;
-    // Rank by name only (ignoring coverage) produces fewer, longer intervals
-    // in practice: adjacent snarls tend to pick the same path, so same-path
-    // merging succeeds more often during the fold.
     // start with the reference paths
     for (const path_handle_t& ref_path_handle : reference_paths) {
         // A reference contig whose own name ends in _{N}_alt puts its gref copy into the same
@@ -176,11 +175,17 @@ void GrefCover::compute(const PathHandleGraph* graph,
     // changed in 8c42f5b54 (+36% fragments genome-wide).  Whole-path runs are maximal by
     // construction, so nothing needs reassembling.
     //
-    // That also makes the candidate set complete rather than merely large: every admissible
-    // fragment is contiguous on one source path, single-orientation, free of repeated node
-    // ids and free of reference nodes, which is exactly what a maximal run is maximal under.
-    // So every admissible fragment is a sub-run of exactly one enumerated run, and no other
-    // candidate generator can beat it.
+    // An admissible fragment is contiguous on one source path, single-orientation, free of
+    // repeated node IDs, and free of reference nodes and of withheld nodes.  The runs are
+    // cut wherever one of those rules would break, so an admissible fragment is a sub-run
+    // of one enumerated run, with one exception.  Where a path visits a node twice with
+    // none of the other cuts between the visits, the run is cut at the second visit.  A
+    // fragment that starts after the first visit and goes on through the second is then in
+    // no run.  A path that visits a b c a d gives the runs [a b c] and [a d], and never
+    // offers [b c a d], which covers all four nodes.
+    // TODO: In that case the cover uses two fragments where one would do, and the length
+    // filter can drop the shorter one.  Offer the fragments that straddle a second visit
+    // as well.
 
     // Build the cover.  minimum_length is deferred: a run that is too short on its own may
     // still be the longest thing available for its nodes, and filtering before selection
@@ -225,17 +230,13 @@ void GrefCover::fill_uncovered_nodes(int64_t minimum_length) {
                 string path_name = graph->get_path_name(path_handle);
                 // Skip existing gref paths: covering a fragment with a copy of itself would
                 // make the cover depend on whether one was already there.
-                if (!is_gref_name(path_name)) {
+                if (!is_gref_derived(path_name)) {
                     candidate_paths[path_name] = path_handle;
                 }
                 return true;
             });
         }
     });
-
-    if (uncovered_nodes.empty()) {
-        return;
-    }
 
     // Enumerate every maximal uncovered run on every candidate path, then select from all of
     // them at once, longest first.
@@ -250,6 +251,7 @@ void GrefCover::fill_uncovered_nodes(int64_t minimum_length) {
         int64_t length;
         bool reverse;
         const string* name;
+        int64_t start_index;  // index, along the path, of the step at start
         step_handle_t start;
         step_handle_t end;   // one past the last step
         bool operator<(const FillRun& other) const {   // max-heap: "worse than"
@@ -261,16 +263,28 @@ void GrefCover::fill_uncovered_nodes(int64_t minimum_length) {
             if (this->reverse != other.reverse) {
                 return this->reverse;
             }
-            return *this->name > *other.name;   // flipped: low name wins
+            int name_order = this->name->compare(*other.name);
+            if (name_order != 0) {
+                return name_order > 0;   // flipped: low name wins
+            }
+            // Two runs of one path never share a step, so no two runs compare equal.  The
+            // order of claims, and with it the numbering of the fragments, then depends on
+            // the runs alone and not on how the heap orders equal elements.
+            return this->start_index > other.start_index;   // flipped: the earlier run wins
         }
     };
 
     // Split one path into maximal runs of currently-uncovered nodes, breaking at orientation
-    // flips and at a repeated node id so no run can contain a cycle.
+    // flips and at a repeated node id so no run can contain a cycle.  The break at a repeated
+    // node loses some fragments; see the TODO in compute().
+    // TODO: A run that takes in every step of a circular path ends at the step it starts
+    // at, so it reads as empty and its nodes are never claimed.
     auto enumerate_runs = [&](const string& path_name, path_handle_t path_handle,
                               vector<FillRun>& out) {
         bool in_run = false;
         step_handle_t run_start;
+        int64_t run_start_index = 0;
+        int64_t step_index = 0;
         int64_t run_length = 0;
         bool run_reverse = false;
         unordered_set<nid_t> run_nodes;
@@ -279,7 +293,7 @@ void GrefCover::fill_uncovered_nodes(int64_t minimum_length) {
         auto close_run = [&]() {
             if (in_run) {
                 if (run_length >= minimum_length) {
-                    out.push_back({run_length, run_reverse, &path_name, run_start, run_end});
+                    out.push_back({run_length, run_reverse, &path_name, run_start_index, run_start, run_end});
                 }
                 // Guarded: this is called for every already-covered step, which on a
                 // haplotype means every reference node it walks.  clear() memsets the whole
@@ -305,12 +319,14 @@ void GrefCover::fill_uncovered_nodes(int64_t minimum_length) {
                 if (!in_run) {
                     in_run = true;
                     run_start = step;
+                    run_start_index = step_index;
                     run_reverse = is_reverse;
                 }
                 run_end = graph->get_next_step(step);
                 run_length += graph->get_length(handle);
                 run_nodes.insert(node_id);
             }
+            ++step_index;
             return true;
         });
         close_run();
@@ -335,13 +351,14 @@ void GrefCover::fill_uncovered_nodes(int64_t minimum_length) {
         bool in_piece = false;
         step_handle_t piece_start;
         step_handle_t piece_end;
+        int64_t piece_start_index = 0;
         int64_t piece_length = 0;
         unordered_set<nid_t> piece_nodes;
         vector<FillRun> pieces;
         auto close_piece = [&]() {
             if (in_piece) {
                 if (piece_length >= minimum_length) {
-                    pieces.push_back({piece_length, best.reverse, best.name, piece_start, piece_end});
+                    pieces.push_back({piece_length, best.reverse, best.name, piece_start_index, piece_start, piece_end});
                 }
                 // Guarded for the same reason as close_run() above: called once per
                 // already-claimed step, and an unguarded clear() is O(bucket count).
@@ -350,7 +367,8 @@ void GrefCover::fill_uncovered_nodes(int64_t minimum_length) {
             in_piece = false;
             piece_length = 0;
         };
-        for (step_handle_t step = best.start; step != best.end; step = graph->get_next_step(step)) {
+        int64_t step_index = best.start_index;
+        for (step_handle_t step = best.start; step != best.end; step = graph->get_next_step(step), ++step_index) {
             handle_t handle = graph->get_handle_of_step(step);
             nid_t node_id = graph->get_id(handle);
             if (!uncovered_nodes.count(node_id) || piece_nodes.count(node_id)) {
@@ -365,6 +383,7 @@ void GrefCover::fill_uncovered_nodes(int64_t minimum_length) {
             if (!in_piece) {
                 in_piece = true;
                 piece_start = step;
+                piece_start_index = step_index;
             }
             piece_end = graph->get_next_step(step);
             piece_length += graph->get_length(handle);
@@ -396,10 +415,22 @@ void GrefCover::fill_uncovered_nodes(int64_t minimum_length) {
         }
     }
 
-#ifdef debug
-#pragma omp critical(cerr)
-    cerr << "[gref] fill_uncovered_nodes: " << uncovered_nodes.size() << " nodes still uncovered" << endl;
-#endif
+    if (verbose) {
+        // The nodes left are in no run that was claimed.  With a minimum_length of 1, which
+        // is what compute() passes, every run is claimed, whole or in pieces, so they are
+        // the nodes on no source path.  A larger minimum_length also leaves the nodes of
+        // the runs, and of the pieces of runs, that are shorter than it.
+        int64_t unclaimed_bp = 0;
+        for (nid_t node_id : uncovered_nodes) {
+            unclaimed_bp += graph->get_length(graph->get_handle(node_id));
+        }
+        cerr << "[gref] " << uncovered_nodes.size() << " nodes (" << unclaimed_bp
+             << " bp) are on no source path";
+        if (minimum_length > 1) {
+            cerr << " or only in runs shorter than " << minimum_length << " bp";
+        }
+        cerr << endl;
+    }
 }
 
 
@@ -593,17 +624,33 @@ void GrefCover::filter_short_intervals(int64_t minimum_length) {
         kept.push_back(this->gref_intervals[i]);
         kept_bounds.push_back(this->interval_snarl_bounds[i]);
     }
+    int64_t dropped_fragments = 0;
+    int64_t dropped_nodes = 0;
+    int64_t dropped_bp = 0;
     for (int64_t i = this->num_ref_intervals; i < (int64_t)this->gref_intervals.size(); ++i) {
         const pair<step_handle_t, step_handle_t>& interval = this->gref_intervals[i];
         int64_t length = 0;
+        // A fragment visits no node twice, so the number of its steps is the number of
+        // its nodes.
+        int64_t nodes = 0;
         for (step_handle_t step = interval.first; step != interval.second;
              step = graph->get_next_step(step)) {
             length += graph->get_length(graph->get_handle_of_step(step));
+            ++nodes;
         }
         if (length >= minimum_length) {
             kept.push_back(interval);
             kept_bounds.push_back(this->interval_snarl_bounds[i]);
+        } else {
+            ++dropped_fragments;
+            dropped_nodes += nodes;
+            dropped_bp += length;
         }
+    }
+    if (verbose) {
+        cerr << "[gref] Length filter (min " << minimum_length << " bp): dropped "
+             << dropped_fragments << " fragments (" << dropped_nodes << " nodes, "
+             << dropped_bp << " bp)" << endl;
     }
 
     this->gref_intervals = std::move(kept);
@@ -839,6 +886,9 @@ void GrefCover::enforce_top_level_anchoring(const bdsg::SnarlDistanceIndex& dist
     int64_t bridging_snarls = 0;
     vector<string> failures;
     const int64_t max_reported_failures = 5;
+    // TODO: Where the index holds a root snarl, as for two cycles that share a node, this
+    // throws std::out_of_range.  The index throws it when it reads the record of a chain
+    // that for_each_child() on the root gave for the root snarl.
     net_handle_t root = distance_index.get_root();
     distance_index.for_each_child(root, [&](net_handle_t top_chain) {
         distance_index.for_each_child(top_chain, [&](net_handle_t child) {
@@ -1193,32 +1243,16 @@ void GrefCover::assign_top_level_snarls(const bdsg::SnarlDistanceIndex& distance
         }
     };
 
-    // Top-level chains are the children of the root, except that disconnected components
-    // joined in the root hang one level deeper, under a root snarl.
+    // Top-level chains are the children of the root.  Where the index holds a root snarl,
+    // for_each_child() on the root gives the chains of that root snarl in its place, and it
+    // gives a lone node as a chain, so every child here is a chain.
     net_handle_t root = distance_index.get_root();
-    distance_index.for_each_child(root, [&](net_handle_t child) {
-        if (distance_index.is_root_snarl(child)) {
-            distance_index.for_each_child(child, [&](net_handle_t grandchild) {
-                if (distance_index.is_chain(grandchild)) {
-                    ++stats.top_level_chains;
-                    distance_index.for_each_child(grandchild, [&](net_handle_t c) {
-                        handle_chain_child(c);
-                        return true;
-                    });
-                } else {
-                    handle_chain_child(grandchild);
-                }
-                return true;
-            });
-        } else if (distance_index.is_chain(child)) {
-            ++stats.top_level_chains;
-            distance_index.for_each_child(child, [&](net_handle_t c) {
-                handle_chain_child(c);
-                return true;
-            });
-        } else {
+    distance_index.for_each_child(root, [&](net_handle_t top_chain) {
+        ++stats.top_level_chains;
+        distance_index.for_each_child(top_chain, [&](net_handle_t child) {
             handle_chain_child(child);
-        }
+            return true;
+        });
         return true;
     });
 
@@ -1485,7 +1519,7 @@ void GrefCover::write_gref_segments(ostream& os) {
     // repeated parse_path_name/create_path_name per interval.
     // Stores (display_name, subrange_offset) per source path.
     unordered_map<path_handle_t, pair<string, int64_t>> source_display_cache;
-    // Subrange offset of each reference path, for columns 6-7.
+    // Subrange offset of each reference path, for columns 8-9.
     unordered_map<path_handle_t, int64_t> ref_offset_cache;
 
     // One pass: skip what apply() skips, name each surviving interval as we go.
@@ -1546,7 +1580,7 @@ void GrefCover::write_gref_segments(ostream& os) {
             // The window comes from this fragment's own source path: the last place it
             // touches this reference contig before the fragment and the first at or after
             // it.  Anchors on any other contig are skipped -- the window has to be measured
-            // on the contig named in column 4.
+            // on the contig named in column 7.
             //
             // interval_snarl_bounds now holds the containing top-level snarl, and it is
             // deliberately NOT used here.  A top-level snarl is a child of the top-level
@@ -1620,7 +1654,7 @@ void GrefCover::write_gref_segments(ostream& os) {
         // reason the source coordinates above carry the source path's: ref_node_positions is
         // built by walking the reference interval from zero, so on a graph whose reference is
         // a subpath (GRCh38#0#chr1[1000-1260]) the offsets are relative to the subpath while
-        // both vg deconstruct and vg call add the offset to POS.  Without this, columns 6-7
+        // both vg deconstruct and vg call add the offset to POS.  Without this, columns 8-9
         // are shifted by the offset against every coordinate in the VCF they are meant to be
         // read beside.  No current corpus has subranged reference paths, so this changes
         // nothing today and prevents a silent shift the first time one does.
@@ -1678,6 +1712,531 @@ void GrefCover::write_gref_segments(ostream& os) {
            << (ref_end + ref_offset) << "\t"
            << top_snarl_id << "\n";
     }
+}
+
+namespace {
+
+/// Return the index of the last column with the given name, or otherwise if no
+/// column has it.
+size_t column_named(const vector<string>& columns, string_view name, size_t otherwise) {
+    auto found = std::find(columns.rbegin(), columns.rend(), name);
+    return found == columns.rend() ? otherwise : columns.rend() - found - 1;
+}
+
+}
+
+unordered_map<string, string> GrefCover::read_top_level_snarls(istream& is) {
+    // Find the columns by their names in the header.
+    size_t contig_column = string::npos;
+    size_t snarl_column = string::npos;
+    unordered_map<string, string> result;
+    string line;
+    vector<string> columns;
+    while (getline(is, line)) {
+        if (line.empty()) {
+            continue;
+        }
+        bool is_header = line[0] == '#';
+        columns.clear();
+        stringstream fields(is_header ? line.substr(1) : line);
+        for (string field; getline(fields, field, '\t');) {
+            columns.push_back(field);
+        }
+        if (is_header) {
+            contig_column = column_named(columns, "gref_contig", contig_column);
+            snarl_column = column_named(columns, "top_level_snarl", snarl_column);
+            continue;
+        }
+        if (contig_column == string::npos || snarl_column == string::npos) {
+            throw runtime_error("gref segments table has no header naming gref_contig and top_level_snarl columns");
+        }
+        if (columns.size() <= std::max(contig_column, snarl_column)) {
+            throw runtime_error("gref segments table row has too few columns: " + line);
+        }
+        if (columns[snarl_column] != ".") {
+            result[columns[contig_column]] = columns[snarl_column];
+        }
+    }
+    return result;
+}
+
+
+//------------------------------------------------------------------------------
+
+using gbwtgraph::GBWTGraph;
+
+GrefIndex::GrefIndex(const gbwtgraph::GBZ& gbz, const std::string& name_prefix) : graph(gbz.graph) {
+    if (graph.get_node_count() > 0) {
+        min_id = graph.min_node_id();
+        positions.resize(graph.max_node_id() - min_id + 1);
+    }
+
+    // Put the gref paths in order along the gref. Each key holds the name
+    // without its _<N>_alt suffix, the length of the suffix, the suffix, the
+    // start on the full path, and the GBWT path. A name with no suffix has a
+    // suffix of length 0, which puts it before the alt contigs named for it.
+    // A longer suffix has a larger N, and suffixes of one length are in order
+    // of N, because N has no leading zeros.
+    std::vector<std::tuple<std::string, size_t, std::string, uint64_t, gbwt::size_type>> found;
+    for_each_path_start(gbz.index, [&](gbwt::size_type path_id, const std::string& name, uint64_t start) {
+        if (name.compare(0, name_prefix.size(), name_prefix) != 0) {
+            return;
+        }
+        std::string base = GrefCover::parse_base_path(name);
+        std::string suffix = name.substr(base.size());
+        found.emplace_back(std::move(base), suffix.size(), std::move(suffix), start, path_id);
+    });
+    std::sort(found.begin(), found.end());
+
+    for (const auto& [base, suffix_length, suffix, start, path_id] : found) {
+        std::string name = base + suffix;
+        auto rank = static_cast<uint32_t>(paths.size());
+        PathSteps steps(graph, path_id);
+        // Alt contigs have fragment names, which end in _<N>_alt.
+        bool is_alt_contig = GrefCover::is_gref_name(name) && steps.length() > 0;
+        paths.emplace_back(name, start, std::move(steps), is_alt_contig);
+        for (const PathSteps::Step& step : paths.back().steps.steps()) {
+            Position& position = positions[graph.get_id(step.handle) - min_id];
+            if (position.path == NO_PATH) {
+                position.path = rank;
+                position.is_reverse = graph.get_is_reverse(step.handle);
+                position.offset = step.start;
+            } else {
+                // The gref should be node-disjoint. Keep the visit of the
+                // path that comes first along the gref.
+                repeats++;
+            }
+        }
+    }
+
+    // Find each path by the names vg paths gives a path with a subrange,
+    // NAME[START] and NAME[START-END], and by NAME alone where it is unique.
+    //
+    // The bracketed names go in for every path, including one that starts at 0.
+    // A GBWT keeps a subrange's start in the count field of the path name and
+    // reads it back only when it is nonzero, so a path covering a whole contig
+    // and a path whose subrange begins at 0 arrive here alike, and a tool that
+    // read the second one writes NAME[0-END] for what it found there.
+    std::unordered_map<std::string, size_t> name_counts;
+    for (const Path& path : paths) {
+        name_counts[path.name]++;
+    }
+    for (uint32_t rank = 0; rank < paths.size(); rank++) {
+        const Path& path = paths[rank];
+        if (name_counts[path.name] == 1) {
+            path_ranks[path.name] = rank;
+        }
+        std::string start = std::to_string(path.shift);
+        path_ranks[path.name + '[' + start + ']'] = rank;
+        path_ranks[path.name + '[' + start + '-' + std::to_string(path.shift + path_length(rank)) + ']'] = rank;
+    }
+}
+
+const GrefIndex::Position& GrefIndex::find(nid_t id) const {
+    static const Position nowhere;
+    if (id < min_id || size_t(id - min_id) >= positions.size()) {
+        return nowhere;
+    }
+    return positions[id - min_id];
+}
+
+uint64_t GrefIndex::path_length(uint32_t path) const {
+    return paths[path].steps.length();
+}
+
+uint32_t GrefIndex::find_path(const std::string& name) const {
+    auto found = path_ranks.find(name);
+    return found == path_ranks.end() ? NO_PATH : found->second;
+}
+
+WalkInterval GrefIndex::interval(uint32_t path, uint64_t start, uint64_t end) const {
+    return paths[path].steps.interval(start, end);
+}
+
+char GrefIndex::base(uint32_t path, uint64_t coord) const {
+    return paths[path].steps.base(graph, coord);
+}
+
+uint64_t GrefIndex::total_length() const {
+    uint64_t total = 0;
+    for (uint32_t path = 0; path < paths.size(); path++) {
+        total += path_length(path);
+    }
+    return total;
+}
+
+handle_t GrefIndex::last_handle(uint32_t path, bool is_reverse) const {
+    const std::vector<PathSteps::Step>& steps = paths[path].steps.steps();
+    return is_reverse ? graph.flip(steps.front().handle) : steps.back().handle;
+}
+
+bool GrefIndex::on_reference(handle_t step) const {
+    uint32_t path = find(graph.get_id(step)).path;
+    return path != NO_PATH && !is_alt_contig(path);
+}
+
+std::optional<size_t> GrefIndex::step_past_contig_end(const std::vector<handle_t>& walk, size_t last_step,
+                                                      uint32_t contig, bool is_reverse) const {
+    handle_t end = last_handle(contig, is_reverse);
+    for (size_t i = last_step + 1; i < walk.size() && find(graph.get_id(walk[i])).path != contig; i++) {
+        if (graph.has_edge(end, walk[i])) {
+            return i;
+        }
+        if (on_reference(walk[i])) {
+            break;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<size_t> GrefIndex::step_before_contig_start(const std::vector<handle_t>& walk, size_t first_step,
+                                                          uint32_t contig, bool is_reverse) const {
+    // The contig's first node, as the walk reads the contig, is its last node
+    // as the reverse walk reads it.
+    handle_t start = graph.flip(last_handle(contig, !is_reverse));
+    for (size_t i = first_step; i-- > 0 && find(graph.get_id(walk[i])).path != contig;) {
+        if (graph.has_edge(walk[i], start)) {
+            return i;
+        }
+        if (on_reference(walk[i])) {
+            break;
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<GrefIndex::Run> GrefIndex::runs(const WalkInterval& interval) const {
+    std::vector<Run> result;
+    size_t node_start = 0;
+    for (size_t step = 0; step < interval.walk.size(); step++) {
+        const handle_t& handle = interval.walk[step];
+        size_t node_length = graph.get_length(handle);
+        const Position& position = find(graph.get_id(handle));
+        // Walk coordinates of the bases of the interval on this node.
+        size_t from = std::max(node_start, interval.offset);
+        if (size_t to = std::min(node_start + node_length, interval.offset + interval.length);
+            position.path != NO_PATH && from < to) {
+            bool is_reverse = (graph.get_is_reverse(handle) != position.is_reverse);
+            uint64_t coord = is_reverse ? position.offset + node_length - 1 - (from - node_start)
+                                        : position.offset + (from - node_start);
+            from -= interval.offset;
+            to -= interval.offset;
+            if (!result.empty() && result.back().end == from && result.back().path == position.path &&
+                result.back().is_reverse == is_reverse && result.back().coord_at(from) == coord) {
+                result.back().end = to;
+                result.back().last_step = step;
+            } else {
+                result.emplace_back(from, to, position.path, is_reverse, coord, step, step);
+            }
+        }
+        node_start += node_length;
+    }
+    return result;
+}
+
+namespace {
+
+/// A placement of part of an interval on one gref path.
+struct Segment {
+    uint32_t path;
+    bool is_reverse;
+    /// The lowest and highest path coordinates in the placement.
+    uint64_t low;
+    uint64_t high;
+    /// Path coordinate the next base would have if there were no edit.
+    int64_t next;
+    /// The CIGAR operations, in the order of the interval's bases.
+    std::vector<std::pair<size_t, char>> cigar;
+
+    /// Add an operation to the CIGAR, merging it with the last one if they match.
+    void add(size_t length, char op) {
+        if (length == 0) {
+            return;
+        }
+        if (!cigar.empty() && cigar.back().second == op) {
+            cigar.back().first += length;
+        } else {
+            cigar.emplace_back(length, op);
+        }
+    }
+
+    /// Widen the placement to hold a path coordinate.
+    void cover(uint64_t coord) {
+        low = std::min(low, coord);
+        high = std::max(high, coord);
+    }
+
+    /// Return the part of the path that the segment lies on, and the strand,
+    /// as PATH:START-END:STRAND. PATH has no subrange. START and END are
+    /// 1-based, inclusive coordinates on the full path.
+    std::string region(const GrefIndex& gref) const {
+        uint64_t shift = gref.path_shift(path) + 1;
+        return gref.path_name(path) + ':' + std::to_string(low + shift) + '-' +
+               std::to_string(high + shift) + ':' + (is_reverse ? '-' : '+');
+    }
+
+    /// Return the placement as PATH:START-END:STRAND:CIGAR, with the CIGAR in
+    /// path order.
+    std::string text(const GrefIndex& gref) const {
+        std::string result = region(gref) + ':';
+        std::vector<std::pair<size_t, char>> path_order = cigar;
+        if (is_reverse) {
+            std::reverse(path_order.begin(), path_order.end());
+        }
+        for (const auto& [length, op] : path_order) {
+            result += std::to_string(length) + op;
+        }
+        return result;
+    }
+};
+
+/**
+ * A builder that lays the runs of an interval on gref segments, in order
+ * along the interval.
+ *
+ * A run on the path and strand of the last segment, and further along it,
+ * continues the segment, and the bases between become edits. Any other run
+ * starts a segment, and the bases between go as an insertion at the end of
+ * the earlier segment. Where the interval leaves an alt contig before its end
+ * and rejoins the graph past that end, the bases up to the rejoining step
+ * become edits against the rest of the contig instead of an insertion. The
+ * start of an alt contig works the same way.
+ */
+class SegmentBuilder {
+public:
+    /// Start laying an interval. Its runs come next, in order, and then finish().
+    SegmentBuilder(const GrefIndex& gref, const GBWTGraph& graph, const WalkInterval& interval) :
+        gref(gref), graph(graph), interval(interval), step_starts(interval.walk.size() + 1) {
+        step_starts[0] = -int64_t(interval.offset);
+        for (size_t i = 0; i < interval.walk.size(); i++) {
+            step_starts[i + 1] = step_starts[i] + int64_t(graph.get_length(interval.walk[i]));
+        }
+    }
+
+    /// Lay the next run of the interval.
+    void add(const GrefIndex::Run& run) {
+        if (std::optional<size_t> deleted = deleted_before(run)) {
+            replace(segments.back(), position, run.begin, segments.back().next, *deleted);
+        } else {
+            start_segment(run);
+        }
+        Segment& segment = segments.back();
+        segment.add(run.end - run.begin, '=');
+        segment.cover(run.coord);
+        segment.cover(run.last());
+        segment.next = run.is_reverse ? int64_t(run.last()) - 1 : int64_t(run.last()) + 1;
+        position = run.end;
+        previous = &run;
+    }
+
+    /// Lay the bases after the last run, and give the placement its segments.
+    void finish(GrefPlacement& placement) {
+        if (segments.empty()) {
+            placement.text = "*:" + std::to_string(interval.length) + "I";
+            placement.regions = "*";
+            return;
+        }
+        position = replace_tail(segments.back(), *previous, interval.length);
+        segments.back().add(interval.length - position, 'I');
+        placement.path = segments.front().path;
+        placement.coord = segments.front().low;
+        for (const Segment& segment : segments) {
+            if (!placement.text.empty()) {
+                placement.text += ',';
+                placement.regions += ',';
+            }
+            placement.text += segment.text(gref);
+            placement.regions += segment.region(gref);
+        }
+    }
+
+private:
+    /// Return the number of path bases that the run skips past the end of the
+    /// last segment. Return nothing if the run cannot continue the segment,
+    /// because it is on another path or strand, or behind the segment's end.
+    std::optional<size_t> deleted_before(const GrefIndex::Run& run) const {
+        if (segments.empty() || segments.back().path != run.path || segments.back().is_reverse != run.is_reverse) {
+            return std::nullopt;
+        }
+        const Segment& segment = segments.back();
+        int64_t deleted = run.is_reverse ? segment.next - int64_t(run.coord) : int64_t(run.coord) - segment.next;
+        if (deleted < 0) {
+            return std::nullopt;
+        }
+        return size_t(deleted);
+    }
+
+    /// Start a segment at the run, after ending the last segment.
+    void start_segment(const GrefIndex::Run& run) {
+        if (!segments.empty()) {
+            position = replace_tail(segments.back(), *previous, run.begin);
+        }
+        std::optional<size_t> head = head_start(run, position);
+        size_t joined = head.value_or(run.begin);
+        // Bases between placements on different paths go with the earlier
+        // one. Bases before the first placement start it.
+        if (!segments.empty()) {
+            segments.back().add(joined - position, 'I');
+        }
+        segments.push_back({ run.path, run.is_reverse, run.coord, run.coord, 0, {} });
+        Segment& segment = segments.back();
+        if (segments.size() == 1) {
+            segment.add(joined - position, 'I');
+        }
+        if (head.has_value()) {
+            uint64_t first_coord = run.is_reverse ? gref.path_length(run.path) - 1 : 0;
+            uint64_t rest = run.is_reverse ? first_coord - run.coord : run.coord;
+            replace(segment, joined, run.begin, first_coord, rest);
+            segment.cover(first_coord);
+        }
+    }
+
+    /**
+     * Put the interval's bases [from, to) in place of the segment's path bases
+     * that start at first_coord, going along the segment.
+     *
+     * When as many bases go in as come out, they align base for base. Only
+     * these edits need the bases of the interval, so we spell them only then.
+     */
+    void replace(Segment& segment, size_t from, size_t to, int64_t first_coord, size_t replaced) {
+        size_t inserted = to - from;
+        if (inserted != replaced) {
+            segment.add(replaced, 'D');
+            segment.add(inserted, 'I');
+            return;
+        }
+        if (sequence.empty()) {
+            sequence = interval.sequence(graph);
+        }
+        for (size_t t = 0; t < inserted; t++) {
+            int64_t coord = segment.is_reverse ? first_coord - int64_t(t) : first_coord + int64_t(t);
+            char gref_base = gref.base(segment.path, coord);
+            if (segment.is_reverse) {
+                gref_base = gbwtgraph::complement(gref_base);
+            }
+            segment.add(1, std::toupper(sequence[from + t]) == std::toupper(gref_base) ? '=' : 'X');
+        }
+    }
+
+    /**
+     * Replace the rest of an alt contig after the segment's last run, if the
+     * walk rejoins the graph past the contig's end.
+     *
+     * The run leaves its alt contig at the end of a node, short of the
+     * contig's end. If the walk rejoins the graph past that end within the
+     * first limit bases, and after some bases of the interval, those bases
+     * replace the rest of the contig.
+     *
+     * @returns The base after the bases that the segment holds.
+     */
+    size_t replace_tail(Segment& segment, const GrefIndex::Run& run, size_t limit) {
+        if (!gref.is_alt_contig(run.path) || step_starts[run.last_step + 1] != int64_t(run.end)) {
+            return run.end;
+        }
+        uint64_t last_coord = run.is_reverse ? 0 : gref.path_length(run.path) - 1;
+        uint64_t rest = run.is_reverse ? run.last() : last_coord - run.last();
+        std::optional<size_t> rejoin;
+        if (rest > 0) {
+            rejoin = gref.step_past_contig_end(interval.walk, run.last_step, run.path, run.is_reverse);
+        }
+        if (!rejoin || step_starts[*rejoin] > int64_t(limit) || step_starts[*rejoin] == int64_t(run.end)) {
+            return run.end;
+        }
+        size_t end = step_starts[*rejoin];
+        replace(segment, run.end, end, segment.next, rest);
+        segment.cover(last_coord);
+        return end;
+    }
+
+    /**
+     * Return the base of the interval where bases that replace the start of
+     * the run's alt contig begin, or nothing if no bases replace it.
+     *
+     * The run joins its alt contig at the start of a node, past the contig's
+     * start. If the walk comes past that start from a step that ends at or
+     * after base from, and before the run, the bases from the end of that step
+     * to the run replace the start of the contig.
+     */
+    std::optional<size_t> head_start(const GrefIndex::Run& run, size_t from) const {
+        if (!gref.is_alt_contig(run.path) || step_starts[run.first_step] != int64_t(run.begin) ||
+            run.coord == (run.is_reverse ? gref.path_length(run.path) - 1 : 0)) {
+            return std::nullopt;
+        }
+        std::optional<size_t> join = gref.step_before_contig_start(interval.walk, run.first_step, run.path,
+                                                                   run.is_reverse);
+        if (!join || step_starts[*join + 1] < int64_t(from) || step_starts[*join + 1] == int64_t(run.begin)) {
+            return std::nullopt;
+        }
+        return size_t(step_starts[*join + 1]);
+    }
+
+    const GrefIndex& gref;
+    const GBWTGraph& graph;
+    const WalkInterval& interval;
+    /// Where each step of the walk starts, in bases of the interval, with one
+    /// more entry for the end of the walk. Steps before the interval start at
+    /// negative bases.
+    std::vector<int64_t> step_starts;
+    /// The bases of the interval, once an edit needs them.
+    std::string sequence;
+    std::vector<Segment> segments;
+    /// The run laid last, or null before the first.
+    const GrefIndex::Run* previous = nullptr;
+    /// The base of the interval after the bases laid so far.
+    size_t position = 0;
+};
+
+}
+
+GrefPlacement GrefIndex::place(const WalkInterval& bases, std::optional<handle_t> before,
+                               std::optional<handle_t> after) const {
+    // Work on the interval of the same bases on a walk that the nodes on
+    // either side extend.
+    WalkInterval interval = bases;
+    if (before) {
+        interval.walk.insert(interval.walk.begin(), *before);
+        interval.offset += graph.get_length(*before);
+    }
+    if (after) {
+        interval.walk.push_back(*after);
+    }
+
+    GrefPlacement placement;
+    std::vector<Run> runs = this->runs(interval);
+    for (const Run& run : runs) {
+        (run.is_reverse ? placement.reverse_bases : placement.forward_bases) += run.end - run.begin;
+    }
+    placement.along_one_path = (runs.size() == 1 && runs.front().begin == 0 && runs.front().end == interval.length);
+
+    SegmentBuilder builder(*this, graph, interval);
+    for (const Run& run : runs) {
+        builder.add(run);
+    }
+    builder.finish(placement);
+    return placement;
+}
+
+std::vector<std::pair<std::string, size_t>> unsupported_gref_paths(const gbwtgraph::GBZ& gbz,
+                                                                   const std::string& name_prefix) {
+    std::vector<std::pair<std::string, size_t>> result;
+    for_each_path_start(gbz.index, [&](gbwt::size_type path_id, const std::string& name, uint64_t) {
+        if (name.compare(0, name_prefix.size(), name_prefix) != 0) {
+            return;
+        }
+        std::vector<handle_t> walk;
+        size_t length = 0;
+        for (gbwt::node_type node : gbz.index.extract(gbwt::Path::encode(path_id, false))) {
+            walk.push_back(GBWTGraph::node_to_handle(node));
+            length += gbz.graph.get_length(walk.back());
+        }
+        // The gref path is one occurrence of its own walk. A second one means some
+        // other path contains it, unless the walk is its own reverse, which is too
+        // unlikely in a real gref to be worth a slower check.
+        if (!walk.empty() && gbz.graph.bd_find(walk).size() < 2) {
+            result.emplace_back(name, length);
+        }
+    });
+    return result;
 }
 
 }

@@ -122,6 +122,487 @@ using namespace std;
         
     }
 
+
+    // Drop old SA tags before building new ones.
+    void Surjector::clear_diploid_sa(Alignment& aln) {
+        if (!has_annotation(aln, "tags")) {
+            return;
+        }
+        string tags = get_annotation<string>(aln, "tags");
+        string retained;
+        for (size_t start = 0; start < tags.size();) {
+            size_t end = tags.find('\t', start);
+            string tag = tags.substr(start, end == string::npos ? end : end - start);
+            if (tag.compare(0, 3, "SA:") != 0) {
+                if (!retained.empty()) retained += '\t';
+                retained += tag;
+            }
+            if (end == string::npos) break;
+            start = end + 1;
+        }
+        if (retained.empty()) clear_annotation(aln, "tags");
+        else set_annotation(aln, "tags", retained);
+    }
+
+    vector<Surjector::DiploidCandidate> Surjector::diploid_candidates(
+        const Alignment& source, const unordered_set<path_handle_t>& paths,
+        bool allow_negative_scores, bool preserve_deletions) const {
+        vector<DiploidCandidate> result;
+        if (source.path().mapping_size() == 0) return result;
+        vector<Alignment> surjected;
+        vector<tuple<string, int64_t, bool>> positions;
+        vector<vector<size_t>> groups;
+        surject_internal(&source, nullptr, &surjected, nullptr, paths, positions,
+                         allow_negative_scores, preserve_deletions, &groups);
+        set_refpos(surjected, positions);
+        if (annotate_with_graph_alignment) annotate_graph_cigar(surjected, source, positions);
+        string source_path = source.path().SerializeAsString();
+        for (const auto& group : groups) {
+            if (surjected[group.front()].path().mapping_size() == 0) continue;
+            DiploidCandidate candidate;
+            candidate.source_path = source_path;
+            candidate.pieces.reserve(group.size());
+            candidate.positions.reserve(group.size());
+            for (size_t index : group) {
+                candidate.pieces.emplace_back(std::move(surjected[index]));
+                candidate.positions.push_back(positions[index]);
+            }
+            result.emplace_back(std::move(candidate));
+        }
+        return result;
+    }
+
+    optional<int64_t> Surjector::diploid_pair_span(const Alignment& first, const Alignment& second,
+                                                  int64_t maximum_fragment_length) const {
+        if (maximum_fragment_length < 0) throw invalid_argument("maximum fragment length must be nonnegative");
+        if (first.refpos_size() != 1 || second.refpos_size() != 1
+            || first.path().mapping_size() == 0 || second.path().mapping_size() == 0) return nullopt;
+        const auto& a = first.refpos(0);
+        const auto& b = second.refpos(0);
+        if (a.name().empty() || a.name() != b.name() || a.offset() < 0 || b.offset() < 0
+            || a.is_reverse() == b.is_reverse()) return nullopt;
+        const int64_t length1 = path_from_length(first.path());
+        const int64_t length2 = path_from_length(second.path());
+        if (length1 <= 0 || length2 <= 0
+            || length1 > numeric_limits<int64_t>::max() - a.offset()
+            || length2 > numeric_limits<int64_t>::max() - b.offset()) return nullopt;
+        if (!graph->has_path(a.name())) return nullopt;
+        const auto path_length = graph->get_path_length(graph->get_path_handle(a.name()));
+        int64_t offset1 = a.offset(), offset2 = b.offset();
+        const auto cigar1 = cigar_against_path(first, a.is_reverse(), offset1, path_length, 0);
+        const auto cigar2 = cigar_against_path(second, b.is_reverse(), offset2, path_length, 0);
+        const auto bounds1 = reference_bounds(offset1, cigar1);
+        const auto bounds2 = reference_bounds(offset2, cigar2);
+        if (bounds1.first < 0 || bounds2.first < 0
+            || bounds1.first >= bounds1.second || bounds2.first >= bounds2.second) return nullopt;
+        // Compare mapped 5-prime ends, permitting overlapping and contained mates.
+        if ((!a.is_reverse() && bounds1.first >= bounds2.second)
+            || (a.is_reverse() && bounds2.first >= bounds1.second)) return nullopt;
+        const int64_t span = max(bounds1.second, bounds2.second) - min(bounds1.first, bounds2.first);
+        if (maximum_fragment_length && span > maximum_fragment_length) return nullopt;
+        return span;
+    }
+
+    double Surjector::score_diploid_pair(const Alignment& first, const Alignment& second,
+                                         int64_t fragment_length,
+                                         const DiploidPairingParameters& parameters) const {
+        if (fragment_length <= 0) throw invalid_argument("fragment length must be positive");
+        double score = static_cast<double>(first.score()) + second.score();
+        if (parameters.fragment_model) {
+            const auto& model = *parameters.fragment_model;
+            if (!isfinite(model.mean) || model.mean < 0 || !isfinite(model.stddev) || model.stddev <= 0) {
+                throw invalid_argument("fragment model requires a finite nonnegative mean and positive standard deviation");
+            }
+            const double log_base = get_aligner(!first.quality().empty() || !second.quality().empty())->scorer->get_log_base();
+            if (!isfinite(log_base) || log_base <= 0) throw invalid_argument("invalid fragment score scale");
+            const double deviation = (fragment_length - model.mean) / model.stddev;
+            // Gaussian log-likelihood of the fragment length, converted to alignment
+            // score units by dividing by log_base. The normalization term depends only
+            // on the model's stdev, so it is the same for every pair and is omitted.
+            score -= 0.5 * deviation * deviation / log_base;
+            if (!isfinite(score)) throw invalid_argument("fragment score is not finite");
+        }
+        return score;
+    }
+
+    vector<Alignment> Surjector::surject_diploid(const vector<Alignment>& placements,
+                                               const unordered_set<path_handle_t>& paths,
+                                               bool allow_negative_scores,
+                                               bool preserve_deletions) const {
+        if (placements.empty()) {
+            return {};
+        }
+        if (max_diploid_mapping_quality < 0 || max_diploid_mapping_quality > 254) {
+            throw invalid_argument("diploid mapping quality cap must be between 0 and 254");
+        }
+        const Alignment* primary = nullptr;
+        for (const auto& source : placements) {
+            if (source.name().empty() || source.name() != placements.front().name()
+                || source.sequence() != placements.front().sequence()
+                || source.quality() != placements.front().quality()) {
+                throw invalid_argument("diploid placements must share a name, sequence, and qualities");
+            }
+            if (source.has_fragment_prev() || source.has_fragment_next()) {
+                throw invalid_argument("paired diploid placements are not supported yet");
+            }
+            if (source.supplementary_size() != 0 || is_supplementary(source)) {
+                throw invalid_argument("mapper-provided supplementary diploid input is not supported yet");
+            }
+            if (source.mapping_quality() < 0 || source.mapping_quality() > 255) {
+                throw invalid_argument("diploid input MAPQ must be between 0 and 255");
+            }
+            if (!source.is_secondary()) {
+                if (primary) {
+                    throw invalid_argument("diploid input must contain exactly one primary placement");
+                }
+                primary = &source;
+            }
+        }
+        if (!primary) {
+            throw invalid_argument("diploid input must contain exactly one primary placement");
+        }
+
+        // Keep each candidate's non-supplementary alignment together with its supplementary pieces.
+        // Rank candidates using the score of their non-supplementary alignment;
+        // supplementary pieces do not contribute to the candidate score.
+        using Candidate = DiploidCandidate;
+        vector<Candidate> candidates;
+        auto better = [](const Candidate& a, const Candidate& b) {
+            if (a.pieces.front().score() != b.pieces.front().score()) {
+                return a.pieces.front().score() > b.pieces.front().score();
+            }
+            if (a.positions.front() != b.positions.front()) {
+                return a.positions.front() < b.positions.front();
+            }
+            return a.source_path < b.source_path;
+        };
+        auto quality = [&](const vector<double>& scores) -> int32_t {
+            if (scores.size() == 1) {
+                return max_diploid_mapping_quality;
+            }
+            auto value = get_aligner(!primary->quality().empty())->mapq_calc
+                ->compute_first_mapping_quality(scores, false);
+            return max<int32_t>(0, min(max_diploid_mapping_quality, value));
+        };
+        // Surject the primary first, so if another placement has the same graph path,
+        // the primary's copy is the one kept.
+        vector<const Alignment*> ordered_sources{primary};
+        for (const auto& source : placements) {
+            if (&source != primary) {
+                ordered_sources.push_back(&source);
+            }
+        }
+        unordered_set<string> seen_paths;
+        // Surject each distinct input placement, select its preferred candidate,
+        // and assign haplotype quality.
+        for (const auto* source_ptr : ordered_sources) {
+            const auto& source = *source_ptr;
+            if (source.path().mapping_size() == 0) {
+                continue;
+            }
+            string source_path = source.path().SerializeAsString();
+            if (!seen_paths.insert(source_path).second) {
+                continue;
+            }
+            size_t first_candidate = candidates.size();
+            auto projected = diploid_candidates(source, paths, allow_negative_scores, preserve_deletions);
+            for (auto& candidate : projected) {
+                candidates.emplace_back(std::move(candidate));
+            }
+            if (first_candidate == candidates.size()) {
+                continue;
+            }
+            stable_sort(candidates.begin() + first_candidate, candidates.end(), better);
+            // Compare candidates from this input placement to assign haplotype quality.
+            vector<double> scores;
+            for (size_t i = first_candidate; i < candidates.size(); ++i) {
+                scores.push_back(candidates[i].pieces.front().score());
+            }
+            int32_t hq = quality(scores);
+            candidates[first_candidate].preferred = true;
+            for (size_t i = first_candidate; i < candidates.size(); ++i) {
+                candidates[i].haplotype_quality = hq;
+            }
+        }
+        if (candidates.empty()) {
+            Alignment unmapped = make_null_alignment(*primary);
+            unmapped.set_is_secondary(false);
+            clear_annotation(unmapped, "diploid_haplotype_preferred");
+            clear_annotation(unmapped, "diploid_haplotype_quality");
+            clear_diploid_sa(unmapped);
+            set_annotation(unmapped, "diploid_source_mapping_quality", primary->mapping_quality());
+            // Represent unmapped output with the empty reference position expected by HTS output.
+            vector<Alignment> output{std::move(unmapped)};
+            set_refpos(output, {make_tuple(string(), int64_t(-1), false)});
+            return output;
+        }
+        stable_sort(candidates.begin(), candidates.end(), better);
+        // Compare candidates from all input placements to assign global mapping quality.
+        vector<double> scores;
+        for (const auto& candidate : candidates) {
+            scores.push_back(candidate.pieces.front().score());
+        }
+        int32_t global_quality = quality(scores);
+        if (primary->mapping_quality() != 255) {
+            global_quality = min(global_quality, primary->mapping_quality());
+        }
+        vector<Alignment> output;
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            auto& candidate = candidates[i];
+            for (auto& aln : candidate.pieces) {
+                aln.set_is_secondary(i != 0);
+                aln.set_mapping_quality(global_quality);
+                set_annotation(aln, "diploid_haplotype_preferred", candidate.preferred);
+                set_annotation(aln, "diploid_haplotype_quality", candidate.haplotype_quality);
+                set_annotation(aln, "diploid_source_mapping_quality", primary->mapping_quality());
+                clear_diploid_sa(aln);
+            }
+            // Rebuild SA links within each candidate after final mapping qualities are set.
+            add_SA_tag(candidate.pieces, candidate.positions, *graph, preserve_deletions);
+            for (auto& aln : candidate.pieces) {
+                output.emplace_back(std::move(aln));
+            }
+        }
+        return output;
+    }
+
+    optional<int64_t> Surjector::diploid_fragment_length(const vector<DiploidPairResult>& candidates) const {
+        if (candidates.empty() || !candidates.front().compatible) return nullopt;
+        const auto& best = candidates.front();
+        if (best.first.size() != 1 || best.second.size() != 1) return nullopt;
+        for (const auto* mate : {&best.first.front(), &best.second.front()}) {
+            const auto source_quality = get_annotation<double>(*mate, "diploid_source_mapping_quality");
+            if (mate->mapping_quality() < min_diploid_fragment_mapping_quality
+                || source_quality < min_diploid_fragment_mapping_quality || source_quality == 255) return nullopt;
+        }
+        return diploid_pair_span(best.first.front(), best.second.front(), 0);
+    }
+
+    vector<Surjector::DiploidPairResult> Surjector::surject_diploid_paired(
+        const vector<pair<Alignment, Alignment>>& placements,
+        const unordered_set<path_handle_t>& paths,
+        const DiploidPairingParameters& parameters,
+        bool allow_negative_scores, bool preserve_deletions) const {
+        if (placements.empty()) return {};
+        if (parameters.maximum_fragment_length < 0 || max_diploid_mapping_quality < 0
+            || max_diploid_mapping_quality > 254) throw invalid_argument("invalid diploid pair quality or length limit");
+        if (parameters.fragment_model) {
+            const auto& model = *parameters.fragment_model;
+            if (!isfinite(model.mean) || model.mean < 0 || !isfinite(model.stddev) || model.stddev <= 0) {
+                throw invalid_argument("fragment model requires a finite nonnegative mean and positive standard deviation");
+            }
+        }
+        size_t primary_pair_index = placements.size();
+        for (size_t i = 0; i < placements.size(); ++i) {
+            const auto& first = placements[i].first;
+            const auto& second = placements[i].second;
+            if (!first.has_fragment_next() || first.has_fragment_prev()
+                || !second.has_fragment_prev() || second.has_fragment_next()
+                || first.fragment_next().name() != second.name()
+                || second.fragment_prev().name() != first.name()
+                || first.is_secondary() != second.is_secondary()) {
+                throw invalid_argument("diploid pairs require reciprocal mate-1/mate-2 links and consistent primary flags");
+            }
+            for (bool read1 : {true, false}) {
+                const auto& source = read1 ? first : second;
+                const auto& baseline = read1 ? placements.front().first : placements.front().second;
+                if (source.name().empty() || source.name() != baseline.name()
+                    || source.sequence() != baseline.sequence() || source.quality() != baseline.quality()
+                    || source.mapping_quality() < 0 || source.mapping_quality() > 255
+                    || source.supplementary_size() != 0 || is_supplementary(source)) {
+                    throw invalid_argument("invalid or inconsistent diploid mate placements (supplementary input is unsupported)");
+                }
+            }
+            if (!first.is_secondary()) {
+                if (primary_pair_index != placements.size()) throw invalid_argument("multiple primary diploid pairs");
+                primary_pair_index = i;
+            }
+        }
+        if (primary_pair_index == placements.size()) throw invalid_argument("missing primary diploid pair");
+        const auto& primary = placements[primary_pair_index];
+        const auto* mapq_calc = get_aligner(!primary.first.quality().empty() || !primary.second.quality().empty())->mapq_calc.get();
+        auto quality = [&](const vector<double>& scores) {
+            return scores.size() == 1 ? max_diploid_mapping_quality
+                : max<int32_t>(0, min(max_diploid_mapping_quality, mapq_calc->compute_first_mapping_quality(scores, false)));
+        };
+
+        // Own each projection once. Pair combinations store indices until final output,
+        // so building/scoring combinations does not copy Alignment protobufs.
+        struct SourcePairCandidates {
+            size_t source_pair_index;
+            vector<DiploidCandidate> first, second;
+        };
+        struct PairIndices {
+            size_t source, first, second;
+            double score;
+            int32_t haplotype_quality = 0;
+            bool preferred = false;
+        };
+        vector<SourcePairCandidates> sources;
+        vector<PairIndices> pairs;
+        optional<PairIndices> fallback;
+        auto mate_precedes = [](const DiploidCandidate& a, const DiploidCandidate& b) {
+            if (a.positions.front() != b.positions.front()) return a.positions.front() < b.positions.front();
+            return a.source_path < b.source_path;
+        };
+        auto better_pair = [&](const PairIndices& a, const PairIndices& b) {
+            if (a.score != b.score) return a.score > b.score;
+            const auto& af = sources[a.source].first[a.first];
+            const auto& bf = sources[b.source].first[b.first];
+            if (mate_precedes(af, bf)) return true;
+            if (mate_precedes(bf, af)) return false;
+            return mate_precedes(sources[a.source].second[a.second], sources[b.source].second[b.second]);
+        };
+        auto project = [&](const Alignment& source) {
+            auto result = diploid_candidates(source, paths, allow_negative_scores, preserve_deletions);
+            if (result.empty()) {
+                DiploidCandidate unmapped;
+                unmapped.source_path = source.path().SerializeAsString();
+                unmapped.pieces.push_back(make_null_alignment(source));
+                unmapped.positions.emplace_back("", -1, false);
+                set_refpos(unmapped.pieces, unmapped.positions);
+                result.emplace_back(std::move(unmapped));
+            }
+            return result;
+        };
+        vector<size_t> input_order{primary_pair_index};
+        for (size_t i = 0; i < placements.size(); ++i) if (i != primary_pair_index) input_order.push_back(i);
+        unordered_set<string> seen_pairs;
+        for (size_t source_pair_index : input_order) {
+            const auto& source = placements[source_pair_index];
+            string first_key = source.first.path().SerializeAsString();
+            string key = to_string(first_key.size()) + ":" + first_key + source.second.path().SerializeAsString();
+            if (!seen_pairs.insert(std::move(key)).second) continue;
+            const size_t source_index = sources.size();
+            sources.push_back({source_pair_index, project(source.first), project(source.second)});
+            const auto& projected = sources.back();
+            auto best_mate = [&](const vector<DiploidCandidate>& candidates) {
+                size_t best = 0;
+                for (size_t i = 1; i < candidates.size(); ++i) {
+                    const auto& a = candidates[i].pieces.front();
+                    const auto& b = candidates[best].pieces.front();
+                    // Never choose an unmapped candidate over a mapped negative-score one.
+                    const bool mapped_a = a.path().mapping_size() != 0;
+                    const bool mapped_b = b.path().mapping_size() != 0;
+                    if (mapped_a != mapped_b ? mapped_a :
+                        (a.score() > b.score() || (a.score() == b.score()
+                         && mate_precedes(candidates[i], candidates[best])))) best = i;
+                }
+                return best;
+            };
+            const size_t best1 = best_mate(projected.first), best2 = best_mate(projected.second);
+            PairIndices independent{source_index, best1, best2,
+                static_cast<double>(projected.first[best1].pieces.front().score()) + projected.second[best2].pieces.front().score()};
+            auto mapped_mates = [&](const PairIndices& pair) {
+                const auto& source = sources[pair.source];
+                return int(source.first[pair.first].pieces.front().path().mapping_size() != 0)
+                     + int(source.second[pair.second].pieces.front().path().mapping_size() != 0);
+            };
+            if (!fallback || mapped_mates(independent) > mapped_mates(*fallback)
+                || (mapped_mates(independent) == mapped_mates(*fallback) && better_pair(independent, *fallback))) {
+                fallback = independent;
+            }
+
+            // Only visit combinations on the same path with opposite orientation.
+            // Positional compatibility and the distance limit are checked before scoring.
+            unordered_map<pair<string, bool>, vector<size_t>> second_by_path;
+            for (size_t j = 0; j < projected.second.size(); ++j) {
+                const auto& aln = projected.second[j].pieces.front();
+                if (aln.path().mapping_size()) {
+                    const auto& pos = aln.refpos(0);
+                    second_by_path[{pos.name(), pos.is_reverse()}].push_back(j);
+                }
+            }
+            const size_t begin = pairs.size();
+            for (size_t i = 0; i < projected.first.size(); ++i) {
+                const auto& first = projected.first[i].pieces.front();
+                if (!first.path().mapping_size()) continue;
+                const auto& pos = first.refpos(0);
+                auto found = second_by_path.find({pos.name(), !pos.is_reverse()});
+                if (found == second_by_path.end()) continue;
+                for (size_t j : found->second) {
+                    const auto& second = projected.second[j].pieces.front();
+                    auto span = diploid_pair_span(first, second, parameters.maximum_fragment_length);
+                    if (!span) continue;
+                    pairs.push_back({source_index, i, j, score_diploid_pair(first, second, *span, parameters)});
+                }
+            }
+            if (pairs.size() != begin) {
+                size_t best = begin;
+                vector<double> scores;
+                for (size_t i = begin; i < pairs.size(); ++i) {
+                    if (better_pair(pairs[i], pairs[best])) best = i;
+                }
+                scores.push_back(pairs[best].score);
+                for (size_t i = begin; i < pairs.size(); ++i) if (i != best) scores.push_back(pairs[i].score);
+                const int32_t hq = quality(scores);
+                for (size_t i = begin; i < pairs.size(); ++i) pairs[i].haplotype_quality = hq;
+                pairs[best].preferred = true;
+            }
+        }
+        const bool compatible = !pairs.empty();
+        int32_t global_quality = 0;
+        if (compatible) {
+            stable_sort(pairs.begin(), pairs.end(), better_pair);
+            vector<double> scores;
+            for (const auto& pair : pairs) scores.push_back(pair.score);
+            global_quality = quality(scores);
+        } else {
+            pairs.push_back(*fallback);
+        }
+
+        vector<DiploidPairResult> output;
+        output.reserve(pairs.size());
+        for (const auto& selected : pairs) {
+            const auto& source = sources[selected.source];
+            const auto& first = source.first[selected.first];
+            const auto& second = source.second[selected.second];
+            DiploidPairResult result;
+            result.source_pair_index = source.source_pair_index;
+            result.score = selected.score;
+            result.compatible = compatible;
+            result.first = first.pieces;
+            result.second = second.pieces;
+            const bool secondary = !output.empty();
+            auto annotate_mate = [&](vector<Alignment>& pieces,
+                                     const vector<tuple<string, int64_t, bool>>& positions,
+                                     const Alignment& original_primary, const Alignment& mate, bool read1) {
+                int32_t mapq = global_quality;
+                if (original_primary.mapping_quality() != 255) mapq = min(mapq, original_primary.mapping_quality());
+                for (auto& aln : pieces) {
+                    aln.set_is_secondary(secondary);
+                    aln.set_mapping_quality(mapq);
+                    aln.set_read_paired(true);
+                    aln.clear_fragment_prev();
+                    aln.clear_fragment_next();
+                    auto* partner = read1 ? aln.mutable_fragment_next() : aln.mutable_fragment_prev();
+                    partner->set_name(mate.name());
+                    *partner->add_refpos() = mate.refpos(0);
+                    set_annotation(aln, "proper_pair", compatible);
+                    set_annotation(aln, "diploid_source_mapping_quality", original_primary.mapping_quality());
+                    clear_annotation(aln, "mate_info");
+                    if (is_supplementary(aln)) {
+                        const auto& pos = mate.refpos(0);
+                        set_annotation(aln, "mate_info", mate_info(pos.name(), pos.offset(), pos.is_reverse(), !read1));
+                    }
+                    clear_diploid_sa(aln);
+                    if (compatible) {
+                        set_annotation(aln, "diploid_haplotype_preferred", selected.preferred);
+                        set_annotation(aln, "diploid_haplotype_quality", selected.haplotype_quality);
+                    } else {
+                        clear_annotation(aln, "diploid_haplotype_preferred");
+                        clear_annotation(aln, "diploid_haplotype_quality");
+                    }
+                }
+                add_SA_tag(pieces, positions, *graph, preserve_deletions);
+            };
+            annotate_mate(result.first, first.positions, primary.first, second.pieces.front(), true);
+            annotate_mate(result.second, second.positions, primary.second, first.pieces.front(), false);
+            output.emplace_back(std::move(result));
+        }
+        return output;
+    }
+
     vector<Alignment> Surjector::surject(const Alignment& source, const unordered_set<path_handle_t>& paths,
                                          bool allow_negative_scores, bool preserve_deletions) const {
     
@@ -233,8 +714,10 @@ using namespace std;
                                      vector<Alignment>* alns_out, vector<multipath_alignment_t>* mp_alns_out,
                                      const unordered_set<path_handle_t>& paths,
                                      vector<tuple<string, int64_t, bool>>& positions_out,
-                                     bool allow_negative_scores, bool preserve_deletions) const {
+                                     bool allow_negative_scores, bool preserve_deletions,
+                                     vector<vector<size_t>>* candidate_groups) const {
 
+        assert(!candidate_groups || (source_aln && candidate_groups->empty()));
         // we need one and only one data type: Alignment or multipath_alignment_t
         assert(!(source_aln && source_mp_aln));
         assert((source_aln && alns_out) || (source_mp_aln && mp_alns_out));
@@ -347,6 +830,10 @@ using namespace std;
         
         // Read mapper-declared tail lengths.
         // Missing annotations are interpreted as zero.
+        // TODO: What if a tail length is negative, NaN or huge? Casting it to size_t is undefined.
+        // TODO: The multipath branch casts the annotation pointer without
+        // checking its type, so a null or bool annotation is read as a double.
+        // get_annotation<double>() checks the type.
         size_t left_tail_length = 0, right_tail_length = 0;
         if (source_aln) {
             if (has_annotation(*source_aln, "left_tail_length")) {
@@ -364,6 +851,9 @@ using namespace std;
                 right_tail_length = static_cast<size_t>(*((const double*) source_mp_aln->get_annotation("right_tail_length").second));
             }
         }
+        // TODO: Pruning compacts each path's chunks but leaves connections
+        // pointing at the old chunk indexes. Do spliced surjections then follow
+        // connections to the wrong chunks, or past the end?
         for (auto it = path_overlapping_anchors.begin(); it != path_overlapping_anchors.end(); ++it) {
             prune_and_trim_anchors(source_aln ? source_aln->sequence() : source_mp_aln->sequence(),
                                    it->second.first, it->second.second,
@@ -517,7 +1007,7 @@ using namespace std;
         
         // choose which path strands we will output
         vector<pair<path_handle_t, bool>> strands_to_output;
-        if (multimap_to_all_paths) {
+        if (multimap_to_all_paths || candidate_groups) {
             vector<tuple<int32_t, path_handle_t, bool>> path_strands;
             if (source_aln) {
                 // give each path strand the alignment score if it is primary or 0 if it is supplementary (to deprioritize)
@@ -604,6 +1094,7 @@ using namespace std;
             
             // find the position along the path
             size_t num_suppls = source_aln ? aln_surjections[path_strand].size() : mp_aln_surjections[path_strand].size();
+            size_t strand_group = candidate_groups ? candidate_groups->size() : 0;
             for (size_t j = 0; j < num_suppls; ++j) {
                 
                 // retrieve the first/last positions of the best alignment and the corresponding
@@ -616,6 +1107,15 @@ using namespace std;
                     final_pos = final_position(surjection.first.path());
                     path_range = surjection.second;
                     alns_out->emplace_back(std::move(surjection.first));
+                    if (candidate_groups) {
+                        size_t index = alns_out->size() - 1;
+                        if (j == 0 || !is_supplementary(alns_out->back())) {
+                            candidate_groups->push_back({index});
+                        } else {
+                            candidate_groups->at(strand_group).push_back(index);
+                        }
+                    }
+
                     
                     if (source_aln->is_secondary() || (i != 0 && !is_supplementary(alns_out->back()))) {
                         alns_out->back().set_is_secondary(true);
@@ -3214,6 +3714,9 @@ using namespace std;
         vector<pair<Alignment, pair<step_handle_t, step_handle_t>>> surjected;
         
         // find the end-inclusive intervals of the ref path we need to consider
+        // TODO: Is this right without report_supplementary? A read across a
+        // deletion longer than the gap is split here, and choose_primary()
+        // then drops the smaller piece instead of keeping the deletion.
         size_t interval_gap = min(max_disjoint_gap,
                                   max<size_t>(min_disjoint_gap, read_length_prop_disjoint_gap * (override_read_length ? override_read_length : source.sequence().size())));
         auto ref_path_intervals = compute_disjoint_path_intervals(path_position_graph, source,
@@ -4728,6 +5231,9 @@ using namespace std;
         size_t path_length = graph->get_path_length(path_handle);
         size_t mapping_offset = first_pos.offset();
         crash_unless(mapping_offset <= node_length);
+        // TODO: What if the anchor crosses the origin of a circular path? Chunks
+        // are extended with get_next_step(), which wraps there, so the anchor's
+        // span can run past the path end and the checks below would crash.
 
         size_t anchor_start;
         if (reverse_relative_to_path) {
@@ -4959,6 +5465,8 @@ using namespace std;
         }
         
         // make sure we didn't flag all of the anchors for removal
+        // TODO: What if all anchors are in the declared tails? This keeps one
+        // anyway, so a path that only a tail maps to still gets a surjection.
         if (kept_anchors == 0) {
             // we filtered out all of the anchors, choose the longest one to keep
             // even though it failed the filter
