@@ -161,6 +161,21 @@ TEST_CASE("An alignment to a rebuilt allele is put on the called path", "[graph_
     // A matched base that the path does not have.
     read.set_sequence("GTACGTGGTGG");
     REQUIRE(!place_on_walk(read, -2, out.walks()[0], sequence, placed));
+    // A substitution of a base the path has.
+    read.set_sequence("GTACGTGATGG");
+    Edit* substitution = mapping->mutable_edit(0);
+    substitution->set_from_length(1);
+    substitution->set_to_length(1);
+    substitution->set_sequence("G");
+    Edit* rest = mapping->add_edit();
+    *rest = *clip;
+    mapping->mutable_edit(1)->set_from_length(8);
+    mapping->mutable_edit(1)->set_to_length(8);
+    mapping->mutable_edit(1)->clear_sequence();
+    REQUIRE(!place_on_walk(read, -2, out.walks()[0], sequence, placed));
+    mapping->mutable_edit(0)->set_sequence("A");
+    read.set_sequence("ATACGTGATGG");
+    REQUIRE(place_on_walk(read, -2, out.walks()[0], sequence, placed));
     // Off the end of the path.
     read.set_sequence("GTACGTGATGG");
     REQUIRE(!place_on_walk(read, 20, out.walks()[0], sequence, placed));

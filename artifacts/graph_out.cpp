@@ -335,6 +335,13 @@ bool place_on_walk(const Alignment& forward, int64_t shift, const vector<gbwt::n
                     part->set_to_length((int32_t)take);
                     if (!edit.sequence().empty()) {
                         part->set_sequence(edit.sequence().substr((size_t)done, (size_t)take));
+                        // A substitution must differ from the path's base, which then is not the
+                        // allele's there.
+                        for (int64_t k = 0; k < take; ++k) {
+                            if (part->sequence()[(size_t)k] == bases[(size_t)(at + done + k)]) {
+                                return false;
+                            }
+                        }
                     } else if (forward.sequence().compare(read_at + (size_t)done, (size_t)take, bases,
                                                           (size_t)(at + done), (size_t)take) != 0) {
                         return false;

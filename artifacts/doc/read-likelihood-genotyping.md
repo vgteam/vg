@@ -1242,7 +1242,7 @@ aligned to the allele by each of its records, and has no other record in the GAF
 those alignments in place of its records. They are put on the strand's path from the allele's
 flanks: an alignment's bases on the allele with flanks are the path's bases from the site's start
 bound node less the flank before it. The read is left as it was where an alignment leaves the
-path, or the path does not have a base that the alignment matches. Its sequence is the whole read,
+path, the path does not have a base that the alignment matches, or has a base that it substitutes. Its sequence is the whole read,
 so a clipped end is the part of the read outside the aligned interval. With `--graph-out-split`
 every record's walk is given in the output nodes.
 
