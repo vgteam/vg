@@ -839,32 +839,30 @@ fewer than 50 of F's bases is not one. A strand that leaves F for that contig, o
 along F, and returns starts a new stretch. A stretch that lies in a longer one, such as one on a
 fragment that hangs off F, is found when the longer one is cut against its fragment.
 
-A **piece** of a difference is the part of it that a stretch on F follows, where that is at least
-50 of F's bases; its bases on F are those the strand follows inside the difference. A difference is
+A **piece** of a difference is the steps of a stretch on F that lie whole in the difference's
+bases, from the first such step on F's nodes to the last, where they are at least 50 of F's
+bases; its bases on F are those of those nodes. A difference is
 a **parent** where it has a piece on a **route**, a stretch of F, on which some strand's difference
 differs from F. The parent keeps the reference bases the difference has, so that the records are
 cut where they are without parents. Its ALT is the strand's bases with each piece given F's own
 bases, so two strands that differ only inside their pieces share an ALT. Two parents that overlap
 are one, over the bases of both, and take in every difference of their strands that touches them,
-so that strands on one route share the parent's REF. Where a difference of the strand from F would
-reach past a parent into the difference beside it, which follows the same stretch, the two are one
-parent. `INFO/RT` gives the route of each ALT, `.` for an ALT with none:
+so that strands on one route share the parent's REF. `INFO/RT` gives the route of each ALT, `.` for an ALT with none:
 for each piece, in ALT order, `F:start-end@offset`, where the ALT holds F's bases from `start`
 to `end` (1-based, inclusive, in F's unclipped coordinates under F's contig name) from its
 0-based `offset`. A parent's alleles keep the bases they share at their ends, so that the
 offsets hold, and its `INFO/AT` entry is `.` for an ALT with a route.
 
-The stretches on each route are aligned to F as a run is aligned to the reference, each strand
-between its steps on F's nodes that spell their nodes' bases, and the differences of each strand
-from F inside the pieces of its parents are cut into records with F as their contig. A strand
+Each piece is aligned to F's bases there as a run is aligned to the reference, between the
+strand's steps on F's nodes that spell their nodes' bases, and the strand's differences from F
+are cut into records with F as their contig, together for the strands with the same piece. A strand
 with no piece on the route has `.` in these records. They are made parents in turn where their
-strands follow another fragment. The first parent with a piece on the route writes them, as its
+strands follow another fragment. The first parent with the piece writes them, as its
 owner's records, numbered with them.
 
 Every other difference is written as above. A run is written without parents where a strand
-follows one stretch of F twice, a route's stretches cannot be aligned to F, a difference from F
-would reach past a parent where no difference beside it follows the same stretch, or a parent
-would spell the reference. A `[vg call] flatten routes:` line reports the stretches of 50 bases or
+follows one piece of F twice, a piece cannot be aligned to F, or a parent would spell the
+reference. A `[vg call] flatten routes:` line reports the stretches of 50 bases or
 more that meet a difference of their strand, the records whose strand differs from F in one, the
 parents and those made of several records, the records on fragments, and the runs written
 without parents.
