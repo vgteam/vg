@@ -365,15 +365,6 @@ void help_call(char** argv) {
          << "                            [16384 for --gaf-base and --gaf-index, 256 for" << endl
          << "                            --gam-index]" << endl
          << "      --read-min-mapq N     ignore reads with MAPQ below N [0]" << endl
-         << "pack-based calling options (the path a pack alone chooses):" << endl
-         << "  -k, --pack FILE           supports created from vg pack for given input graph" << endl
-         << "  -m, --min-support M,N     min allele (M) and site (N) support to call [2,4]" << endl
-         << "  -e, --baseline-error X,Y  baseline error rates for Poisson model for small (X)" << endl
-         << "                            and large (Y) variants [0.005,0.01]" << endl
-         << "  -B, --bias-mode           use old ratio-based genotyping algorithm" << endl
-         << "                            as opposed to probablistic model" << endl
-         << "  -b, --het-bias M,N        homozygous alt/ref allele must have >= M/N times" << endl
-         << "                            more support than the next best allele [6,6]" << endl
          << "  nested snarls:" << endl
          << "      --nested              genotype nested snarls in records of their own," << endl
          << "                            not as part of the enclosing snarl's alleles [on]" << endl
@@ -573,6 +564,15 @@ void help_call(char** argv) {
          << "  debugging and evaluation:" << endl
          << "      --flat-mixture        weight a genotype's haplotypes equally, instead of" << endl
          << "                            by the reads each is expected to produce" << endl
+         << "pack-based calling options (the path a pack alone chooses):" << endl
+         << "  -k, --pack FILE           supports created from vg pack for given input graph" << endl
+         << "  -m, --min-support M,N     min allele (M) and site (N) support to call [2,4]" << endl
+         << "  -e, --baseline-error X,Y  baseline error rates for Poisson model for small (X)" << endl
+         << "                            and large (Y) variants [0.005,0.01]" << endl
+         << "  -B, --bias-mode           use old ratio-based genotyping algorithm" << endl
+         << "                            as opposed to probablistic model" << endl
+         << "  -b, --het-bias M,N        homozygous alt/ref allele must have >= M/N times" << endl
+         << "                            more support than the next best allele [6,6]" << endl
          << "GAF options:" << endl
          << "  -G, --gaf                 output GAF genotypes instead of VCF" << endl
          << "  -T, --traversals          output all candidate traversals in GAF" << endl
@@ -601,7 +601,7 @@ void help_call(char** argv) {
          << "  -g, --gbwt FILE           only call genotypes present in given GBWT index" << endl
          << "  -z, --gbz                 only call genotypes present in GBZ index" << endl
          << "                            (applies only if input graph is GBZ; on by" << endl
-         << "                            default with --read-likelihood)" << endl
+         << "                            default on the read-likelihood path)" << endl
          << "  -N, --translation FILE    node ID translation (from vg gbwt --translation)" << endl
          << "                            to apply to snarl names in output" << endl
          << "  -O, --gbz-translation     use the ID translation from the input GBZ to" << endl
@@ -892,14 +892,11 @@ static map<string, OptionGroup> call_option_groups() {
          [](const CallOptions& opts) { return !opts.graph_out.empty() || !opts.gaf_out.empty(); }, {
             {"graph-out-split", no_argument, nullptr, OPT_GRAPH_OUT_SPLIT},
         }}},
-        // Re-genotyping needs read phasing, so it is off without it, even where a preset turned it
-        // on.
-        {"flat records", {"--flatten-records", "the read-likelihood genotyper",
-         [](const CallOptions& opts) {
-             return opts.flatten_records
-                    || (opts.nested_calling && opts.atomize_blocks && opts.phased_output
-                        && !opts.genotype_snarls);
-         }, {
+        // Flat records are decided once the linkage model is set up, so their options are refused
+        // then.
+        {"flat records", {"--flatten-records (on by default with nested calling and --phased)",
+         "the read-likelihood genotyper",
+         [](const CallOptions& opts) { return opts.flatten_records; }, {
             {"flatten-distance", required_argument, nullptr, OPT_FLATTEN_DISTANCE},
         }}},
         {"read consensus", {"--read-consensus", "the read-likelihood genotyper",
@@ -910,6 +907,8 @@ static map<string, OptionGroup> call_option_groups() {
          [](const CallOptions& opts) { return opts.preset == "ont"; }, {
             {"assemble-alleles", no_argument, nullptr, OPT_ASSEMBLE_ALLELES},
         }}},
+        // Re-genotyping needs read phasing, so it is off without it, even where a preset turned it
+        // on.
         {"re-genotyping", {"--regenotype", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.regenotype && opts.read_phasing; }, {
             {"regeno-ceiling", required_argument, nullptr, OPT_REGENO_CEILING},
@@ -1547,6 +1546,15 @@ static SupportThresholds parse_support_thresholds(const CallOptions& opts, const
  * Check the options that need nothing but each other, and turn off --atomize-blocks where -a
  * makes it inapplicable. A conflict is a user error, which exits.
  */
+/// Return the option that chose the read-likelihood path, for messages: --read-likelihood where it
+/// was given, and otherwise the read input.
+static string read_path(const CallOptions& opts) {
+    return opts.is_explicit("read-likelihood") ? "--read-likelihood"
+           : !opts.reads.gam.empty()           ? "--gam"
+           : !opts.reads.gaf.empty()           ? "--gaf-reads"
+                                               : "--gaf-base";
+}
+
 static void check_call_options(CallOptions& opts, const Logger& logger) {
     if (!opts.read_likelihood && opts.pack_filename.empty()) {
         logger.error() << "nothing to call from: give reads (--gaf-reads, --gam or --gaf-base) "
@@ -2228,7 +2236,7 @@ static void resolve_call_settings(CallOptions& opts,
         if (!opts.nested_calling) {
             if (opts.is_explicit("atomize-blocks")) {
                 refuse("--atomize-blocks needs nested calling (--nested), which is"
-                       " on by default under --read-likelihood");
+                       " on by default on the read-likelihood path");
             }
             opts.atomize_blocks = false;
         }
@@ -2258,19 +2266,19 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
     if (opts.linkage_weight > 0.0 && !(gbwt_index != nullptr && opts.read_likelihood)) {
         if (opts.is_explicit("linkage-weight")) {
             refuse("--linkage-weight needs haplotype enumeration (-z or -g) "
-                   "and --read-likelihood");
+                   "and reads (--gam, --gaf-reads or --gaf-base)");
         }
         opts.linkage_weight = 0.0;
     }
     if (!opts.anchors_out.empty() && !opts.read_likelihood) {
         // Anchors need the read-likelihood genotyper's per-read allele likelihoods.
-        logger.error() << "--anchors-out needs --read-likelihood, which computes the per-read "
-                       << "allele likelihoods the anchors are built from" << endl;
+        logger.error() << "--anchors-out needs reads (--gam, --gaf-reads or --gaf-base), whose "
+                       << "per-read allele likelihoods the anchors are built from" << endl;
     }
     if (!opts.mosaic_out.empty() && opts.linkage_weight <= 0.0) {
         // The mosaic is built from the linkage model's phasing.
         logger.error() << "--mosaic-out needs the linkage model, which needs haplotype "
-                       << "enumeration (-z or -g) and --read-likelihood" << endl;
+                       << "enumeration (-z or -g) and reads (--gam, --gaf-reads or --gaf-base)" << endl;
     }
     if ((!opts.graph_out.empty() || !opts.gaf_out.empty())
         && (opts.linkage_weight <= 0.0 || !opts.phased_output)) {
@@ -2291,7 +2299,7 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
         // and the default is turned off.
         if (opts.is_explicit("phased")) {
             logger.error() << "--phased needs the linkage model, which needs haplotype "
-                           << "enumeration (-z or -g) and --read-likelihood" << endl;
+                           << "enumeration (-z or -g) and reads (--gam, --gaf-reads or --gaf-base)" << endl;
         }
         opts.phased_output = false;
     }
@@ -2531,7 +2539,7 @@ static unique_ptr<multipass::MultiPassCaller> make_multipass_caller(
         sites.reset(new SnarlManagerDecomposition(snarl_manager, *graph));
     } catch (const std::invalid_argument&) {
         // The view throws only on a unary snarl, which only the cactus snarl finder makes.
-        logger.error() << "the snarls include a unary snarl, which --read-likelihood cannot "
+        logger.error() << "the snarls include a unary snarl, which the read-likelihood path cannot "
                        << "call; find the snarls with vg snarls -A integrated, which makes none"
                        << endl;
     }
@@ -2778,8 +2786,14 @@ int main_call(int argc, char** argv) {
         logger.error() << "--gaf-index requires --gaf-reads" << endl;
     }
 
-    // Refuse options for a subsystem that is off.
-    refuse_inactive_subsystem_options(logger, call_option_groups(), opts, opts.options_seen,
+    // Refuse options for a subsystem that is off. Flat records are decided once the linkage model
+    // is set up, so their options are refused then.
+    unordered_set<int> flat_options;
+    unordered_set<int> other_options;
+    for (const int number : opts.options_seen) {
+        (opts.option_subsystem.at(number) == "flat records" ? flat_options : other_options).insert(number);
+    }
+    refuse_inactive_subsystem_options(logger, call_option_groups(), opts, other_options,
                                       opts.option_name, opts.option_subsystem);
 
     // Refuse or turn off the options that start from the phase the linkage model gives each site:
@@ -2822,7 +2836,7 @@ int main_call(int argc, char** argv) {
             logger.error() << "--gam, --gaf-reads, and --gaf-base are mutually exclusive" << endl;
         }
         if (opts.ratio_caller) {
-            logger.error() << "--read-likelihood and -B/--bias-mode are mutually exclusive" << endl;
+            logger.error() << read_path(opts) << " and -B/--bias-mode are mutually exclusive" << endl;
         }
         vector<string> modes;
         if (opts.legacy) {
@@ -2850,7 +2864,7 @@ int main_call(int argc, char** argv) {
             modes.emplace_back("-v/--vcf");
         }
         if (!modes.empty()) {
-            logger.error() << "--read-likelihood cannot be used with " << join_with_commas(modes) << endl;
+            logger.error() << read_path(opts) << " cannot be used with " << join_with_commas(modes) << endl;
         }
     }
 
@@ -2899,8 +2913,9 @@ int main_call(int argc, char** argv) {
     // with too few haplotypes is found only once it is loaded, before the callers are built.
     if (const bool haplotypes_given = loaded.gbwt_index != nullptr || !opts.gbwt_filename.empty();
         !(opts.read_likelihood && haplotypes_given && opts.linkage_weight > 0.0)) {
-        refuse_phase_dependents("and the linkage model needs --read-likelihood, haplotype "
-                                "enumeration (-z or -g) and a --linkage-weight above 0");
+        refuse_phase_dependents("and the linkage model needs reads (--gam, --gaf-reads or "
+                                "--gaf-base), haplotype enumeration (-z or -g) and a "
+                                "--linkage-weight above 0");
     }
 
     if (opts.max_mismap_prob <= 0.0 || opts.max_mismap_prob >= 1.0) {
@@ -2996,6 +3011,8 @@ int main_call(int argc, char** argv) {
     multipass_settings.atomize_blocks = opts.atomize_blocks;
     multipass_settings.flatten_records = opts.flatten_records;
     multipass_settings.flatten_distance = opts.flatten_distance;
+    refuse_inactive_subsystem_options(logger, call_option_groups(), opts, flat_options,
+                                      opts.option_name, opts.option_subsystem);
 
     // The support-based genotyper, without --read-likelihood.
     unique_ptr<SupportBasedSnarlCaller> snarl_caller;
@@ -3017,7 +3034,7 @@ int main_call(int argc, char** argv) {
 
     // Running without a pack file is only sound where nothing consults support.
     if (support_free && !gbwt_enumeration) {
-        logger.error() << "--read-likelihood without -k/--pack requires haplotype-based allele "
+        logger.error() << read_path(opts) << " without -k/--pack requires haplotype-based allele "
                        << "enumeration (-g/--gbwt or -z/--gbz); support-based enumeration needs "
                        << "a pack file" << endl;
     }
