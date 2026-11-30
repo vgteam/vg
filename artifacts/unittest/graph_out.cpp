@@ -133,6 +133,7 @@ TEST_CASE("The GFA has every input path and each called path as a walk of the ca
     stringstream gfa;
     out.write_gfa(gfa, index, paths, "HG002.vgcall");
     REQUIRE(gfa.str() == "H\tVN:Z:1.1\nS\t1\tACGTACGT\nS\t2\tGG\nS\t3\tTTTT\nS\t4\tGA\n"
+                         "L\t1\t+\t2\t+\t0M\nL\t2\t+\t3\t+\t0M\nL\t1\t+\t4\t+\t0M\nL\t3\t-\t4\t-\t0M\n"
                          "W\tREF\t0\tchr1\t0\t14\t>1>2>3\n"
                          "W\tHG002.vgcall\t2\tchr1\t1234\t1248\t>1>4>3\n");
 }

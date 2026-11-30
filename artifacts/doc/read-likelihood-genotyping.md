@@ -1200,7 +1200,7 @@ strands `mosaic_to_path.py` rebuilds from the mosaic. The graph used for calling
 
 **The graph** is written as GFA, with the node IDs of the input graph. It has every node of the
 input graph, every path of the input GBZ as a W-line (a P-line for a generic path), new nodes, and
-the called paths. It has no L-lines: as in a GBZ, its edges are the steps of its paths. The
+the called paths. Its edges are the input graph's and those the called paths take besides. The
 command `vg gbwt -G FILE --max-node 0 --gbz-format -g GRAPH.gbz` makes it a GBZ.
 
 - A step of a strand whose bases are not its node's becomes new nodes with those bases, read the

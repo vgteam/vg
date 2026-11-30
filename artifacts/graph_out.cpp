@@ -222,6 +222,41 @@ void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<
     for (nid_t id = graph.max_node_id() + 1; added.contains(id); ++id) {
         out << "S\t" << id << "\t" << added.at(id) << "\n";
     }
+    // The edges: the input graph's, between the pieces of a cut node, and those the called paths
+    // take that the input graph has not. A GFA reader finds the graph's components from them.
+    auto write_edge = [&](gbwt::node_type from, gbwt::node_type to) {
+        out << "L\t" << gbwt::Node::id(from) << "\t" << (gbwt::Node::is_reverse(from) ? '-' : '+')
+            << "\t" << gbwt::Node::id(to) << "\t" << (gbwt::Node::is_reverse(to) ? '-' : '+')
+            << "\t0M\n";
+    };
+    graph.for_each_edge([&](const edge_t& edge) {
+        vector<gbwt::node_type> from;
+        vector<gbwt::node_type> to;
+        translate(gbwt::Node::encode(graph.get_id(edge.first), graph.get_is_reverse(edge.first)), from);
+        translate(gbwt::Node::encode(graph.get_id(edge.second), graph.get_is_reverse(edge.second)), to);
+        write_edge(from.back(), to.front());
+    });
+    for (const auto& [id, pieces] : pieces_of) {
+        for (size_t k = 1; k < pieces.size(); ++k) {
+            write_edge(gbwt::Node::encode(pieces[k - 1], false), gbwt::Node::encode(pieces[k], false));
+        }
+    }
+    std::set<pair<gbwt::node_type, gbwt::node_type>> taken;
+    for (const vector<gbwt::node_type>& walk : path_walks) {
+        for (size_t k = 1; k < walk.size(); ++k) {
+            const nid_t from = gbwt::Node::id(walk[k - 1]);
+            const nid_t to = gbwt::Node::id(walk[k]);
+            const bool input = from <= graph.max_node_id() && to <= graph.max_node_id()
+                               && graph.has_edge(graph.get_handle(from, gbwt::Node::is_reverse(walk[k - 1])),
+                                                 graph.get_handle(to, gbwt::Node::is_reverse(walk[k])));
+            // An edge read backwards is the same edge.
+            const auto edge = std::min(make_pair(walk[k - 1], walk[k]),
+                                       make_pair(gbwt::Node::reverse(walk[k]), gbwt::Node::reverse(walk[k - 1])));
+            if (!input && taken.insert(edge).second) {
+                write_edge(edge.first, edge.second);
+            }
+        }
+    }
     auto write_walk = [&](const vector<gbwt::node_type>& walk) {
         for (gbwt::node_type step : walk) {
             out << (gbwt::Node::is_reverse(step) ? '<' : '>') << gbwt::Node::id(step);
