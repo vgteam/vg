@@ -14,17 +14,22 @@
 #include "../site_read_source.hpp"
 #include "../../src/traversal_support.hpp"
 #include "../../src/sorted_vcf_writer.hpp"
+#include "../../src/utility.hpp"
 #include "support/decomposition_pair.hpp"
 
 #include <bdsg/hash_graph.hpp>
 #include <bdsg/overlays/path_position_overlays.hpp>
 #include <gbwt/dynamic_gbwt.h>
 
+#include <cstdlib>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <map>
 #include <random>
 #include <sstream>
+
+#include <sys/stat.h>
 
 namespace vg {
 namespace unittest {
@@ -107,7 +112,8 @@ struct Called {
 /// model, read phasing and the read-consensus step, which has the settings `options`.
 Called call_graph(const function<void(bdsg::HashGraph&)>& make,
                   const vector<vector<nid_t>>& panel, const vector<Alignment>& reads,
-                  const ReadConsensusOptions& options, bool flatten = false) {
+                  const ReadConsensusOptions& options, bool flatten = false,
+                  bool assemble = false) {
     const vector<vector<nid_t>>& PANEL = panel;
     const bool consensus = options.enabled;
     bdsg::HashGraph graph;
@@ -177,6 +183,8 @@ Called call_graph(const function<void(bdsg::HashGraph&)>& make,
     settings.regenotype_params.temper = 1.0;
     settings.regenotype_passes = 2;
     settings.read_consensus = options;
+    settings.assembly.enabled = assemble;
+    settings.read_source = &source;
     caller.configure(settings);
     caller.add_header_lines();
     genotyper.add_header_lines(output);
@@ -613,6 +621,110 @@ TEST_CASE("A snarl is tested where its reads' losses, each at most one read's sa
         const Called called = call_graph(make_chain, PANEL, reads_with(2), options);
         REQUIRE(called.counts.tested == 0);
     }
+}
+
+
+namespace {
+
+/// The bases a strand of the sample has after node 2's A, which no walk spells.
+string inserted_bases() {
+    std::mt19937 random(5);
+    string bases;
+    for (size_t i = 0; i < 200; ++i) {
+        bases += "ACGT"[random() % 4];
+    }
+    return bases;
+}
+
+/// Two flanks of 1,500 bases around a snarl 1-4 whose middle is node 2's A or node 3's T.
+void make_long(bdsg::HashGraph& graph) {
+    std::mt19937 random(23);
+    string flanks[2];
+    for (string& flank : flanks) {
+        for (size_t i = 0; i < 1500; ++i) {
+            flank += "ACGT"[random() % 4];
+        }
+    }
+    graph.create_handle(flanks[0], 1);
+    graph.create_handle("A", 2);
+    graph.create_handle("T", 3);
+    graph.create_handle(flanks[1], 4);
+    for (const auto& [from, to] : vector<pair<nid_t, nid_t>>{{1, 2}, {1, 3}, {2, 4}, {3, 4}}) {
+        graph.create_edge(graph.get_handle(from), graph.get_handle(to));
+    }
+}
+
+}
+
+TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with that allele",
+          "[read_consensus_step][assembly_proposer]") {
+    // hifiasm is a script on PATH that writes one primary contig: the flanks with the insertion.
+    bdsg::HashGraph graph;
+    make_long(graph);
+    const string flank0 = graph.get_sequence(graph.get_handle(1));
+    const string flank1 = graph.get_sequence(graph.get_handle(4));
+    const string inserted = inserted_bases();
+    const string directory = temp_file::create_directory();
+    {
+        ofstream script(directory + "/hifiasm");
+        script << "#!/bin/sh\nprintf 'S\\tctg1\\t%s\\n' '" << flank0 << "A" << inserted << flank1
+               << "' > asm.bp.p_ctg.gfa\n";
+    }
+    chmod((directory + "/hifiasm").c_str(), 0755);
+    const string path = getenv("PATH") != nullptr ? getenv("PATH") : "";
+    setenv("PATH", (directory + ":" + path).c_str(), 1);
+    // Every read ends in the insertion, so none spans the snarl and read consensus cannot take
+    // it: half come from the left flank and half go on to the right one.
+    vector<Alignment> reads;
+    for (size_t i = 0; i < 6; ++i) {
+        for (const bool left : {true, false}) {
+            Alignment aln;
+            aln.set_name((left ? "l" : "r") + std::to_string(i));
+            const size_t bases = 1300 + 20 * i;
+            auto add_mapping = [&](nid_t id, size_t offset) {
+                Mapping* mapping = aln.mutable_path()->add_mapping();
+                mapping->mutable_position()->set_node_id(id);
+                mapping->mutable_position()->set_offset((int64_t)offset);
+                return mapping;
+            };
+            auto insert = [&](Mapping* mapping) {
+                Edit* edit = mapping->add_edit();
+                edit->set_to_length((int32_t)inserted.size());
+                edit->set_sequence(inserted);
+            };
+            auto match = [&](Mapping* mapping, size_t length) {
+                Edit* edit = mapping->add_edit();
+                edit->set_from_length((int32_t)length);
+                edit->set_to_length((int32_t)length);
+            };
+            if (left) {
+                match(add_mapping(1, flank0.size() - bases), bases);
+                Mapping* middle = add_mapping(2, 0);
+                match(middle, 1);
+                insert(middle);
+                aln.set_sequence(flank0.substr(flank0.size() - bases) + "A" + inserted);
+            } else {
+                Mapping* middle = add_mapping(4, 0);
+                insert(middle);
+                match(middle, bases);
+                aln.set_sequence(inserted + flank1.substr(0, bases));
+            }
+            aln.set_quality(string(aln.sequence().size(), (char)30));
+            aln.set_mapping_quality(60);
+            reads.push_back(aln);
+        }
+    }
+    ReadConsensusOptions options;
+    const Called called = call_graph(make_long, {{1, 2, 4}, {1, 3, 4}, {1, 2, 4}, {1, 3, 4}}, reads,
+                                     options, false, true);
+    setenv("PATH", path.c_str(), 1);
+    temp_file::remove(directory);
+    REQUIRE(called.committed.assembled_filed == 1);
+    const string record = record_of(called.records, ">1>4");
+    REQUIRE(!record.empty());
+    // The ALT is the insertion, written at its leftmost place.
+    REQUIRE(field(record, 4).size() == field(record, 3).size() + inserted.size());
+    REQUIRE((";" + field(record, 7) + ";").find(";AS;") != string::npos);
 }
 
 }
