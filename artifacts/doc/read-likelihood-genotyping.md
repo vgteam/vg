@@ -1283,8 +1283,8 @@ once. The command `vg gbwt -G FILE --max-node 0 --gbz-format -g GRAPH.gbz` makes
 strand's walk is cut into stretches, each a W-line whose start field is the stretch's phase block,
 not a coordinate. In the GBZ each is the path `SAMPLE.vgcall#HAPLOTYPE#CONTIG#BLOCK`, such as
 `HG002.vgcall#1#chr20#14`. The phase block of the first stretch of a phase set on a strand is the
-set's `PS`; that of a later stretch of the same set is the `POS` of the stretch's first phased
-record. The VCF's `PS` says which stretches belong together. A walk is cut:
+set's `PS`; that of a later stretch of the same set is the position of the stretch's first phased
+site. The VCF's `PS` says which stretches belong together. A walk is cut:
 
 - at the start bound node of a top-level site whose `PS` differs from the site before it, which
   both stretches visit;
