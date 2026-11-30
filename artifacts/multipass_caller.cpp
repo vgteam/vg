@@ -219,8 +219,10 @@ int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGra
     const bool withheld = caller.withholds_lines(staged);
     if (withheld && caller.flatten_records) {
         // Under flat records a site whose lines are kept out has a line where its record has an
-        // ALT, which is where some strand differs from the reference.
-        return record.variant.alt.empty() ? 0 : 1;
+        // ALT, which is where some strand differs from the reference. A record with no ALT goes
+        // to the writer hidden, as the site record of any other site does, so that the records
+        // nested in it can name it.
+        return record.variant.alt.empty() ? -1 : 1;
     }
     // The blocks spell the alleles the site record spells: the spliced ones, if the site has
     // them, or else its own, by their step sequences where they have them.
