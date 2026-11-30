@@ -29,8 +29,6 @@ struct ExternalProgram {
 
 /// How a run of another program ended.
 struct ExternalProgramResult {
-    /// The program's exit status, or -1 where it did not exit by itself.
-    int exit_status = -1;
     /// Empty where the program exited with status 0, and otherwise what went wrong, naming the
     /// program.
     string error;

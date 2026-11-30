@@ -42,7 +42,7 @@ TEST_CASE("A failing program is reported", "[allele_realign]") {
     REQUIRE(realigned.by_allele.empty());
 }
 
-TEST_CASE("A read is aligned whole or not at all", "[.][allele_realign_vg]") {
+TEST_CASE("A read with more than one record is not aligned", "[.][allele_realign_vg]") {
     const char* vg = std::getenv("VG_REALIGN_VG");
     if (vg == nullptr) {
         SUCCEED("VG_REALIGN_VG is not set");
@@ -64,22 +64,16 @@ TEST_CASE("A read is aligned whole or not at all", "[.][allele_realign_vg]") {
         read.set_mapping_quality(mapq);
         return read;
     };
-    // Two records that both align; one that aligns and one that does not; one record with a
-    // low mapping quality.
+    // A read with two records; one read of one record with a low mapping quality.
     const vector<Alignment> reads{record("both", allele.substr(1000, 3000), 60),
-                                  record("half", allele.substr(9000, 3000), 60),
                                   record("both", allele.substr(5000, 3000), 60),
-                                  record("half", random_bases(3000), 60),
                                   record("low", allele.substr(14000, 3000), 5)};
     const Realigned realigned = realign_reads({allele}, reads, RealignParams{.vg = vg});
     REQUIRE(realigned.error.empty());
-    const map<string, vector<Alignment>>& aligned = realigned.by_allele.at(0);
-    REQUIRE(aligned.size() == 2);
-    REQUIRE(aligned.at("both").size() == 2);
-    REQUIRE(aligned.at("both")[0].name() == "both");
-    REQUIRE(aligned.at("low").size() == 1);
-    REQUIRE(aligned.at("low")[0].mapping_quality() == 5);
-    REQUIRE(!aligned.count("half"));
+    const map<string, Alignment>& aligned = realigned.by_allele.at(0);
+    REQUIRE(aligned.size() == 1);
+    REQUIRE(aligned.at("low").name() == "low");
+    REQUIRE(aligned.at("low").mapping_quality() == 5);
 }
 
 TEST_CASE("Reads are aligned to recorded alleles", "[.][allele_realign_cases]") {
@@ -139,17 +133,14 @@ TEST_CASE("Reads are aligned to recorded alleles", "[.][allele_realign_cases]") 
     RealignParams params{.vg = vg};
     const Realigned realigned = realign_reads(alleles, reads, params);
     REQUIRE(realigned.error.empty());
-    std::cerr << name << "\treads\t" << reads.size() << "\tseconds\t" << realigned.seconds
-              << "\tpeak_bytes\t" << realigned.peak_bytes << std::endl;
+    std::cerr << name << "\treads\t" << reads.size() << std::endl;
     for (size_t a = 0; a < alleles.size(); ++a) {
         std::cerr << name << "\tallele\t" << a << "\taligned\t" << realigned.by_allele[a].size()
                   << std::endl;
-        for (const auto& [read, records] : realigned.by_allele[a]) {
-            for (const Alignment& alignment : records) {
-                const auto [matches, span] = matches_and_span(alignment);
-                std::cout << a << "\t" << read << "\t" << alignment.mapping_quality() << "\t"
-                          << matches << "\t" << span << "\t" << alignment.score() << std::endl;
-            }
+        for (const auto& [read, alignment] : realigned.by_allele[a]) {
+            const auto [matches, span] = matches_and_span(alignment);
+            std::cout << a << "\t" << read << "\t" << alignment.mapping_quality() << "\t"
+                      << matches << "\t" << span << "\t" << alignment.score() << std::endl;
         }
     }
 }

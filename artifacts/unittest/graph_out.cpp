@@ -230,7 +230,7 @@ TEST_CASE("The GAF tags reads with their strand and moves the reads of a rebuilt
     Edit* match = mapping->add_edit();
     match->set_from_length(6);
     match->set_to_length(6);
-    reads->by_read["moved"] = {aligned};
+    reads->by_read["moved"] = aligned;
     const vector<RebuiltSiteReads> rebuilt{RebuiltSiteReads{0, gbwt::Node::encode(1, false),
                                                             gbwt::Node::encode(3, false), reads}};
     auto strand_of = [](string_view name) -> optional<pair<int, size_t>> {

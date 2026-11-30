@@ -18,6 +18,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <vg/vg.pb.h>
@@ -35,6 +36,9 @@ namespace vg {
 using namespace std;
 
 struct GafRecordScan;
+
+/// Return `ids` as runs of consecutive IDs, in ascending order: the ranges a read query takes.
+vector<pair<nid_t, nid_t>> id_ranges(const unordered_set<nid_t>& ids);
 
 /**
  * The rule for which reads count as evidence.

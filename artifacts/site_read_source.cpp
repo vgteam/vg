@@ -40,6 +40,20 @@ namespace vg {
 
 using namespace std;
 
+vector<pair<nid_t, nid_t>> id_ranges(const unordered_set<nid_t>& ids) {
+    vector<nid_t> sorted(ids.begin(), ids.end());
+    std::ranges::sort(sorted);
+    vector<pair<nid_t, nid_t>> ranges;
+    for (const nid_t id : sorted) {
+        if (!ranges.empty() && ranges.back().second + 1 == id) {
+            ranges.back().second = id;
+        } else {
+            ranges.emplace_back(id, id);
+        }
+    }
+    return ranges;
+}
+
 namespace {
 
 /// The most windows a wide site's nodes can lie in for the site to be answered from those windows.

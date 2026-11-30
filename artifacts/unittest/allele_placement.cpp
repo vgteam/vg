@@ -55,12 +55,11 @@ static vector<string> cut_into_steps(const string& bases, size_t length) {
 }
 
 /// Place `allele` on a walk spelling `called` between its bounds, and require that it is placed.
-static Placement place(const string& called, const string& allele,
-                       const PlacementParams& params = PlacementParams()) {
+static Placement place(const string& called, const string& allele) {
     bdsg::HashGraph graph;
     const Traversal walk = linear_walk(graph, cut_into_steps(called, 7));
     const optional<Placement> placed =
-        place_on_called_walk(graph, walk, walk.front(), walk.back(), allele, params);
+        place_on_called_walk(graph, walk, walk.front(), walk.back(), allele);
     REQUIRE(placed);
     return *placed;
 }
@@ -86,7 +85,7 @@ TEST_CASE("An allele is placed on the called walk as changes to its steps",
     SECTION("An allele the walk spells needs no change") {
         const Placement placed = place(called, called);
         REQUIRE(placed.edits.empty());
-        REQUIRE(placed.anchors == 1);
+        REQUIRE(placed.runs == vector<AlignmentRun>{{AlignmentOp::Match, 2000}});
     }
 
     SECTION("One substitution is one change") {
@@ -104,7 +103,6 @@ TEST_CASE("An allele is placed on the called walk as changes to its steps",
         const Placement placed = place(called, allele);
         REQUIRE(op_bases(placed, AlignmentOp::Deletion) == pair<size_t, size_t>(1000, 1000));
         REQUIRE(op_bases(placed, AlignmentOp::Insertion).first == 0);
-        REQUIRE(placed.anchors == 2);
     }
 
     SECTION("An insertion is one insertion, in one step") {
@@ -114,17 +112,6 @@ TEST_CASE("An allele is placed on the called walk as changes to its steps",
         REQUIRE(op_bases(placed, AlignmentOp::Insertion) == pair<size_t, size_t>(5000, 5000));
         REQUIRE(op_bases(placed, AlignmentOp::Deletion).first == 0);
         REQUIRE(placed.edits.size() == 1);
-    }
-
-    SECTION("A stretch too large for the aligner is one deletion and one insertion") {
-        const string allele = called.substr(0, 500) + random_bases(800, generator)
-                              + called.substr(1500);
-        PlacementParams small;
-        small.aligner.max_cells = 1000;
-        const Placement placed = place(called, allele, small);
-        REQUIRE(placed.unaligned == 1);
-        REQUIRE(op_bases(placed, AlignmentOp::Deletion).second >= 1000);
-        REQUIRE(op_bases(placed, AlignmentOp::Insertion).second >= 800);
     }
 }
 
@@ -137,7 +124,6 @@ TEST_CASE("An allele in a repeat with no unique k-mer is placed", "[allele_place
     string allele = called.substr(21);
     allele[300] = allele[300] == 'A' ? 'C' : 'A';
     const Placement placed = place(called, allele);
-    REQUIRE(placed.anchors == 0);
     REQUIRE(op_bases(placed, AlignmentOp::Deletion).first == 21);
     REQUIRE(op_bases(placed, AlignmentOp::Mismatch).first == 1);
 }
@@ -149,8 +135,6 @@ TEST_CASE("A long deletion in a repeat with no anchor is one deletion", "[allele
     }
     // The first hundred copies.
     const Placement placed = place(called, called.substr(0, 2100));
-    REQUIRE(placed.anchors == 0);
-    REQUIRE(placed.unaligned == 0);
     REQUIRE(placed.runs == vector<AlignmentRun>{{AlignmentOp::Deletion, 39900},
                                                 {AlignmentOp::Match, 2100}});
 }
@@ -204,7 +188,7 @@ TEST_CASE("Alleles are placed on recorded called walks", "[.][allele_placement_c
     }
     std::ifstream in(path);
     REQUIRE(in.good());
-    std::cout << "case\tcalled\tallele\tanchors\tunaligned\tchanges\tedits\tedited_bases"
+    std::cout << "case\tcalled\tallele\tchanges\tedits\tedited_bases"
               << "\tlargest\tlargest_op\tsteps_edited\tsteps\tspells\tseconds\tdigest" << std::endl;
     size_t failed = 0;
     for (string line; std::getline(in, line);) {
@@ -254,8 +238,7 @@ TEST_CASE("Alleles are placed on recorded called walks", "[.][allele_placement_c
             serialized << edit.step << ' ' << edit.at << ' ' << edit.removed << ' ' << edit.added
                        << '\n';
         }
-        std::cout << name << "\t" << called << "\t" << allele.size() << "\t" << placed->anchors
-                  << "\t" << placed->unaligned << "\t" << changes << "\t" << placed->edits.size()
+        std::cout << name << "\t" << called << "\t" << allele.size() << "\t" << changes << "\t" << placed->edits.size()
                   << "\t" << edited << "\t" << largest << "\t" << largest_op << "\t"
                   << steps_edited.size() << "\t" << steps.size() - 2 << "\tTrue\t" << seconds
                   << "\t" << std::hash<string>()(serialized.str()) << std::endl;

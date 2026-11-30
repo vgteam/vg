@@ -81,8 +81,8 @@ struct AlleleEdit {
  * from 1.
  */
 struct RealignedReads {
-    /// The alignments of each read, one for each of its records, by read name.
-    map<string, vector<Alignment>> by_read;
+    /// The alignment of each read, by read name.
+    map<string, Alignment> by_read;
     /// Where the site, from the first base of its start bound node to the last of its end bound
     /// node, lies in the allele with flanks.
     size_t site_from = 0;

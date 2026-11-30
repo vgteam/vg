@@ -433,8 +433,8 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
     const bool check = getenv("VG_CHECK_GRAPH_OUT") != nullptr;
     auto output_sequence = [&](nid_t id, bool reverse) { return graph.sequence(id, reverse); };
     auto output_length = [&](nid_t id) { return graph.length(id); };
-    // The alignments of each read to be moved, put on the output graph, by read name.
-    map<string, vector<Alignment>> moved;
+    // The alignment of each read to be moved, put on the output graph, by read name.
+    map<string, Alignment> moved;
     for (const RebuiltSiteReads& site : rebuilt) {
         // The called path of the site's strand that crosses it, and where its start bound node
         // begins on the path.
@@ -462,40 +462,33 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
         }
         const vector<gbwt::node_type>& walk = graph.walks()[found->first];
         const int64_t shift = (int64_t)found->second - (int64_t)site.reads->site_from;
-        for (const auto& [name, records] : site.reads->by_read) {
+        for (const auto& [name, record] : site.reads->by_read) {
             const optional<pair<int, size_t>> strand = strand_of(name);
             if (!strand || strand->first != site.strand || moved.contains(name)) {
                 continue;
             }
-            vector<Alignment> placed;
-            for (const Alignment& record : records) {
-                Alignment forward = record;
-                const bool backward = record.path().mapping_size() > 0
-                                      && record.path().mapping(0).position().is_reverse();
-                if (backward) {
-                    const size_t total = site.reads->length;
-                    forward = reverse_complement_alignment(record, [&](nid_t id) {
-                        const size_t begin = (size_t)(id - 1) * RealignedReads::node_length;
-                        return (int64_t)std::min(RealignedReads::node_length,
-                                                 total > begin ? total - begin : 0);
-                    });
-                }
-                Alignment on_walk;
-                if (!place_on_walk(forward, shift, walk, output_sequence, on_walk)) {
-                    break;
-                }
-                placed.push_back(backward ? reverse_complement_alignment(on_walk, [&](nid_t id) {
-                    return (int64_t)graph.length(id);
-                }) : on_walk);
+            Alignment forward = record;
+            const bool backward = record.path().mapping_size() > 0
+                                  && record.path().mapping(0).position().is_reverse();
+            if (backward) {
+                const size_t total = site.reads->length;
+                forward = reverse_complement_alignment(record, [&](nid_t id) {
+                    const size_t begin = (size_t)(id - 1) * RealignedReads::node_length;
+                    return (int64_t)std::min(RealignedReads::node_length,
+                                             total > begin ? total - begin : 0);
+                });
             }
-            if (placed.size() == records.size()) {
-                moved[name] = std::move(placed);
-            } else {
+            Alignment on_walk;
+            if (!place_on_walk(forward, shift, walk, output_sequence, on_walk)) {
                 ++counts.not_moved;
+                continue;
             }
+            moved[name] = backward ? reverse_complement_alignment(on_walk, [&](nid_t id) {
+                return (int64_t)graph.length(id);
+            }) : on_walk;
         }
     }
-    // A read is moved only where the GAF has exactly the records that were aligned.
+    // A read is moved only where the GAF has one record of it.
     auto each_line = [&](const function<void(string&)>& visit) {
         BGZF* file = bgzf_open(in.c_str(), "r");
         if (file == nullptr) {
@@ -518,7 +511,7 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
             }
         });
         std::erase_if(moved, [&](const auto& read) {
-            const bool keep = records_of[read.first] == read.second.size();
+            const bool keep = records_of[read.first] == 1;
             counts.not_moved += (size_t)!keep;
             return !keep;
         });
@@ -549,21 +542,20 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
         if (const auto found = moved.find(name); found != moved.end()) {
             if (done.insert(name).second) {
                 ++counts.moved_reads;
-                for (const Alignment& aln : found->second) {
-                    stringstream record;
-                    record << vg::io::alignment_to_gaf(output_length, output_sequence, aln);
-                    put(record.str() + tags + "\n");
-                    ++counts.moved_records;
-                    if (check) {
-                        // The record read back must be the alignment, on nodes of the graph.
-                        Alignment back;
-                        gafkluge::GafRecord parsed;
-                        gafkluge::parse_gaf_record(record.str(), parsed);
-                        vg::io::gaf_to_alignment(output_length, output_sequence, parsed, back);
-                        if (back.sequence() != aln.sequence() || back.path().mapping_size() == 0) {
-                            cerr << "[vg call] graph-out check FAILED: moved record of " << name
-                                 << " does not read back" << endl;
-                        }
+                const Alignment& aln = found->second;
+                stringstream record;
+                record << vg::io::alignment_to_gaf(output_length, output_sequence, aln);
+                put(record.str() + tags + "\n");
+                ++counts.moved_records;
+                if (check) {
+                    // The record read back must be the alignment, on nodes of the graph.
+                    Alignment back;
+                    gafkluge::GafRecord parsed;
+                    gafkluge::parse_gaf_record(record.str(), parsed);
+                    vg::io::gaf_to_alignment(output_length, output_sequence, parsed, back);
+                    if (back.sequence() != aln.sequence() || back.path().mapping_size() == 0) {
+                        cerr << "[vg call] graph-out check FAILED: moved record of " << name
+                             << " does not read back" << endl;
                     }
                 }
             }

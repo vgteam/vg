@@ -2487,21 +2487,6 @@ static void collect_site_nodes(const HandleGraph& graph, const MaterializedSite&
     }
 }
 
-/// Return node IDs merged into ranges of consecutive IDs, in ascending order.
-static vector<pair<nid_t, nid_t>> id_ranges(const unordered_set<nid_t>& ids) {
-    vector<nid_t> sorted_ids(ids.begin(), ids.end());
-    std::ranges::sort(sorted_ids);
-    vector<pair<nid_t, nid_t>> ranges;
-    for (nid_t id : sorted_ids) {
-        if (!ranges.empty() && id == ranges.back().second + 1) {
-            ranges.back().second = id;
-        } else {
-            ranges.emplace_back(id, id);
-        }
-    }
-    return ranges;
-}
-
 /// Put `kept`, which holds an entry for each read that the builder kept, in the order of the
 /// rows of the matrix it built.
 template<typename T>
@@ -2710,10 +2695,10 @@ optional<int32_t> GraphAlignedAlleleLikelihoodCalculator::score_realigned(
             continue;
         }
         const auto found = reads->by_read.find(aln.name());
-        if (found == reads->by_read.end() || found->second.size() != 1) {
+        if (found == reads->by_read.end()) {
             continue;
         }
-        const Alignment& record = found->second.front();
+        const Alignment& record = found->second;
         if (record.path().mapping_size() == 0) {
             continue;
         }
@@ -3108,8 +3093,8 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
         }
         const Alignment& aln = *read.aln;
         double mismap = mismap_probability(aln);
-        if (realigned_mapq && *realigned_mapq < aln.mapping_quality()) {
-            // The mapping quality is the lower of the record's and its alignments'.
+        if (realigned_mapq) {
+            // The mapping quality is that of its alignments, which is no more than the record's.
             Alignment lower;
             lower.set_mapping_quality(*realigned_mapq);
             mismap = mismap_probability(lower);

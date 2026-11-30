@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <numeric>
-#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -269,12 +268,6 @@ static vector<StagedSite*> consensus_sites(const vector<StagedSite*>& phased,
             sites.push_back(site);
         }
     }
-    // No site is given to both proposers.
-    for (const StagedSite* site : sites) {
-        if (taken.contains(site->record_key)) {
-            throw std::logic_error("a site was dispatched to both read consensus and assembly");
-        }
-    }
     return sites;
 }
 
@@ -338,34 +331,29 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
             build_site(parts, splicer, sites, aligner, run);
         });
     }
-    if (!assembled.empty()) {
-        // One commit takes both proposers' sites, in the order of the snarls dispatch visited,
-        // so the members are renumbered as indices of both lists together.
-        vector<StagedSite*> both = sites;
-        for (const SiteProposals& one : assembled) {
-            both.push_back(dispatched.candidates[one.run.members.front()]);
-        }
-        std::ranges::sort(both, {}, [&](StagedSite* site) { return dispatched.order.at(site); });
-        unordered_map<const StagedSite*, size_t> index_of;
-        for (size_t i = 0; i < both.size(); ++i) {
-            index_of[both[i]] = i;
-        }
-        auto renumber = [&](vector<SiteProposals>& runs, const vector<StagedSite*>& from) {
-            for (SiteProposals& run : runs) {
-                for (size_t& member : run.run.members) {
-                    member = index_of.at(from[member]);
-                }
-            }
-        };
-        renumber(proposed, sites);
-        renumber(assembled, dispatched.candidates);
-        proposed.insert(proposed.end(), std::make_move_iterator(assembled.begin()),
-                        std::make_move_iterator(assembled.end()));
-        const size_t filed = commit(parts, both, proposed);
-        parts.phase_table->freeze_for_render(false);
-        return filed;
+    // One commit takes both proposers' sites, in the order of the snarls dispatch visited, so
+    // the members are renumbered as indices of both lists together.
+    vector<StagedSite*> both = sites;
+    for (const SiteProposals& one : assembled) {
+        both.push_back(dispatched.candidates[one.run.members.front()]);
     }
-    const size_t filed = commit(parts, sites, proposed);
+    std::ranges::sort(both, {}, [&](StagedSite* site) { return dispatched.order.at(site); });
+    unordered_map<const StagedSite*, size_t> index_of;
+    for (size_t i = 0; i < both.size(); ++i) {
+        index_of[both[i]] = i;
+    }
+    auto renumber = [&](vector<SiteProposals>& runs, const vector<StagedSite*>& from) {
+        for (SiteProposals& run : runs) {
+            for (size_t& member : run.run.members) {
+                member = index_of.at(from[member]);
+            }
+        }
+    };
+    renumber(proposed, sites);
+    renumber(assembled, dispatched.candidates);
+    proposed.insert(proposed.end(), std::make_move_iterator(assembled.begin()),
+                    std::make_move_iterator(assembled.end()));
+    const size_t filed = commit(parts, both, proposed);
 
     // The phase is frozen again before the render, once it is final.
     parts.phase_table->freeze_for_render(false);
@@ -379,27 +367,20 @@ void ProposalStep::count_called(const Parts& parts) {
         return;
     }
     const unordered_map<size_t, StagedSite*> by_key = parts.staged_sites->by_key();
-    for (const size_t key : changed_assembled) {
-        const auto found = by_key.find(key);
-        if (found == by_key.end() || found->second->dropped) {
-            continue;
+    for (const bool assembled : {true, false}) {
+        for (const size_t key : assembled ? changed_assembled : changed) {
+            const auto found = by_key.find(key);
+            if (found == by_key.end() || found->second->dropped) {
+                continue;
+            }
+            const StagedSite& site = *found->second;
+            const vector<int> genotype = parts.linker->chosen_genotype(site);
+            (assembled ? counted.assembled_called : counted.sites_called) +=
+                std::ranges::any_of(genotype, [&](int allele) {
+                    return assembled ? site.is_assembled_allele(allele)
+                                     : site.is_consensus_allele(allele);
+                }) ? 1 : 0;
         }
-        const StagedSite& site = *found->second;
-        const vector<int> genotype = parts.linker->chosen_genotype(site);
-        counted.assembled_called += std::ranges::any_of(genotype, [&](int allele) {
-            return site.is_assembled_allele(allele);
-        }) ? 1 : 0;
-    }
-    for (const size_t key : changed) {
-        const auto found = by_key.find(key);
-        if (found == by_key.end() || found->second->dropped) {
-            continue;
-        }
-        const StagedSite& site = *found->second;
-        const vector<int> genotype = parts.linker->chosen_genotype(site);
-        counted.sites_called += std::ranges::any_of(genotype, [&](int allele) {
-            return site.is_consensus_allele(allele);
-        }) ? 1 : 0;
     }
 }
 
@@ -409,13 +390,10 @@ void ProposalStep::report_assembly(ostream& out, const AssemblyCounts& proposed)
         << proposed.read_sets << " read sets assembled, " << proposed.alleles
         << " site strands placed, " << proposed.kept << " kept, " << proposed.dropped
         << " dropped (no strand with a large indel, or the called bases), " << proposed.refused
-        << " refused ("
-        << proposed.refused_at_bound << " at a bound), " << proposed.realign_failed
+        << " refused, " << proposed.realign_failed
         << " sites whose reads could not be aligned, " << counted.assembled_filed
         << " sites filed again, " << counted.assembled_called
-        << " of them called with an assembled allele; " << proposed.assemble_seconds
-        << " s assembling, " << proposed.realign_seconds << " s aligning reads, at most "
-        << (double)proposed.realign_peak_bytes / 1e9 << " GB in one alignment run" << endl;
+        << " of them called with an assembled allele" << endl;
 }
 
 void ProposalStep::report(ostream& out, const ReadConsensusCounts& proposed) const {

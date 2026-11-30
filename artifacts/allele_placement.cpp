@@ -10,6 +10,19 @@ namespace vg::multipass {
 
 using namespace std;
 
+/// The k-mers that anchor an allele's alignment to a walk, and those that anchor it where the ones
+/// before find no anchor.
+static const vector<AnchorPass> placement_passes{{31, 1}, {15, 1}, {15, 4}};
+/// The aligner of the bases between two anchors. The costs, and the most cells of a band, are
+/// those the flat-record writer aligns with (see `BlockRecordWriter::flat_aligner` and
+/// `BlockRecordWriter::flat_wide_cells`).
+static const StringAlignerParams placement_aligner{.mismatch = 40,
+                                                   .gap_open = 78,
+                                                   .gap_extend = 7,
+                                                   .long_gap_open = 162,
+                                                   .long_gap_extend = 3,
+                                                   .max_cells = (size_t)1 << 29};
+
 /// Return the 2-bit code of `base`, or 4 for a base that is not A, C, G or T.
 static uint64_t base_code(char base) {
     switch (base) {
@@ -250,39 +263,37 @@ static bool add_at_one_end(const string& first, const string& second,
  * next pass of repeated k-mers, and are otherwise one deletion and one insertion.
  */
 static void add_anchored(const string& first, const string& second, size_t pass, bool tried,
-                         const PlacementParams& params, vector<AlignmentRun>& runs,
-                         Placement& counts) {
-    const vector<Anchor> anchors = find_anchors(first, second, params.passes[pass]);
+                         vector<AlignmentRun>& runs) {
+    const StringAlignerParams& aligner = placement_aligner;
+    const vector<Anchor> anchors = find_anchors(first, second, placement_passes[pass]);
     if (anchors.empty()) {
-        if (!tried && add_aligned(first, second, params.aligner, runs)) {
+        if (!tried && add_aligned(first, second, aligner, runs)) {
             return;
         }
         const size_t next = pass + 1;
-        const bool more = next < params.passes.size();
-        if (more && params.passes[next].most == 1) {
-            add_anchored(first, second, next, true, params, runs, counts);
+        const bool more = next < placement_passes.size();
+        if (more && placement_passes[next].most == 1) {
+            add_anchored(first, second, next, true, runs);
             return;
         }
-        if (add_at_one_end(first, second, params.aligner, runs)) {
+        if (add_at_one_end(first, second, aligner, runs)) {
             return;
         }
         if (more) {
-            add_anchored(first, second, next, true, params, runs, counts);
+            add_anchored(first, second, next, true, runs);
             return;
         }
         append_run(runs, AlignmentOp::Deletion, first.size());
         append_run(runs, AlignmentOp::Insertion, second.size());
-        ++counts.unaligned;
         return;
     }
-    counts.anchors += anchors.size();
     size_t i = 0;
     size_t j = 0;
     auto add_stretch = [&](size_t to_first, size_t to_second) {
         const string part_first = first.substr(i, to_first - i);
         const string part_second = second.substr(j, to_second - j);
-        if (!add_aligned(part_first, part_second, params.aligner, runs)) {
-            add_anchored(part_first, part_second, 0, true, params, runs, counts);
+        if (!add_aligned(part_first, part_second, aligner, runs)) {
+            add_anchored(part_first, part_second, 0, true, runs);
         }
     };
     for (const Anchor& anchor : anchors) {
@@ -294,23 +305,30 @@ static void add_anchored(const string& first, const string& second, size_t pass,
     add_stretch(first.size(), second.size());
 }
 
-vector<AlignmentRun> align_anchored(const string& first, const string& second,
-                                    const PlacementParams& params, Placement* counts) {
-    Placement found;
+/**
+ * Align all of `first` to all of `second`, for strings too long for one alignment.
+ *
+ * The k-mers of the first anchoring pass that both strings have are matched, and the longest
+ * chain of the matches in the order of both strings is kept. Matches that touch or overlap on one
+ * diagonal are one anchor. The bases between two anchors, and before the first and after the
+ * last, are aligned with the placement aligner. A stretch whose alignment does not fit the
+ * aligner's limits is anchored again by the k-mers within it. Two strings with no anchor are
+ * aligned with the aligner, or anchored by the next pass of k-mers that occur once. Where none is
+ * left, the shorter is aligned at one end of the longer, the rest of the longer being one gap;
+ * where that does not fit they are anchored by the next pass, of k-mers that can occur more than
+ * once, and otherwise they are a deletion of the bases of `first` and an insertion of those of
+ * `second`. Gaps are then moved left (see `left_align_gaps`).
+ */
+static vector<AlignmentRun> align_anchored(const string& first, const string& second) {
     vector<AlignmentRun> runs;
-    add_anchored(first, second, 0, false, params, runs, found);
+    add_anchored(first, second, 0, false, runs);
     left_align_gaps(first, second, runs);
-    if (counts != nullptr) {
-        counts->anchors = found.anchors;
-        counts->unaligned = found.unaligned;
-        counts->runs = runs;
-    }
     return runs;
 }
 
 optional<Placement> place_on_called_walk(const HandleGraph& graph, const Traversal& walk,
                                          const handle_t& start, const handle_t& end,
-                                         const string& allele, const PlacementParams& params) {
+                                         const string& allele) {
     if (walk.size() < 2 || walk.front() != start || walk.back() != end
         || graph.get_id(start) == graph.get_id(end)) {
         return std::nullopt;
@@ -325,7 +343,7 @@ optional<Placement> place_on_called_walk(const HandleGraph& graph, const Travers
     const size_t before = starts[1];
     const string called = spelled.substr(before, starts.back() - before);
     Placement placed;
-    align_anchored(called, allele, params, &placed);
+    placed.runs = align_anchored(called, allele);
     placed.edits = walk_edits(starts, allele, placed.runs);
     // Spell the walk with the changes, as the commit will.
     CandidateAlleles check;

@@ -32,24 +32,8 @@ using namespace std;
 struct AssemblyOptions {
     /// Whether the proposer runs.
     bool enabled = false;
-    /// The assembler, found on PATH, and how it is run: on ONT reads.
+    /// The assembler, found on PATH: it is run on ONT reads.
     static constexpr const char* assembler = "hifiasm";
-
-    /// A site is assembled where, on either strand, at least this share of the strand's reads
-    /// over one stretch of `signal_window` bases of its called walk have a large indel there
-    /// (see `local_share`).
-    static constexpr double min_share = 0.1;
-    static constexpr size_t signal_window = 1000;
-    /// A strand's reads are those with a record that has `min_window_bases` bases or more on
-    /// the nodes the strand's walk takes within `flank` bases of the site, on either strand.
-    static constexpr size_t flank = 300000;
-    static constexpr size_t min_window_bases = 1000;
-    /// The region's reads, those with a record on the nodes either strand's walk takes within
-    /// this many bases of the site, are aligned to each new allele with this many bases of its
-    /// strand on either side.
-    static constexpr size_t realign_flank = 100000;
-    /// The giraffe preset the region's reads are aligned with: ONT reads.
-    static constexpr const char* giraffe_preset = "r10";
 };
 
 /// What the assembly proposer did, for its report.
@@ -66,17 +50,11 @@ struct AssemblyCounts {
     size_t alleles = 0;
     size_t kept = 0;
     size_t dropped = 0;
-    /// Site strands with no allele: the assembler failed, no contig holds both bounds, or a
-    /// bound's nearest anchor is not followed base for base to the bound.
+    /// Site strands with no allele: the assembler failed, no contig gives a cut at both bounds,
+    /// or the allele could not be placed.
     size_t refused = 0;
-    size_t refused_at_bound = 0;
     /// Sites whose reads could not be aligned to their kept alleles, which keep none.
     size_t realign_failed = 0;
-    /// The time the assemblies and the alignments to kept alleles took, and the most memory
-    /// one alignment run used, in bytes.
-    double assemble_seconds = 0.0;
-    double realign_seconds = 0.0;
-    size_t realign_peak_bytes = 0;
 };
 
 /// The visits of one read to the steps of a walk, by step index, and the steps at which it has
@@ -106,12 +84,11 @@ vector<size_t> large_indel_mappings(const Alignment& aln);
  * nearest anchor outside it is followed base for base to the bound, the contig is cut at the
  * bound; otherwise the called bases are kept from the bound to the nearest anchor inside the
  * site, and the contig is used from there (see `AssemblyProposer`). Of several contigs, the one
- * with the longest chain of anchors is cut. Where no contig gives a cut at both bounds, set
- * `why`, and `at_bound` where an outside anchor not followed to its bound left no inside anchor
- * to fall back on, and return nothing.
+ * with the longest chain of anchors is cut. Where no contig gives a cut at both bounds, return
+ * nothing.
  */
 optional<string> anchored_cut(const string& before, const string& called, const string& after,
-                              const map<string, string>& contigs, string& why, bool& at_bound);
+                              const map<string, string>& contigs);
 
 /// Return whether `placed` changes the walk by an insertion or deletion of
 /// `LARGE_INDEL_MIN_LENGTH` bases or more.
@@ -146,7 +123,7 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  *
  * A site is selected where, on either strand, enough of the strand's reads have a large indel or
  * an unaligned end inside the site in one stretch of its called walk (`local_share`,
- * `AssemblyOptions::min_share`). The selected sites whose read windows (below) share a node are
+ * `min_share`). The selected sites whose read windows (below) share a node are
  * one unit, assembled once per strand.
  *
  * ## The reads of a strand
@@ -184,7 +161,7 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  *
  * The reads with a record on the site's nodes, which are the reads scored there, are aligned,
  * each with its records on the nodes either strand's walk takes within
- * `AssemblyOptions::realign_flank` bases of the site, with giraffe, as another run of
+ * `realign_flank` bases of the site, with giraffe, as another run of
  * this program, to each kept allele with that many bases of the strand on either side
  * (`realign_reads`), so that each read can be scored against a new allele by an alignment to it
  * (`AlleleProposal::realigned`). Where that fails, the site keeps no new allele.
@@ -195,9 +172,6 @@ public:
 
     /// Set the proposer's settings.
     void set_options(const AssemblyOptions& new_options) { options = new_options; }
-
-    /// Get the proposer's settings.
-    const AssemblyOptions& get_options() const { return options; }
 
     /// Return whether the proposer runs.
     bool enabled() const { return options.enabled; }
@@ -273,7 +247,7 @@ private:
 
     /// Return the records of the reads that can be scored at `site` against an allele aligned to
     /// with flanks from `windows`: every record on the nodes either strand's walk takes within
-    /// `AssemblyOptions::realign_flank` bases of the site, of each read with a record on the
+    /// `realign_flank` bases of the site, of each read with a record on the
     /// site's nodes.
     vector<Alignment> region_of(const Parts& parts, const StagedSite& site,
                                 const array<optional<Window>, 2>& windows) const;
@@ -281,8 +255,9 @@ private:
     /// Align `region`, the records of the reads of `site`'s region, to each of `site`'s
     /// proposals in `proposals` with flanks from `windows`, and set their `realigned`. Remove the
     /// site's proposals where that fails.
-    void realign(const Parts& parts, const StagedSite& site, const optional<Window> (&windows)[2],
-                 const vector<Alignment>& region, vector<AlleleProposal>& proposals);
+    void realign(const Parts& parts, const StagedSite& site,
+                 const array<optional<Window>, 2>& windows, const vector<Alignment>& region,
+                 vector<AlleleProposal>& proposals);
 
     AssemblyOptions options;
     AssemblyCounts counted;

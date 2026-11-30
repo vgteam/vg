@@ -2,7 +2,6 @@
 #include <array>
 #include <functional>
 #include <numeric>
-#include <chrono>
 #include <omp.h>
 #include <cstdlib>
 #include <filesystem>
@@ -24,9 +23,20 @@ namespace vg::multipass {
 
 using namespace std;
 
-/// The bases of the strand on either side of a site that its reads are aligned to with each new
-/// allele, and that the anchors of a cut are found in.
-static constexpr size_t flank_max = AssemblyOptions::realign_flank;
+/// A site is assembled where, on either strand, at least this share of the strand's reads over
+/// one stretch of `signal_window` bases of its called walk have a large indel there (see
+/// `local_share`).
+static constexpr double min_share = 0.1;
+static constexpr size_t signal_window = 1000;
+/// A strand's reads are those with a record that has `min_window_bases` bases or more on the
+/// nodes the strand's walk takes within `flank_bases` bases of the site, on either strand.
+static constexpr size_t flank_bases = 300000;
+static constexpr size_t min_window_bases = 1000;
+/// The region's reads, those with a record on the nodes either strand's walk takes within this
+/// many bases of the site, are aligned to each new allele with this many bases of its strand on
+/// either side, and the anchors of a cut are found in these bases.
+static constexpr size_t realign_flank = 100000;
+static constexpr size_t flank_max = realign_flank;
 /// The threads the assembler runs on.
 static constexpr int assembler_threads = 4;
 
@@ -52,7 +62,7 @@ struct AssemblyProposer::Window {
     Traversal walk;
     /// The nodes of the window, each once.
     vector<nid_t> nodes;
-    /// The nodes of the window within `AssemblyOptions::realign_flank` bases of the site.
+    /// The nodes of the window within `realign_flank` bases of the site.
     vector<nid_t> near;
     /// The strand's bases up to the end of the start bound node, and from the start of the end
     /// bound node, `flank_max` of each where the walk has them.
@@ -71,31 +81,14 @@ struct AssemblyProposer::Unit {
     vector<array<optional<Window>, 2>> windows;
     /// Whether both strands take one walk across every site, and so have one read set.
     bool one_walk = false;
-    /// Each strand's read set: its directory, empty where there is none, its reads, and how
-    /// its assembly ran.
+    /// Each strand's read set: its directory, empty where there is none, and how its assembly
+    /// ran.
     struct Set {
         string directory;
-        size_t reads = 0;
         ExternalProgramResult ran;
-        double seconds = 0.0;
     };
     Set sets[2];
 };
-
-/// Return the runs of consecutive IDs in `ids`, in order.
-static vector<pair<nid_t, nid_t>> id_ranges(const unordered_set<nid_t>& ids) {
-    vector<nid_t> sorted(ids.begin(), ids.end());
-    std::ranges::sort(sorted);
-    vector<pair<nid_t, nid_t>> ranges;
-    for (const nid_t id : sorted) {
-        if (!ranges.empty() && ranges.back().second + 1 == id) {
-            ranges.back().second = id;
-        } else {
-            ranges.emplace_back(id, id);
-        }
-    }
-    return ranges;
-}
 
 void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
              const unordered_map<handle_t, pair<const StagedSite*, bool>>& entered,
@@ -240,8 +233,8 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
         return window;
     }
     const path_handle_t path = graph.get_path_handle(site.reference.path_name);
-    const int64_t flank = AssemblyOptions::flank;
-    const int64_t near = AssemblyOptions::realign_flank;
+    const int64_t flank = flank_bases;
+    const int64_t near = realign_flank;
     // After the end bound: the nodes that start fewer than `flank` bases after it starts.
     int64_t at = (int64_t)step_length(window.walk.size() - 1);
     walk_on(graph, splicer, walks.entered, walks.edits_on, path, window.walk.back(), strand,
@@ -288,35 +281,27 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
 
 /// The reads taken for one site, by name.
 struct TakenRead {
-    /// The bases of the read's own nodes of each strand, summed over the records that take it.
+    /// The bases of the read's own nodes of each strand.
     size_t own[2] = {0, 0};
-    /// The read's bases and qualities, from the record with the most bases.
+    /// The read's bases and qualities.
     string sequence;
     string quality;
+    /// Whether the read has more than one record, and so is not taken.
+    bool several = false;
 };
 
 /// Write `names` of `reads` to `directory`, as `reads.fq` (or `reads.fa` where a read has no
 /// qualities) and `reads.names`, in the order of their names.
 static void write_reads(const string& directory, const map<string, TakenRead>& reads,
                         const vector<string>& names) {
-    bool qualities = true;
-    for (const string& name : names) {
-        const TakenRead& read = reads.at(name);
-        qualities = qualities && read.quality.size() == read.sequence.size();
-    }
+    const bool qualities = std::ranges::all_of(names, [&](const string& name) {
+        return reads.at(name).quality.size() == reads.at(name).sequence.size();
+    });
     ofstream out(directory + (qualities ? "/reads.fq" : "/reads.fa"));
     ofstream listed(directory + "/reads.names");
     for (const string& name : names) {
         const TakenRead& read = reads.at(name);
-        if (qualities) {
-            out << '@' << name << '\n' << read.sequence << "\n+\n";
-            for (const char quality : read.quality) {
-                out << (char)(std::min(quality, (char)93) + 33);
-            }
-            out << '\n';
-        } else {
-            out << '>' << name << '\n' << read.sequence << '\n';
-        }
+        write_read(out, name, read.sequence, read.quality, qualities);
         listed << name << '\n';
     }
 }
@@ -485,22 +470,20 @@ double AssemblyProposer::share_at(const Parts& parts, const AlleleSplicer& splic
         }
     });
     for (int strand = 0; strand < 2; ++strand) {
-        shares[strand] = local_share(lengths[strand], marks[strand], AssemblyOptions::signal_window);
+        shares[strand] = local_share(lengths[strand], marks[strand], signal_window);
     }
     return std::max(shares[0], shares[1]);
 }
 
 optional<string> anchored_cut(const string& before, const string& called, const string& after,
-                              const map<string, string>& contigs, string& why, bool& at_bound) {
+                              const map<string, string>& contigs) {
     const string strand = before + called + after;
     const size_t start_end = before.size();
     const size_t end_start = before.size() + called.size();
     const AnchorPass pass{31, 1};
     const size_t k = pass.kmer;
-    at_bound = false;
     optional<string> allele;
     size_t best_chain = 0;
-    why = "no contig shares anchors with the strand at the site";
     for (const auto& contig : contigs) {
         const string backward = reverse_complement(contig.second);
         for (const bool reverse : {false, true}) {
@@ -529,14 +512,11 @@ optional<string> anchored_cut(const string& before, const string& called, const 
             // it ends, with any called bases after.
             optional<size_t> from, to;
             string head, tail;
-            bool spelled_out = false;
             if (left_out) {
                 const size_t gap = start_end - (left_out->first + k);
                 if (bases.compare(left_out->second + k, gap, strand, left_out->first + k, gap)
                     == 0) {
                     from = left_out->second + k + gap;
-                } else {
-                    spelled_out = true;
                 }
             }
             if (!from && first_in) {
@@ -548,8 +528,6 @@ optional<string> anchored_cut(const string& before, const string& called, const 
                 if (right_out->second >= gap
                     && bases.compare(right_out->second - gap, gap, strand, end_start, gap) == 0) {
                     to = right_out->second - gap;
-                } else {
-                    spelled_out = true;
                 }
             }
             if (!to && last_in) {
@@ -557,15 +535,10 @@ optional<string> anchored_cut(const string& before, const string& called, const 
                 tail = strand.substr(last_in->first + k, end_start - last_in->first - k);
             }
             if (!from || !to || *from > *to) {
-                if (spelled_out) {
-                    why = "an indel between a bound and its nearest anchor";
-                    at_bound = true;
-                }
                 continue;
             }
             best_chain = chain.size();
             allele = head + bases.substr(*from, *to - *from) + tail;
-            at_bound = false;
         }
     }
     return allele;
@@ -623,7 +596,7 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
     vector<unordered_set<nid_t>> window_nodes;
     for (size_t i = 0; i < sites.size(); ++i) {
         double shares[2];
-        if (share_at(parts, splicer, walks, *sites[i], shares) < AssemblyOptions::min_share) {
+        if (share_at(parts, splicer, walks, *sites[i], shares) < min_share) {
             continue;
         }
         array<optional<Window>, 2> both;
@@ -694,11 +667,6 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
         assemble_set(*jobs[j].first, jobs[j].second);
     }
     // Each unit's windows and contigs are let go once its alleles are made.
-    for (const auto& [first, unit] : units) {
-        for (const Unit::Set& set : unit.sets) {
-            counted.assemble_seconds += set.seconds;
-        }
-    }
     for (auto unit = units.begin(); unit != units.end(); unit = units.erase(unit)) {
         finish(parts, sites, unit->second, proposed);
     }
@@ -736,17 +704,17 @@ void AssemblyProposer::prepare(const Parts& parts, const StrandWalks& walks,
                 own[strand] += walks.own(id, strand) ? length : 0;
             }
         }
-        if (on_window < AssemblyOptions::min_window_bases) {
+        if (on_window < min_window_bases) {
             return;
         }
-        TakenRead& kept = taken[aln.name()];
-        kept.own[0] += own[0];
-        kept.own[1] += own[1];
-        if (aln.sequence().size() > kept.sequence.size()) {
-            kept.sequence = aln.sequence();
-            kept.quality = aln.quality();
-        }
+        const auto [kept, first] = taken.try_emplace(aln.name());
+        kept->second.several = !first;
+        kept->second.own[0] = own[0];
+        kept->second.own[1] = own[1];
+        kept->second.sequence = aln.sequence();
+        kept->second.quality = aln.quality();
     });
+    std::erase_if(taken, [](const auto& read) { return read.second.several; });
     for (int set = 0; set < (unit.one_walk ? 1 : 2); ++set) {
         // A strand a haploid region does not have gets no read set.
         if (std::ranges::none_of(unit.windows, [&](const array<optional<Window>, 2>& both) {
@@ -767,19 +735,16 @@ void AssemblyProposer::prepare(const Parts& parts, const StrandWalks& walks,
         write_reads(directory, taken, names);
         ++counted.read_sets;
         unit.sets[set].directory = directory;
-        unit.sets[set].reads = names.size();
     }
 }
 
 void AssemblyProposer::assemble_set(Unit& unit, size_t which) const {
     Unit::Set& set = unit.sets[which];
-    const auto began = std::chrono::steady_clock::now();
     const bool qualities = std::filesystem::exists(set.directory + "/reads.fq");
     set.ran = run_program(ExternalProgram{
         .arguments = {AssemblyOptions::assembler, "--ont", "-t", std::to_string(assembler_threads), "-f0",
                       "-o", "asm", qualities ? "reads.fq" : "reads.fa"},
         .directory = set.directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log"});
-    set.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
 }
 
 vector<Alignment> AssemblyProposer::region_of(const Parts& parts, const StagedSite& site,
@@ -846,34 +811,20 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
                 continue;
             }
             const int set = unit.one_walk ? 0 : strand;
-            const Unit::Set& assembled = unit.sets[set];
             const Window& window = *both[strand];
-            string why = assembled.directory.empty() ? "no reads"
-                         : !assembled.ran.ok()       ? assembled.ran.error
-                         : contigs[set].empty()      ? "no primary contig"
-                                                     : "";
             optional<string> allele;
-            if (why.empty()) {
+            if (!contigs[set].empty()) {
                 string called;
                 for (size_t step = 1; step + 1 < window.steps.size(); ++step) {
                     called += window.steps[step];
                 }
-                bool at_bound = false;
-                allele = anchored_cut(window.before, called, window.after, contigs[set], why,
-                                      at_bound);
-                counted.refused_at_bound += !allele && at_bound ? 1 : 0;
-                if (allele) {
-                    why.clear();
-                }
+                allele = anchored_cut(window.before, called, window.after, contigs[set]);
             }
             optional<Placement> placed;
             if (allele) {
                 placed = place_on_called_walk(graph, window.walk,
                                               parts.sites->get_site_start(site.net),
                                               parts.sites->get_site_end(site.net), *allele);
-                if (!placed) {
-                    why = "placement on the called walk refused";
-                }
             }
             if (!placed) {
                 ++counted.refused;
@@ -899,8 +850,7 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
                                                .edits = std::move(placements[strand]->edits)});
         }
         if (!proposals.empty()) {
-            optional<Window> pair[2] = {both[0], both[1]};
-            realign(parts, site, pair, region_of(parts, site, both), proposals);
+            realign(parts, site, both, region_of(parts, site, both), proposals);
         }
         if (!proposals.empty()) {
             proposed.push_back(SiteProposals{.run = SiteRun{{unit.members[k]}, {}},
@@ -910,16 +860,12 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
 }
 
 void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,
-                               const optional<Window> (&windows)[2],
+                               const array<optional<Window>, 2>& windows,
                                const vector<Alignment>& region,
                                vector<AlleleProposal>& proposals) {
-    if (proposals.empty()) {
-        return;
-    }
-    const auto first = proposals.begin();
     vector<string> targets;
     vector<shared_ptr<RealignedReads>> realigned;
-    for (auto proposal = first; proposal != proposals.end(); ++proposal) {
+    for (auto proposal = proposals.begin(); proposal != proposals.end(); ++proposal) {
         const Window& window = *windows[proposal->strand];
         auto reads = make_shared<RealignedReads>();
         reads->site_from = window.before.size() - window.start_bound;
@@ -929,21 +875,18 @@ void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,
         realigned.push_back(std::move(reads));
     }
     RealignParams params{.vg = own_executable().value_or("vg"),
-                         .threads = (size_t)std::max(1, omp_get_max_threads()),
-                         .giraffe_arguments = {"-b", AssemblyOptions::giraffe_preset}};
+                         .threads = (size_t)std::max(1, omp_get_max_threads())};
     Realigned aligned = realign_reads(targets, region, params);
-    counted.realign_seconds += aligned.seconds;
-    counted.realign_peak_bytes = std::max(counted.realign_peak_bytes, aligned.peak_bytes);
     if (!aligned.error.empty()) {
         // Without the reads aligned to them, the new alleles cannot be scored as the design
         // asks, so the site keeps none.
         ++counted.realign_failed;
-        proposals.erase(first, proposals.end());
+        proposals.clear();
         return;
     }
     for (size_t k = 0; k < realigned.size(); ++k) {
         realigned[k]->by_read = std::move(aligned.by_allele[k]);
-        (first + (ptrdiff_t)k)->realigned = std::move(realigned[k]);
+        proposals[k].realigned = std::move(realigned[k]);
     }
 }
 

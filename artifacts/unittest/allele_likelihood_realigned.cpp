@@ -113,7 +113,7 @@ AlleleReadLikelihoods score(SnpSite& site, const vector<Alignment>& reads,
 shared_ptr<const RealignedReads> realigned_reads(const vector<Alignment>& aligned) {
     auto reads = make_shared<RealignedReads>();
     for (const Alignment& aln : aligned) {
-        reads->by_read[aln.name()].push_back(aln);
+        reads->by_read[aln.name()] = aln;
     }
     reads->site_from = 0;
     reads->site_to = READ.size();
@@ -149,16 +149,9 @@ TEST_CASE("A read is scored against an allele by its alignment to that allele",
                   realigned_reads({exact_alignment("other", READ, false, 60)}));
         REQUIRE(after.rel(0, 1) == Approx(before.rel(0, 1)));
     }
-    SECTION("A read with two alignments to the allele is scored by its record") {
-        const AlleleReadLikelihoods after =
-            score(site, {record("r")},
-                  realigned_reads({exact_alignment("r", READ, false, 60),
-                                   exact_alignment("r", READ, false, 60)}));
-        REQUIRE(after.rel(0, 1) == Approx(before.rel(0, 1)));
-    }
 }
 
-TEST_CASE("A realigned read's mapping quality is the lower of its record's and its alignment's",
+TEST_CASE("A realigned read's mapping quality is its alignment's",
           "[allele_likelihood][realigned]") {
     SnpSite site;
     const AlleleReadLikelihoods high =

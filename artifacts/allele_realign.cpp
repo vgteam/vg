@@ -1,11 +1,7 @@
 #include "allele_realign.hpp"
 
-#include <sys/resource.h>
-
 #include <algorithm>
-#include <chrono>
 #include <fstream>
-#include <numeric>
 
 #include <vg/io/stream.hpp>
 
@@ -15,6 +11,19 @@
 namespace vg::multipass {
 
 using namespace std;
+
+void write_read(ostream& out, const string& name, const string& sequence, const string& quality,
+                bool fastq) {
+    if (!fastq) {
+        out << '>' << name << '\n' << sequence << '\n';
+        return;
+    }
+    out << '@' << name << '\n' << sequence << "\n+\n";
+    for (const char base : quality) {
+        out << (char)(std::min(base, (char)93) + 33);
+    }
+    out << '\n';
+}
 
 /// Write `reads` to a file in `directory`, the read numbered `k` in `order` under the name `k`:
 /// as FASTQ where every read has qualities, and as FASTA otherwise. Return the file's name in
@@ -28,15 +37,7 @@ static optional<string> write_reads(const string& directory, const vector<Alignm
     std::ofstream out(directory + "/" + name);
     for (size_t k = begin; k < end; ++k) {
         const Alignment& read = reads[order[k]];
-        if (qualities) {
-            string quality = read.quality();
-            for (char& base : quality) {
-                base = (char)(base + 33);
-            }
-            out << '@' << k << '\n' << read.sequence() << "\n+\n" << quality << '\n';
-        } else {
-            out << '>' << k << '\n' << read.sequence() << '\n';
-        }
+        write_read(out, to_string(k), read.sequence(), read.quality(), qualities);
     }
     return out.good() ? optional<string>(name) : std::nullopt;
 }
@@ -50,12 +51,10 @@ static bool run_giraffe(const RealignParams& params, const string& directory,
     ExternalProgram giraffe{.arguments = {params.vg, "giraffe", "-Z", "allele.gbz", "-d",
                                           "allele.dist", "-m", "allele.min", "-z",
                                           "allele.zipcodes", "-t", to_string(params.threads),
-                                          "-f", reads_file, "-o", "gam"},
+                                          "-f", reads_file, "-o", "gam", "-b", "r10"},
                             .directory = directory,
                             .stdout_file = "aligned.gam",
                             .stderr_file = "giraffe.err"};
-    giraffe.arguments.insert(giraffe.arguments.end(), params.giraffe_arguments.begin(),
-                             params.giraffe_arguments.end());
     const ExternalProgramResult result = run_program(giraffe);
     if (!result.ok()) {
         error = result.error;
@@ -107,14 +106,18 @@ static bool build_indexes(const RealignParams& params, const string& directory,
 Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& reads,
                         const RealignParams& params) {
     Realigned out;
-    const auto start = std::chrono::steady_clock::now();
-    // The reads in the order of their names and then their bases.
-    vector<size_t> order(reads.size());
-    std::iota(order.begin(), order.end(), 0);
-    std::ranges::stable_sort(order, [&](size_t a, size_t b) {
-        return std::tie(reads[a].name(), reads[a].sequence())
-               < std::tie(reads[b].name(), reads[b].sequence());
-    });
+    // The reads with one record, in the order of their names.
+    map<string, size_t> records;
+    for (const Alignment& read : reads) {
+        ++records[read.name()];
+    }
+    vector<size_t> order;
+    for (size_t k = 0; k < reads.size(); ++k) {
+        if (records.at(reads[k].name()) == 1) {
+            order.push_back(k);
+        }
+    }
+    std::ranges::sort(order, {}, [&](size_t k) -> const string& { return reads[k].name(); });
     out.by_allele.resize(alleles.size());
     for (size_t a = 0; a < alleles.size(); ++a) {
         // An allele equal to one before it has the same alignments.
@@ -127,7 +130,7 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
         vector<optional<Alignment>> aligned(order.size());
         bool ran = build_indexes(params, directory, alleles[a], out.error);
         // The reads go to giraffe in batches, each read under its number among all of them.
-        const size_t batch = std::max<size_t>(params.batch_reads, 1);
+        constexpr size_t batch = 1000;
         for (size_t begin = 0; ran && begin < order.size(); begin += batch) {
             const size_t end = std::min(order.size(), begin + batch);
             const optional<string> reads_file = write_reads(directory, reads, order, begin, end);
@@ -143,39 +146,17 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
             out.by_allele.clear();
             break;
         }
-        // Keep a read's alignments where each of its records has one.
-        map<string, vector<Alignment>>& kept = out.by_allele[a];
-        for (size_t first = 0; first < order.size();) {
-            const string& name = reads[order[first]].name();
-            size_t end = first;
-            bool whole = true;
-            while (end < order.size() && reads[order[end]].name() == name) {
-                whole = whole && aligned[end].has_value();
-                ++end;
+        for (size_t k = 0; k < order.size(); ++k) {
+            if (aligned[k]) {
+                Alignment& alignment = *aligned[k];
+                const Alignment& read = reads[order[k]];
+                alignment.set_name(read.name());
+                alignment.set_mapping_quality(std::min(alignment.mapping_quality(),
+                                                       read.mapping_quality()));
+                out.by_allele[a].emplace(read.name(), std::move(alignment));
             }
-            if (whole) {
-                vector<Alignment>& records = kept[name];
-                for (size_t k = first; k < end; ++k) {
-                    Alignment& alignment = *aligned[k];
-                    alignment.set_name(name);
-                    alignment.set_mapping_quality(std::min(alignment.mapping_quality(),
-                                                           reads[order[k]].mapping_quality()));
-                    records.push_back(std::move(alignment));
-                }
-            }
-            first = end;
         }
     }
-    rusage usage;
-    getrusage(RUSAGE_CHILDREN, &usage);
-    // macOS gives the peak in bytes, and Linux in kilobytes.
-#ifdef __APPLE__
-    out.peak_bytes = (size_t)usage.ru_maxrss;
-#else
-    out.peak_bytes = (size_t)usage.ru_maxrss * 1024;
-#endif
-    out.seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     return out;
 }
 

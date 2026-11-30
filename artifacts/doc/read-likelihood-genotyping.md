@@ -482,7 +482,7 @@ It runs in the same step as read consensus, before it.
 2. **Units.** A strand's read window is the nodes its called walk takes within 300 kb of the
    snarl, across the reference path and the neighbouring top-level snarls' called walks. Selected
    snarls whose windows share a node are one unit.
-3. **Assembly.** A read with a record of at least 1 kb on the unit's window goes to the strand
+3. **Assembly.** A read with one record, of at least 1 kb on the unit's window, goes to the strand
    whose own nodes, those its whole called walk visits and the other strand's does not, it has
    more bases on, and to both on a tie. Each strand's reads, whole, are assembled with hifiasm's
    ONT mode, and its primary contigs are taken.
@@ -496,9 +496,10 @@ It runs in the same step as read consensus, before it.
    either strand's changes hold an insertion or deletion of 50 bases or more, each strand's allele
    that has any change is kept; otherwise neither is.
 6. **Scoring.** The reads with a record on the snarl's nodes are aligned with giraffe to each kept
-   allele with 100 kb of its strand on either side. Such a read is scored against the new allele by
-   that alignment and against the other alleles by its own record, over the same bases of the
-   read, with the lower of the two mapping qualities.
+   allele with 100 kb of its strand on either side; a read with more than one record is not
+   aligned. Such a read is scored against the new allele by that alignment and against the other
+   alleles by its own record, over the same bases of the read, with the lower of the two mapping
+   qualities.
 
 The snarl is then made again with its reference allele, each strand's called allele and the kept
 alleles, genotyped, and filed in place of the old one, as a [run of one](#a-run-as-one-site); the
@@ -1294,8 +1295,8 @@ for strand 1) and `PS:i:` with the phase set's `PS`; the records of other reads 
 
 At a top-level site where a strand is called with an [assembled
 allele](#alleles-assembled-from-the-reads---assemble-alleles), each read on that strand that was
-aligned to the allele by each of its records, and has no other record in the GAF, is written as
-those alignments in place of its records. They are put on the strand's path from the allele's
+aligned to the allele, and has one record in the GAF, is written as that alignment in place of its
+record. They are put on the strand's path from the allele's
 flanks: an alignment's bases on the allele with flanks are the path's bases from the site's start
 bound node less the flank before it. The read is left as it was where an alignment leaves the
 path, the path does not have a base that the alignment matches, or has a base that it substitutes. Its sequence is the whole read,

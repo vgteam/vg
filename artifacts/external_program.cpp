@@ -4,14 +4,16 @@
 
 #include <climits>
 #include <fcntl.h>
-#include <mutex>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
+#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include "external_program.hpp"
+
+extern char** environ;
 
 namespace vg {
 
@@ -76,75 +78,44 @@ ExternalProgramResult run_program(const ExternalProgram& program) {
         result.error = name + ": program not found";
         return result;
     }
-    // Everything the child needs is made before the fork, so that it only calls functions that
-    // are safe between a fork and an exec.
     vector<char*> argv;
     for (const string& argument : program.arguments) {
         argv.push_back(const_cast<char*>(argument.c_str()));
     }
     argv.push_back(nullptr);
-    // The child writes the error number to this pipe where it cannot start the program. The
-    // pipe closes, empty, when the program starts.
-    // Another thread's fork between making the pipe and marking it close-on-exec would hand its
-    // program this pipe's write end, so that this read waited for that program too.
-    static std::mutex forking;
-    std::unique_lock<std::mutex> forked(forking);
-    int report[2];
-    if (pipe(report) != 0) {
-        result.error = name + ": could not make a pipe: " + strerror(errno);
+    // The program runs in its directory, with its output in its files and no other descriptor of
+    // this process open.
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    if (!program.directory.empty()) {
+        posix_spawn_file_actions_addchdir_np(&actions, program.directory.c_str());
+    }
+    const int flags = O_WRONLY | O_CREAT | O_TRUNC;
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, program.stdout_file.c_str(), flags,
+                                     0644);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, program.stderr_file.c_str(), flags,
+                                     0644);
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+#ifdef __APPLE__
+    posix_spawn_file_actions_addinherit_np(&actions, STDIN_FILENO);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
+#endif
+    pid_t child = 0;
+    const int failure = posix_spawn(&child, path->c_str(), &actions, &attributes, argv.data(),
+                                    environ);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
+    if (failure != 0) {
+        result.error = name + ": could not start: " + strerror(failure);
         return result;
     }
-    fcntl(report[1], F_SETFD, FD_CLOEXEC);
-    const pid_t child = fork();
-    if (child != 0) {
-        forked.unlock();
-    }
-    if (child < 0) {
-        const int failure = errno;
-        close(report[0]);
-        close(report[1]);
-        result.error = name + ": could not fork: " + strerror(failure);
-        return result;
-    }
-    if (child == 0) {
-        close(report[0]);
-        int failure = 0;
-        if (!program.directory.empty() && chdir(program.directory.c_str()) != 0) {
-            failure = errno;
-        }
-        const int flags = O_WRONLY | O_CREAT | O_TRUNC;
-        const int out = failure == 0 ? open(program.stdout_file.c_str(), flags, 0644) : -1;
-        const int err = failure == 0 && out >= 0 ? open(program.stderr_file.c_str(), flags, 0644)
-                                                 : -1;
-        if (failure == 0 && (out < 0 || err < 0)) {
-            failure = errno;
-        }
-        if (failure == 0 && (dup2(out, STDOUT_FILENO) < 0 || dup2(err, STDERR_FILENO) < 0)) {
-            failure = errno;
-        }
-        if (failure == 0) {
-            execv(path->c_str(), argv.data());
-            failure = errno;
-        }
-        (void)!write(report[1], &failure, sizeof(failure));
-        _exit(127);
-    }
-    close(report[1]);
-    int failure = 0;
-    ssize_t got;
-    do {
-        got = read(report[0], &failure, sizeof(failure));
-    } while (got < 0 && errno == EINTR);
-    close(report[0]);
     int status = 0;
     while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
     }
-    if (got == (ssize_t)sizeof(failure)) {
-        result.error = name + ": could not start: " + strerror(failure);
-    } else if (WIFEXITED(status)) {
-        result.exit_status = WEXITSTATUS(status);
-        if (result.exit_status != 0) {
-            result.error = name + ": exited with status " + to_string(result.exit_status)
+    if (WIFEXITED(status)) {
+        if (WEXITSTATUS(status) != 0) {
+            result.error = name + ": exited with status " + to_string(WEXITSTATUS(status))
                            + " (its standard error is in " + program.stderr_file + ")";
         }
     } else if (WIFSIGNALED(status)) {

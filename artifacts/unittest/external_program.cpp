@@ -34,7 +34,6 @@ TEST_CASE("A program runs in its directory, with its output in files", "[externa
                             .directory = directory};
     const ExternalProgramResult result = run_program(program);
     REQUIRE(result.ok());
-    REQUIRE(result.exit_status == 0);
     // The directory can be reached by another name, such as through a link, so compare the
     // last part.
     const string printed = contents(directory + "/stdout.txt");
@@ -58,7 +57,6 @@ TEST_CASE("A failing or missing program gives an error that names it", "[externa
         ExternalProgram program{.arguments = {"sh", "-c", "exit 3"}, .directory = directory};
         const ExternalProgramResult result = run_program(program);
         REQUIRE(!result.ok());
-        REQUIRE(result.exit_status == 3);
         REQUIRE(result.error.find("sh: exited with status 3") == 0);
     }
     SECTION("A program that is not on PATH") {
@@ -78,7 +76,6 @@ TEST_CASE("A failing or missing program gives an error that names it", "[externa
         ExternalProgram program{.arguments = {"sh", "-c", "kill -9 $$"}, .directory = directory};
         const ExternalProgramResult result = run_program(program);
         REQUIRE(!result.ok());
-        REQUIRE(result.exit_status == -1);
         REQUIRE(result.error == "sh: killed by signal 9");
     }
     temp_file::remove(directory);
