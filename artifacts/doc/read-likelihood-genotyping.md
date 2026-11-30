@@ -1,6 +1,8 @@
 # Read-likelihood genotyping (`vg call --read-likelihood`)
 
 `vg call --read-likelihood` genotypes one sample from its reads aligned to a pangenome graph.
+It is the path `vg call` takes whenever it is given reads (`--gam`, `--gaf-reads` or `--gaf-base`),
+with or without `--read-likelihood`; given a pack (`-k`) and no reads, it takes the pack-based path.
 Default values of the options named below are listed by `vg call --help`; the few constants that
 have no option are listed under [Fixed constants](#fixed-constants).
 
@@ -23,7 +25,7 @@ and reads aligned to it by `vg giraffe` in
 format, and writes the calls in [VCF](https://samtools.github.io/hts-specs/VCFv4.2.pdf) format:
 
 ```
-vg call graph.gbz --read-likelihood --gam reads.gam > calls.vcf
+vg call graph.gbz --gam reads.gam > calls.vcf
 ```
 
 `vg call` finds the graph's sites itself. It can instead read them, with `--snarls`, from a file
@@ -1384,12 +1386,13 @@ option has a `--no-` form, the two set the same thing and the one given last win
 also turns off a setting that a preset turned on.
 
 The table includes general `vg call` options: `--pack`, `--gbwt`, `--gbz`, `--max-snarl-edges`,
-the Ploidy row, `--cluster` and `--cluster-min-len`. Its other options are rejected without `--read-likelihood`. The options
+the Ploidy row, `--cluster` and `--cluster-min-len`. Its other options are rejected on the
+pack-based path, that is without reads or `--read-likelihood`. The options
 that modify `--anchors-out` (`--no-off-ref-nesting` among them), `--mosaic-out` and `--regenotype`
 are also rejected when those are not in use. Other general options used on this page, such as
 `--genotype-snarls`, `--sample`, `--snarls`, `--ref-path`, `--path-prefix`, `--ref-sample`,
 `--all-snarls`, `--translation` and `--gbz-translation`, are described by `vg call --help`.
-`--read-likelihood` cannot be combined with `--bottom-up`, `--top-down`, `--star-allele`,
+The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `--star-allele`,
 `--chains`, `--gaf`, `--traversals`, `--vcf` or `--legacy`.
 
 | Part | Options |

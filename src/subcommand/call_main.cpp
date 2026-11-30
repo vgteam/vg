@@ -327,18 +327,13 @@ void help_call(char** argv) {
     cerr << "usage: " << argv[0] << " call [options] <graph> > output.vcf" << endl
          << "Call variants or genotype known variants" << endl
          << endl
-         << "support calling options:" << endl
-         << "  -k, --pack FILE           supports created from vg pack for given input graph" << endl
-         << "  -m, --min-support M,N     min allele (M) and site (N) support to call [2,4]" << endl
-         << "  -e, --baseline-error X,Y  baseline error rates for Poisson model for small (X)" << endl
-         << "                            and large (Y) variants [0.005,0.01]" << endl
-         << "  -B, --bias-mode           use old ratio-based genotyping algorithm" << endl
-         << "                            as opposed to probablistic model" << endl
-         << "  -b, --het-bias M,N        homozygous alt/ref allele must have >= M/N times" << endl
-         << "                            more support than the next best allele [6,6]" << endl
-         << "read-likelihood calling options (all need --read-likelihood):" << endl
+         << "The path follows the inputs: reads (--gam, --gaf-reads or --gaf-base) take the" << endl
+         << "read-likelihood path, and a pack (-k) alone the pack-based path." << endl
+         << endl
+         << "read-likelihood calling options (the path reads, or --read-likelihood, choose):" << endl
          << "      --read-likelihood     genotype from the likelihood of the reads under" << endl
-         << "                            each genotype, instead of from pack support" << endl
+         << "                            each genotype, instead of from pack support; the" << endl
+         << "                            default when reads are given" << endl
          << "      --preset NAME         set options to values suited to a read type;" << endl
          << "                            options given explicitly keep their values:" << endl
          << preset_help_lines()
@@ -366,6 +361,15 @@ void help_call(char** argv) {
          << "                            [16384 for --gaf-base and --gaf-index, 256 for" << endl
          << "                            --gam-index]" << endl
          << "      --read-min-mapq N     ignore reads with MAPQ below N [0]" << endl
+         << "pack-based calling options (the path a pack alone chooses):" << endl
+         << "  -k, --pack FILE           supports created from vg pack for given input graph" << endl
+         << "  -m, --min-support M,N     min allele (M) and site (N) support to call [2,4]" << endl
+         << "  -e, --baseline-error X,Y  baseline error rates for Poisson model for small (X)" << endl
+         << "                            and large (Y) variants [0.005,0.01]" << endl
+         << "  -B, --bias-mode           use old ratio-based genotyping algorithm" << endl
+         << "                            as opposed to probablistic model" << endl
+         << "  -b, --het-bias M,N        homozygous alt/ref allele must have >= M/N times" << endl
+         << "                            more support than the next best allele [6,6]" << endl
          << "  nested snarls:" << endl
          << "      --nested              genotype nested snarls in records of their own," << endl
          << "                            not as part of the enclosing snarl's alleles [on]" << endl
@@ -1404,6 +1408,11 @@ static CallOptions parse_call_options(int argc, char** argv, const Logger& logge
         }
         opts.options_seen.insert(c);
         apply_call_option(opts, c, optarg, logger, argv);
+    }
+    // Reads choose the read-likelihood path, as --read-likelihood does; a pack alone chooses the
+    // pack-based path.
+    if (!opts.reads.gam.empty() || !opts.reads.gaf.empty() || !opts.reads.gaf_base.empty()) {
+        opts.read_likelihood = true;
     }
 
     // Apply the preset to the settings the command line did not give.
