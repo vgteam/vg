@@ -25,6 +25,7 @@
 
 #include <atomic>
 #include <functional>
+#include <optional>
 
 namespace vg {
 
@@ -102,17 +103,29 @@ class MinimizerMapper : public AlignerClient {
     pair<vector<Alignment>, vector<Alignment>> map_paired(Alignment& aln1, Alignment& aln2);
 
     /**
-     * A function that gives, for a read, more sequences in which to find
-     * minimizers. Each sequence has the read's length and gives a base at each
-     * read offset where it stands in for the read, with 'N' elsewhere.
+     * A k-mer to look up in the minimizer index as if the read had it at a
+     * read position, in place of the read's own k-mer there.
      */
-    using StandInSequenceSource = std::function<std::vector<std::string>(const Alignment& aln)>;
+    struct StandInKmer {
+        /// The bases of the k-mer, in read orientation. There are as many as
+        /// the k-mer length of the minimizer index.
+        std::string sequence;
+        /// The read position of the first base of the k-mer.
+        size_t read_position;
+    };
 
-    /// If set, single-end mapping also finds minimizers in the sequences this
-    /// gives for each read, and seeds from them as if they were in the read.
-    /// Paired-end mapping does not use it. SAFARI uses it to seed reads whose
-    /// own k-mers damage has changed.
-    StandInSequenceSource stand_in_sequences;
+    /// A function that gives the stand-in k-mers for a read.
+    using StandInKmerSource = std::function<std::vector<StandInKmer>(const Alignment& aln)>;
+
+    /**
+     * A source of stand-in k-mers, or empty for none.
+     *
+     * When this is set, the minimizer stage treats each stand-in k-mer as the
+     * minimizer of every window of the read that contains it, and finds seeds
+     * for it along with the read's own minimizers. SAFARI uses this to do seed
+     * finding for reads with DNA damage.
+     */
+    StandInKmerSource stand_in_kmers;
 
 
     // Mapping settings.
@@ -713,19 +726,57 @@ protected:
 
     // Stages of mapping.
 
+    /// The minimizers of a read, and the order in which to find seeds for them.
+    struct ReadMinimizers {
+        /// The minimizers, sorted by read position.
+        std::vector<Minimizer> in_read_order;
+        /// Indexes into in_read_order, best score first. Funnel line i of the
+        /// minimizer stage is in_read_order[score_order[i]].
+        std::vector<size_t> score_order;
+    };
+
+    /**
+     * Run the minimizer stage of mapping a read.
+     *
+     * Find the read's minimizers, and the minimizers of its stand-in k-mers
+     * if stand_in_kmers is set. Sort them by read position and by score, and
+     * introduce a funnel line for each.
+     */
+    ReadMinimizers find_read_minimizers(const Alignment& aln, LazyRNG& rng, Funnel& funnel) const;
+
     /**
      * Find the minimizers in the sequence using the minimizer index, and
      * return them sorted in read order.
      */
-    std::vector<Minimizer> find_minimizers(const std::string& sequence, Funnel& funnel) const;
+    std::vector<Minimizer> find_minimizers(const std::string& sequence) const;
 
     /**
-     * Add to the read's minimizers, sorted in read order, those found in the
-     * sequences that stand_in_sequences gives for the read, except for those
-     * already there with the same key, offset and orientation. Keeps them
-     * sorted in read order. Does nothing if stand_in_sequences is not set.
+     * Make the minimizer for a hit in a read.
+     *
+     * Look the minimizer up in the minimizer index and score it by how many
+     * hits it has. The agglomeration is the run of read bases covered by the
+     * windows that it is the minimizer of.
      */
-    void add_stand_in_minimizers(const Alignment& aln, std::vector<Minimizer>& minimizers_in_read, Funnel& funnel) const;
+    Minimizer make_minimizer(const MinimizerIndex::minimizer_type& value, size_t agglomeration_start, size_t agglomeration_length) const;
+
+    /**
+     * Make the minimizer that a stand-in k-mer is in a read of the given
+     * length.
+     *
+     * A stand-in k-mer is the minimizer of every window of the read that
+     * contains it. Return nothing if no window contains it, or it does not fit
+     * in the read, or it holds a base other than A, C, G or T.
+     *
+     * @pre The minimizer index does not use syncmers, and its k-mer length is
+     * the length of the stand-in k-mer.
+     */
+    std::optional<Minimizer> stand_in_minimizer(const StandInKmer& stand_in, size_t read_length) const;
+
+    /**
+     * Add the minimizers of the read's stand-in k-mers to the read's own,
+     * which are sorted by read position. Keep them sorted by read position.
+     */
+    void add_stand_in_minimizers(const Alignment& aln, std::vector<Minimizer>& minimizers_in_read) const;
 
     /**
      * Flag minimizers as being in repetitive regions of the read

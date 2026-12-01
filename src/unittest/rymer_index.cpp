@@ -16,8 +16,8 @@
 #include "../deamination_profile.hpp"
 #include "../rymer_index.hpp"
 #include "../rymer_seed_rescue.hpp"
-#include "../../src/utility.hpp"
-#include "../../src/unittest/catch.hpp"
+#include "../utility.hpp"
+#include "catch.hpp"
 
 namespace vg {
 namespace unittest {
@@ -114,28 +114,32 @@ TEST_CASE("RYmer seed rescue recovers graph k-mers that deamination changed", "[
 
     string read = sequence.substr(20, 80);
 
-    // Each stand-in sequence holds bases of the graph at their read offsets and N elsewhere.
-    auto check_stand_ins = [&](const vector<string>& stand_ins) {
-        for (const string& stand_in : stand_ins) {
-            REQUIRE(stand_in.size() == read.size());
-            size_t bases = 0;
-            for (size_t i = 0; i < read.size(); i++) {
-                if (stand_in[i] != 'N') {
-                    REQUIRE(stand_in[i] == read[i]);
-                    bases++;
-                }
-            }
-            REQUIRE(bases == TEST_K);
+    // Each stand-in k-mer is a whole k-mer that lies inside the read.
+    auto check_stand_ins = [&](const vector<MinimizerMapper::StandInKmer>& stand_ins) {
+        for (const auto& stand_in : stand_ins) {
+            REQUIRE(stand_in.sequence.size() == TEST_K);
+            REQUIRE(stand_in.read_position + TEST_K <= read.size());
         }
     };
+    // Return the base that a stand-in k-mer puts at read position p, or 'N'
+    // if it does not cover p.
+    auto base_at = [](const MinimizerMapper::StandInKmer& stand_in, size_t p) {
+        if (p < stand_in.read_position || p >= stand_in.read_position + stand_in.sequence.size()) {
+            return 'N';
+        }
+        return stand_in.sequence[p - stand_in.read_position];
+    };
 
-    SECTION("An undamaged read gets stand-ins equal to its own k-mers") {
-        vector<string> stand_ins = rescue.stand_in_sequences(read);
+    SECTION("An undamaged read gets stand-in k-mers equal to its own k-mers") {
+        auto stand_ins = rescue.stand_in_kmers(read);
         REQUIRE(!stand_ins.empty());
         check_stand_ins(stand_ins);
+        for (const auto& stand_in : stand_ins) {
+            REQUIRE(stand_in.sequence == read.substr(stand_in.read_position, TEST_K));
+        }
     }
 
-    SECTION("A C read as T is restored in some stand-in") {
+    SECTION("A C read as T is restored in some stand-in k-mer") {
         size_t restored = 0;
         for (size_t p = 0; p < read.size(); p++) {
             if (read[p] != 'C') {
@@ -143,9 +147,9 @@ TEST_CASE("RYmer seed rescue recovers graph k-mers that deamination changed", "[
             }
             string damaged = read;
             damaged[p] = 'T';
-            vector<string> stand_ins = rescue.stand_in_sequences(damaged);
+            auto stand_ins = rescue.stand_in_kmers(damaged);
             check_stand_ins(stand_ins);
-            auto restores_base = [p](const string& stand_in) { return stand_in[p] == 'C'; };
+            auto restores_base = [&](const MinimizerMapper::StandInKmer& stand_in) { return base_at(stand_in, p) == 'C'; };
             if (ranges::any_of(stand_ins, restores_base)) {
                 restored++;
             }
@@ -160,8 +164,8 @@ TEST_CASE("RYmer seed rescue recovers graph k-mers that deamination changed", "[
             }
             string changed = read;
             changed[p] = 'C';
-            for (const string& stand_in : rescue.stand_in_sequences(changed)) {
-                REQUIRE(stand_in[p] != 'A');
+            for (const auto& stand_in : rescue.stand_in_kmers(changed)) {
+                REQUIRE(base_at(stand_in, p) != 'A');
             }
         }
     }

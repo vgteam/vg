@@ -1,6 +1,5 @@
 #include "rymer_seed_rescue.hpp"
 
-#include <algorithm>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -30,11 +29,15 @@ RymerSeedRescue::RymerSeedRescue(const gbwtgraph::DefaultMinimizerIndex& rymer_i
     }
 }
 
-vector<string> RymerSeedRescue::stand_in_sequences(const string& read) const {
-    vector<string> result;
+size_t RymerSeedRescue::k() const {
+    return rymer_index.k();
+}
+
+vector<MinimizerMapper::StandInKmer> RymerSeedRescue::stand_in_kmers(const string& read) const {
+    vector<MinimizerMapper::StandInKmer> result;
     size_t k = rymer_index.k();
-    // A threshold of 0 would accept graph k-mers the damage model rules out, so it means "any
-    // positive posterior" instead.
+    // A threshold of 0 would accept graph k-mers the damage model rules out,
+    // so it means "any positive posterior" instead.
     double threshold = posterior_threshold == 0.0 ? 1e-10 : posterior_threshold;
 
     for (const auto& minimizer : rymer_index.minimizers(read)) {
@@ -45,54 +48,29 @@ vector<string> RymerSeedRescue::stand_in_sequences(const string& read) const {
         size_t read_start = minimizer.is_reverse ? minimizer.offset - (k - 1) : minimizer.offset;
         string read_kmer = read.substr(read_start, k);
 
-        // The same graph k-mer is stored once for each place it occurs, so test each one once,
-        // keeping the index order so that the first accepted is the one SAFARI accepts.
+        // The same graph k-mer is stored once for each place it occurs. Test
+        // each one once, in index order, and take the first one accepted, as
+        // SAFARI does.
         unordered_set<gbwtgraph::Key64::code_type> tested;
         for (gbwtgraph::Key64 graph_key : graph_kmers_for_rymer(rymer_index, to_rymer_minimizer(minimizer, k))) {
             if (!tested.insert(graph_key.get_key()).second) {
                 continue;
             }
-            // The graph k-mer is stored in the orientation chosen as a minimizer in the graph,
-            // and that orientation has the same RYmer as the read's minimizer, so it is in
-            // read orientation exactly when the read's minimizer is.
+            // The graph k-mer is stored in the orientation in which it was
+            // chosen as a minimizer in the graph. That orientation has the
+            // same RYmer as the read's minimizer, so it is in read orientation
+            // exactly when the read's minimizer is.
             string graph_kmer = graph_key.decode(k);
             if (minimizer.is_reverse) {
                 graph_kmer = gbwtgraph::reverse_complement(graph_kmer);
             }
             if (damage_posterior(graph_kmer, read_kmer, read.size(), read_start, profile, model) > threshold) {
-                string stand_in(read.size(), 'N');
-                stand_in.replace(read_start, k, graph_kmer);
-                result.push_back(std::move(stand_in));
+                result.emplace_back(std::move(graph_kmer), read_start);
                 break;
             }
         }
     }
     return result;
-}
-
-void print_safari_citation(ostream& out) {
-    out << "If you use SAFARI (vg safari or vg rymer) in published work, please cite:" << endl
-        << endl
-        << "  Joshua Rubin, Jan van Waaij, Louis Kraft, Jouni Sirén, Peter Wad Sackett, Gabriel Renaud." << endl
-        << "  SAFARI: pangenome alignment of ancient DNA using purine/pyrimidine encodings." << endl
-        << "  NAR Genomics and Bioinformatics, Volume 7, Issue 4, December 2025, lqaf170." << endl
-        << "  https://doi.org/10.1093/nargab/lqaf170" << endl
-        << endl
-        << "BibTeX:" << endl
-        << endl
-        << "  @article{rubin2025safari," << endl
-        << "    title   = {{SAFARI}: pangenome alignment of ancient {DNA} using purine/pyrimidine encodings}," << endl
-        << "    author  = {Rubin, Joshua and van Waaij, Jan and Kraft, Louis and Sir{\\'e}n, Jouni and" << endl
-        << "               Sackett, Peter Wad and Renaud, Gabriel}," << endl
-        << "    journal = {NAR Genomics and Bioinformatics}," << endl
-        << "    volume  = {7}," << endl
-        << "    number  = {4}," << endl
-        << "    pages   = {lqaf170}," << endl
-        << "    year    = {2025}," << endl
-        << "    month   = dec," << endl
-        << "    doi     = {10.1093/nargab/lqaf170}," << endl
-        << "    url     = {https://academic.oup.com/nargab/article/7/4/lqaf170/8376687}" << endl
-        << "  }" << endl;
 }
 
 }

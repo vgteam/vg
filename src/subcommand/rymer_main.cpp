@@ -1,7 +1,7 @@
 /** \file rymer_main.cpp
  *
- * Defines the "vg rymer" subcommand, which builds the RYmer index that "vg safari" uses to seed
- * ancient DNA reads. See artifacts/rymer_index.hpp for what the index holds.
+ * Defines the "vg rymer" subcommand, which builds the RYmer index that "vg safari" uses to find
+ * seeds in ancient DNA reads. See rymer_index.hpp for what the index holds.
  */
 
 #include "subcommand.hpp"
@@ -20,8 +20,8 @@
 #include "../gbwtgraph_helper.hpp"
 #include "../log.hpp"
 #include "../utility.hpp"
-#include "../../artifacts/rymer_index.hpp"
-#include "../../artifacts/rymer_seed_rescue.hpp"
+#include "../rymer_index.hpp"
+#include "safari_citation.hpp"
 
 using namespace vg;
 using namespace vg::subcommand;
@@ -45,23 +45,27 @@ void help_rymer(char** argv) {
               << "Builds the (w, k)-RYmer index of the haplotypes in a GBZ graph, for vg safari." << std::endl
               << "Minimizers are chosen from the DNA sequence and stored under their RYmers, the" << std::endl
               << "k-mers written with R for purines (A, G) and Y for pyrimidines (C, T), so that" << std::endl
-              << "reads with deamination damage still find them." << std::endl
+              << "reads with deamination damage still find them. vg safari builds this index" << std::endl
+              << "itself when it finds none next to the graph." << std::endl
               << std::endl
               << "required options:" << std::endl
               << "  -o, --output-name FILE    store the index in FILE" << std::endl
               << std::endl
               << "RYmer options:" << std::endl
               << "  -k, --kmer-length N       length of the k-mers in the index [" << RYMER_DEFAULT_K << "]" << std::endl
-              << "                            (" << RYMER_MIN_K << " to " << gbwtgraph::Key64::KMER_MAX_LENGTH << ")" << std::endl
+              << "                            (" << RYMER_MIN_K << " to " << gbwtgraph::Key64::KMER_MAX_LENGTH << ", and the same as the" << std::endl
+              << "                            minimizer index used for mapping)" << std::endl
               << "  -w, --window-length N     choose the minimizer from a window of N k-mers [" << RYMER_DEFAULT_W << "]" << std::endl
               << std::endl
               << "other options:" << std::endl
               << "  -p, --progress            show progress information" << std::endl
               << "  -t, --threads N           use N threads for index construction [" << rymer_default_threads() << "]" << std::endl
               << "                            (using more than " << RYMER_MAX_DEFAULT_THREADS << " threads rarely helps)" << std::endl
-              << "  -h, --help                print this help message" << std::endl
+              << "  -d, --distance-index X    ignored; accepted for commands written for the" << std::endl
+              << "                            original SAFARI" << std::endl
+              << "  -h, --help                print this help message to stderr and exit" << std::endl
               << std::endl;
-    print_safari_citation(std::cerr);
+    vg::subcommand::print_safari_citation(std::cerr);
     std::cerr << std::endl;
 }
 
@@ -81,22 +85,20 @@ int main_rymer(int argc, char** argv) {
     bool progress = false;
     int threads = rymer_default_threads();
 
-    constexpr int OPT_DISTANCE_INDEX = 1000;
-
     int c;
     optind = 2; // force optind past command positional argument
     while (true) {
         static struct option long_options[] = {
-            {"output-name", required_argument, nullptr, 'o'},
-            {"kmer-length", required_argument, nullptr, 'k'},
-            {"window-length", required_argument, nullptr, 'w'},
-            {"progress", no_argument, nullptr, 'p'},
-            {"threads", required_argument, nullptr, 't'},
+            {"output-name", required_argument, 0, 'o'},
+            {"kmer-length", required_argument, 0, 'k'},
+            {"window-length", required_argument, 0, 'w'},
+            {"progress", no_argument, 0, 'p'},
+            {"threads", required_argument, 0, 't'},
             // Accepted so that commands written for the original SAFARI still run. The RYmer
             // index stores DNA k-mers in its payload, so it has no room for distance hints.
-            {"distance-index", required_argument, nullptr, OPT_DISTANCE_INDEX},
-            {"help", no_argument, nullptr, 'h'},
-            {nullptr, 0, nullptr, 0}
+            {"distance-index", required_argument, 0, 'd'},
+            {"help", no_argument, 0, 'h'},
+            {0, 0, 0, 0}
         };
 
         int option_index = 0;
@@ -122,7 +124,6 @@ int main_rymer(int argc, char** argv) {
             threads = set_thread_count(logger, optarg);
             break;
         case 'd':
-        case OPT_DISTANCE_INDEX:
             logger.warn() << "the RYmer index does not use a distance index; ignoring " << optarg << std::endl;
             break;
         case 'h':

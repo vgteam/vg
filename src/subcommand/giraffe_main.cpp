@@ -19,9 +19,9 @@
 #include <mutex>
 
 #include "subcommand.hpp"
-#include "giraffe_main.hpp"
 #include "options.hpp"
 #include "giraffe_options.hpp"
+#include "safari_citation.hpp"
 
 #include "../snarl_seed_clusterer.hpp"
 #include "../mapper.hpp"
@@ -39,6 +39,9 @@
 
 #include "../gbwtgraph_helper.hpp"
 #include "../recombinator.hpp"
+#include "../deamination_profile.hpp"
+#include "../rymer_index.hpp"
+#include "../rymer_seed_rescue.hpp"
 
 #include <gbwtgraph/gbz.h>
 #include <gbwtgraph/minimizer.h>
@@ -99,7 +102,20 @@ struct ScoringOptions {
     int8_t full_length_bonus = default_full_length_bonus;
 };
 
-static std::unique_ptr<GroupedOptionGroup> get_options() {
+/// Options struct for vg safari's seed finding in reads with DNA damage.
+struct RymerSeedingOptions {
+    /// The posterior that a graph k-mer needs to stand in for a read k-mer.
+    static constexpr double default_posterior_threshold = 0.5;
+    double posterior_threshold = default_posterior_threshold;
+    /// The prior probability that a graph k-mer with the RYmer of a read
+    /// k-mer comes from somewhere other than the read.
+    static constexpr double default_spurious_prior = 0.5;
+    double spurious_prior = default_spurious_prior;
+};
+
+/// Make the option parser of vg giraffe, or of vg safari, which has vg
+/// giraffe's options and its own.
+static std::unique_ptr<GroupedOptionGroup> get_options(GiraffeCommand command = GiraffeCommand::GIRAFFE) {
     std::unique_ptr<GroupedOptionGroup> parser(new GroupedOptionGroup());
     
     // Configure Giraffe program settings
@@ -633,11 +649,30 @@ static std::unique_ptr<GroupedOptionGroup> get_options() {
         double_is_fraction
     );
 
+    if (command == GiraffeCommand::SAFARI) {
+        // Configure SAFARI's seed finding for ancient DNA
+        auto& rymer_opts = parser->add_group<RymerSeedingOptions>("SAFARI damage model options");
+        rymer_opts.add_range(
+            "posterior-threshold", 'j',
+            &RymerSeedingOptions::posterior_threshold,
+            RymerSeedingOptions::default_posterior_threshold,
+            "seed from a damaged k-mer's graph k-mer if its posterior is above FLOAT",
+            double_is_fraction
+        );
+        rymer_opts.add_range(
+            "spurious-prior", 'V',
+            &RymerSeedingOptions::spurious_prior,
+            RymerSeedingOptions::default_spurious_prior,
+            "prior probability that a graph k-mer with a read k-mer's RYmer is not where the read is from",
+            double_is_fraction
+        );
+    }
+
     return parser;
 }
 
 /// vg giraffe's parameter presets, by name.
-static std::map<std::string, Preset> make_giraffe_presets() {
+static std::map<std::string, Preset> make_giraffe_presets(GiraffeCommand command = GiraffeCommand::GIRAFFE) {
     // Map preset names to presets
     std::map<std::string, Preset> presets;
     // We have a fast preset that sets a bunch of stuff
@@ -867,6 +902,12 @@ static std::map<std::string, Preset> make_giraffe_presets() {
         .add_entry<size_t>("target-alignment-attempts", 4)
         .add_entry<size_t>("max-chains-per-tree", 5)
         .add_entry<size_t>("max-alignments", 5);
+    if (command == GiraffeCommand::SAFARI) {
+        // vg safari's default. Its hard hit cap is high so that a damaged
+        // read still has seeds in repeats.
+        presets["safari"]
+            .add_entry<size_t>("hard-hit-cap", 50000);
+    }
     return presets;
 }
 
@@ -1006,14 +1047,31 @@ void apply_haplotype_sampling_preset(std::string_view preset_name, Logger& logge
 
 //----------------------------------------------------------------------------
 
-void help_giraffe(char** argv, const BaseOptionGroup& parser, const std::map<std::string, Preset>& presets, bool full_help,
-                  const GiraffeVariant& variant) {
-    if (variant.print_help) {
-        variant.print_help(cerr);
+void help_giraffe(char** argv, const BaseOptionGroup& parser, const std::map<std::string, Preset>& presets, bool full_help, GiraffeCommand command) {
+    cerr << "usage:" << endl;
+    if (command == GiraffeCommand::SAFARI) {
+        cerr << "  " << argv[0] << " safari -Z graph.gbz --deam-5p 5p.prof --deam-3p 3p.prof" << endl
+             << "      [-d graph.dist -m graph.withzip.min -z graph.zipcodes -q graph.ry]" << endl
+             << "      <input options> [other options] > output.gam" << endl
+             << endl
+             << "SAFARI: map ancient DNA reads, finding seeds even for k-mers changed by DNA" << endl
+             << "damage. Indexes not given are found or built from the graph name, including" << endl
+             << "the RYmer index (.ry), which vg rymer also builds. vg safari takes the" << endl
+             << "options of vg giraffe as well as its own." << endl
+             << endl;
+        vg::subcommand::print_safari_citation(cerr);
+        cerr << endl
+             << "SAFARI options:" << endl
+             << "  -q, --rymer-name FILE         use this RYmer index" << endl
+             << "      --deam-5p FILE            deamination profile of the 5' end (required)" << endl
+             << "      --deam-3p FILE            deamination profile of the 3' end (required)" << endl;
+        if (!full_help) {
+            cerr << "The settings of the damage model are in the full help (-h)." << endl;
+        }
+        cerr << endl;
     } else {
-        cerr << "usage:" << endl
-             << "  " << argv[0] << " " << variant.name << " -Z graph.gbz [-d graph.dist [-m graph.withzip.min -z graph.zipcodes]] <input options> [other options] > output.gam" << endl
-             << "  " << argv[0] << " " << variant.name << " -Z graph.gbz --haplotype-name graph.hapl --kff-name sample.kff <input options> [other options] > output.gam" << endl
+        cerr << "  " << argv[0] << " giraffe -Z graph.gbz [-d graph.dist [-m graph.withzip.min -z graph.zipcodes]] <input options> [other options] > output.gam" << endl
+             << "  " << argv[0] << " giraffe -Z graph.gbz --haplotype-name graph.hapl --kff-name sample.kff <input options> [other options] > output.gam" << endl
              << endl
              << "Fast haplotype-aware read mapper." << endl
              << endl;
@@ -1134,7 +1192,11 @@ void help_giraffe(char** argv, const BaseOptionGroup& parser, const std::map<std
 
 //----------------------------------------------------------------------------
 
-int vg::subcommand::run_giraffe(int argc, char** argv, const GiraffeVariant& variant) {
+int vg::subcommand::run_giraffe(int argc, char** argv, GiraffeCommand command) {
+
+    if (command == GiraffeCommand::SAFARI) {
+        logger = Logger("vg safari");
+    }
 
     std::chrono::time_point<std::chrono::system_clock> launch = std::chrono::system_clock::now();
 
@@ -1142,7 +1204,7 @@ int vg::subcommand::run_giraffe(int argc, char** argv, const GiraffeVariant& var
     gbwt::Verbosity::set(gbwt::Verbosity::SILENT);
 
     // Set up to parse options
-    std::unique_ptr<GroupedOptionGroup> parser = get_options();
+    std::unique_ptr<GroupedOptionGroup> parser = get_options(command);
 
     constexpr int OPT_REPORT_NAME = 1001;
     constexpr int OPT_SET_REFPOS = 1002;
@@ -1171,6 +1233,9 @@ int vg::subcommand::run_giraffe(int argc, char** argv, const GiraffeVariant& var
     constexpr int OPT_TRACK_POSITION = 1203;
     constexpr int OPT_HAPLOTYPE_POSITIONS = 1204;
     constexpr int OPT_SHOW_WORK = 1205;
+
+    constexpr int OPT_DEAM_5P = 1301;
+    constexpr int OPT_DEAM_3P = 1302;
 
 
 
@@ -1281,6 +1346,10 @@ int vg::subcommand::run_giraffe(int argc, char** argv, const GiraffeVariant& var
     // don't do recombination-aware chaining.
     std::optional<bool> rec_mode;
 
+    // Deamination profiles of the 5' and 3' ends of the fragments, for vg safari.
+    std::string five_prime_profile;
+    std::string three_prime_profile;
+
     // Map algorithm names to rescue algorithms
     std::map<std::string, MinimizerMapper::RescueAlgorithm> rescue_algorithms = {
         { "none", MinimizerMapper::rescue_none },
@@ -1294,7 +1363,7 @@ int vg::subcommand::run_giraffe(int argc, char** argv, const GiraffeVariant& var
     };
     //TODO: Right now there can be two versions of the distance index. This ensures that the correct minimizer type gets built
 
-    std::map<std::string, Preset> presets = make_giraffe_presets();
+    std::map<std::string, Preset> presets = make_giraffe_presets(command);
 
     std::vector<struct option> long_options =
     {
@@ -1344,15 +1413,49 @@ int vg::subcommand::run_giraffe(int argc, char** argv, const GiraffeVariant& var
         {"haplotype-positions", no_argument, 0, OPT_HAPLOTYPE_POSITIONS},
         {"show-work", no_argument, 0, OPT_SHOW_WORK},
         {"threads", required_argument, 0, 't'},
+        {"rymer-name", required_argument, 0, 'q'},
+        {"deam-5p", required_argument, 0, OPT_DEAM_5P},
+        {"deam-3p", required_argument, 0, OPT_DEAM_3P},
     };
     parser->make_long_options(long_options);
     long_options.push_back({0, 0, 0, 0});
     
-    std::string short_options = "h?Z:x:g:H:m:z:d:pG:f:iN:R:o:O:nb:t:A:E";
+    std::string short_options = "h?Z:x:g:H:m:z:d:pG:f:iN:R:o:O:nb:t:A:Eq:";
     parser->make_short_options(short_options);
 
+    // Apply a parameter preset: its values sit under any actually-parsed
+    // values, so the order of processing doesn't matter.
+    bool preset_named = false;
+    auto use_preset = [&](const std::string& name) {
+        param_preset = name;
+        auto found = presets.find(param_preset);
+        if (found == presets.end()) {
+            // Complain this isn't a preset.
+            logger.error() << "invalid parameter preset: " << param_preset << std::endl;
+        } else {
+            found->second.apply(*parser);
+        }
+        if (giraffe_preset_maps_long_reads(param_preset)) {
+            map_long_reads = true;
+        }
+        // TODO: We would have to move all haplotype sampling options
+        // to option groups to include them in parameter presets.
+        if (param_preset == "hifi") {
+            apply_haplotype_sampling_preset("hifi", logger);
+        } else if (param_preset == "r10") {
+            apply_haplotype_sampling_preset("ont", logger);
+        }
+    };
+
+    // Refuse an option that only vg safari has.
+    auto require_safari = [&](const char* option) {
+        if (command != GiraffeCommand::SAFARI) {
+            logger.error() << option << " is an option of vg safari" << std::endl;
+        }
+    };
+
     if (argc == 2) {
-        help_giraffe(argv, *parser, presets, false, variant);
+        help_giraffe(argv, *parser, presets, false, command);
         return 1;
     }
 
@@ -1417,6 +1520,21 @@ int vg::subcommand::run_giraffe(int argc, char** argv, const GiraffeVariant& var
                 provided_indexes.emplace("Long Read Zipcodes", optarg);
                 provided_indexes.emplace("Short Read Zipcodes", optarg);
                 break;
+            case 'q':
+                require_safari("--rymer-name");
+                provided_indexes.emplace("RYmer Index", optarg);
+                break;
+
+            case OPT_DEAM_5P:
+                require_safari("--deam-5p");
+                five_prime_profile = require_exists(logger, optarg);
+                break;
+
+            case OPT_DEAM_3P:
+                require_safari("--deam-3p");
+                three_prime_profile = require_exists(logger, optarg);
+                break;
+
             case 'd':
                 provided_indexes.emplace("Giraffe Distance Index", optarg);
                 break;
@@ -1532,29 +1650,8 @@ int vg::subcommand::run_giraffe(int argc, char** argv, const GiraffeVariant& var
                 break;
 
             case 'b':
-                param_preset = optarg;
-                {
-                    auto found = presets.find(param_preset);
-                    if (found == presets.end()) {
-                        // Complain this isn't a preset.
-                        logger.error() << "invalid parameter preset: " << param_preset << std::endl;
-                    } else {
-                        // Apply the preset values.
-                        // Order of processing doesn't matter; preset values
-                        // sit under any actually-parsed values.
-                        found->second.apply(*parser);
-                    }
-                }
-                if (giraffe_preset_maps_long_reads(param_preset)) {
-                    map_long_reads = true;
-                }
-                // TODO: We would have to move all haplotype sampling options
-                // to option groups to include them in parameter presets.
-                if (param_preset == "hifi") {
-                    apply_haplotype_sampling_preset("hifi", logger);
-                } else if (param_preset == "r10") {
-                    apply_haplotype_sampling_preset("ont", logger);
-                }
+                use_preset(optarg);
+                preset_named = true;
                 break;
             case 'E':
                 rec_mode = true;
@@ -1621,9 +1718,20 @@ int vg::subcommand::run_giraffe(int argc, char** argv, const GiraffeVariant& var
             case 'h':
             case '?':
             default:
-                help_giraffe(argv, *parser, presets, true, variant);
+                help_giraffe(argv, *parser, presets, true, command);
                 exit(1);
                 break;
+        }
+    }
+
+    if (command == GiraffeCommand::SAFARI) {
+        if (!preset_named) {
+            // vg safari has its own default preset.
+            use_preset("safari");
+        }
+        if (five_prime_profile.empty() || three_prime_profile.empty()) {
+            logger.error() << "deamination profiles for both ends are required "
+                           << "(--deam-5p and --deam-3p)" << std::endl;
         }
     }
 
@@ -1917,6 +2025,10 @@ int vg::subcommand::run_giraffe(int argc, char** argv, const GiraffeVariant& var
         indexes_and_extensions.emplace(std::string("Short Read Zipcodes"), std::vector<std::string>({"shortread.zipcodes", "zipcodes"}));
     }
 
+    if (command == GiraffeCommand::SAFARI) {
+        indexes_and_extensions.emplace(std::string("RYmer Index"), std::vector<std::string>({"ry"}));
+    }
+
     if (!haplotype_sampling && registry.available("GBZ")) {
         // If we're not doing haplotype sampling and we got a GBZ, it should really be the Giraffe GBZ.
         // Instead of relying on the alias rule, just provide it again.
@@ -1995,6 +2107,9 @@ int vg::subcommand::run_giraffe(int argc, char** argv, const GiraffeVariant& var
     } else {
         index_targets = VGIndexes::get_default_long_giraffe_indexes();
     }
+    if (command == GiraffeCommand::SAFARI) {
+        index_targets.emplace_back("RYmer Index");
+    }
 #ifdef debug
     for (auto& needed : index_targets) {
         logger.info() << "Want index: " << needed << endl;
@@ -2040,6 +2155,35 @@ int vg::subcommand::run_giraffe(int argc, char** argv, const GiraffeVariant& var
     // Decide on recombination-aware mapping, and make sure we have a usable
     // minimizer index payload for it.
     bool use_rec_mode = giraffe_rec_mode(*minimizer_index, map_long_reads, rec_mode);
+
+    // Load what vg safari's seed finding needs.
+    unique_ptr<gbwtgraph::DefaultMinimizerIndex> rymer_index;
+    unique_ptr<DeaminationProfile> deamination_profile;
+    if (command == GiraffeCommand::SAFARI) {
+        logger.info() << "If you use SAFARI in published work, please cite "
+                      << vg::subcommand::SAFARI_SHORT_CITATION << endl;
+        if (show_progress) {
+            logger.info() << "Loading RYmer Index" << endl;
+        }
+        std::string rymer_filename = registry.require("RYmer Index").at(0);
+        rymer_index = vg::io::VPKG::load_one<gbwtgraph::DefaultMinimizerIndex>(rymer_filename);
+        if (!is_rymer_index(*rymer_index)) {
+            logger.error() << rymer_filename << " is not an RYmer index; build one with vg rymer" << endl;
+        }
+        if (rymer_index->uses_syncmers() || minimizer_index->uses_syncmers()) {
+            logger.error() << "finding seeds with RYmers needs minimizer indexes without syncmers" << endl;
+        }
+        if (rymer_index->k() != minimizer_index->k()) {
+            logger.error() << "RYmer index " << rymer_filename << " has k-mers of length " << rymer_index->k()
+                           << " but the minimizer index has k-mers of length " << minimizer_index->k()
+                           << "; rebuild it with vg rymer -k " << minimizer_index->k() << endl;
+        }
+        try {
+            deamination_profile = std::make_unique<DeaminationProfile>(five_prime_profile, three_prime_profile);
+        } catch (const std::runtime_error& e) {
+            logger.error() << e.what() << endl;
+        }
+    }
     
     // Grab the zipcodes
     if (show_progress) {
@@ -2143,9 +2287,9 @@ int vg::subcommand::run_giraffe(int argc, char** argv, const GiraffeVariant& var
         &oversized_zipcodes, path_position_graph
     );
     MinimizerMapper& minimizer_mapper = *minimizer_mapper_ptr;
-    if (variant.configure_mapper) {
-        variant.configure_mapper(minimizer_mapper, paired);
-    }
+    // The source of stand-in k-mers for the mapper, for vg safari. Its
+    // settings can vary between combinations of options.
+    unique_ptr<RymerSeedRescue> seed_rescue;
     if (forced_mean && forced_stdev) {
         minimizer_mapper.force_fragment_length_distr(fragment_mean, fragment_stdev);
     }
@@ -2208,6 +2352,17 @@ int vg::subcommand::run_giraffe(int argc, char** argv, const GiraffeVariant& var
         }
         set_up_giraffe_mapper(*parser, use_rec_mode, minimizer_mapper);
         parser->apply(main_options);
+        if (rymer_index) {
+            RymerSeedingOptions rymer_options;
+            parser->apply(rymer_options);
+            DamageModelParameters model;
+            model.spurious_prior = rymer_options.spurious_prior;
+            seed_rescue = std::make_unique<RymerSeedRescue>(*rymer_index, *deamination_profile,
+                                                            rymer_options.posterior_threshold, model);
+            minimizer_mapper.stand_in_kmers = [rescue = seed_rescue.get()](const Alignment& aln) {
+                return rescue->stand_in_kmers(aln.sequence());
+            };
+        }
 
         // Make a line of JSON about our command line options.
         // We may embed it in the output file later.
@@ -2773,7 +2928,7 @@ int vg::subcommand::run_giraffe(int argc, char** argv, const GiraffeVariant& var
 //----------------------------------------------------------------------------
 
 int main_giraffe(int argc, char** argv) {
-    return run_giraffe(argc, argv, GiraffeVariant());
+    return run_giraffe(argc, argv, GiraffeCommand::GIRAFFE);
 }
 
 // Register subcommand

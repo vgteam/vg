@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "../deamination_profile.hpp"
-#include "../../src/unittest/catch.hpp"
+#include "catch.hpp"
 
 namespace vg {
 namespace unittest {

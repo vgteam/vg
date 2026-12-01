@@ -462,7 +462,9 @@ int main_cluster(int argc, char** argv) {
                 funnel.start(aln.name());
 
                 //Find the minimizers and then the seeds using the minimizer mapper
-                minimizers_in_read = minimizer_mapper.find_minimizers(aln.sequence(), funnel);
+                funnel.stage("minimizer");
+                minimizers_in_read = minimizer_mapper.find_minimizers(aln.sequence());
+                funnel.introduce(minimizers_in_read.size());
                 if (hits_above_threshold < hard_hit_cap) {
                     // minimizer : (hits in read, hits in graph)
                     unordered_map<std::string, std::pair<size_t, size_t>> minimizer_hit_counts;

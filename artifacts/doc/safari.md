@@ -45,7 +45,7 @@ haplotypes exactly as `vg minimizer` would with the same k and w, then stores ea
 with its graph position and its DNA k-mer. Looking up an RYmer therefore gives every graph k-mer
 that a read k-mer with that RYmer could be a damaged copy of.
 
-## Seeding
+## Seed finding
 
 For each read, `vg safari`:
 
@@ -53,12 +53,18 @@ For each read, `vg safari`:
 2. finds the read's minimizers under the RYmer index's k and w, and looks up each one's RYmer;
 3. for each graph k-mer found, computes the posterior probability that the read k-mer is that
    graph k-mer with damage, rather than an unrelated k-mer with the same RYmer (below);
-4. for the first graph k-mer of a minimizer whose posterior is above `--posterior-threshold`,
-   makes a stand-in read: all N except for that graph k-mer at the read k-mer's offset;
-5. finds minimizers in each stand-in read with the ordinary minimizer index and adds them to the
-   read's own, as seeds at the same read offsets.
+4. takes the first graph k-mer of each read minimizer whose posterior is above
+   `--posterior-threshold` as a *stand-in k-mer* at the read k-mer's position;
+5. looks each stand-in k-mer up in the ordinary minimizer index as if the read had it there, and
+   adds it to the read's minimizers unless the read already has that minimizer at that position.
 
-Everything after seeding (clustering, extension, alignment, mapping quality) is Giraffe's.
+A stand-in k-mer is the minimizer of every window of the read that contains it, so its minimizer
+hit, with its region of windows, is made directly. The original SAFARI found it by scanning a
+read-length string of Ns holding only the stand-in k-mer; the result is the same, and a unit test
+checks that it is. This needs the RYmer index and the minimizer index to have the same k.
+
+Everything after the minimizers are found (clustering, extension, alignment, mapping quality) is
+Giraffe's, for single reads and for read pairs.
 
 ### The posterior
 
@@ -85,22 +91,29 @@ The files may be gzip-compressed. The original SAFARI repository has example pro
 
 ```bash
 vg autoindex --workflow giraffe -r ref.fa -v variants.vcf.gz -p graph   # or any Giraffe indexes
-vg rymer -k 29 -w 11 -o graph.ry graph.giraffe.gbz
-vg safari -Z graph.giraffe.gbz -d graph.dist -m graph.shortread.withzip.min -z graph.shortread.zipcodes \
-    -q graph.ry --deam-5p sample_5p.prof --deam-3p sample_3p.prof -f merged_reads.fq.gz > out.gam
+vg safari -Z graph.giraffe.gbz --deam-5p sample_5p.prof --deam-3p sample_3p.prof \
+    -f merged_reads.fq.gz > out.gam
 ```
 
-`vg safari` takes every `vg giraffe` option. Unless `--hard-hit-cap` or a parameter preset is
-given, it sets the hard hit cap to 50000, the original SAFARI default. RYmer seeds are added to
-single-end reads only; merge read pairs before mapping, as is usual for ancient DNA.
+`vg safari` is its own command. It takes the options of `vg giraffe` as well as its own, and like
+`vg giraffe` it finds or builds the indexes it is not given, including the RYmer index
+(`graph.ry`). `vg rymer -k 29 -w 11 -o graph.ry graph.giraffe.gbz` builds that index by itself;
+give it to `vg safari` with `-q`. `vg giraffe` itself has no SAFARI options.
+
+Unless another parameter preset is chosen with `-b`, `vg safari` uses its `safari` preset, which
+sets the hard hit cap to 50000, the original SAFARI default.
+
+`scripts/deaminate_reads.py` adds damage drawn from a pair of profiles to the reads of a FASTQ
+file, for testing.
 
 ## Differences from the original SAFARI
 
 - Mapping quality is Giraffe's. The original SAFARI set every mapped read's MAPQ to 60 before
   Giraffe's caps were applied.
-- A minimizer found in a stand-in read is dropped if the read already has the same minimizer at
-  the same offset, so an undamaged k-mer is not counted twice.
-- The read k-mer's offset is the minimizer's own; the original searched the read for the first
-  occurrence of its RYmer, which is the same offset unless the RYmer repeats earlier in the read.
+- Read pairs get stand-in k-mers too. The original SAFARI added them to single reads only.
+- A stand-in k-mer whose minimizer the read already has at the same position is dropped, so an
+  undamaged k-mer is not counted twice.
+- The read k-mer's position is the minimizer's own; the original searched the read for the first
+  occurrence of its RYmer, which is the same position unless the RYmer repeats earlier in the read.
 - Damage rates are looked up without a precomputed table, so reads longer than 1000 bases work.
 - Everything else in vg is current, not vg 1.44, and `vg giraffe` is unchanged.
