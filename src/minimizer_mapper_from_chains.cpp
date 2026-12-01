@@ -2127,7 +2127,6 @@ void MinimizerMapper::do_alignment_on_chains(const Alignment& aln, const std::ve
                         size_t read_end = i == chains.at(processed_num).read_sections.size() - 1 \
                             ? aln.sequence().length() - 1
                             : chains.at(processed_num).read_sections[i+1].first - 1;
-                        cerr << "read:" << read_start << "-" << read_end << endl;
                         aln_pieces.emplace_back(do_base_level_alignment(
                             aln, read_start, read_end, seed_anchors, chains.at(processed_num), &alignment_stats));
                         aln_pieces.back().set_sequence(aln.sequence().substr(read_start, read_end - read_start + 1));
@@ -2820,10 +2819,10 @@ MinimizerMapper::ScoredPath MinimizerMapper::find_tail_alignment(
                 WFAAlignment prepend = WFAAlignment::make_unlocalized_insertion(read_boundary, softclipped_bases, 0);
                 prepend.join(tail_wfa_aln);
                 tail_wfa_aln = std::move(prepend);
-            } else if (!is_left_tail && tail_wfa_aln.seq_offset + tail_wfa_aln.length != read_boundary) {
+            } else if (!is_left_tail && tail_wfa_aln.seq_offset + tail_wfa_aln.length != read_boundary + 1) {
                 // Append softclip
                 size_t right_end = tail_wfa_aln.seq_offset + tail_wfa_aln.length;
-                softclipped_bases = read_boundary - right_end;
+                softclipped_bases = read_boundary + 1 - right_end;
                 tail_wfa_aln.join(WFAAlignment::make_unlocalized_insertion(right_end, softclipped_bases, 0));
             }
 
