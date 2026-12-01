@@ -822,7 +822,10 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
             for (size_t step = 1; step + 1 < window.steps.size(); ++step) {
                 called += window.steps[step];
             }
-            if (!contigs[strand].empty()) {
+            // A strand within `flank_max` bases of an end of the reference path is refused: the
+            // flat records and the mosaic disagreed on such a site at the start of chr20.
+            if (!contigs[strand].empty() && window.before.size() >= flank_max
+                && window.after.size() >= flank_max) {
                 allele = anchored_cut(window.before, called, window.after, contigs[strand]);
             }
             optional<Placement> placed;
