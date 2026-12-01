@@ -37,8 +37,9 @@ SUBCMD_DIR = 'src/subcommand'
 """Where to search for subcommand files."""
 SUBCMD_END = '_main.cpp'
 """Suffix for subcommand files."""
-SKIP_SUBCMDS = {'test', 'help'}
-"""Subcommands to skip in the consistency check."""
+SKIP_SUBCMDS = {'test', 'help', 'safari'}
+"""Subcommands to skip in the consistency check. vg safari's options and help
+are in giraffe_main.cpp, so vg giraffe's check covers them."""
 IGNORE_SUBCMDS = {'debug'}
 """Subcommands to ignore entirely."""
 AUTOCOMP_FILES = ['autocomp.bash', 'autocomplete.sh']

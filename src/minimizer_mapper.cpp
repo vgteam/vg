@@ -32,6 +32,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cfloat>
+#include <optional>
+#include <unordered_set>
 
 // Turn on debugging prints
 //#define debug
@@ -621,10 +623,11 @@ vector<Alignment> MinimizerMapper::map_from_extensions(Alignment& aln) {
         return aln.sequence();
     });
 
+    const ReadMinimizers read_minimizers = this->find_read_minimizers(aln, rng, funnel);
     // Minimizers sorted by position
-    std::vector<Minimizer> minimizers_in_read = this->find_minimizers(aln.sequence(), funnel);
+    const std::vector<Minimizer>& minimizers_in_read = read_minimizers.in_read_order;
     // Indexes of minimizers, sorted into score order, best score first
-    std::vector<size_t> minimizer_score_order = sort_minimizers_by_score(minimizers_in_read, rng);
+    const std::vector<size_t>& minimizer_score_order = read_minimizers.score_order;
     // Minimizers sorted by best score first
     VectorView<Minimizer> minimizers{minimizers_in_read, minimizer_score_order};
 
@@ -1537,8 +1540,9 @@ pair<vector<Alignment>, vector<Alignment>> MinimizerMapper::map_paired(Alignment
     // Minimizers for both reads, sorted by best score first.
     std::array<VectorView<Minimizer>, 2> minimizers_by_read;
     for (auto r : {0, 1}) {
-        minimizers_in_read_by_read[r] = this->find_minimizers(alns[r]->sequence(), funnels[r]);
-        minimizer_score_order_by_read[r] = sort_minimizers_by_score(minimizers_in_read_by_read[r], rng);
+        ReadMinimizers read_minimizers = this->find_read_minimizers(*alns[r], rng, funnels[r]);
+        minimizers_in_read_by_read[r] = std::move(read_minimizers.in_read_order);
+        minimizer_score_order_by_read[r] = std::move(read_minimizers.score_order);
         minimizers_by_read[r] = {minimizers_in_read_by_read[r], minimizer_score_order_by_read[r]};
     }
 
@@ -3916,47 +3920,40 @@ void MinimizerMapper::extension_to_alignment(const GaplessExtension& extension, 
 
 //-----------------------------------------------------------------------------
 
-std::vector<MinimizerMapper::Minimizer> MinimizerMapper::find_minimizers(const std::string& sequence, Funnel& funnel) const {
-
+MinimizerMapper::ReadMinimizers MinimizerMapper::find_read_minimizers(const Alignment& aln, LazyRNG& rng, Funnel& funnel) const {
     if (this->track_provenance) {
         // Start the minimizer finding stage
         funnel.stage("minimizer");
     }
 
+    ReadMinimizers result;
+    result.in_read_order = this->find_minimizers(aln.sequence());
+    this->add_stand_in_minimizers(aln, result.in_read_order);
+    result.score_order = this->sort_minimizers_by_score(result.in_read_order, rng);
+
+    if (this->track_provenance) {
+        // Record how many we found, as new lines, numbered in score order.
+        funnel.introduce(result.in_read_order.size());
+    }
+
+    return result;
+}
+
+std::vector<MinimizerMapper::Minimizer> MinimizerMapper::find_minimizers(const std::string& sequence) const {
     std::vector<Minimizer> result;
-    double base_score = 1.0 + std::log(this->hard_hit_cap);
     // Get minimizers and their window agglomeration starts and lengths
     // Starts and lengths are all 0 if we are using syncmers.
     std::vector<std::tuple<MinimizerIndex::minimizer_type, size_t, size_t>> minimizers =
         this->minimizer_index.minimizer_regions(sequence);
-    for (auto& m : minimizers) {
-        double score = 0.0;
-        MinimizerIndex::multi_value_type hits = this->minimizer_index.find(get<0>(m));
-        if (hits.second > 0) {
-            if (hits.second <= this->hard_hit_cap) {
-                score = base_score - std::log(hits.second);
-            } else {
-                score = 1.0;
-            }
-        }
-        
-        // Length of the match from this minimizer or syncmer
-        int32_t match_length = this->k;
-        // Number of candidate kmers that this minimizer is minimal of
-        int32_t candidate_count = this->uses_syncmers ? 1 : this->w;
-        auto& value = std::get<0>(m);
-        size_t agglomeration_start = std::get<1>(m);
-        size_t agglomeration_length = std::get<2>(m);
+    for (auto& [value, agglomeration_start, agglomeration_length] : minimizers) {
         if (this->uses_syncmers) {
             // The index says the start and length are 0. Really they should be where the k-mer is.
             // So start where the k-mer is on the forward strand
-            agglomeration_start = value.is_reverse ? (value.offset - (match_length - 1)) : value.offset;
+            agglomeration_start = value.is_reverse ? (value.offset - (this->k - 1)) : value.offset;
             // And run for the k-mer length
-            agglomeration_length = match_length;
+            agglomeration_length = this->k;
         }
-        
-        result.push_back({ value, agglomeration_start, agglomeration_length, hits,
-                            match_length, candidate_count, score });
+        result.push_back(this->make_minimizer(value, agglomeration_start, agglomeration_length));
     }
 
     // Make sure everything is sorted by read start position.
@@ -3964,14 +3961,104 @@ std::vector<MinimizerMapper::Minimizer> MinimizerMapper::find_minimizers(const s
     std::sort(result.begin(), result.end(), [&](const Minimizer& a, const Minimizer& b) {
         return a.forward_offset() < b.forward_offset();
     });
-    
-    if (this->track_provenance) {
-        // Record how many we found, as new lines.
-        // They are going to be numbered in score order, not read order. Probably...
-        funnel.introduce(result.size());
-    }
 
     return result;
+}
+
+MinimizerMapper::Minimizer MinimizerMapper::make_minimizer(const MinimizerIndex::minimizer_type& value,
+                                                           size_t agglomeration_start,
+                                                           size_t agglomeration_length) const {
+    double score = 0.0;
+    MinimizerIndex::multi_value_type hits = this->minimizer_index.find(value);
+    if (hits.second > 0) {
+        if (hits.second <= this->hard_hit_cap) {
+            score = 1.0 + std::log(this->hard_hit_cap) - std::log(hits.second);
+        } else {
+            score = 1.0;
+        }
+    }
+
+    // Length of the match from this minimizer or syncmer
+    int32_t match_length = this->k;
+    // Number of candidate kmers that this minimizer is minimal of
+    int32_t candidate_count = this->uses_syncmers ? 1 : this->w;
+
+    return { value, agglomeration_start, agglomeration_length, hits, match_length, candidate_count, score };
+}
+
+std::optional<MinimizerMapper::Minimizer> MinimizerMapper::stand_in_minimizer(const StandInKmer& stand_in, size_t read_length) const {
+    crash_unless(!this->uses_syncmers);
+    crash_unless(stand_in.sequence.size() == this->k);
+    size_t window_length = this->k + this->w - 1;
+    size_t position = stand_in.read_position;
+    if (read_length < window_length || position + this->k > read_length) {
+        // No window of the read holds the whole k-mer.
+        return std::nullopt;
+    }
+
+    // Let the index choose the strand and hash of the k-mer by finding the
+    // minimizer of a window in which it is the only k-mer. Its own hash
+    // function is private, and it downweights the hashes of frequent k-mers.
+    std::string window = stand_in.sequence;
+    window.append(this->w - 1, 'N');
+    std::vector<MinimizerIndex::minimizer_type> found = this->minimizer_index.minimizers(window);
+    if (found.size() != 1) {
+        // The k-mer has a base other than A, C, G or T, so it is not a k-mer
+        // the index can hold.
+        return std::nullopt;
+    }
+    MinimizerIndex::minimizer_type value = found.front();
+    // Move the minimizer from the start of the window to its read position.
+    value.offset += position;
+
+    // The k-mer is the minimizer of every window of the read that contains it.
+    // Its agglomeration runs from the start of the first such window to the
+    // end of the last.
+    size_t first_window = position >= this->w - 1 ? position - (this->w - 1) : 0;
+    size_t last_window = std::min(position, read_length - window_length);
+    return this->make_minimizer(value, first_window, last_window + window_length - first_window);
+}
+
+void MinimizerMapper::add_stand_in_minimizers(const Alignment& aln, std::vector<Minimizer>& minimizers_in_read) const {
+    if (!this->stand_in_kmers) {
+        return;
+    }
+    std::vector<StandInKmer> stand_ins = this->stand_in_kmers(aln);
+    if (stand_ins.empty()) {
+        return;
+    }
+
+    // A minimizer hit is the same seed as another if it has the same key, at
+    // the same read offset, in the same orientation.
+    auto seed_identity = [](const Minimizer& minimizer) {
+        return std::make_pair(minimizer.value.key.get_key(),
+                              (static_cast<uint64_t>(minimizer.value.offset) << 1) | (minimizer.value.is_reverse ? 1 : 0));
+    };
+    struct IdentityHash {
+        size_t operator()(const std::pair<uint64_t, uint64_t>& identity) const {
+            return std::hash<uint64_t>()(identity.first) ^ (std::hash<uint64_t>()(identity.second) * 0x9E3779B97F4A7C15ULL);
+        }
+    };
+    std::unordered_set<std::pair<uint64_t, uint64_t>, IdentityHash> present;
+    present.reserve(minimizers_in_read.size() + stand_ins.size());
+    for (const Minimizer& minimizer : minimizers_in_read) {
+        present.insert(seed_identity(minimizer));
+    }
+
+    size_t original_count = minimizers_in_read.size();
+    for (const StandInKmer& stand_in : stand_ins) {
+        std::optional<Minimizer> minimizer = this->stand_in_minimizer(stand_in, aln.sequence().size());
+        // Where damage left the read's own k-mer intact, the stand-in k-mer is
+        // a minimizer the read already has, and two copies of one seed would
+        // count twice in clustering and scoring. So we add each seed once.
+        if (minimizer && present.insert(seed_identity(*minimizer)).second) {
+            minimizers_in_read.push_back(std::move(*minimizer));
+        }
+    }
+
+    if (minimizers_in_read.size() != original_count) {
+        std::ranges::stable_sort(minimizers_in_read, {}, &Minimizer::forward_offset);
+    }
 }
 
 void MinimizerMapper::flag_repetitive_minimizers(std::vector<Minimizer>& minimizers_in_read_order) const {

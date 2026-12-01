@@ -12,6 +12,9 @@
 #include "../gbwt_extender.hpp"
 #include "../gbwt_helper.hpp"
 #include "xg.hpp"
+#include <gbwtgraph/gfa.h>
+#include <gbwtgraph/index.h>
+#include <random>
 #include "vg.hpp"
 #include "catch.hpp"
 
@@ -38,6 +41,8 @@ public:
     using MinimizerMapper::connect_consistently;
     using MinimizerMapper::to_anchor;
     using MinimizerMapper::fix_dozeu_end_deletions;
+    using MinimizerMapper::find_minimizers;
+    using MinimizerMapper::stand_in_minimizer;
 };
 
 TEST_CASE("Fragment length distribution gets reasonable value", "[giraffe][mapping]") {
@@ -1186,3 +1191,69 @@ TEST_CASE("MinimizerMapper can fix up alignments with deletions on the ends", "[
 
 }
 
+
+namespace vg {
+namespace unittest {
+
+TEST_CASE("A stand-in k-mer makes the minimizer it would be alone in a read of Ns", "[giraffe][mapping][safari]") {
+    constexpr size_t k = 15;
+    constexpr size_t w = 5;
+
+    // A graph of one node with a random sequence, and one path along it.
+    std::mt19937 generator(271828);
+    std::string sequence;
+    for (size_t i = 0; i < 200; i++) {
+        sequence.push_back("ACGT"[generator() % 4]);
+    }
+    std::string gfa_name = temp_file::create();
+    {
+        std::ofstream gfa(gfa_name);
+        gfa << "H\tVN:Z:1.0\nS\t1\t" << sequence << "\nP\tref\t1+\t*\n";
+    }
+    auto [gbwt_index, source] = gbwtgraph::gfa_to_gbwt(gfa_name);
+    temp_file::remove(gfa_name);
+    gbwtgraph::GBZ gbz(gbwt_index, source);
+
+    gbwtgraph::DefaultMinimizerIndex minimizer_index(k, w, 0, false);
+    gbwtgraph::index_haplotypes(gbz, minimizer_index, [](const pos_t&) -> const gbwtgraph::KmerEncoding::code_type* {
+        return nullptr;
+    });
+    SnarlDistanceIndex distance_index;
+    const ZipCodeCollection* no_zipcodes = nullptr;
+    TestMinimizerMapper mapper(gbz.graph, minimizer_index, &distance_index, no_zipcodes);
+
+    for (size_t read_length : {k + w - 2, k + w - 1, k + w, size_t(60)}) {
+        for (size_t position = 0; position + k <= read_length; position++) {
+            // Use k-mers of the graph, which the index has hits for, and a k-mer it lacks.
+            for (std::string kmer : {sequence.substr(position * 2, k), std::string(k, 'A')}) {
+                MinimizerMapper::StandInKmer stand_in {kmer, position};
+                auto made = mapper.stand_in_minimizer(stand_in, read_length);
+
+                std::string padded(read_length, 'N');
+                padded.replace(position, k, kmer);
+                auto found = mapper.find_minimizers(padded);
+
+                REQUIRE(found.size() == (made ? 1 : 0));
+                if (made) {
+                    REQUIRE(made->value.key == found[0].value.key);
+                    REQUIRE(made->value.hash == found[0].value.hash);
+                    REQUIRE(made->value.offset == found[0].value.offset);
+                    REQUIRE(made->value.is_reverse == found[0].value.is_reverse);
+                    REQUIRE(made->agglomeration_start == found[0].agglomeration_start);
+                    REQUIRE(made->agglomeration_length == found[0].agglomeration_length);
+                    REQUIRE(made->hits() == found[0].hits());
+                    REQUIRE(made->score == found[0].score);
+                }
+            }
+        }
+    }
+
+    SECTION("A stand-in k-mer with an N makes no minimizer") {
+        std::string kmer = sequence.substr(0, k);
+        kmer[3] = 'N';
+        REQUIRE(!mapper.stand_in_minimizer({kmer, 10}, 60));
+    }
+}
+
+}
+}
