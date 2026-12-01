@@ -128,6 +128,10 @@ public:
      */
     optional<pair<int, size_t>> read_strand_of(std::string_view read_name) const;
 
+    /// Return the phase set of the site `record_key`, as `read_strand_of` numbers them, or
+    /// `NO_PHASE_SET` where it has none.
+    size_t phase_set_of(size_t record_key) const;
+
     /**
      * Fill `out` with the log-odds of each read at the site `record_key` alone.
      *

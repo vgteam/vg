@@ -489,9 +489,9 @@ It runs in the same step as read consensus, before it.
 2. **Units.** A strand's read window is the nodes its called walk takes within 300 kb of the
    snarl, across the reference path and the neighbouring top-level snarls' called walks. Selected
    snarls whose windows share a node are one unit.
-3. **Assembly.** A read with one record, of at least 1 kb on the unit's window, goes to the strand
-   whose own nodes, those its whole called walk visits and the other strand's does not, it has
-   more bases on, and to both on a tie. Each strand's reads, whole, are assembled with hifiasm's
+3. **Assembly.** A read with one record, of at least 1 kb on the unit's window, goes to its strand,
+   as the [GAF](#output-graph-and-gaf---graph-out---gaf-out) gives it, where the unit's snarls all
+   lie in the read's phase set, and otherwise to both. Each strand's reads, whole, are assembled with hifiasm's
    ONT mode, and its primary contigs are taken.
 4. **The allele.** Each snarl strand of the unit is cut out of a contig at the 31-mers that occur
    once in the contig and once in the strand's bases around the snarl, in the longest chain that

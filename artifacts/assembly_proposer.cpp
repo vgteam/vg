@@ -17,6 +17,7 @@
 #include "external_program.hpp"
 #include "off_panel.hpp"
 #include "proposal_step.hpp"
+#include "read_strand_table.hpp"
 #include "../src/utility.hpp"
 
 namespace vg::multipass {
@@ -79,8 +80,6 @@ struct AssemblyProposer::Unit {
     /// The sites, as indices of the sites the proposer was given, and their windows.
     vector<size_t> members;
     vector<array<optional<Window>, 2>> windows;
-    /// Whether both strands take one walk across every site, and so have one read set.
-    bool one_walk = false;
     /// Each strand's read set: its directory, empty where there is none, and how its assembly
     /// ran.
     struct Set {
@@ -281,8 +280,6 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
 
 /// The reads taken for one site, by name.
 struct TakenRead {
-    /// The bases of the read's own nodes of each strand.
-    size_t own[2] = {0, 0};
     /// The read's bases and qualities.
     string sequence;
     string quality;
@@ -649,13 +646,12 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
     if (!selection.held) {
         return proposed;
     }
-    const StrandWalks& walks = selection.held->walks;
     map<size_t, Unit>& units = selection.held->units;
     // Write each unit's read sets, assemble them, as many at once as the threads allow, and then
     // cut, place and align each unit's alleles, in the order of the units.
     vector<pair<Unit*, size_t>> jobs;
     for (auto& [first, unit] : units) {
-        prepare(parts, walks, sites, unit);
+        prepare(parts, sites, unit);
         for (size_t set = 0; set < 2; ++set) {
             if (!unit.sets[set].directory.empty()) {
                 jobs.emplace_back(&unit, set);
@@ -675,18 +671,33 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
     return proposed;
 }
 
-void AssemblyProposer::prepare(const Parts& parts, const StrandWalks& walks,
-                               const vector<StagedSite*>& sites, Unit& unit) {
+array<bool, 2> read_sets_of(const optional<pair<int, size_t>>& strand, size_t phase_set,
+                            const array<bool, 2>& has) {
+    array<bool, 2> sets = has;
+    if (strand && phase_set != NO_PHASE_SET && strand->second == phase_set && has[0] && has[1]) {
+        sets[1 - strand->first] = false;
+    }
+    return sets;
+}
+
+void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit) {
     const PathPositionHandleGraph& graph = *parts.graph;
     unordered_set<nid_t> in_window;
-    unit.one_walk = true;
+    array<bool, 2> has{false, false};
     for (const array<optional<Window>, 2>& both : unit.windows) {
         for (int strand = 0; strand < 2; ++strand) {
             if (both[strand]) {
+                has[strand] = true;
                 in_window.insert(both[strand]->nodes.begin(), both[strand]->nodes.end());
             }
         }
-        unit.one_walk = unit.one_walk && both[0] && both[1] && both[0]->walk == both[1]->walk;
+    }
+    // A read's strand is the unit's only where its sites share one phase set.
+    size_t phase_set = parts.read_strands->phase_set_of(sites[unit.members.front()]->record_key);
+    for (const size_t member : unit.members) {
+        if (parts.read_strands->phase_set_of(sites[member]->record_key) != phase_set) {
+            phase_set = NO_PHASE_SET;
+        }
     }
     const vector<pair<nid_t, nid_t>> ranges = id_ranges(in_window);
     map<string, TakenRead> taken;
@@ -697,43 +708,34 @@ void AssemblyProposer::prepare(const Parts& parts, const StrandWalks& walks,
             nodes.insert(mapping.position().node_id());
         }
         size_t on_window = 0;
-        size_t own[2] = {0, 0};
         for (const nid_t id : nodes) {
-            const size_t length = graph.get_length(graph.get_handle(id));
-            on_window += in_window.contains(id) ? length : 0;
-            for (int strand = 0; strand < 2; ++strand) {
-                own[strand] += walks.own(id, strand) ? length : 0;
-            }
+            on_window += in_window.contains(id) ? graph.get_length(graph.get_handle(id)) : 0;
         }
         if (on_window < min_window_bases) {
             return;
         }
         const auto [kept, first] = taken.try_emplace(aln.name());
         kept->second.several = !first;
-        kept->second.own[0] = own[0];
-        kept->second.own[1] = own[1];
         kept->second.sequence = aln.sequence();
         kept->second.quality = aln.quality();
     });
     std::erase_if(taken, [](const auto& read) { return read.second.several; });
-    for (int set = 0; set < (unit.one_walk ? 1 : 2); ++set) {
-        // A strand a haploid region does not have gets no read set.
-        if (std::ranges::none_of(unit.windows, [&](const array<optional<Window>, 2>& both) {
-                return both[set].has_value();
-            })) {
-            continue;
-        }
-        vector<string> names;
-        for (const auto& [read_name, read] : taken) {
-            if (unit.one_walk || read.own[set] >= read.own[1 - set]) {
-                names.push_back(read_name);
+    vector<string> names[2];
+    for (const auto& [read_name, read] : taken) {
+        const array<bool, 2> sets =
+            read_sets_of(parts.read_strands->read_strand_of(read_name), phase_set, has);
+        for (int set = 0; set < 2; ++set) {
+            if (sets[set]) {
+                names[set].push_back(read_name);
             }
         }
-        if (names.empty()) {
+    }
+    for (int set = 0; set < 2; ++set) {
+        if (names[set].empty()) {
             continue;
         }
         const string directory = temp_file::create_directory();
-        write_reads(directory, taken, names);
+        write_reads(directory, taken, names[set]);
         ++counted.read_sets;
         unit.sets[set].directory = directory;
     }
@@ -814,15 +816,14 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
             if (!both[strand]) {
                 continue;
             }
-            const int set = unit.one_walk ? 0 : strand;
             const Window& window = *both[strand];
             optional<string> allele;
             string called;
             for (size_t step = 1; step + 1 < window.steps.size(); ++step) {
                 called += window.steps[step];
             }
-            if (!contigs[set].empty()) {
-                allele = anchored_cut(window.before, called, window.after, contigs[set]);
+            if (!contigs[strand].empty()) {
+                allele = anchored_cut(window.before, called, window.after, contigs[strand]);
             }
             optional<Placement> placed;
             if (allele) {
