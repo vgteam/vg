@@ -513,6 +513,11 @@ snarls under it are removed. A snarl that keeps no allele, or is not made again,
 consensus as if it had not been selected. Records whose called genotype has an assembled allele
 carry `INFO/AS`.
 
+Known limit: at a snarl assembled at the start of a contig, where the strand begins inside a
+record's deletion, `artifacts/scripts/mosaic_to_path.py` reports that the strand does not have the
+bases its flat records give. The records, the `--graph-out` paths and the mosaic spell the same
+bases there; the script's alignment of that strand to the records is what disagrees.
+
 ## Ploidy
 
 A site's ploidy comes from a ploidy BED of `CHROM START END PLOIDY` lines, given as a file with
