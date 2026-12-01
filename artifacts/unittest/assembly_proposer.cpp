@@ -5,6 +5,7 @@
 #include "../../src/unittest/catch.hpp"
 #include "../assembly_proposer.hpp"
 #include "../off_panel.hpp"
+#include "../regenotype.hpp"
 #include "support/staged_nested_sites.hpp"
 
 #include <bdsg/overlays/path_position_overlays.hpp>
@@ -220,6 +221,26 @@ TEST_CASE("A strand walks the reference path and its walk across a site it enter
     }
     SECTION("The walk stops where the visitor says") {
         REQUIRE(walked(start, 0, nullptr, 2).first == vector<nid_t>{2, 3});
+    }
+}
+
+TEST_CASE("A read goes to the read set of its strand, or to both", "[assembly_proposer]") {
+    const array<bool, 2> diploid{true, true};
+    SECTION("A read placed in the unit's phase set goes to its strand's set") {
+        REQUIRE(read_sets_of(make_pair(0, (size_t)7), 7, diploid) == array<bool, 2>{true, false});
+        REQUIRE(read_sets_of(make_pair(1, (size_t)7), 7, diploid) == array<bool, 2>{false, true});
+    }
+    SECTION("A read the table cannot place goes to both") {
+        REQUIRE(read_sets_of(std::nullopt, 7, diploid) == array<bool, 2>{true, true});
+    }
+    SECTION("A read placed in another phase set, or a unit in none, goes to both") {
+        REQUIRE(read_sets_of(make_pair(0, (size_t)3), 7, diploid) == array<bool, 2>{true, true});
+        REQUIRE(read_sets_of(make_pair(0, NO_PHASE_SET), NO_PHASE_SET, diploid)
+                == array<bool, 2>{true, true});
+    }
+    SECTION("In a haploid region every read goes to the one strand's set") {
+        REQUIRE(read_sets_of(make_pair(1, (size_t)7), 7, {true, false}) == array<bool, 2>{true, false});
+        REQUIRE(read_sets_of(std::nullopt, 7, {true, false}) == array<bool, 2>{true, false});
     }
 }
 

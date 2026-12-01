@@ -43,7 +43,7 @@ struct AssemblyCounts {
     size_t selected = 0;
     /// Groups of selected sites whose read windows overlap, each assembled once per strand.
     size_t units = 0;
-    /// Read sets assembled: one per strand of a unit, or one where its strands take one walk.
+    /// Read sets assembled: one per strand of a unit.
     size_t read_sets = 0;
     /// Site strands with an allele cut out of their assembly and placed on the called walk, and
     /// those of them kept, at a site where a strand's allele has a large indel, and dropped.
@@ -89,6 +89,13 @@ vector<size_t> large_indel_mappings(const Alignment& aln);
  */
 optional<string> anchored_cut(const string& before, const string& called, const string& after,
                               const map<string, string>& contigs);
+
+/// Return which strands' read sets of a unit a read goes to: the set of the strand the read
+/// strand table puts it on (`ReadStrandTable::read_strand_of`, `strand`), where that is in the
+/// unit's phase set `phase_set`, and otherwise both. A strand the unit has no window for (`has`)
+/// has no set.
+array<bool, 2> read_sets_of(const optional<pair<int, size_t>>& strand, size_t phase_set,
+                            const array<bool, 2>& has);
 
 /// Return whether `placed` changes the walk by an insertion or deletion of
 /// `LARGE_INDEL_MIN_LENGTH` bases or more.
@@ -137,12 +144,11 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  * that walk: along the reference path between top-level sites, and along the strand's walk
  * across each. A unit's window is its sites' windows together.
  *
- * A read is taken where one of its records has `min_window_bases` bases or more on the nodes of
- * the unit's window, each node counted once with all its bases. It goes to the strand that has
- * more bases of the read's own nodes, summed over the records that take it; with none, or a
- * tie, it goes to both. Where the two strands take one walk across every site of the unit, both
- * strands have one set: every read taken. A read is written whole, with the bases its alignment
- * leaves unaligned at either end.
+ * A read is taken where its one record has `min_window_bases` bases or more on the nodes of the
+ * unit's window, each node counted once with all its bases. It goes to the strand the read
+ * strand table puts it on, as read consensus and `--gaf-out` take it, where that strand is in
+ * the phase set of every site of the unit (`read_sets_of`); otherwise it goes to both. A read is
+ * written whole, with the bases its alignment leaves unaligned at either end.
  *
  * ## The allele
  *
@@ -236,8 +242,7 @@ private:
                     const StagedSite& site, double (&shares)[2]) const;
 
     /// Write the reads of each strand of `unit` to a directory of its own.
-    void prepare(const Parts& parts, const StrandWalks& walks,
-                 const vector<StagedSite*>& sites, Unit& unit);
+    void prepare(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit);
 
     /// Assemble the reads of read set `set` of `unit` in its directory.
     void assemble_set(Unit& unit, size_t set) const;

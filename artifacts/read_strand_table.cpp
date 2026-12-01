@@ -83,6 +83,11 @@ optional<pair<int, size_t>> ReadStrandTable::read_strand_of(std::string_view rea
     return make_pair(log_odds > 0.0 ? 0 : 1, found->second.phase_set);
 }
 
+size_t ReadStrandTable::phase_set_of(size_t record_key) const {
+    const auto found = lambda_phase_set.find(record_key);
+    return found != lambda_phase_set.end() ? found->second : NO_PHASE_SET;
+}
+
 double ReadStrandTable::read_strand_log_odds(size_t record_key, std::string_view read_name,
                                              const unordered_map<uint64_t, double>* site_own) const {
     if (lambda.empty() || calibration.temper <= 0.0) {
