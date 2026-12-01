@@ -497,7 +497,7 @@ It runs in the same step as read consensus, before it.
    goes forward in both. At each bound the cut is at the bound where the nearest anchor outside
    it is followed base for base to the bound. Otherwise the strand's called bases fill from the
    bound to the nearest anchor inside, and the contig is used from there; a strand with no such
-   anchor gets no allele, nor does one whose walk ends within 100 kb of the snarl.
+   anchor gets no allele.
 5. **The test.** The allele is placed on the strand's called walk as changes to its steps. Where
    either strand's changes hold an insertion or deletion of 50 bases or more, each strand's allele
    that differs from the bases the strand is called as is kept; otherwise neither is.

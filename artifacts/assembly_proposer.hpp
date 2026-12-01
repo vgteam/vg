@@ -158,8 +158,7 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  * where the nearest anchor outside it is followed base for base to the bound, the contig is cut
  * at the bound; otherwise the strand's called bases are kept from the bound to the nearest
  * anchor inside the site, and the contig is used from there. A site strand is refused where the
- * assembler fails or gives no primary contig, where its walk reaches an end of the reference
- * path within `realign_flank` bases of the site, where no contig gives a cut at both bounds, or
+ * assembler fails or gives no primary contig, where no contig gives a cut at both bounds, or
  * where the allele cannot be placed on the called walk. The allele is placed on the strand's
  * called walk. Where either strand's allele changes its walk by a large indel
  * (`has_large_change`), each strand's allele that differs from the bases the strand is called as
