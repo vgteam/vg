@@ -2466,6 +2466,10 @@ Alignment MinimizerMapper::compose_supplementaries(const vector<Alignment>& aln_
         );
         trimmed_pieces.back() = strip_from_end(trimmed_pieces.back(), left_trim);
         trimmed_pieces.push_back(strip_from_start(aln_pieces[piece_i], right_tail_len - left_trim));
+        // Add on the right tail length in case this is a middle piece
+        set_annotation(trimmed_pieces.back(), "right_tail_length", 
+            value_cast<double>(*(get_annotation<const google::protobuf::Value*>(
+                aln_pieces[piece_i], "right_tail_length"))));
     }
 
     for (const auto& cur_aln : aln_pieces) {
