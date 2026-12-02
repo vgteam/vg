@@ -363,7 +363,8 @@ void help_call(char** argv) {
          << "      --nested              genotype nested snarls through their parents, and" << endl
          << "                            write their variation in the flat records of the" << endl
          << "                            top-level snarls; needs --phased and the linkage" << endl
-         << "                            model: -z or -g, reads, and at least 2 haplotypes [on]" << endl
+         << "                            model: -z or -g, reads, and 2 or more haplotypes" << endl
+         << "                            [on]" << endl
          << "      --no-nested           report variation inside nested snarls as part of" << endl
          << "                            the enclosing snarl's alleles" << endl
          << "      --group-candidates    choose a snarl's genotype over groups of its" << endl
