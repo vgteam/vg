@@ -161,12 +161,6 @@ struct FlatRun {
     /// The runs of the stretches of the strands on fragments that its records are parents of,
     /// each cut against its fragment (see `BlockRecordWriter::route_flat`).
     vector<shared_ptr<FlatRun>> routes;
-    /// Whether the called genotype of a site of the run, or of a site nested in one, has an
-    /// allele that is a consensus of reads.
-    bool consensus_called = false;
-    /// Whether the called genotype of a site of the run, or of a site nested in one, has an
-    /// allele assembled from the reads of a strand.
-    bool assembled_called = false;
 
     /**
      * Set `cuts` from the differences of the strands.

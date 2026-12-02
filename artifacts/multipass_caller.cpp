@@ -601,23 +601,6 @@ bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refus
     // The records are phased as the record of the run's first site is.
     run->phase_set = emit_phasing && orders_strands(phase) ? (int64_t)phase.phase_set : -1;
     block_records.route_flat(graph, *run);
-    // Whether the called genotype of a site of the run, or of a site under one, has an allele
-    // built from the reads.
-    auto note_consensus = [&](const StagedSite& at) {
-        const vector<int> genotype = linker.chosen_genotype(at);
-        run->consensus_called =
-            run->consensus_called
-            || std::ranges::any_of(genotype,
-                                   [&](int allele) { return at.is_consensus_allele(allele); });
-        run->assembled_called =
-            run->assembled_called
-            || std::ranges::any_of(genotype,
-                                   [&](int allele) { return at.is_assembled_allele(allele); });
-    };
-    for (const StagedSite* site : on_walk) {
-        note_consensus(*site);
-        splicer.for_each_under(site->record_key, note_consensus);
-    }
     // Each record is written by the site that owns it. Every site of the run gets a part, so
     // that its own lines are left out, even where it owns no record.
     vector<pair<StagedSite*, size_t>> owners = flat_owners(plan, *run, ploidy);
@@ -819,19 +802,24 @@ RecordRenderer::WrittenAlleles MultiPassCaller::write_site(StagedSite& site,
         own_steps = site.alleles.all_step_sequences(graph);
     }
     const AlleleSequences& steps = site.spliced ? site.spliced->sequences : own_steps;
-    // Whether the called genotype has an allele built from the reads, here or, for a site
-    // written as flat records, anywhere in its run.
-    const bool consensus_called =
-        read_consensus.enabled()
-        && (std::ranges::any_of(genotype,
-                                [&](int allele) { return site.is_consensus_allele(allele); })
-            || (site.flat && site.flat->run->consensus_called));
-    // Likewise for an allele assembled from the reads of a strand.
-    const bool assembled_called =
-        assembly.enabled()
-        && (std::ranges::any_of(genotype,
-                                [&](int allele) { return site.is_assembled_allele(allele); })
-            || (site.flat && site.flat->run->assembled_called));
+    // Whether the called genotype has an allele built from the reads, or assembled from the reads
+    // of a strand: here, or, for a site written as flat records, at a site nested in it.
+    bool consensus_called = false;
+    bool assembled_called = false;
+    auto note = [&](const StagedSite& at, const vector<int>& called) {
+        for (const int allele : called) {
+            consensus_called = consensus_called || at.is_consensus_allele(allele);
+            assembled_called = assembled_called || at.is_assembled_allele(allele);
+        }
+    };
+    note(site, genotype);
+    if (site.flat) {
+        splicer.for_each_under(site.record_key, [&](const StagedSite& at) {
+            note(at, linker.chosen_genotype(at));
+        });
+    }
+    consensus_called = consensus_called && read_consensus.enabled();
+    assembled_called = assembled_called && assembly.enabled();
     RecordRenderer::WrittenAlleles written;
     const SiteEmitter::Outcome outcome = site_emitter.emit(
         graph,
