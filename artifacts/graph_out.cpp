@@ -485,9 +485,8 @@ bool place_on_walk(const Alignment& forward, int64_t shift, const vector<gbwt::n
 GafCounts write_gaf(const string& in, const string& out, const OutputGraph& graph,
                     const vector<CalledPath>& paths, const vector<RebuiltSiteReads>& rebuilt,
                     const function<optional<pair<int, size_t>>(string_view)>& strand_of,
-                    bool split) {
+                    bool split, bool check) {
     GafCounts counts;
-    const bool check = getenv("VG_CHECK_GRAPH_OUT") != nullptr;
     auto output_sequence = [&](nid_t id, bool reverse) { return graph.sequence(id, reverse); };
     auto output_length = [&](nid_t id) { return graph.length(id); };
     // The alignment of each read to be moved, put on the output graph, and the read bases it

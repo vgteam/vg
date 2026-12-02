@@ -159,6 +159,9 @@ public:
         MosaicParams mosaic;
         /// The output graph and GAF, which need the linkage model and an exact mosaic.
         GraphOutParams graph_out;
+        /// Whether to check the records against the called strands, and the output graph and
+        /// GAF against the strands and the reads (`--check-output`).
+        bool check_output = false;
         /// Where to write the anchors, or empty for none, and how (see `set_anchors_out`).
         string anchors_path;
         AnchorParams anchor_params;
@@ -568,7 +571,7 @@ private:
     void render_retained_records();
 
 
-    /// With `VG_CHECK_NESTED_RECORDS` (or its other name `VG_CHECK_FLAT_RECORDS`) set, check that the lines written apply to the reference
+    /// With `check_output`, check that the lines written apply to the reference
     /// bases of each run of flat records, and of each top-level site written without them, to
     /// spell each strand there (see `NestedRecordCheck`), and report what it found. `regions`
     /// holds the runs and the sites, noted before their records were rendered.
@@ -681,13 +684,15 @@ private:
     /// Whether `configure` has run.
     bool configured = false;
 
+    /// Whether to check the records and the output graph and GAF (`--check-output`).
+    bool check_output = false;
     /// Writes the mosaic file, if one was asked for.
     MosaicWriter mosaic_writer;
     /// The output graph and GAF, the reads aligned to each strand's rebuilt allele at a top-level
     /// site, kept before the sites are freed, and the records written with no phase.
     GraphOutParams graph_out;
     vector<RebuiltSiteReads> rebuilt_reads;
-    /// With `VG_CHECK_GRAPH_OUT`, what each strand spells across each top-level site, for the
+    /// With `--check-output`, what each strand spells across each top-level site, for the
     /// check of the called paths (see `check_graph_out`).
     vector<StrandAcross> strands_across;
     mutable std::mutex unphased_mutex;

@@ -824,8 +824,7 @@ more that meet a difference of their strand, the records whose strand differs fr
 parents, the records on fragments, and the runs written
 without parents.
 
-With the environment variable `VG_CHECK_NESTED_RECORDS` (or `VG_CHECK_FLAT_RECORDS`, the same
-check) set, vg checks the lines it writes on each contig against each strand of each run, and of
+With `--check-output`, a debug option, vg checks the lines it writes on each contig against each strand of each run, and of
 each top-level site written without flat records: the lines that give the strand an allele, applied
 in order to the reference bases, must spell the strand.
 It first puts each parent back for each strand with an ALT that has a route: in each piece, the
@@ -1265,7 +1264,7 @@ every record's walk is given in the output nodes. A moved record stays where its
 was, so a GAF with moved records is not sorted on the output graph: sort it again (`vg gamsort
 -G`) before compressing and indexing it.
 
-With `VG_CHECK_GRAPH_OUT` set, `vg call` checks the outputs. Where a called path takes a top-level
+With `--check-output` and `--graph-out` or `--gaf-out`, `vg call` checks those outputs too. Where a called path takes a top-level
 site's start bound node and then its end bound node, the output graph's bases between the two
 must be what the splicer spells across the site for the path's strand. Each moved record must lie
 on nodes of the output graph, within their bases, and align as many read bases as its alignment to
@@ -1493,7 +1492,7 @@ The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `-
 | [Quality fields](#options-that-change-the-fields) | `--no-share-quality`, `--depth-quality`, `--min-confidence` |
 | [Allele merging](#options-that-change-the-fields) | `--cluster`, `--cluster-min-len` |
 | [Mosaic](#mosaic---mosaic-out) | `--mosaic-out`, `--mosaic-patch-gaps`, `--no-mosaic-patch-gaps`, `--no-mosaic-nested`, `--mosaic-break-unexplained`, `--mosaic-exact` |
-| [Output graph and GAF](#output-graph-and-gaf---graph-out---gaf-out) | `--graph-out`, `--gaf-out`, `--graph-out-split`, `--graph-out-uncompressed` |
+| [Output graph and GAF](#output-graph-and-gaf---graph-out---gaf-out) | `--graph-out`, `--gaf-out`, `--graph-out-split`, `--graph-out-uncompressed`, `--check-output` |
 | [Anchors](#assembly-anchors---anchors-out) | `--anchors-out`, `--anchors-fill`, `--anchors-reads`, `--anchors-min-gqn`, `--anchors-min-q`, `--anchors-het-only`, `--anchors-leaf-only`, `--anchors-keep-off-call`, `--anchors-end-new`, `--anchors-phase-hets`, `--no-anchors-phase-hets`, `--anchors-hom-split`, `--split-min-q`, `--split-min-side` |
 | Presets | `--preset` |
 

@@ -1143,7 +1143,7 @@ is $(grep -c "collapsed sites phased with no line of their own" nestblk_mosaic.e
 # difference is a record of its own strand: the deletion covers the substitutions, and the other
 # strand has allele 0 in each of them. The nested sites get no records.
 rm -f nestblk.flat.vcf nestblk.flat.err nestblk.flat.mosaic.tsv
-VG_CHECK_FLAT_RECORDS=1 vg call nestblk.gbz --read-likelihood --gam nestblk.gam -t 1 -s samp --nested \
+vg call nestblk.gbz --check-output --read-likelihood --gam nestblk.gam -t 1 -s samp --nested \
     --phased --mosaic-out nestblk.flat.mosaic.tsv 2>nestblk.flat.err > nestblk.flat.vcf
 is "$?" 0 "vg call with flat records runs"
 is "$(bcftools view -H nestblk.flat.vcf 2>/dev/null | wc -l | tr -d ' ')/$(grep -c '^##INFO=<ID=FL,' nestblk.flat.vcf)" \
@@ -2468,7 +2468,7 @@ is "$($RCN_CALL --read-consensus --consensus-min-gain 1000 2>&1 >/dev/null | gre
 # With flat records, the record of the top-level snarl is a flat one, and is marked too.
 # The three snarls follow each other in their chain, each sharing a bound node of 30 bases with
 # the next, so their flat records are those of one run, named by its two outer bound nodes.
-VG_CHECK_FLAT_RECORDS=1 $RCN_CALL --read-consensus 2>rcn.flat.err > rcn.flat.vcf
+$RCN_CALL --check-output --read-consensus 2>rcn.flat.err > rcn.flat.vcf
 is "$(grep -v '^#' rcn.flat.vcf | awk -F'\t' -v novel=$RCNOVEL '$5 == novel {print $2 "/" $3 "/" $4 "/" substr($10, 1, 3) "/" ($8 ~ /(^|;)CR(;|$)/) "/" ($8 ~ /(^|;)FL(;|$)/)}')" \
    "72/>4>7_0/C/0|1/1/1" \
    "--read-consensus with flat records writes the consensus as a marked flat record"

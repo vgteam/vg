@@ -325,7 +325,7 @@ is $(grep -v "^#" nest_hap.vcf | awk '$2 == 51' | cut -f10 | cut -d: -f1) "2|1" 
    "the nested SNP is on strand 1 only, and strand 0 is * since it deletes the chain"
 # The nested check applies the written lines to each strand: the parent's deletion and the nested
 # SNP spell both strands of the one top-level site.
-VG_CHECK_NESTED_RECORDS=1 vg call nest.gbz --read-likelihood --gam nest_hap.gam -t 1 -s samp --nested --phased \
+vg call nest.gbz --check-output --read-likelihood --gam nest_hap.gam -t 1 -s samp --nested --phased \
     2> nest_check_err.txt > /dev/null
 is "$(grep -o "nested check: 2 lines, 0 FAILED" nest_check_err.txt)" \
    "nested check: 2 lines, 0 FAILED" "the nested check finds that the lines spell each strand"

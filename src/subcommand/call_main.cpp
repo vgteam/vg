@@ -102,6 +102,7 @@ struct CallOptions {
     string gaf_out;
     bool graph_out_split = false;
     bool graph_out_uncompressed = false;
+    bool check_output = false;
     // The step that adds alleles built from the reads to snarls.
     vg::multipass::ReadConsensusOptions read_consensus;
     // The proposer that assembles the reads of each strand of a large site.
@@ -540,6 +541,9 @@ void help_call(char** argv) {
          << "                            ends, writing FILE.translation" << endl
          << "      --graph-out-uncompressed" << endl
          << "                            write the --graph-out GFA as plain text" << endl
+         << "      --check-output        debug: check the records against the called" << endl
+         << "                            strands, and the --graph-out graph and --gaf-out" << endl
+         << "                            GAF, and report on stderr" << endl
          << "  quality reporting (does not change genotypes):" << endl
          << "      --no-share-quality    do not scale GQ by the fraction of reads the" << endl
          << "                            called genotype explains (GQI is never scaled)" << endl
@@ -727,6 +731,7 @@ constexpr int OPT_GRAPH_OUT = 1134;
 constexpr int OPT_GAF_OUT = 1135;
 constexpr int OPT_GRAPH_OUT_SPLIT = 1136;
 constexpr int OPT_GRAPH_OUT_UNCOMPRESSED = 1137;
+constexpr int OPT_CHECK_OUTPUT = 1138;
 
 /// Return the long options of vg call, grouped by the subsystem they configure, by its name.
 /// Every subsystem with a switch is part of the read-likelihood genotyper.
@@ -874,6 +879,7 @@ static map<string, OptionGroup> call_option_groups() {
          [](const CallOptions& opts) { return !opts.graph_out.empty() || !opts.gaf_out.empty(); }, {
             {"graph-out-split", no_argument, nullptr, OPT_GRAPH_OUT_SPLIT},
             {"graph-out-uncompressed", no_argument, nullptr, OPT_GRAPH_OUT_UNCOMPRESSED},
+            {"check-output", no_argument, nullptr, OPT_CHECK_OUTPUT},
         }}},
         {"read consensus", {"--read-consensus", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.read_consensus.enabled; }, {
@@ -968,6 +974,9 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_GAF_OUT:
         opts.gaf_out = optarg;
+        break;
+    case OPT_CHECK_OUTPUT:
+        opts.check_output = true;
         break;
     case OPT_GRAPH_OUT_UNCOMPRESSED:
         opts.graph_out_uncompressed = true;
@@ -2949,6 +2958,7 @@ int main_call(int argc, char** argv) {
     multipass_settings.nested_calling = opts.nested_calling;
     // Nested calling needs the linkage model and the phase, so it always writes flat records.
     multipass_settings.flatten_records = opts.nested_calling;
+    multipass_settings.check_output = opts.check_output;
 
     // The support-based genotyper, without --read-likelihood.
     unique_ptr<SupportBasedSnarlCaller> snarl_caller;

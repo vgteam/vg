@@ -20,7 +20,7 @@ namespace unittest {
 using namespace vg::multipass;
 
 /// Return whether `records` spell every strand of `run`, whose reference's first base is at
-/// position `first_position`, by the check `vg call` makes with `VG_CHECK_NESTED_RECORDS`. The
+/// position `first_position`, by the check `vg call` makes with `--check-output`. The
 /// entries of each GT are taken as the strands in order, whichever separator it has.
 static bool records_spell(const FlatRun& run, const vector<vcflib::Variant>& records,
                           int64_t first_position) {

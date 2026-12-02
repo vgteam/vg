@@ -320,7 +320,7 @@ TEST_CASE("The GAF tags reads with their strand and moves the reads of a rebuilt
         return make_pair(0, (size_t)1);
     };
     const string out_name = string(in_name) + ".gaf.gz";
-    const GafCounts counts = write_gaf(in_name, out_name, out, paths, rebuilt, strand_of, false);
+    const GafCounts counts = write_gaf(in_name, out_name, out, paths, rebuilt, strand_of, false, false);
     const vector<string> lines = read_lines(out_name);
     std::remove(in_name);
     std::remove(out_name.c_str());

@@ -41,6 +41,8 @@ struct GraphOutParams {
     bool compress = true;
     /// The input alignments, which the GAF is written from.
     string reads_gaf;
+    /// Whether to check the output graph and GAF (`--check-output`).
+    bool check = false;
 
     bool enabled() const { return !graph_path.empty() || !gaf_path.empty(); }
 };
@@ -145,7 +147,7 @@ struct GafCounts {
     /// Reads at a rebuilt allele on their strand that were left as they were: the GAF has more
     /// than one record of the read, or its alignment could not be put on the path.
     size_t not_moved = 0;
-    /// With `VG_CHECK_GRAPH_OUT`, the moved records that are not walks of the output graph or
+    /// With `check`, the moved records that are not walks of the output graph or
     /// do not hold the bases their alignment to the allele aligned.
     size_t check_failed = 0;
 };
@@ -165,14 +167,14 @@ void write_maybe_compressed(const string& path, bool compress,
  * allele and has one record, is written as that alignment, put on the called path of that strand
  * in place of its record. With a split graph, each record's walk is given in the output nodes.
  *
- * With `VG_CHECK_GRAPH_OUT` set, each moved record is checked against the output graph: each
+ * With `check`, each moved record is checked against the output graph: each
  * mapping is on a node of it, within the node's bases, and the record aligns as many read bases
  * as its alignment to the allele did.
  */
 GafCounts write_gaf(const string& in, const string& out, const OutputGraph& graph,
                     const vector<CalledPath>& paths, const vector<RebuiltSiteReads>& rebuilt,
                     const function<optional<pair<int, size_t>>(string_view)>& strand_of,
-                    bool split);
+                    bool split, bool check);
 
 /**
  * Return the bases a strand spells between a site's bound nodes, from the bases of each step of its

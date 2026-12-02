@@ -1163,9 +1163,8 @@ void MultiPassCaller::render_retained_records() {
     // phasing ran, the phase table already carries its swaps.
     phase_table.freeze_for_render(emit_phasing);
     optional<NestedRecordCheck> nested_check;
-    const bool check_paths = graph_out.enabled() && getenv("VG_CHECK_GRAPH_OUT") != nullptr;
-    if (nested_calling && (getenv("VG_CHECK_NESTED_RECORDS") != nullptr
-                           || getenv("VG_CHECK_FLAT_RECORDS") != nullptr)) {
+    const bool check_paths = graph_out.enabled() && graph_out.check;
+    if (nested_calling && check_output) {
         nested_check.emplace();
     }
     record_renderer.render(
@@ -1535,7 +1534,7 @@ void MultiPassCaller::write_graph_out() {
     OutputGraph out(graph, paths, graph_out.split);
     cerr << "[vg call] graph-out: " << paths.size() << " called paths, " << out.new_nodes()
          << " new nodes, " << out.split_nodes() << " nodes split" << endl;
-    const bool check = getenv("VG_CHECK_GRAPH_OUT") != nullptr;
+    const bool check = graph_out.check;
     size_t compared = 0;
     const vector<string> failures =
         check ? check_graph_out(out, paths, graph, strands_across, compared) : vector<string>();
@@ -1569,7 +1568,7 @@ void MultiPassCaller::write_graph_out() {
                 }
                 return std::nullopt;
             },
-            graph_out.split);
+            graph_out.split, graph_out.check);
         cerr << "[vg call] gaf-out: " << counts.records << " records, " << counts.tagged
              << " with a strand; " << counts.moved_reads << " reads moved to a rebuilt allele as "
              << counts.moved_records << " records, " << counts.not_moved << " left as they were"
@@ -1631,12 +1630,14 @@ void MultiPassCaller::configure(const Settings& settings) {
         set_emit_phasing(settings.emit_phasing);
         set_mosaic_out(settings.mosaic);
         graph_out = settings.graph_out;
+        graph_out.check = settings.check_output;
     }
     if (!settings.anchors_path.empty()) {
         set_anchors_out(settings.anchors_path, settings.anchor_params, settings.anchors_graph_name,
                         settings.anchors_reads_source, settings.anchors_mismap_min,
                         settings.fill_scores);
     }
+    check_output = settings.check_output;
     set_read_phasing(settings.read_phasing, settings.read_phasing_params);
     if (settings.off_panel_reads != nullptr) {
         set_off_panel(settings.off_panel_reads, settings.off_panel_bar);
