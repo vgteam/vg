@@ -1557,8 +1557,9 @@ void MultiPassCaller::write_graph_out() {
     }
     GafCounts counts;
     if (!graph_out.graph_path.empty()) {
-        ofstream file(graph_out.graph_path);
-        out.write_gfa(file, *panel_lookup.gbwt(), paths, sample_name + ".vgcall");
+        write_maybe_compressed(graph_out.graph_path, graph_out.compress, [&](ostream& file) {
+            out.write_gfa(file, *panel_lookup.gbwt(), paths, sample_name + ".vgcall");
+        });
         if (graph_out.split) {
             ofstream table(graph_out.graph_path + ".translation");
             out.write_translation(table);

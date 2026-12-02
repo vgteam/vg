@@ -1210,7 +1210,11 @@ strands `mosaic_to_path.py` rebuilds from the mosaic. The graph used for calling
 input graph that the called paths enter, with every path of the input GBZ in them as a W-line (a
 P-line for a generic path), the new nodes, and the called paths. Its edges are the input graph's,
 those joining the pieces of a cut node, and those the called paths take besides, each written
-once. The command `vg gbwt -G FILE --max-node 0 --gbz-format -g GRAPH.gbz` makes it a GBZ.
+once. The GFA is compressed with BGZF (valid gzip), or written as plain text with
+`--graph-out-uncompressed`; the two decompress to the same bytes. `vg gbwt -G` reads only plain
+GFA, so decompress it first: `gzip -dc FILE > graph.gfa`, then
+`vg gbwt -G graph.gfa --max-node 0 --gbz-format -g GRAPH.gbz` makes it a GBZ. The
+`--graph-out-split` translation table, `FILE.translation`, is plain text.
 
 - A step of a strand whose bases are not its node's becomes new nodes with those bases, read the
   way the node is, and bases the strand has after a step on no node become new nodes there. A
@@ -1489,7 +1493,7 @@ The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `-
 | [Quality fields](#options-that-change-the-fields) | `--no-share-quality`, `--depth-quality`, `--min-confidence` |
 | [Allele merging](#options-that-change-the-fields) | `--cluster`, `--cluster-min-len` |
 | [Mosaic](#mosaic---mosaic-out) | `--mosaic-out`, `--mosaic-patch-gaps`, `--no-mosaic-patch-gaps`, `--no-mosaic-nested`, `--mosaic-break-unexplained`, `--mosaic-exact` |
-| [Output graph and GAF](#output-graph-and-gaf---graph-out---gaf-out) | `--graph-out`, `--gaf-out`, `--graph-out-split` |
+| [Output graph and GAF](#output-graph-and-gaf---graph-out---gaf-out) | `--graph-out`, `--gaf-out`, `--graph-out-split`, `--graph-out-uncompressed` |
 | [Anchors](#assembly-anchors---anchors-out) | `--anchors-out`, `--anchors-fill`, `--anchors-reads`, `--anchors-min-gqn`, `--anchors-min-q`, `--anchors-het-only`, `--anchors-leaf-only`, `--anchors-keep-off-call`, `--anchors-end-new`, `--anchors-phase-hets`, `--no-anchors-phase-hets`, `--anchors-hom-split`, `--split-min-q`, `--split-min-side` |
 | Presets | `--preset` |
 

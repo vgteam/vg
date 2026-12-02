@@ -101,6 +101,7 @@ struct CallOptions {
     string graph_out;
     string gaf_out;
     bool graph_out_split = false;
+    bool graph_out_uncompressed = false;
     // The step that adds alleles built from the reads to snarls.
     vg::multipass::ReadConsensusOptions read_consensus;
     // The proposer that assembles the reads of each strand of a large site.
@@ -531,11 +532,15 @@ void help_call(char** argv) {
          << "  output graph and GAF:" << endl
          << "      --graph-out FILE      write the input graph with the called strands as" << endl
          << "                            paths of sample <sample>.vgcall to FILE, as GFA" << endl
+         << "                            compressed with BGZF (gzip -dc FILE > g.gfa first" << endl
+         << "                            if a tool needs plain GFA)" << endl
          << "      --gaf-out FILE        write the --gaf-reads records to FILE (BGZF), with" << endl
          << "                            each read's strand, and the reads of a rebuilt" << endl
          << "                            allele aligned to it" << endl
          << "      --graph-out-split     split input nodes where a called change begins or" << endl
          << "                            ends, writing FILE.translation" << endl
+         << "      --graph-out-uncompressed" << endl
+         << "                            write the --graph-out GFA as plain text" << endl
          << "  quality reporting (does not change genotypes):" << endl
          << "      --no-share-quality    do not scale GQ by the fraction of reads the" << endl
          << "                            called genotype explains (GQI is never scaled)" << endl
@@ -722,6 +727,7 @@ constexpr int OPT_ASSEMBLE_ALLELES = 1133;
 constexpr int OPT_GRAPH_OUT = 1134;
 constexpr int OPT_GAF_OUT = 1135;
 constexpr int OPT_GRAPH_OUT_SPLIT = 1136;
+constexpr int OPT_GRAPH_OUT_UNCOMPRESSED = 1137;
 
 /// Return the long options of vg call, grouped by the subsystem they configure, by its name.
 /// Every subsystem with a switch is part of the read-likelihood genotyper.
@@ -868,6 +874,7 @@ static map<string, OptionGroup> call_option_groups() {
         {"the output graph and GAF", {"--graph-out or --gaf-out", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return !opts.graph_out.empty() || !opts.gaf_out.empty(); }, {
             {"graph-out-split", no_argument, nullptr, OPT_GRAPH_OUT_SPLIT},
+            {"graph-out-uncompressed", no_argument, nullptr, OPT_GRAPH_OUT_UNCOMPRESSED},
         }}},
         {"read consensus", {"--read-consensus", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.read_consensus.enabled; }, {
@@ -962,6 +969,9 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_GAF_OUT:
         opts.gaf_out = optarg;
+        break;
+    case OPT_GRAPH_OUT_UNCOMPRESSED:
+        opts.graph_out_uncompressed = true;
         break;
     case OPT_GRAPH_OUT_SPLIT:
         opts.graph_out_split = true;
@@ -2632,6 +2642,7 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
                 .graph_path = opts.graph_out,
                 .gaf_path = opts.gaf_out,
                 .split = opts.graph_out_split,
+                .compress = !opts.graph_out_uncompressed,
                 .reads_gaf = opts.reads.gaf,
             };
         }

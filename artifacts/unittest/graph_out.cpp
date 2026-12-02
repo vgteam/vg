@@ -16,6 +16,7 @@
 #include "../../src/unittest/catch.hpp"
 #include "../graph_out.hpp"
 #include "../mosaic_writer.hpp"
+#include "../../src/utility.hpp"
 
 namespace vg {
 namespace unittest {
@@ -334,5 +335,34 @@ TEST_CASE("The GAF tags reads with their strand and moves the reads of a rebuilt
     REQUIRE(lines[2] == "plain\t4\t0\t4\t+\t>3\t4\t0\t4\t4\t4\t60");
 }
 
+
+TEST_CASE("The compressed output graph decompresses to the bytes of the uncompressed one",
+          "[graph_out]") {
+    // More than one BGZF block, and more than the stream's buffer.
+    auto write = [](ostream& out) {
+        for (size_t i = 0; i < 20000; ++i) {
+            out << "S\t" << i + 1 << "\tACGTACGTACGT\n";
+        }
+    };
+    const string plain_path = temp_file::create();
+    const string packed_path = temp_file::create();
+    write_maybe_compressed(plain_path, false, write);
+    write_maybe_compressed(packed_path, true, write);
+    std::ifstream plain_in(plain_path);
+    const string plain((std::istreambuf_iterator<char>(plain_in)), std::istreambuf_iterator<char>());
+    BGZF* packed_in = bgzf_open(packed_path.c_str(), "r");
+    REQUIRE(packed_in != nullptr);
+    REQUIRE(bgzf_compression(packed_in) == 2);
+    string unpacked;
+    char buffer[4096];
+    for (ssize_t n; (n = bgzf_read(packed_in, buffer, sizeof(buffer))) > 0;) {
+        unpacked.append(buffer, n);
+    }
+    bgzf_close(packed_in);
+    REQUIRE(!plain.empty());
+    REQUIRE(unpacked == plain);
+    temp_file::remove(plain_path);
+    temp_file::remove(packed_path);
+}
 }
 }

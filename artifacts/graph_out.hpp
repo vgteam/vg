@@ -36,6 +36,9 @@ struct GraphOutParams {
     string gaf_path;
     /// Whether to split input nodes where a change begins or ends (`--graph-out-split`).
     bool split = false;
+    /// Whether to write the graph BGZF-compressed, as by default, or as plain text
+    /// (`--graph-out-uncompressed`).
+    bool compress = true;
     /// The input alignments, which the GAF is written from.
     string reads_gaf;
 
@@ -146,6 +149,13 @@ struct GafCounts {
     /// do not hold the bases their alignment to the allele aligned.
     size_t check_failed = 0;
 };
+
+/**
+ * Write a file at `path` with `write`, BGZF-compressed if `compress`, and otherwise as it is.
+ * The compressed file decompresses to the bytes the uncompressed one holds.
+ */
+void write_maybe_compressed(const string& path, bool compress,
+                            const function<void(ostream&)>& write);
 
 /**
  * Write every record of the GAF `in` to `out`, BGZF-compressed.

@@ -1,6 +1,8 @@
 #include "graph_out.hpp"
 
 #include <algorithm>
+#include <fstream>
+#include <streambuf>
 #include <set>
 #include <sstream>
 #include <unordered_set>
@@ -16,6 +18,63 @@
 #include "../src/utility.hpp"
 
 namespace vg::multipass {
+
+namespace {
+
+/// A stream buffer that writes through htslib's BGZF.
+class BgzfBuffer : public std::streambuf {
+public:
+    explicit BgzfBuffer(BGZF* file) : file(file) { setp(buffer, buffer + sizeof(buffer)); }
+    ~BgzfBuffer() override { sync(); }
+
+protected:
+    int_type overflow(int_type c) override {
+        if (sync() != 0) {
+            return traits_type::eof();
+        }
+        if (!traits_type::eq_int_type(c, traits_type::eof())) {
+            *pptr() = traits_type::to_char_type(c);
+            pbump(1);
+        }
+        return traits_type::not_eof(c);
+    }
+    int sync() override {
+        const std::ptrdiff_t n = pptr() - pbase();
+        if (n > 0 && bgzf_write(file, pbase(), n) != n) {
+            return -1;
+        }
+        setp(buffer, buffer + sizeof(buffer));
+        return 0;
+    }
+
+private:
+    BGZF* file;
+    char buffer[1 << 16];
+};
+
+}
+
+void write_maybe_compressed(const string& path, bool compress,
+                            const function<void(ostream&)>& write) {
+    if (!compress) {
+        ofstream file(path);
+        write(file);
+        return;
+    }
+    BGZF* file = bgzf_open(path.c_str(), "w");
+    if (file == nullptr) {
+        throw std::runtime_error("cannot write " + path);
+    }
+    {
+        BgzfBuffer buffer(file);
+        ostream out(&buffer);
+        write(out);
+        out.flush();
+    }
+    if (bgzf_close(file) != 0) {
+        throw std::runtime_error("cannot write " + path);
+    }
+}
 
 namespace {
 
