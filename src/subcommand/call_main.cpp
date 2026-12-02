@@ -372,8 +372,6 @@ void help_call(char** argv) {
          << "                            then the alleles within the chosen groups [on]" << endl
          << "      --no-group-candidates" << endl
          << "                            choose a snarl's genotype over its alleles alone" << endl
-         << "      --atomize-blocks      the same as --nested" << endl
-         << "      --no-atomize-blocks   the same as --no-nested" << endl
          << "  read consensus:" << endl
          << "      --read-consensus      add to a snarl, or to a run of neighbouring" << endl
          << "                            snarls of a chain, the consensus of the reads of" << endl
