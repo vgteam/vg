@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 15
+plan tests 18
 
 
 # Normal graph without repeated sequence and maximum node length 2418 bp.
@@ -63,10 +63,22 @@ cmp base-graph.vg dedup.vg > /dev/null
 is $? 1 "chopping changes the graph"
 is "$(grep -c '^>' dedup.fa)" 1716 "1716 stored strings in FASTA"
 is "$(grep -c '^S.*superstring' dedup.gfa)" 12488 "12488 chopped pieces in GFA"
-rm -f dedup.vg dedup.fa dedup.gfa
+# We use the files in the next tests.
+
+# GBZ v4 construction from vg dedup output.
+vg gbwt -G dedup.gfa --ext-fasta dedup.fa --gbz-version 4 -g dedup.v4.gbz
+is $? 0 "GBZ can be built from GFA and external sequences"
+vg convert -f dedup.vg > linearized.gfa
+vg gbwt -G linearized.gfa --gbz-version 4 -g linearized.v4.gbz
+cmp dedup.v4.gbz linearized.v4.gbz > /dev/null
+is $? 1 "different GBZ v4 files with and without external sequences"
+vg gbwt -Z dedup.v4.gbz --gbz-version 3 -g dedup.v3.gbz
+vg gbwt -Z linearized.v4.gbz --gbz-version 3 -g linearized.v3.gbz
+cmp dedup.v3.gbz linearized.v3.gbz > /dev/null
+is $? 0 "conversion to GBZ v3 makes the graphs identical"
+rm -f dedup.vg dedup.gfa dedup.fa dedup.v4.gbz dedup.v3.gbz linearized.gfa linearized.v4.gbz linearized.v3.gbz
+
+# TODO: repeat the same using vg autoindex
 
 # Cleanup.
 rm -f base-graph.vg base-graph.gfa
-
-
-# TODO: GBZ v4 from GFA + FASTA
