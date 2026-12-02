@@ -2312,6 +2312,11 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
                        << "site (--phased), which needs haplotype enumeration (-z or -g)"
                        << endl;
     }
+    if (opts.assembly.enabled && !opts.read_phasing) {
+        // Each read goes to the strand read phasing gives it.
+        logger.error() << "--assemble-alleles needs --read-phasing, which gives each read its strand"
+                       << endl;
+    }
     const char* assembler = vg::multipass::AssemblyOptions::assembler;
     if (opts.assembly.enabled && !vg::find_program(assembler)) {
         logger.error() << "--assemble-alleles cannot find " << assembler << " on PATH" << endl;

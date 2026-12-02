@@ -477,7 +477,7 @@ how many snarls were over a limit of the scorer.
 
 Read consensus needs reads that span a snarl, and builds no allele longer than the scorer aligns of
 a read. With `--assemble-alleles`, off by default, a top-level snarl it cannot take for either
-reason can gain an allele assembled from a strand's reads. It needs `--phased` and
+reason can gain an allele assembled from a strand's reads. It needs `--phased`, `--read-phasing` and
 `--preset ont`, and runs `hifiasm`, found on `PATH`, and giraffe, as further runs of this program.
 It runs in the same step as read consensus, before it.
 
@@ -490,7 +490,8 @@ It runs in the same step as read consensus, before it.
    snarls whose windows share a node are one unit.
 3. **Assembly.** A read with one record, of at least 1 kb on the unit's window, goes to its strand,
    as the [GAF](#output-graph-and-gaf---graph-out---gaf-out) gives it, where the unit's snarls all
-   lie in the read's phase set, and otherwise to both. Each strand's reads, whole, are assembled with hifiasm's
+   lie in the read's phase set, and otherwise to both. If the read strand table has no fit, every
+   read goes to both strands. Each strand's reads, whole, are assembled with hifiasm's
    ONT mode, and its primary contigs are taken.
 4. **The allele.** Each snarl strand of the unit is cut out of a contig at the 31-mers that occur
    once in the contig and once in the strand's bases around the snarl, in the longest chain that
