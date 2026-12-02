@@ -636,6 +636,7 @@ int main_stats(int argc, char** argv) {
             size_t total_alignments = 0;
             size_t total_aligned = 0;
             size_t total_primary = 0;
+            size_t total_supplementary = 0;
             size_t total_secondary = 0;
             size_t total_perfect = 0; // Number of reads with no indels or substitutions relative to their paths
             size_t total_gapless = 0; // Number of reads with no indels relative to their paths
@@ -687,6 +688,7 @@ int main_stats(int argc, char** argv) {
                 total_alignments += other.total_alignments;
                 total_aligned += other.total_aligned;
                 total_primary += other.total_primary;
+                total_supplementary += other.total_supplementary;
                 total_secondary += other.total_secondary;
                 total_perfect += other.total_perfect;
                 total_gapless += other.total_gapless;
@@ -852,83 +854,91 @@ int main_stats(int argc, char** argv) {
                 bool has_non_match_edits = false;
                 bool has_non_softclip_indel_edits = false;
 
-                for(size_t i = 0; i < aln.path().mapping_size(); i++) {
-                    // For every mapping...
-                    auto& mapping = aln.path().mapping(i);
-                    vg::id_t node_id = mapping.position().node_id();
+                vector<const Path*> aln_paths = {&aln.path()};
+                for (size_t i = 0; i < aln.supplementary_size(); i++) {
+                    aln_paths.emplace_back(&aln.supplementary(i).path());
+                    stats.total_supplementary++;
+                }
 
-                    if(allele_path_for_node.count(node_id)) {
-                        // We hit a unique node for this allele. Add it to the set,
-                        // in case we hit another unique node for it later in the
-                        // read.
-                        alleles_supported.insert(allele_path_for_node.at(node_id));
-                    }
-                    
-                    if (graph != nullptr) {
-                        // Record that there was a visit to this node.
-                        stats.node_visit_counts[node_id]++;
-                    }
+                for (const auto& path_ptr : aln_paths) {
+                    const Path cur_path = *path_ptr;
+                    for(size_t i = 0; i < cur_path.mapping_size(); i++) {
+                        // For every mapping...
+                        auto& mapping = cur_path.mapping(i);
+                        vg::id_t node_id = mapping.position().node_id();
 
-                    for(size_t j = 0; j < mapping.edit_size(); j++) {
-                        // Go through edits and look for each type.
-                        auto& edit = mapping.edit(j);
-                        stats.total_bases += edit.to_length();
-
-                        if(edit.to_length() > edit.from_length()) {
-                            // This is an insert or softclip and not a match
-                            has_non_match_edits = true;
-                            if((j == 0 && i == 0) || (j == mapping.edit_size() - 1 && i == aln.path().mapping_size() - 1)) {
-                                // We're at the very end of the path, so this is a soft clip.
-                                stats.total_softclipped_bases += edit.to_length() - edit.from_length();
-                                stats.total_softclips++;
-                                if(verbose) {
-                                    // Record the actual insertion
-                                    stats.softclips.push_back(make_pair(node_id, edit));
-                                }
-                            } else {
-                                // This is not a softclip
-                                has_non_softclip_indel_edits = true;
-                                
-                                // Record this insertion
-                                stats.total_inserted_bases += edit.to_length() - edit.from_length();
-                                stats.total_insertions++;
-                                if(verbose) {
-                                    // Record the actual insertion
-                                    stats.insertions.push_back(make_pair(node_id, edit));
-                                }
-                            }
-
-                        } else if(edit.from_length() > edit.to_length()) {
-                            // This is a deletion and not a match
-                            has_non_match_edits = true;
-                            
-                            // This is not a softclip either
-                            has_non_softclip_indel_edits = true;
-                            
-                            // Record this deletion
-                            stats.total_deleted_bases += edit.from_length() - edit.to_length();
-                            stats.total_deletions++;
-                            if(verbose) {
-                                // Record the actual deletion
-                                stats.deletions.push_back(make_pair(node_id, edit));
-                            }
-                        } else if(!edit.sequence().empty()) {
-                            // This is a substitution and not a match
-                            has_non_match_edits = true;
+                        if(allele_path_for_node.count(node_id)) {
+                            // We hit a unique node for this allele. Add it to the set,
+                            // in case we hit another unique node for it later in the
+                            // read.
+                            alleles_supported.insert(allele_path_for_node.at(node_id));
+                        }
                         
-                            // Record this substitution
-                            // TODO: a substitution might also occur as part of a deletion/insertion above!
-                            stats.total_substituted_bases += edit.from_length();
-                            stats.total_substitutions++;
-                            if(verbose) {
-                                // Record the actual substitution
-                                stats.substitutions.push_back(make_pair(node_id, edit));
-                            }
-                        } else {
-                            // This is a match
-                            stats.total_matched_bases += edit.from_length();
+                        if (graph != nullptr) {
+                            // Record that there was a visit to this node.
+                            stats.node_visit_counts[node_id]++;
                         }
 
+                        for(size_t j = 0; j < mapping.edit_size(); j++) {
+                            // Go through edits and look for each type.
+                            auto& edit = mapping.edit(j);
+                            stats.total_bases += edit.to_length();
+
+                            if(edit.to_length() > edit.from_length()) {
+                                // This is an insert or softclip and not a match
+                                has_non_match_edits = true;
+                                if((j == 0 && i == 0) || (j == mapping.edit_size() - 1 && i == cur_path.mapping_size() - 1)) {
+                                    // We're at the very end of the path, so this is a soft clip.
+                                    stats.total_softclipped_bases += edit.to_length() - edit.from_length();
+                                    stats.total_softclips++;
+                                    if(verbose) {
+                                        // Record the actual insertion
+                                        stats.softclips.push_back(make_pair(node_id, edit));
+                                    }
+                                } else {
+                                    // This is not a softclip
+                                    has_non_softclip_indel_edits = true;
+                                    
+                                    // Record this insertion
+                                    stats.total_inserted_bases += edit.to_length() - edit.from_length();
+                                    stats.total_insertions++;
+                                    if(verbose) {
+                                        // Record the actual insertion
+                                        stats.insertions.push_back(make_pair(node_id, edit));
+                                    }
+                                }
+
+                            } else if(edit.from_length() > edit.to_length()) {
+                                // This is a deletion and not a match
+                                has_non_match_edits = true;
+                                
+                                // This is not a softclip either
+                                has_non_softclip_indel_edits = true;
+                                
+                                // Record this deletion
+                                stats.total_deleted_bases += edit.from_length() - edit.to_length();
+                                stats.total_deletions++;
+                                if(verbose) {
+                                    // Record the actual deletion
+                                    stats.deletions.push_back(make_pair(node_id, edit));
+                                }
+                            } else if(!edit.sequence().empty()) {
+                                // This is a substitution and not a match
+                                has_non_match_edits = true;
+                            
+                                // Record this substitution
+                                // TODO: a substitution might also occur as part of a deletion/insertion above!
+                                stats.total_substituted_bases += edit.from_length();
+                                stats.total_substitutions++;
+                                if(verbose) {
+                                    // Record the actual substitution
+                                    stats.substitutions.push_back(make_pair(node_id, edit));
+                                }
+                            } else {
+                                // This is a match
+                                stats.total_matched_bases += edit.from_length();
+                            }
+                        }
                     }
                 }
 
@@ -939,10 +949,10 @@ int main_stats(int argc, char** argv) {
                 }
             
                 // If there's no non-match edits, call it a perfect alignment
-                stats.total_perfect += !has_non_match_edits && has_alignment;
+                stats.total_perfect += !has_non_match_edits && has_alignment && aln_paths.size() == 1;
                 
                 // If there's no non-softclip indel edits, the alignment is gapless
-                stats.total_gapless += !has_non_softclip_indel_edits && has_alignment;
+                stats.total_gapless += !has_non_softclip_indel_edits && has_alignment && aln_paths.size() == 1;
             }
 
         };
@@ -1077,6 +1087,7 @@ int main_stats(int argc, char** argv) {
 
         cout << "Total alignments: " << combined.total_alignments << endl;
         cout << "Total primary: " << combined.total_primary << endl;
+        cout << "Total supplementary: " << combined.total_supplementary << endl;
         cout << "Total secondary: " << combined.total_secondary << endl;
         cout << "Total aligned: " << combined.total_aligned << endl;
         cout << "Total perfect: " << combined.total_perfect << endl;
