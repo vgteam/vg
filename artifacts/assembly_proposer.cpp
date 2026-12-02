@@ -42,19 +42,11 @@ static constexpr size_t flank_max = realign_flank;
 static constexpr int assembler_threads = 4;
 
 struct AssemblyProposer::StrandWalks {
-    /// The nodes each strand's whole walk visits.
-    unordered_set<nid_t> visited[2];
     /// The top-level site a walk enters at each node, as the node is read on entering, and
     /// whether it enters at the site's end bound, reading the site backwards.
     unordered_map<handle_t, pair<const StagedSite*, bool>> entered;
     /// The top-level edit sites with a phase on each node.
     unordered_map<nid_t, vector<const StagedSite*>> edits_on;
-
-    /// Return whether node `id` is strand `strand`'s own: its whole walk visits it, and the
-    /// other strand's does not.
-    bool own(nid_t id, int strand) const {
-        return visited[strand].contains(id) && !visited[1 - strand].contains(id);
-    }
 };
 
 struct AssemblyProposer::Window {
@@ -408,8 +400,7 @@ array<bool, 2> strands_to_propose(const array<optional<Placement>, 2>& placed,
 }
 
 double AssemblyProposer::share_at(const Parts& parts, const AlleleSplicer& splicer,
-                                  const StrandWalks& walks, const StagedSite& site,
-                                  double (&shares)[2]) const {
+                                  const StagedSite& site, double (&shares)[2]) const {
     const HandleGraph& graph = *parts.graph;
     // Each strand's steps inside the site, and the step each of their nodes first is.
     vector<size_t> lengths[2];
@@ -433,20 +424,17 @@ double AssemblyProposer::share_at(const Parts& parts, const AlleleSplicer& splic
         return 0.0;
     }
     const vector<pair<nid_t, nid_t>> ranges = id_ranges(inside);
-    // Each read's marks on each strand's steps, kept on the strand its own nodes favour.
+    // Each read's marks on the steps of the strands it goes to, as for the read sets.
+    const array<bool, 2> has{!lengths[0].empty(), !lengths[1].empty()};
+    const size_t phase_set = parts.read_strands->phase_set_of(site.record_key);
     vector<ReadMarks> marks[2];
     parts.read_source->for_each_read_uncounted(ranges, [&](const SiteRead& read) {
         const Alignment& aln = *read.aln;
-        size_t own[2] = {0, 0};
-        for (const Mapping& mapping : aln.path().mapping()) {
-            const nid_t id = mapping.position().node_id();
-            for (int strand = 0; strand < 2; ++strand) {
-                own[strand] += walks.own(id, strand) ? graph.get_length(graph.get_handle(id)) : 0;
-            }
-        }
+        const array<bool, 2> sets =
+            read_sets_of(parts.read_strands->read_strand_of(aln.name()), phase_set, has);
         const vector<size_t> events = large_indel_mappings(aln);
         for (int strand = 0; strand < 2; ++strand) {
-            if (own[strand] < own[1 - strand]) {
+            if (!sets[strand]) {
                 continue;
             }
             ReadMarks marked;
@@ -569,15 +557,6 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
     for (const StagedSite* site : top_level) {
         walks.entered[parts.sites->get_site_start(site->net)] = {site, false};
         walks.entered[graph.flip(parts.sites->get_site_end(site->net))] = {site, true};
-        for (int strand = 0; strand < 2; ++strand) {
-            Traversal walk;
-            StepSequences steps;
-            if (splicer.strand_walk(*site, strand, walk, steps)) {
-                for (const handle_t& node : walk) {
-                    walks.visited[strand].insert(graph.get_id(node));
-                }
-            }
-        }
     }
     parts.staged_sites->for_each([&](StagedSite& site) {
         if (!site.dropped && site.placement.level == 0 && parts.sites->is_edit(site.net)
@@ -594,7 +573,7 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
     vector<unordered_set<nid_t>> window_nodes;
     for (size_t i = 0; i < sites.size(); ++i) {
         double shares[2];
-        if (share_at(parts, splicer, walks, *sites[i], shares) < min_share) {
+        if (share_at(parts, splicer, *sites[i], shares) < min_share) {
             continue;
         }
         array<optional<Window>, 2> both;

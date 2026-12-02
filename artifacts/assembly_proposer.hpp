@@ -130,16 +130,15 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  *
  * ## Which sites
  *
- * A site is selected where, on either strand, enough of the strand's reads have a large indel or
+ * A read is on the strands the read sets would put it on (`read_sets_of`). A site is selected
+ * where, on either strand, enough of the strand's reads have a large indel or
  * an unaligned end inside the site in one stretch of its called walk (`local_share`,
  * `min_share`). The selected sites whose read windows (below) share a node are
  * one unit, assembled once per strand.
  *
  * ## The reads of a strand
  *
- * A strand's whole called walk is the walk it takes across every top-level site of its contig.
- * A node is the strand's own where the strand's whole walk visits it and the other strand's
- * does not. The window of a strand at a site is the nodes its walk takes from `flank` bases
+ * The window of a strand at a site is the nodes its walk takes from `flank` bases
  * before the site's start bound ends to `flank` bases after its end bound starts, counted along
  * that walk: along the reference path between top-level sites, and along the strand's walk
  * across each. A unit's window is its sites' windows together.
@@ -238,8 +237,8 @@ private:
                                int strand) const;
 
     /// Return the larger of the two strands' `local_share` at `site`, from the reads on it.
-    double share_at(const Parts& parts, const AlleleSplicer& splicer, const StrandWalks& walks,
-                    const StagedSite& site, double (&shares)[2]) const;
+    double share_at(const Parts& parts, const AlleleSplicer& splicer, const StagedSite& site,
+                    double (&shares)[2]) const;
 
     /// Write the reads of each strand of `unit` to a directory of its own.
     void prepare(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit);

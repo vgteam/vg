@@ -481,8 +481,8 @@ reason can gain an allele assembled from a strand's reads. It needs `--phased`, 
 `--preset ont`, and runs `hifiasm`, found on `PATH`, and giraffe, as further runs of this program.
 It runs in the same step as read consensus, before it.
 
-1. **Selection.** On each strand, the reads that the strand's own nodes favour are placed on the
-   strand's called walk inside the snarl. A snarl is selected where, on either strand, at least a
+1. **Selection.** Each read is placed, on the strands step 3 gives it, on the strand's called walk
+   inside the snarl. A snarl is selected where, on either strand, at least a
    tenth of the strand's reads over one kilobase of the walk have an insertion, deletion or
    unaligned end of 50 bases or more there.
 2. **Units.** A strand's read window is the nodes its called walk takes within 300 kb of the
