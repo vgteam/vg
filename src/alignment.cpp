@@ -690,6 +690,11 @@ string alignment_to_sam_internal(const Alignment& alignment,
     if (has_annotation(alignment, "nearest_ref_pos")) {
         sam << "\tNR:Z:" << get_annotation<string>(alignment, "nearest_ref_pos");
     }
+    if (has_annotation(alignment, "rescued_secondary")) {
+        if (get_annotation<bool>(alignment, "rescued_secondary")) {
+            sam << "\tYF:i:1";
+        }
+    }
 
     sam << "\n";
     return sam.str();
@@ -1042,6 +1047,12 @@ bam1_t* alignment_to_bam_internal(bam_hdr_t* header,
         string pos = get_annotation<string>(alignment, "nearest_ref_pos");
         bam_aux_append(bam, "NR", 'Z', pos.size() + 1, (uint8_t*) pos.c_str());
     }
+    if (has_annotation(alignment, "rescued_secondary")) {
+        if (get_annotation<bool>(alignment, "rescued_secondary")) {
+            int32_t val = 1;
+            bam_aux_append(bam, "YF", 'i', sizeof(int32_t), (uint8_t*) &val);
+        }
+    }
     
     map<string, pair<char, string>> tags;
     if (has_annotation(alignment, "tags")) {
@@ -1057,7 +1068,7 @@ bam1_t* alignment_to_bam_internal(bam_hdr_t* header,
     // TODO: it would be nice to wrap htslib and set the other tags this way as well
     for (const auto& tag : tags) {
         const string& name = tag.first;
-        if (name == "AS" || name == "RG" || name == "SS" || name == "GR" || name == "NR") {
+        if (name == "AS" || name == "RG" || name == "SS" || name == "GR" || name == "NR" || name == "YF") {
             // These tags are written separately above.
             continue;
         }

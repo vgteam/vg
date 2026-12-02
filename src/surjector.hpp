@@ -22,6 +22,7 @@
 #include "path.hpp"
 #include <vg/vg.pb.h>
 #include "multipath_alignment.hpp"
+#include "annotation.hpp"
 #include "algorithms/pad_band.hpp"
 
 
@@ -418,6 +419,60 @@ using namespace std;
         bool annotate_off_reference_pos = false;
         /// How far we will traverse the graph in search of a reference position?  
         size_t off_reference_pos_search_limit = 20000;
+
+        /// If a read's primary alignment is unmapped after surjection, tag its
+        /// best surjected secondary alignment as rescued (the rescued_secondary
+        /// annotation, written as YF:i:1 in SAM). Only alignments that are
+        /// already present are considered; nothing is realigned.
+        bool tag_secondary_with_unmapped_primary = false;
+
+        /// Like tag_secondary_with_unmapped_primary, and also clear the
+        /// secondary flag of the rescued alignment. Callers should not set both.
+        bool promote_secondary_with_unmapped_primary = false;
+
+        /// If true, the one-time "no rescuable secondary" warning notes that
+        /// the input may not be collated by read name. Set this only for
+        /// input that is read in name-grouped runs; alignment subcommands
+        /// always hold a read's whole multimapping together.
+        bool warn_about_input_collation = false;
+
+        /// Have we already warned that a read's primary failed to surject and
+        /// no surjected secondary was available to rescue?
+        mutable atomic_flag warned_about_no_rescuable_secondary = ATOMIC_FLAG_INIT;
+
+        /// Rescue a secondary alignment of one read, if
+        /// tag_secondary_with_unmapped_primary or
+        /// promote_secondary_with_unmapped_primary is set.
+        ///
+        /// surjected_group holds all surjected alignments of the read: the
+        /// primary alignment, its secondaries and supplementary alignments,
+        /// in any order. The primary is the first alignment that is neither
+        /// secondary nor supplementary. If it is unmapped, the mapped,
+        /// non-supplementary alignment with the highest score (then the
+        /// highest mapping quality) is rescued. Alignments are never added,
+        /// removed or reordered. Warns once if there is nothing to rescue.
+        ///
+        /// Returns true iff an alignment was rescued.
+        /// AlnType is Alignment or multipath_alignment_t.
+        template<class AlnType>
+        bool rescue_secondary_if_primary_unmapped(vector<AlnType>& surjected_group) const;
+
+        /// Paired-end counterpart of rescue_secondary_if_primary_unmapped().
+        ///
+        /// surjected1[k] and surjected2[k] are the two mates of the same
+        /// alignment pair; supplementary alignments must have been set aside.
+        /// The primary pair is the first one whose mates are not secondary. It
+        /// is left alone unless both its mates are unmapped. Then, among the
+        /// other pairs with at least one mapped mate, the pair with the highest
+        /// summed score of its mapped mates is rescued, preferring (on ties)
+        /// a pair with both mates mapped and then a higher summed mapping
+        /// quality. Both mates of the chosen pair are rescued. Nothing is
+        /// done if the two vectors differ in length.
+        ///
+        /// Returns true iff a pair was rescued.
+        template<class AlnType>
+        bool rescue_secondary_pair_if_primary_unmapped(vector<AlnType>& surjected1,
+                                                       vector<AlnType>& surjected2) const;
         
         
     protected:
@@ -736,9 +791,28 @@ using namespace std;
         template<class AlnType>
         static bool get_is_secondary(const AlnType& aln);
         
+        /// Check whether a surjected alignment is placed on a path.
+        template<class AlnType>
+        static bool get_is_mapped(const AlnType& aln);
+        
+        /// Set an annotation on a read alignment, which can be an Alignment
+        /// or a multipath_alignment_t.
+        template<class AnnotationType, class AlnType>
+        static void set_annotation(AlnType& aln, const string& name, const AnnotationType& value);
+        
+        /// Get the name of the read, or "" if the type doesn't carry one.
+        template<class AlnType>
+        static string get_read_name(const AlnType& aln);
+        
         /// the graph we're surjecting onto
         const PathPositionHandleGraph* graph = nullptr;
     };
+
+    template<class AnnotationType, class AlnType>
+    void Surjector::set_annotation(AlnType& aln, const string& name, const AnnotationType& value) {
+        // Qualified, so we get the free overloads and not this member.
+        vg::set_annotation(aln, name, value);
+    }
 
     template<class AlnType>
     void Surjector::surject_in_place(vector<AlnType>& alns,

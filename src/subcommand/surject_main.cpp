@@ -127,6 +127,15 @@ void help_surject(char** argv) {
          << "                                  during" << endl
          << "                                  surject with the nearest ref. position in" << endl
          << "                                  the NR tag" << endl
+         << "      --tag-secondary-with-unmapped-primary" << endl
+         << "                                in HTSlib output, tag the best surjectable" << endl
+         << "                                  secondary alignment with YF:i:1 when the" << endl
+         << "                                  primary alignment is unmapped" << endl
+         << "                                  (input must be GAM collated by read name)" << endl
+         << "      --promote-secondary-with-unmapped-primary" << endl
+         << "                                like above, and also clear the secondary flag" << endl
+         << "                                  of the tagged alignment (exclusive with the" << endl
+         << "                                  above)" << endl
          << "  -C, --compression N           level for compression [0-9]" << endl
          << "  -V, --no-validate             skip checking whether alignments plausibly" << endl
          << "                                  are" << endl
@@ -234,6 +243,8 @@ int main_surject(int argc, char** argv) {
     constexpr int OPT_FRAGMENT_STDEV = 1003;
     constexpr int OPT_FRAGMENT_SAMPLES = 1004;
     constexpr int OPT_FRAGMENT_BUFFER = 1005;
+    constexpr int OPT_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY = 1006;
+    constexpr int OPT_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY = 1007;
 
     if (argc == 2) {
         help_surject(argv);
@@ -279,6 +290,8 @@ int main_surject(int argc, char** argv) {
     bool show_progress = false;
     bool left_align = false;
     bool prune_tail_region = false;
+    bool tag_secondary_with_unmapped_primary = false;
+    bool promote_secondary_with_unmapped_primary = false;
 
     int c;
     optind = 2; // force optind past command positional argument
@@ -312,6 +325,8 @@ int main_surject(int argc, char** argv) {
             {"max-frag-len", required_argument, 0, 'f'},
             {"supplementary", no_argument, 0, 'u'},
             {"off-ref-position", no_argument, 0, OPT_OFF_REF_POS},
+            {"tag-secondary-with-unmapped-primary", no_argument, 0, OPT_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY},
+            {"promote-secondary-with-unmapped-primary", no_argument, 0, OPT_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY},
             {"left-align", no_argument, 0, 'B'},
             {"read-length", required_argument, 0, 'D'},
             {"spliced", no_argument, 0, 'S'},
@@ -512,6 +527,14 @@ int main_surject(int argc, char** argv) {
             annotate_off_reference_pos = true;
             break;
 
+        case OPT_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY:
+            tag_secondary_with_unmapped_primary = true;
+            break;
+
+        case OPT_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY:
+            promote_secondary_with_unmapped_primary = true;
+            break;
+
         case 'h':
         case '?':
             help_surject(argv);
@@ -578,6 +601,26 @@ int main_surject(int argc, char** argv) {
     if (interleaved && force_unpaired) {
         logger.error() << "Cannot use -U/--force-unpaired and -i/--interleaved at the same time. "
                        << "To surject interleaved reads as unpaired, use just -U/--force-unpaired." << endl;
+    }
+    if (tag_secondary_with_unmapped_primary && promote_secondary_with_unmapped_primary) {
+        logger.error() << "--tag-secondary-with-unmapped-primary and "
+                       << "--promote-secondary-with-unmapped-primary are mutually exclusive." << endl;
+    }
+    if ((tag_secondary_with_unmapped_primary || promote_secondary_with_unmapped_primary) && diploid_map) {
+        logger.error() << "Tagging or promoting secondary alignments cannot be combined with --diploid-map, "
+                       << "which chooses the primary alignment itself." << endl;
+    }
+    if ((tag_secondary_with_unmapped_primary || promote_secondary_with_unmapped_primary) && output_format == "GAM") {
+        logger.warn() << "Tagging or promoting secondary alignments only has an effect "
+                      << "when the output is SAM, BAM, or CRAM; ignoring." << endl;
+        tag_secondary_with_unmapped_primary = false;
+        promote_secondary_with_unmapped_primary = false;
+    }
+    if ((tag_secondary_with_unmapped_primary || promote_secondary_with_unmapped_primary) && input_format != "GAM") {
+        logger.warn() << "Tagging or promoting secondary alignments is only supported for GAM input, "
+                      << "since other formats do not distinguish primary and secondary alignments; ignoring." << endl;
+        tag_secondary_with_unmapped_primary = false;
+        promote_secondary_with_unmapped_primary = false;
     }
 
     string file_name = get_input_file_name(optind, argc, argv);
@@ -678,6 +721,11 @@ int main_surject(int argc, char** argv) {
     surjector.report_supplementary = report_supplementary;
     surjector.left_align = left_align;
     surjector.multimap_to_all_paths = multimap;
+    surjector.tag_secondary_with_unmapped_primary = tag_secondary_with_unmapped_primary;
+    surjector.promote_secondary_with_unmapped_primary = promote_secondary_with_unmapped_primary;
+    // Secondaries are only found if the input has each read's alignments together.
+    surjector.warn_about_input_collation = true;
+    const bool rescue_secondary = tag_secondary_with_unmapped_primary || promote_secondary_with_unmapped_primary;
 
     // Count our threads
     int thread_count = vg::get_thread_count();
@@ -839,58 +887,70 @@ int main_surject(int argc, char** argv) {
             }
         } else if (interleaved) {
             // GAM input is paired, and for HTS output reads need to know their pair partners' mapping locations.
-            // TODO: We don't preserve order relationships (like primary/secondary) beyond the interleaving.
-            function<void(Alignment&, Alignment&)> lambda = [&](Alignment& src1, Alignment& src2) {
+            // Each group holds the alignment pairs of one read pair: the primary pair, and, if secondary
+            // rescue is on, the secondary pairs that follow it in the input.
+            using AlnPair = pair<Alignment, Alignment>;
+            function<void(vector<AlnPair>&)> process_collated_pairs = [&](vector<AlnPair>& group) {
                 try {
-                    set_crash_context(src1.name() + ", " + src2.name());
+                    const string group_name = group.front().first.name() + ", " + group.front().second.name();
+                    set_crash_context(group_name);
                     size_t thread_num = omp_get_thread_num();
                     if (watchdog) {
-                        watchdog->check_in(thread_num, src1.name() + ", " + src2.name());
+                        watchdog->check_in(thread_num, group_name);
                     }
-                    // Make sure that the alignments are actually paired with each other
-                    // (proper fragment_prev/fragment_next). We want to catch people giving us
-                    // un-interleaved GAMs as interleaved.
-                    // TODO: Integrate into for_each_interleaved_pair_parallel when running on Alignments.
-                    if (src1.has_fragment_next()) {
-                        // Alignment 1 comes first in fragment
-                        if (src1.fragment_next().name() != src2.name() ||
-                            !src2.has_fragment_prev() ||
-                            src2.fragment_prev().name() != src1.name()) {
-                            
+                    
+                    // Surject all the pairs together, as parallel vectors of mates.
+                    std::vector<Alignment> surjected1, surjected2;
+                    for (auto& pair : group) {
+                        Alignment& src1 = pair.first;
+                        Alignment& src2 = pair.second;
+                        // Make sure that the alignments are actually paired with each other
+                        // (proper fragment_prev/fragment_next). We want to catch people giving us
+                        // un-interleaved GAMs as interleaved.
+                        if (src1.has_fragment_next()) {
+                            // Alignment 1 comes first in fragment
+                            if (src1.fragment_next().name() != src2.name() ||
+                                !src2.has_fragment_prev() ||
+                                src2.fragment_prev().name() != src1.name()) {
+                                
+                                adjacent_but_not_paired_error(logger, src1.name(), src2.name());
+                                
+                            }
+                        } else if (src2.has_fragment_next()) {
+                            // Alignment 2 comes first in fragment
+                            if (src2.fragment_next().name() != src1.name() ||
+                                !src1.has_fragment_prev() ||
+                                src1.fragment_prev().name() != src2.name()) {
+                                
+                               adjacent_but_not_paired_error(logger, src1.name(), src2.name());
+                                
+                            }
+                        } else {
+                            // Alignments aren't paired up at all
                             adjacent_but_not_paired_error(logger, src1.name(), src2.name());
-                            
                         }
-                    } else if (src2.has_fragment_next()) {
-                        // Alignment 2 comes first in fragment
-                        if (src2.fragment_next().name() != src1.name() ||
-                            !src1.has_fragment_prev() ||
-                            src1.fragment_prev().name() != src2.name()) {
-                            
-                           adjacent_but_not_paired_error(logger, src1.name(), src2.name());
-                            
+                        
+                        if (validate) {
+                            ensure_alignment_is_for_graph(logger, src1, *xgidx);
+                            ensure_alignment_is_for_graph(logger, src2, *xgidx);
                         }
-                    } else {
-                        // Alignments aren't paired up at all
-                        adjacent_but_not_paired_error(logger, src1.name(), src2.name());
+                        
+                        // Preprocess read to set metadata before surjection
+                        set_metadata(src1);
+                        set_metadata(src2);
+                        
+                        surjected1.emplace_back(std::move(src1));
+                        surjected2.emplace_back(std::move(src2));
                     }
                     
-                    if (validate) {
-                        ensure_alignment_is_for_graph(logger, src1, *xgidx);
-                        ensure_alignment_is_for_graph(logger, src2, *xgidx);
-                    }
-                    
-                    // Preprocess read to set metadata before surjection
-                    set_metadata(src1);
-                    set_metadata(src2);
-                    
-                    // TODO: It's weird to batch up here. Have batch and non-batch versions?
-                    // But this will definitely change when we swap over to surjecting a whole collection of alignments of the same read at once.
-                    std::vector<Alignment> surjected1 {std::move(src1)};
-                    std::vector<Alignment> surjected2 {std::move(src2)};
                     std::vector<Alignment> supplementary_surjections;
                     surjector.surject_paired_in_place(surjected1, surjected2, supplementary_surjections, supplementary_surjections, paths, subpath_global, spliced);
                         
                     crash_unless(surjected1.size() == surjected2.size());
+                    
+                    // No-op unless secondary rescue is on.
+                    surjector.rescue_secondary_pair_if_primary_unmapped(surjected1, surjected2);
+                    
                     for (size_t i = 0; i < surjected1.size(); i++) {
                         // TODO: Use the batched emit here?
 #ifdef debug
@@ -907,7 +967,7 @@ int main_surject(int argc, char** argv) {
                         alignment_emitter->emit_single(std::move(supplementary_surjections[i]));
                     }
                     
-                    total_reads_surjected += 2;
+                    total_reads_surjected += 2 * group.size();
                     if (watchdog) {
                         watchdog->check_out(thread_num);
                     }
@@ -916,42 +976,60 @@ int main_surject(int argc, char** argv) {
                     report_exception(ex);
                 }
             };
+            // Without secondary rescue, each pair is surjected on its own and need not be collated.
+            auto process_pair = [&](Alignment& src1, Alignment& src2) {
+                vector<AlnPair> group;
+                group.emplace_back(std::move(src1), std::move(src2));
+                process_collated_pairs(group);
+            };
             if (input_format == "GAM") {
                 get_input_file(file_name, [&](istream& in) {
-                    vg::io::for_each_interleaved_pair_parallel<Alignment>(in, lambda);
+                    if (rescue_secondary) {
+                        // Pairs of the same read are processed together, so the input must be collated by read name.
+                        vg::io::gam_paired_grouped_for_each_parallel(in, process_collated_pairs);
+                    } else {
+                        vg::io::for_each_interleaved_pair_parallel<Alignment>(in, process_pair);
+                    }
                 });
             } else {
                 auto gaf_checking_lambda = [&](Alignment& src1, Alignment& src2) {
                     check_gaf_aln(src1);
                     check_gaf_aln(src2);
-                    return lambda(src1, src2);
+                    return process_pair(src1, src2);
                 };
                 vg::io::gaf_paired_interleaved_for_each_parallel(*xgidx, file_name, gaf_checking_lambda);
             }
         } else {
-            // We can just surject each Alignment by itself.
-            // TODO: We don't preserve order relationships (like primary/secondary).
-            function<void(Alignment&)> lambda = [&](Alignment& src) {
+            // Each group holds the alignments of one read: just one alignment, unless secondary rescue is
+            // on, in which case it also holds the read's secondary alignments that follow it in the input.
+            function<void(vector<Alignment>&)> process_collated_alignments = [&](vector<Alignment>& group) {
                 try {
-                    set_crash_context(src.name());
+                    set_crash_context(group.front().name());
                     size_t thread_num = omp_get_thread_num();
                     if (watchdog) {
-                        watchdog->check_in(thread_num, src.name());
+                        watchdog->check_in(thread_num, group.front().name());
                     }
-                    if (validate) {
-                        ensure_alignment_is_for_graph(logger, src, *xgidx);
-                    }
-                    
-                    if (!force_unpaired && smells_paired(src)) {
-                        smells_paired_error(logger, src.name());
-                    }
+                    for (auto& src : group) {
+                        if (validate) {
+                            ensure_alignment_is_for_graph(logger, src, *xgidx);
+                        }
+                        
+                        if (!force_unpaired && smells_paired(src)) {
+                            smells_paired_error(logger, src.name());
+                        }
 
-                    // Preprocess read to set metadata before surjection
-                    set_metadata(src);
+                        // Preprocess read to set metadata before surjection
+                        set_metadata(src);
+                    }
                     
-                    // Surject and emit the single read.
-                    alignment_emitter->emit_singles(surjector.surject(src, paths, subpath_global, spliced));
-                    total_reads_surjected++;
+                    // Surject all the alignments of the read, and emit them together.
+                    // TODO: We don't preserve order relationships (like primary/secondary) beyond the input order.
+                    const size_t alignment_count = group.size();
+                    surjector.surject_in_place(group, paths, subpath_global, spliced);
+                    // No-op unless secondary rescue is on.
+                    surjector.rescue_secondary_if_primary_unmapped(group);
+                    alignment_emitter->emit_singles(std::move(group));
+                    total_reads_surjected += alignment_count;
                     if (watchdog) {
                         watchdog->check_out(thread_num);
                     }
@@ -960,14 +1038,25 @@ int main_surject(int argc, char** argv) {
                     report_exception(ex);
                 }
             };
+            // Without secondary rescue, each alignment is surjected on its own and need not be collated.
+            auto process_alignment = [&](Alignment& src) {
+                vector<Alignment> group;
+                group.emplace_back(std::move(src));
+                process_collated_alignments(group);
+            };
             if (input_format == "GAM") {
                 get_input_file(file_name, [&](istream& in) {
-                    vg::io::for_each_parallel<Alignment>(in,lambda);
+                    if (rescue_secondary) {
+                        // Alignments of the same read are processed together, so the input must be collated by read name.
+                        vg::io::gam_grouped_for_each_parallel(in, process_collated_alignments);
+                    } else {
+                        vg::io::for_each_parallel<Alignment>(in, process_alignment);
+                    }
                 });
             } else {
                 auto gaf_checking_lambda = [&](Alignment& src) {
                     check_gaf_aln(src);
-                    return lambda(src);
+                    return process_alignment(src);
                 };
                 vg::io::gaf_unpaired_for_each_parallel(*xgidx, file_name, gaf_checking_lambda);
             }

@@ -142,6 +142,13 @@ void help_mpmap(char** argv) {
          << "                            [all reference paths, all generic paths]" << endl
          << "      --ref-name NAME       reference assembly in graph to use for" << endl
          << "                            HTSlib formats (see -F) [all references]" << endl 
+         << "      --tag-secondary-with-unmapped-primary" << endl
+         << "                            in HTSlib output, tag the best surjectable secondary" << endl
+         << "                            alignment with YF:i:1 when the primary alignment is" << endl
+         << "                            unmapped (needs --max-multimaps > 1)" << endl
+         << "      --promote-secondary-with-unmapped-primary" << endl
+         << "                            like above, and also clear the secondary flag of the" << endl
+         << "                            tagged alignment (exclusive with the above)" << endl
          << "  -N, --sample NAME         add this sample name to output" << endl
          << "  -R, --read-group NAME     add this read group to output" << endl
          << "  -p, --suppress-progress   do not report progress to stderr" << endl
@@ -271,6 +278,8 @@ int main_mpmap(int argc, char** argv) {
     constexpr int OPT_REF_NAME = 1039;
     constexpr int OPT_LINEAR_PATH = 1040;
     constexpr int OPT_LINEAR_INDEX = 1041;
+    constexpr int OPT_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY = 1042;
+    constexpr int OPT_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY = 1043;
     string matrix_file_name;
     string graph_name;
     string gcsa_name;
@@ -357,6 +366,8 @@ int main_mpmap(int argc, char** argv) {
     int default_num_alt_alns = 16;
     int num_alt_alns = default_num_alt_alns;
     bool agglomerate_multipath_alns = false;
+    bool tag_secondary_with_unmapped_primary = false;
+    bool promote_secondary_with_unmapped_primary = false;
     double suboptimal_path_exponent = 1.25;
     double likelihood_approx_exp = 10.0;
     double likelihood_approx_exp_arg = numeric_limits<double>::lowest();
@@ -456,6 +467,8 @@ int main_mpmap(int argc, char** argv) {
             {"same-strand", no_argument, 0, 'T'},
             {"ref-paths", required_argument, 0, 'S'},
             {"ref-name", required_argument, 0, OPT_REF_NAME},
+            {"tag-secondary-with-unmapped-primary", no_argument, 0, OPT_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY},
+            {"promote-secondary-with-unmapped-primary", no_argument, 0, OPT_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY},
             {"output-fmt", required_argument, 0, 'F'},
             {"snarls", required_argument, 0, 's'},
             {"synth-tail-anchors", no_argument, 0, OPT_SUPPRESS_TAIL_ANCHORS},
@@ -628,6 +641,14 @@ int main_mpmap(int argc, char** argv) {
 
             case OPT_REF_NAME:
                 reference_assembly_names.insert(optarg);
+                break;
+
+            case OPT_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY:
+                tag_secondary_with_unmapped_primary = true;
+                break;
+
+            case OPT_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY:
+                promote_secondary_with_unmapped_primary = true;
                 break;
                 
             case 's':
@@ -1196,6 +1217,25 @@ int main_mpmap(int argc, char** argv) {
                       << "when output format (-F) is SAM, BAM, or CRAM." << endl;
         reference_assembly_names.clear();
     }
+
+    if (tag_secondary_with_unmapped_primary && promote_secondary_with_unmapped_primary) {
+        logger.error() << "--tag-secondary-with-unmapped-primary and "
+                       << "--promote-secondary-with-unmapped-primary are mutually exclusive." << endl;
+    }
+    if ((tag_secondary_with_unmapped_primary || promote_secondary_with_unmapped_primary) && !hts_output) {
+        logger.warn() << "Tagging or promoting secondary alignments with unmapped primaries "
+                      << "only has an effect when output format (-F) is SAM, BAM, or CRAM; ignoring." << endl;
+        tag_secondary_with_unmapped_primary = false;
+        promote_secondary_with_unmapped_primary = false;
+    }
+    if ((tag_secondary_with_unmapped_primary || promote_secondary_with_unmapped_primary) && max_num_mappings < 2) {
+        logger.warn() << "Tagging or promoting secondary alignments requires --max-multimaps > 1; "
+                      << "with the current setting only one alignment is produced per read, "
+                      << "so there are no secondary alignments to rescue when the primary "
+                      << "alignment is unmapped. Ignoring." << endl;
+        tag_secondary_with_unmapped_primary = false;
+        promote_secondary_with_unmapped_primary = false;
+    }
     
     if (mapq_method == None) {
         logger.error() << "The mapping quality method 'None' is no longer supported." << endl;
@@ -1709,6 +1749,8 @@ int main_mpmap(int argc, char** argv) {
         surjector = unique_ptr<Surjector>(new Surjector(path_position_handle_graph));
         surjector->min_splice_length = transcriptomic ? min_splice_length : numeric_limits<int64_t>::max();
         surjector->adjust_alignments_for_base_quality = qual_adjusted;
+        surjector->tag_secondary_with_unmapped_primary = tag_secondary_with_unmapped_primary;
+        surjector->promote_secondary_with_unmapped_primary = promote_secondary_with_unmapped_primary;
         if (transcriptomic) {
             // FIXME: replicating the behavior in surject_main
             surjector->max_subgraph_bases_per_read_base = Surjector::SPLICED_DEFAULT_SUBGRAPH_LIMIT;
@@ -2001,6 +2043,9 @@ int main_mpmap(int argc, char** argv) {
                                                 get<2>(suppl_positions[j]), get<1>(suppl_positions[j]));
                 }
             }
+            
+            // If the primary failed to surject, rescue its best surjected secondary.
+            surjector->rescue_secondary_if_primary_unmapped(mp_alns);
         }
         
         if (is_rna) {
@@ -2145,6 +2190,22 @@ int main_mpmap(int argc, char** argv) {
                         supplementary.emplace_back(std::move(surjections[j]));
                         suppl_positions.emplace_back(get<0>(positions[j]), get<2>(positions[j]), get<1>(positions[j]));
                     }
+                }
+            }
+            
+            if (tag_secondary_with_unmapped_primary || promote_secondary_with_unmapped_primary) {
+                // If both mates of the primary pair failed to surject, rescue the best
+                // surjected secondary pair. The surjector wants the mates of the pairs
+                // in two parallel vectors.
+                vector<multipath_alignment_t> mates1, mates2;
+                for (auto& mp_aln_pair : output_mp_aln_pairs) {
+                    mates1.emplace_back(std::move(mp_aln_pair.first));
+                    mates2.emplace_back(std::move(mp_aln_pair.second));
+                }
+                surjector->rescue_secondary_pair_if_primary_unmapped(mates1, mates2);
+                for (size_t i = 0; i < output_mp_aln_pairs.size(); ++i) {
+                    output_mp_aln_pairs[i].first = std::move(mates1[i]);
+                    output_mp_aln_pairs[i].second = std::move(mates2[i]);
                 }
             }
         }
