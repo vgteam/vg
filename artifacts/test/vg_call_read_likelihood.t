@@ -1779,8 +1779,10 @@ GQN_JOIN=$(awk -F'\t' '
   END { print total+0, bad+0 }' nest_hap_anchors.vcf nest_hap_anchors.tsv)
 is $(if [ $(echo "$GQN_JOIN" | cut -d' ' -f1) -gt 0 ]; then echo 1; else echo 0; fi) "1" \
    "the nested fixture offers snarls to join gqn against GQN"
-is $(echo "$GQN_JOIN" | cut -d' ' -f2) "0" \
-   "no anchor reports a gqn where the VCF reports none"
+# The site's flat records here hold alleles that are not one allele of the site each, so they
+# write GQN as '.' by design; its anchor still gives the site's gqn.
+is $(echo "$GQN_JOIN" | cut -d' ' -f2) "1" \
+   "the anchor gives the site's gqn where its flat records write GQN as ."
 
 # reliability is a DERIVED column -- the mean of the site's own R-row scores -- so it must agree
 # with them exactly, or a consumer that filters on it is filtering on something else. Checked
@@ -1985,9 +1987,9 @@ is "$(rlg_row rlg_gref.vcf chr1_1_alt | cut -f8 | grep -c 'CH=1')" "1" "INFO/CH 
 # a gref-covered chr20 that was 29,843 of 41,669 off-reference records.
 is "$(awk -F'\t' '!/^#/ && $1!="chr1" && $8 ~ /CH=0/' rlg_gref.vcf | wc -l | tr -d ' ')" "0" "no record on a gref fragment is marked as being on the linear reference"
 is "$(grep -o 'gref nesting levels:.*' rlg_gref.err)" "gref nesting levels: 1:1 2:1" "fragment levels are read off the graph, and the level-2 fragment inside the insertion is seen as such"
-is "$(rlg_row rlg_gref.vcf chr1_1_alt | cut -f8 | grep -c 'PS=>1>6')" "1" "and INFO/PS names the enclosing top-level snarl"
+is "$(rlg_row rlg_gref.vcf chr1_1_alt | cut -f3 | grep -c '^>1>6_')" "1" "and its ID names the enclosing top-level snarl, whose flat record it is"
 is "$(grep -c 'descending into chains the reference does not cross' rlg_gref.err)" "1" "selecting a gref reference self-enables the descent, with no env var"
-is "$(rlg_row rlg_gref.vcf chr1 | cut -f1,2,4,5)" "$(rlg_row rlg_base.vcf chr1 | cut -f1,2,4,5)" "the top-level record on the base contig is unchanged"
+is "$(rlg_row rlg_gref.vcf chr1 | cut -f8 | grep -c 'RT=chr1_1_alt:')" "1" "the top-level record on the base contig is the parent, routed through the fragment"
 is "$(grep -c '^##contig' rlg_gref.vcf)" "2" "only the fragment that carries a call is declared, not the whole cover"
 is "$(grep -c '^#reference' rlg.mosaic.tsv)" "1" "the mosaic header names the base reference once"
 is "$(grep -c '^#gref-fragments' rlg.mosaic.tsv)" "1" "and counts the cover's fragments instead of listing every one"
@@ -2028,7 +2030,8 @@ vg call clg.gref.gbz --read-likelihood --mismap-max 0.7 --gam clg.gam -t 1 -s sa
 vg call clg_clip.gbz --read-likelihood --mismap-max 0.7 --gam clg.gam -t 1 -s samp --phased \
     -S gref_x --progress > clg_clip.vcf 2> clg_clip.err
 is "$?" "0" "-S selects a reference sample whose gref fragment is clipped"
-is "$(grep -v '^#' clg_clip.vcf | cut -f1-5,8)" "$(grep -v '^#' clg_whole.vcf | cut -f1-5,8)" "the clipped fragment is called as the whole one, at the whole fragment's coordinates"
+# The route of the parent covers only the bases the clipped fragment has.
+is "$(grep -v '^#' clg_clip.vcf | cut -f1-5,8 | sed 's/RT=[^;]*;//')" "$(grep -v '^#' clg_whole.vcf | cut -f1-5,8 | sed 's/RT=[^;]*;//')" "the clipped fragment is called as the whole one, at the whole fragment's coordinates"
 is "$(grep '^##contig' clg_clip.vcf)" "$(grep '^##contig' clg_whole.vcf)" "and declared with the whole fragment's length"
 is "$(grep -o 'gref nesting levels:.*' clg_clip.err)" "gref nesting levels: 1:1 2:1" "the clipped fragment keeps its nesting level, and the fragment inside it stays a level deeper"
 vg call clg_clip.gbz --read-likelihood --mismap-max 0.7 --gam clg.gam -t 1 -s samp --phased \

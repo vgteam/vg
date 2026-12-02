@@ -852,8 +852,33 @@ void BlockRecordWriter::route_flat(const HandleGraph& graph, FlatRun& run) const
     // The pieces of each difference of each strand.
     vector<vector<vector<pair<Route, Stretch>>>> pieces_of(n);
     set<Route> nested;
+    // The bases of each difference of each strand, widened to the ends of a step on a fragment
+    // that they end inside, as a gap in a repeat can, over bases the strand shares with the
+    // reference up to its next difference, so that the whole step is compared with the fragment.
+    vector<vector<pair<size_t, size_t>>> widened(n);
     for (size_t s = 0; s < n; ++s) {
-        for (const auto& [first, past] : strand_bases_of(run.strands[s])) {
+        const SpelledWalk& walk = run.strands[s].walk;
+        const vector<pair<size_t, size_t>> bases = strand_bases_of(run.strands[s]);
+        for (size_t d = 0; d < bases.size(); ++d) {
+            auto [first, past] = bases[d];
+            const size_t low = d > 0 ? bases[d - 1].second : 0;
+            const size_t high = d + 1 < bases.size() ? bases[d + 1].first : run.strands[s].sequence.size();
+            for (size_t k = 0; k < walk.steps.size(); ++k) {
+                if (!fragments.step_of.contains(graph.get_id(walk.steps[k]))) {
+                    continue;
+                }
+                if (walk.starts[k] < first && first < walk.starts[k + 1]) {
+                    first = std::max(walk.starts[k], low);
+                }
+                if (walk.starts[k] < past && past < walk.starts[k + 1]) {
+                    past = std::min(walk.starts[k + 1], high);
+                }
+            }
+            widened[s].emplace_back(first, past);
+        }
+    }
+    for (size_t s = 0; s < n; ++s) {
+        for (const auto& [first, past] : widened[s]) {
             pieces_of[s].push_back(pieces_in(s, first, past));
             for (const auto& [route, piece] : pieces_of[s].back()) {
                 ++flat_counters.route_stretches;
@@ -873,15 +898,18 @@ void BlockRecordWriter::route_flat(const HandleGraph& graph, FlatRun& run) const
     for (size_t s = 0; s < n; ++s) {
         const vector<pair<size_t, size_t>> bases = strand_bases_of(run.strands[s]);
         for (size_t d = 0; d < pieces_of[s].size(); ++d) {
+            const auto [first, past] = widened[s][d];
             const FlatDifference& difference = run.strands[s].differences[d];
             const auto& pieces = pieces_of[s][d];
             if (std::ranges::none_of(pieces, [&](const auto& piece) { return nested.contains(piece.first); })) {
                 differences[s].push_back(difference);
                 continue;
             }
-            const auto [first, past] = bases[d];
             const string& sequence = run.strands[s].sequence;
-            FlatDifference made{difference.ref_begin, difference.ref_end, string(), {}, sequence.substr(first, past - first)};
+            // The bases the difference was widened over are shared with the reference.
+            FlatDifference made{difference.ref_begin - (bases[d].first - first),
+                                difference.ref_end + (past - bases[d].second), string(), {},
+                                sequence.substr(first, past - first)};
             size_t at = first;
             for (const auto& [route, piece] : pieces) {
                 const SpelledWalk& along = fragments.fragments[piece.fragment].walk;
