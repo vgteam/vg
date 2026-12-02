@@ -3319,7 +3319,7 @@ Alignment MinimizerMapper::do_base_level_alignment(
     vector<size_t> kept_anchors;
     kept_anchors.reserve(chain.anchors.size());
     for (auto item : chain.anchors) {
-        if (to_chain[item].read_start() >= read_start && to_chain[item].read_end() <= read_end) {
+        if (to_chain[item].read_start() >= read_start && to_chain[item].read_end() <= read_end + 1) {
             kept_anchors.push_back(item);
         }
     }
