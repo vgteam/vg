@@ -2811,7 +2811,7 @@ MinimizerMapper::ScoredPath MinimizerMapper::find_tail_alignment(
             // If not, add a softclip.
             // TODO: Can we let the aligner know it can softclip for free?
             size_t softclipped_bases = 0;
-            if (is_left_tail && tail_wfa_aln.seq_offset != 0) {
+            if (is_left_tail && tail_wfa_aln.seq_offset != read_boundary) {
                 // Prepend softclip
                 softclipped_bases = tail_wfa_aln.seq_offset - read_boundary;
                 WFAAlignment prepend = WFAAlignment::make_unlocalized_insertion(read_boundary, softclipped_bases, 0);
