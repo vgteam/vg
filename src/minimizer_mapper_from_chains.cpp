@@ -2805,17 +2805,15 @@ MinimizerMapper::ScoredPath MinimizerMapper::find_tail_alignment(
         }
 
         if (tail_wfa_aln) {
-            if (!is_left_tail) {
-                // Shift the alignment over to where the tail actually is
-                tail_wfa_aln.seq_offset += tail_anchor.read_end();
-            }
+            // Shift the alignment over to where the tail actually is
+            tail_wfa_aln.seq_offset += is_left_tail ? read_boundary : tail_anchor.read_end();
             // Did we get all the way to the end of the read?
             // If not, add a softclip.
             // TODO: Can we let the aligner know it can softclip for free?
             size_t softclipped_bases = 0;
             if (is_left_tail && tail_wfa_aln.seq_offset != 0) {
                 // Prepend softclip
-                softclipped_bases = tail_wfa_aln.seq_offset;
+                softclipped_bases = tail_wfa_aln.seq_offset - read_boundary;
                 WFAAlignment prepend = WFAAlignment::make_unlocalized_insertion(read_boundary, softclipped_bases, 0);
                 prepend.join(tail_wfa_aln);
                 tail_wfa_aln = std::move(prepend);
