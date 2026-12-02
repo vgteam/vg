@@ -133,6 +133,14 @@ void help_map(char** argv) {
          << "      --ref-paths FILE             ordered list of paths in graph, one per line" << endl
          << "                                   or HTSlib .dict, for HTSLib @SQ headers" << endl
          << "      --ref-name NAME              reference assembly in graph for HTSlib output" << endl
+         << "      --tag-secondary-with-unmapped-primary" << endl
+         << "                                   in HTSlib output, tag the best surjectable" << endl
+         << "                                   secondary alignment with YF:i:1 when the primary" << endl
+         << "                                   alignment is unmapped" << endl
+         << "                                   (needs --max-multimaps > 1)" << endl
+         << "      --promote-secondary-with-unmapped-primary" << endl
+         << "                                   like above, and also clear the secondary flag of" << endl
+         << "                                   the tagged alignment (exclusive with the above)" << endl
          << "  -X, --compare                    realign -G GAM input, writing alignment with" << endl
          << "                                   \"correct\" field set to overlap with input" << endl
          << "  -v, --refpos-table               for efficient testing output a table of" << endl
@@ -166,6 +174,8 @@ int main_map(int argc, char** argv) {
     constexpr int OPT_COMMENTS_AS_TAGS = 1005;
     constexpr int OPT_MAX_GAP_LENGTH = 1006;
     constexpr int OPT_XDROP_ALIGNMENT = 1007;
+    constexpr int OPT_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY = 1008;
+    constexpr int OPT_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY = 1009;
     string matrix_file_name;
     string seq;
     string qual;
@@ -244,6 +254,8 @@ int main_map(int argc, char** argv) {
     uint32_t max_gap_length = 40;
     bool log_time = false;
     bool comments_as_tags = false;
+    bool tag_secondary_with_unmapped_primary = false;
+    bool promote_secondary_with_unmapped_primary = false;
 
     int c;
     optind = 2; // force optind past command positional argument
@@ -323,6 +335,8 @@ int main_map(int argc, char** argv) {
                 {"gaf", no_argument, 0, '%'},
                 {"log-time", no_argument, 0, '^'},
                 {"comments-as-tags", no_argument, 0, OPT_COMMENTS_AS_TAGS},
+                {"tag-secondary-with-unmapped-primary", no_argument, 0, OPT_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY},
+                {"promote-secondary-with-unmapped-primary", no_argument, 0, OPT_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY},
                 {"help", no_argument, 0, 'h'},
                 {0, 0, 0, 0}
             };
@@ -651,6 +665,14 @@ int main_map(int argc, char** argv) {
             comments_as_tags = true;
             break;
 
+        case OPT_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY:
+            tag_secondary_with_unmapped_primary = true;
+            break;
+
+        case OPT_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY:
+            promote_secondary_with_unmapped_primary = true;
+            break;
+
         case 'h':
         case '?':
             /* getopt_long already printed an error message. */
@@ -801,9 +823,37 @@ int main_map(int argc, char** argv) {
         paths = get_sequence_dictionary(ref_paths_name, {}, reference_assembly_names, *xgidx);
     }
     
+    if (tag_secondary_with_unmapped_primary && promote_secondary_with_unmapped_primary) {
+        logger.error() << "--tag-secondary-with-unmapped-primary and "
+                       << "--promote-secondary-with-unmapped-primary are mutually exclusive." << endl;
+    }
+    if ((tag_secondary_with_unmapped_primary || promote_secondary_with_unmapped_primary) && !hts_output) {
+        logger.warn() << "Tagging or promoting secondary alignments with unmapped primaries "
+                      << "only has an effect when output format (--surject-to) is SAM, BAM, or CRAM; ignoring." << endl;
+        tag_secondary_with_unmapped_primary = false;
+        promote_secondary_with_unmapped_primary = false;
+    }
+    if ((tag_secondary_with_unmapped_primary || promote_secondary_with_unmapped_primary) && max_multimaps < 2) {
+        logger.warn() << "Tagging or promoting secondary alignments requires --max-multimaps > 1; "
+                      << "with the current setting only one alignment is produced per read, "
+                      << "so there are no secondary alignments to rescue when the primary "
+                      << "alignment is unmapped. Ignoring." << endl;
+        tag_secondary_with_unmapped_primary = false;
+        promote_secondary_with_unmapped_primary = false;
+    }
+    
     // Set up output to an emitter that will handle serialization and surjection
+    int emitter_flags = ALIGNMENT_EMITTER_FLAG_NONE;
+    if (tag_secondary_with_unmapped_primary) {
+        // When surjecting, tag a secondary if the primary fails to surject.
+        emitter_flags |= ALIGNMENT_EMITTER_FLAG_HTS_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY;
+    }
+    if (promote_secondary_with_unmapped_primary) {
+        // When surjecting, tag and promote a secondary if the primary fails to surject.
+        emitter_flags |= ALIGNMENT_EMITTER_FLAG_HTS_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY;
+    }
     unique_ptr<vg::io::AlignmentEmitter> alignment_emitter = get_alignment_emitter("-", output_format, paths, 
-                                                                                   thread_count, xgidx);
+                                                                                   thread_count, xgidx, emitter_flags);
 
     // We have one function to dump alignments into
     auto output_alignments = [&](vector<Alignment>& alns1, vector<Alignment>& alns2) {

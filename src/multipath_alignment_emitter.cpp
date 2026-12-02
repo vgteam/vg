@@ -478,6 +478,14 @@ void MultipathAlignmentEmitter::add_annotations(const multipath_alignment_t& mp_
             bam->core.flag &= ~BAM_FPROPER_PAIR;
         }
     }
+    if (mp_aln.has_annotation("rescued_secondary")) {
+        // this secondary alignment stands in for an unmapped primary
+        auto anno = mp_aln.get_annotation("rescued_secondary");
+        assert(anno.first == multipath_alignment_t::Bool);
+        if (*((bool*) anno.second)) {
+            bam_aux_update_int(bam, "YF", 1);
+        }
+    }
 }
 
 void MultipathAlignmentEmitter::canonicalize_subrange(string& path_name, int32_t& pos) const {

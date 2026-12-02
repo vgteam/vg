@@ -53,7 +53,15 @@ enum alignment_emitter_flags_t {
     /// When surjecting, annote off-reference reads with their nearest reference position
     ALIGNMENT_EMITTER_FLAG_HTS_OFF_REF_POSITION = 64,
     /// When surjecting, attempt to left align
-    ALIGNMENT_EMITTER_FLAG_HTS_LEFT_ALIGN = 128
+    ALIGNMENT_EMITTER_FLAG_HTS_LEFT_ALIGN = 128,
+    /// When surjecting, if a read's primary alignment fails to surject, tag
+    /// its best surjected secondary alignment with YF:i:1. Its secondary flag
+    /// is not changed. Exclusive with ALIGNMENT_EMITTER_FLAG_HTS_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY.
+    ALIGNMENT_EMITTER_FLAG_HTS_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY = 256,
+    /// When surjecting, if a read's primary alignment fails to surject, tag
+    /// its best surjected secondary alignment with YF:i:1 and clear its
+    /// secondary flag. Exclusive with ALIGNMENT_EMITTER_FLAG_HTS_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY.
+    ALIGNMENT_EMITTER_FLAG_HTS_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY = 512
 };
 
 /// Represents a path or subpath's sequence dictionary information. Holds
