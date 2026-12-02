@@ -333,7 +333,7 @@ is $(awk -F'\t' '$1 == "#haplotype" {n++} END {print (n > 0) ? 1 : 0}' rl_mosaic
 # --- the mosaic is self-describing ------------------------------------------
 # Three properties make the file readable without out-of-band knowledge: it names its reference, it
 # names its haplotypes portably, and it hands the consumer a GBWT position. One test each.
-is $(awk -F'\t' '$1=="#mosaic-version" {print $2}' rl_mosaic.tsv) "5" "the mosaic declares version 5"
+is $(awk -F'\t' '$1=="#mosaic-version" {print $2}' rl_mosaic.tsv) "6" "the mosaic declares version 6"
 
 # The set of header keys is the format's contract with a parser, and artifacts/doc/read-likelihood-genotyping.md
 # enumerates it. Adding a key without documenting it is exactly the drift that shipped a header with
@@ -344,7 +344,7 @@ is $(awk -F'\t' '$1=="#mosaic-version" {print $2}' rl_mosaic.tsv) "5" "the mosai
 # collation and between `#graph` and `#haplotype` under en_US.UTF-8, so without it this passes on a
 # developer machine with no locale set and fails on a runner that has one.
 is "$(grep "^#" rl_mosaic.tsv | cut -f1 | LC_ALL=C sort -u | paste -sd, -)" \
-   "#H,#decoding,#graph,#haplotype,#mosaic-version,#nested,#note,#patch,#reference,#sample,#unexplained" \
+   "#A,#H,#decoding,#graph,#haplotype,#mosaic-version,#nested,#note,#patch,#reference,#sample,#unexplained" \
    "the mosaic header uses exactly the documented set of keys"
 
 # (1) ref_start/ref_end need a stated coordinate system: a graph can carry several references, so a
