@@ -101,10 +101,6 @@ struct CallOptions {
     string graph_out;
     string gaf_out;
     bool graph_out_split = false;
-    // Whether each top-level snarl is written as the base-level differences of its called
-    // haplotypes from its reference allele. set_up_linkage turns it on with nested calling and
-    // phasing, unless the records are one per snarl (-a or --no-atomize-blocks).
-    bool flatten_records = false;
     // The step that adds alleles built from the reads to snarls.
     vg::multipass::ReadConsensusOptions read_consensus;
     // The proposer that assembles the reads of each strand of a large site.
@@ -141,7 +137,6 @@ struct CallOptions {
     bool bottom_up = false;
     // Both on by default; check_call_options and resolve_call_settings turn them off where
     // they cannot apply.
-    bool atomize_blocks = true;
     bool nested_calling = true;
     bool group_candidates = true;
     bool call_chains = false;
@@ -374,12 +369,8 @@ void help_call(char** argv) {
          << "                            then the alleles within the chosen groups [on]" << endl
          << "      --no-group-candidates" << endl
          << "                            choose a snarl's genotype over its alleles alone" << endl
-         << "      --atomize-blocks      with nested calling and --phased, write the" << endl
-         << "                            top-level snarls as flat records: one record per" << endl
-         << "                            difference of the called haplotypes from the" << endl
-         << "                            reference [on]" << endl
-         << "      --no-atomize-blocks   write one record per top-level snarl, with nested" << endl
-         << "                            calling off" << endl
+         << "      --atomize-blocks      the same as --nested" << endl
+         << "      --no-atomize-blocks   the same as --no-nested" << endl
          << "  read consensus:" << endl
          << "      --read-consensus      add to a snarl, or to a run of neighbouring" << endl
          << "                            snarls of a chain, the consensus of the reads of" << endl
@@ -641,8 +632,6 @@ constexpr int OPT_CLUSTER_MIN_LEN = 1002;
 constexpr int OPT_CLUSTER_POST = 1003;
 constexpr int OPT_LEGACY = 1004;
 constexpr int OPT_BOTTOM_UP = 1005;
-constexpr int OPT_ATOMIZE_BLOCKS = 1047;
-constexpr int OPT_NO_ATOMIZE_BLOCKS = 1048;
 constexpr int OPT_TOP_DOWN = 1006;
 constexpr int OPT_READ_LIKELIHOOD = 1007;
 constexpr int OPT_GAM = 1008;
@@ -831,8 +820,8 @@ static map<string, OptionGroup> call_option_groups() {
             {"no-nested", no_argument, nullptr, OPT_NO_NESTED},
             {"group-candidates", no_argument, nullptr, OPT_GROUP_CANDIDATES},
             {"no-group-candidates", no_argument, nullptr, OPT_NO_GROUP_CANDIDATES},
-            {"atomize-blocks", no_argument, nullptr, OPT_ATOMIZE_BLOCKS},
-            {"no-atomize-blocks", no_argument, nullptr, OPT_NO_ATOMIZE_BLOCKS},
+            {"atomize-blocks", no_argument, nullptr, OPT_NESTED},
+            {"no-atomize-blocks", no_argument, nullptr, OPT_NO_NESTED},
             {"phased", no_argument, nullptr, OPT_PHASED},
             {"mosaic-out", required_argument, nullptr, OPT_MOSAIC_OUT},
             {"graph-out", required_argument, nullptr, OPT_GRAPH_OUT},
@@ -1080,12 +1069,6 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_TOP_DOWN:
         opts.top_down = true;
-        break;
-    case OPT_ATOMIZE_BLOCKS:
-        opts.atomize_blocks = true;
-        break;
-    case OPT_NO_ATOMIZE_BLOCKS:
-        opts.atomize_blocks = false;
         break;
     case OPT_READ_CONSENSUS:
         opts.read_consensus.enabled = true;
@@ -1516,10 +1499,6 @@ static SupportThresholds parse_support_thresholds(const CallOptions& opts, const
     };
 }
 
-/**
- * Check the options that need nothing but each other, and turn off --atomize-blocks where -a
- * makes it inapplicable. A conflict is a user error, which exits.
- */
 /// Return the option that chose the read-likelihood path, for messages: --read-likelihood where it
 /// was given, and otherwise the read input.
 static string read_path(const CallOptions& opts) {
@@ -1529,6 +1508,7 @@ static string read_path(const CallOptions& opts) {
                                                : "--gaf-base";
 }
 
+/// Check the options that need nothing but each other. A conflict is a user error, which exits.
 static void check_call_options(CallOptions& opts, const Logger& logger) {
     if (!opts.read_likelihood && opts.pack_filename.empty()) {
         logger.error() << "nothing to call from: give reads (--gaf-reads, --gam or --gaf-base) "
@@ -1543,19 +1523,6 @@ static void check_call_options(CallOptions& opts, const Logger& logger) {
     }
     if (opts.hp_prior < 0.0 || opts.hp_prior_run < 1) {
         refuse("--hp-prior takes a value >= 0, and --hp-prior-run a run of at least 1");
-    }
-    // --atomize-blocks is on by default, so where it cannot apply we turn it off, and only an
-    // explicit --atomize-blocks is an error. These checks depend only on the options, so they run
-    // before the graph is loaded.
-    if (opts.atomize_blocks && opts.genotype_snarls) {
-        // -a writes the same records, one per snarl, whatever the sample, but block emission
-        // writes one record per difference in the called haplotypes.
-        if (opts.is_explicit("atomize-blocks")) {
-            logger.error() << "--atomize-blocks cannot be combined with -a/--genotype-snarls: "
-                           << "a block list depends on the called haplotypes, so the record set "
-                           << "would stop being sample-independent" << endl;
-        }
-        opts.atomize_blocks = false;
     }
 
     if (!opts.vcf_filename.empty() && opts.genotype_snarls) {
@@ -2193,13 +2160,13 @@ static void resolve_call_settings(CallOptions& opts,
         }
         opts.nested_calling = false;
     }
-    // Nested sites are written as flat records only. -a and --no-atomize-blocks write one site
-    // record per snarl, so they call the snarls at the top level, with the variation of the
-    // snarls nested in them in their alleles.
-    if (opts.nested_calling && (opts.genotype_snarls || !opts.atomize_blocks)) {
+    // Nested sites are written as flat records only. -a writes one site record per snarl, so it
+    // calls the snarls at the top level, with the variation of the snarls nested in them in
+    // their alleles.
+    if (opts.nested_calling && opts.genotype_snarls) {
         if (opts.is_explicit("nested")) {
-            refuse("--nested writes nested sites as flat records, which -a/--genotype-snarls and"
-                   " --no-atomize-blocks replace with one site record per snarl");
+            refuse("--nested (or --atomize-blocks) writes nested sites as flat records, which"
+                   " -a/--genotype-snarls replaces with one site record per snarl");
         }
         opts.nested_calling = false;
     }
@@ -2208,18 +2175,6 @@ static void resolve_call_settings(CallOptions& opts,
         // filter with the same threshold.
         settings->linkage_min_confidence = opts.min_confidence;
     }
-    // --atomize-blocks splits up the records of nested calling, so it needs nested calling. The
-    // checks that depend only on the options were made before the graph was loaded.
-    if (opts.atomize_blocks) {
-        if (!opts.nested_calling) {
-            if (opts.is_explicit("atomize-blocks")) {
-                refuse("--atomize-blocks needs nested calling (--nested), which is"
-                       " on by default on the read-likelihood path");
-            }
-            opts.atomize_blocks = false;
-        }
-    }
-
     if (opts.read_consensus.enabled && settings != nullptr) {
         settings->read_consensus = opts.read_consensus;
     }
@@ -2679,12 +2634,6 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
                 .reads_gaf = opts.reads.gaf,
             };
         }
-        // Nested calling with phasing writes flat records, since the phase says which strand
-        // carries each site's allele. With -a or --no-atomize-blocks each snarl keeps its record.
-        if (collector != nullptr && opts.nested_calling && opts.atomize_blocks
-            && opts.phased_output) {
-            opts.flatten_records = true;
-        }
         if (opts.show_progress) {
             logger.info() << "Linkage: " << hap_index.size() << " panel haplotypes over "
                           << loaded.gbwt_index->sequences() << " GBWT sequences" << endl;
@@ -2986,7 +2935,8 @@ int main_call(int argc, char** argv) {
     }
     // Nested calling and flat records are decided, so the caller takes them once.
     multipass_settings.nested_calling = opts.nested_calling;
-    multipass_settings.flatten_records = opts.flatten_records;
+    // Nested calling needs the linkage model and the phase, so it always writes flat records.
+    multipass_settings.flatten_records = opts.nested_calling;
 
     // The support-based genotyper, without --read-likelihood.
     unique_ptr<SupportBasedSnarlCaller> snarl_caller;

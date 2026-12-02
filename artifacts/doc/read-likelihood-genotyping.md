@@ -691,8 +691,8 @@ Flat records are the top-level sites written as the base-level differences of th
 from the reference. The sites nested in them have no records of their own, except a nested site
 with no genotype, which keeps its no-call record, since it says nothing about either strand. vg
 writes flat records wherever nested calling is on. Nested calling needs `--phased` and the linkage
-model; `--genotype-snarls` and `--no-atomize-blocks`, which ask for one site record per snarl, turn
-it off.
+model; `--genotype-snarls`, which asks for one site record per snarl, turns it off. `--atomize-blocks`
+and `--no-atomize-blocks` are other names for `--nested` and `--no-nested`.
 
 The records are cut over a **run** of sites. A run is a longest series of top-level snarls that
 follow each other in one chain, where:

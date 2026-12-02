@@ -98,7 +98,7 @@ collector and chooses nothing: each nested chain keeps the ploidy the direct pas
 parent's direct call, and read phasing and re-genotyping do not run. Where the linkage model runs
 but phasing is not written (`--no-phased`), the `PhaseTable` stays empty, so read phasing and
 re-genotyping do nothing, and nested calling is off, as it is without the linkage model, with
-`--genotype-snarls` and with `--no-atomize-blocks`. Without nested calling, `DescentPolicy` lists
+`--genotype-snarls` and with `--no-nested`. Without nested calling, `DescentPolicy` lists
 no children. By default, `SiteWalker` walks the children of a top-level site that cannot be
 genotyped as top-level sites; `--all-snarls` makes it walk the children of every site, and turns
 nested calling off.
