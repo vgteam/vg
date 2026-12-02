@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 81
+plan tests 105
 
 vg construct -r small/x.fa >j.vg
 vg index -x j.xg j.vg
@@ -135,7 +135,7 @@ printf "@read TG:Z:val\nACAAGTTAGTTAATCTCTCTGAACTTCAGTTTAATTATCTCTAATATGGA\n+\nH
 vg map -d x -t 1 -f x2.fq --comments-as-tags --gaf >x2.gaf
 is $(vg surject -p x -x x.xg --bam-output --gaf-input x2.gaf | samtools view | grep "TG:Z:val" | wc -l | sed 's/^[[:space:]]*//') 1 "Tags are preserved on mapped reads in GAF"
 
-rm -rf j.vg x.vg j.gam x.gam x.gaf x.idx j.xg x.xg x.gcsa read.gam reads.gam surjected.sam x.fq
+rm -rf j.vg x.vg j.gam x.gam x.gaf x.idx j.xg x.xg x.gcsa read.gam reads.gam surjected.sam x.fq x2.fq x2.gaf
 
 vg mod -c graphs/fail.vg >f.vg
 vg index -k 11 -g f.gcsa -x f.xg f.vg
@@ -190,7 +190,7 @@ is "$?" 0 "vg surject correctly fetches base path length from input file"
 
 is "$(vg surject -x j.vg -b --graph-aln r.gam | samtools view | grep 'GR:Z:' | wc -l | sed 's/^[[:space:]]*//')" "1" "BAMs can be annotated with the graph-space alignment"
 
-rm -f h.vg h.gcsa r.gam r.sam x.sub.fa j.vg j.gcsa j.gcsa.lcp j.sub.vg j.sub.gcsa j.sub.gcsa.lcp r.sub.gam r.sub.sam r.sub.sam path_info.tsv
+rm -f h.vg h.gcsa r.gam r.sam x.sub.fa j.vg j.gcsa j.gcsa.lcp j.sub.vg j.sub.gcsa j.sub.gcsa.lcp r.sub.gam r.sub.sam r.sub.sam path_info.tsv r.manual.sam
 
 vg surject -U -s -x surject/perpendicular.vg surject/perpendicular.gam > perpendicular.sam
 is "$?" 0 "vg surject does not crash when surjecting a read that grazes the reference with a deletion"
@@ -288,3 +288,129 @@ vg map -d g -f reads/ts.fq | vg surject -x g.xg -b --off-ref-position - > g.bam
 is $(samtools view g.bam | grep "NR:Z:x:8+" | wc -l | sed 's/^[[:space:]]*//') "1" "off reference reads can be annotated with the nearest reference position"
 
 rm g.xg g.gcsa g.gcsa.lcp g.bam
+
+# The read's tail anchors far from the rest of the read, so surject splits it into
+# primary and supplementary records. --prune-tail-region drops that tail anchor,
+# letting the whole read align as one at the right location.
+vg surject -x surject/tail-pruning.gfa -p ref -t 1 -u -s surject/tail-pruning.gam > tail-baseline.sam || exit 1
+is "$(grep -v '^@' tail-baseline.sam | cut -f2-4,6 | sort -n)" "$(printf '0\tref\t105\t12S40M\n2048\tref\t1\t12M40S')" \
+    "Without tail pruning, the misplaced tail is emitted separately"
+vg surject -x surject/tail-pruning.gfa -p ref -t 1 -u -s --prune-tail-region surject/tail-pruning.gam > tail-pruned.sam || exit 1
+is "$(grep -v '^@' tail-pruned.sam | cut -f2-4,6)" "$(printf '0\tref\t93\t52M')" \
+    "Tail pruning places the entire read at reference position 93"
+
+vg surject -x surject/tail-pruning.gfa -p ref -t 1 -u -s -G --prune-tail-region surject/tail-pruning.gaf > tail-gaf.sam || exit 1
+is "$(grep -v '^@' tail-gaf.sam | cut -f2-4,6)" "$(printf '0\tref\t93\t52M')" \
+    "GAF tail annotations produce the expected pruned placement"
+
+rm tail-baseline.sam tail-pruned.sam tail-gaf.sam
+
+# Test --diploid-map on two target paths that share their ends.
+# Haplotype 2 differs from haplotype 1 by one substitution and six extra bases.
+# Reads matching either haplotype should prefer the exact alignment over
+# the alternative with a mismatch and gap.
+vg surject -x surject/diploid-map.gfa --diploid-map sample -s -t 1 surject/diploid-map.gam > diploid-selection.sam || exit 1
+# Compare flags, path, position, MAPQ, CIGAR, and alignment score for each candidate.
+awk 'BEGIN {OFS="\t"} !/^@/ {score=""; for(i=12;i<=NF;i++) if($i ~ /^AS:i:/) score=substr($i,6); print $1,$2,$3,$4,$5,$6,score}' diploid-selection.sam > diploid-selection.tsv
+is "$(awk '$1 == "hap1_forward"' diploid-selection.tsv | cut -f2-)" \
+    "$(printf '0\tsample#1#chr1\t1\t37\t52M\t62\n256\tsample#2#chr1\t1\t37\t32M6D20M\t46')" \
+    "Haplotype 1 read prefers the exact match over a substitution and deletion"
+is "$(awk '$1 == "hap2_forward"' diploid-selection.tsv | cut -f2-)" \
+    "$(printf '0\tsample#2#chr1\t1\t37\t58M\t68\n256\tsample#1#chr1\t1\t37\t32M6I20M\t46')" \
+    "Haplotype 2 read prefers the exact match over a substitution and insertion"
+is "$(awk '$1 == "hap1_reverse"' diploid-selection.tsv | cut -f2-)" \
+    "$(printf '16\tsample#1#chr1\t1\t37\t52M\t62\n272\tsample#2#chr1\t1\t37\t32M6D20M\t46')" \
+    "Reverse-complement input selects the same haplotype with reverse-strand flags"
+# The input primary lies outside both target paths; a secondary input placement
+# supplies the winning surjection.
+is "$(awk '$1 == "secondary_wins"' diploid-selection.tsv | cut -f2-)" \
+    "$(printf '0\tsample#1#chr1\t1\t37\t52M\t62\n256\tsample#2#chr1\t1\t37\t32M6D20M\t46')" \
+    "A secondary input supplies the winning placement when the primary is off target"
+
+# Repeat the cases with distinct read names and four threads. Each read should
+# produce two adjacent records, with its primary before its secondary.
+vg surject -x surject/diploid-map.gfa --diploid-map sample -b -t 4 surject/diploid-map-parallel.gam > diploid-output.bam || exit 1
+samtools view diploid-output.bam > diploid-output.sam
+is "$(wc -l < diploid-output.sam)" 2050 "Every diploid read emits both target-path candidates"
+awk 'NR % 2 == 1 {name=$1; flag=$2; if ((flag != 0 && flag != 16) || seen[name]++) exit 1} NR % 2 == 0 {if ($1 != name || $2 != flag+256) exit 1}' diploid-output.sam
+is "$?" 0 "Multithreaded output keeps each primary and secondary together"
+# These score differences give haplotype quality 60; the input primary's MAPQ
+# caps output MAPQ at 37. Replace stale aq:i:1 with aq:i:37 and preserve ZZ:Z:keep.
+awk '$5 != 37 {exit 1} {hp=0; hq=0; aq=0; zz=0; expected=(NR % 2 ? "hp:Z:pri_hap" : "hp:Z:sec_hap"); for(i=12;i<=NF;i++){if($i==expected)hp++; if($i=="hq:i:60")hq++; if($i=="aq:i:37")aq++; if($i=="ZZ:Z:keep")zz++} if(hp!=1 || hq!=1 || aq!=1 || zz!=1)exit 1}' diploid-output.sam
+is "$?" 0 "Diploid output has capped MAPQ and preferred/alternative haplotype tags"
+# Reads with an empty graph path or no placement on the selected target
+# must still be written as unmapped BAM records.
+vg surject -x surject/diploid-map.gfa -d sample -p 'sample#1#chr1' -b -t 1 surject/diploid-map-unmapped.gam > diploid-unmapped.bam
+is "$?" 0 "Diploid reads with no candidate can be written to BAM"
+samtools quickcheck diploid-unmapped.bam
+is "$?" 0 "Unmapped diploid BAM is complete and readable"
+is "$(samtools view diploid-unmapped.bam | cut -f1-6)" "$(printf 'empty_path\t4\t*\t0\t0\t*\noff_target\t4\t*\t0\t0\t*')" \
+    "Empty paths and off-target placements produce unmapped BAM records"
+rm diploid-selection.sam diploid-selection.tsv diploid-output.bam diploid-output.sam diploid-unmapped.bam
+
+# The two paths give equal alignment scores but fragment lengths of 100 and 200 bp.
+# A model centered on 200 bp should prefer the second path.
+vg surject -x surject/diploid-paired.gfa -d sample -i --fragment-mean 200 --fragment-stdev 10 -b -t 1 surject/diploid-paired.gam > paired-selection.bam || exit 1
+samtools view paired-selection.bam > paired-selection.sam || exit 1
+is "$(cut -f3 paired-selection.sam)" \
+    "$(printf '%s\n' 'sample#2#chr1' 'sample#2#chr1' 'sample#1#chr1' 'sample#1#chr1')" \
+    "Fragment scoring places haplotype 2 before haplotype 1"
+# 99/147: proper pair, mate 1 forward and mate 2 reverse.
+# 355/403: the same flags with SECONDARY (256) added.
+is "$(cut -f2 paired-selection.sam)" \
+    "$(printf '%s\n' 99 147 355 403)" \
+    "The winning pair is primary and the alternative pair is secondary"
+is "$(cut -f5 paired-selection.sam)" \
+    "$(printf '%s\n' 60 17 60 17)" \
+    "Diploid MAPQ is capped at 60 and by each mate's original primary MAPQ"
+# Extract aq tags without depending on their order among optional SAM fields.
+is "$(cut -f12- paired-selection.sam | tr '\t' '\n' | grep '^aq:i:')" \
+    "$(printf '%s\n' aq:i:90 aq:i:17 aq:i:90 aq:i:17)" \
+    "Each mate preserves its original MAPQ in aq"
+
+vg surject -x surject/diploid-paired.gfa -d sample -i -G --fragment-mean 200 --fragment-stdev 10 -s -t 1 surject/diploid-paired.gaf > paired-gaf.sam || exit 1
+is "$(grep -v '^@' paired-gaf.sam | cut -f1-9)" "$(cut -f1-9 paired-selection.sam)" \
+    "Paired GAM and GAF input produce the same placements and mate fields"
+
+# Process multiple batches with four threads, including a final partial batch.
+# Check that every read pair appears once and its alternative placements stay together.
+vg surject -x surject/diploid-paired.gfa -d sample -i --fragment-mean 200 --fragment-stdev 10 -b -t 4 surject/diploid-paired-parallel.gam > paired-parallel.bam || exit 1
+samtools view paired-parallel.bam > paired-parallel.sam || exit 1
+cut -f1 paired-parallel.sam > paired-parallel.names
+# Check that every expected read pair contributes four records.
+is "$(sort paired-parallel.names)" \
+    "$(for i in $(seq 0 1024); do
+        printf '%s\n' "pair_$i" "pair_$i" "pair_$i" "pair_$i"
+    done | sort)" \
+    "Parallel output contains every read pair exactly four times"
+# uniq counts consecutive records, so four means the alternatives stayed together.
+is "$(uniq -c paired-parallel.names | awk '{print $1}' | sort -u)" \
+    4 \
+    "Each read pair's alternatives remain adjacent"
+
+# Neither candidate fits a 50 bp limit; emit the mates as an improper pair.
+vg surject -x surject/diploid-paired.gfa -d sample -i -f 50 --fragment-mean 200 --fragment-stdev 10 -s -t 1 surject/diploid-paired.gam > paired-fallback.sam || exit 1
+# 97/145 retain pairing and orientation flags but omit PROPER_PAIR (2).
+is "$(grep -v '^@' paired-fallback.sam | cut -f2)" \
+    "$(printf '%s\n' 97 145)" \
+    "An incompatible pair is not marked as properly paired"
+is "$(grep -v '^@' paired-fallback.sam | cut -f5)" \
+    "$(printf '%s\n' 0 0)" \
+    "An incompatible pair receives MAPQ zero"
+
+# Two confident observations finish learning; all five buffered or later pairs survive.
+# Identical 100 bp lengths use the minimum standard deviation of 1 bp.
+vg surject -x surject/diploid-paired.gfa -d sample -i --fragment-sample-size 2 -b -t 4 surject/diploid-paired-learning.gam > paired-learning.bam 2> paired-learning.log || exit 1
+grep -q 'Learned diploid fragment mean 100, stdev 1' paired-learning.log
+is "$?" 0 "Paired diploid learns a fragment model from confident pairs"
+samtools view paired-learning.bam > paired-learning.sam || exit 1
+is "$(cut -f1 paired-learning.sam | sort)" \
+    "$(printf '%s\n' \
+        learn_0 learn_0 \
+        learn_1 learn_1 \
+        learn_2 learn_2 \
+        learn_3 learn_3 \
+        learn_4 learn_4)" \
+    "Learning emits every buffered and later read pair once"
+
+rm paired-selection.bam paired-selection.sam paired-gaf.sam paired-parallel.bam paired-parallel.sam paired-parallel.names paired-fallback.sam paired-learning.bam paired-learning.sam paired-learning.log

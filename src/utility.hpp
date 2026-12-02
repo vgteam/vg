@@ -2,6 +2,7 @@
 #define VG_UTILITY_HPP_INCLUDED
 
 #include <string>
+#include <string_view>
 #include <vector>
 #include <sstream>
 #include <omp.h>
@@ -21,6 +22,7 @@
 #include "sha1.hpp"
 #include "Variant.h"
 #include "log.hpp"
+#include <htslib/hts.h>
 
 namespace vg {
 
@@ -60,6 +62,16 @@ std::vector<std::string>& split_delims(const std::string &s, const std::string& 
                                        size_t max_cuts = numeric_limits<size_t>::max());
 std::vector<std::string> split_delims(const std::string &s, const std::string& delims,
                                       size_t max_cuts = numeric_limits<size_t>::max());
+
+/// Split a string at every character in `delims`, keeping empty fields.
+///
+/// "a,,b" gives "a", "", "b", and "" gives one empty field.
+std::vector<std::string> split_delims_keep_empty(const std::string& s, const std::string& delims);
+
+/// Join strings with `delim` between each pair.
+///
+/// This undoes split_delims_keep_empty with the one delimiter `delim`, if no part contains it.
+std::string join_delim(const std::vector<std::string>& parts, char delim);
 
 /// Check if a string starts with another string
 bool starts_with(const std::string& value, const std::string& prefix);
@@ -876,6 +888,10 @@ bool file_can_be_written(const string& filename);
 /// Uses file_exists() and is intended to be called when parsing arguments.
 string require_exists(const Logger& logger, const string& filename);
 
+/// Check if a file exists or is a URL htslib can open, and return its name (if
+/// so) or error.
+string require_exists_or_url(const Logger& logger, const string& filename);
+
 /// Error if a file looks like it's gzipped.
 /// Checks the filename for ending with ".gz"; doesn't actually open it
 /// or check the magic number.
@@ -884,6 +900,10 @@ string require_non_gzipped(const Logger& logger, const string& filename);
 /// Check if a file can be written to and return its name (if so) or error.
 /// Uses file_can_be_written() and is intended to be called when parsing arguments.
 string ensure_writable(const Logger& logger, const string& filename);
+
+/// Return the format and compression that htslib detects in a file.
+/// Error if the file cannot be read, or is standard input ("-").
+htsFormat detect_file_format(const Logger& logger, const string& filename);
 
 /// A special parser for thread count which errors if non-positive
 /// If max_threads is non-zero, it will also decrease to that maximum.

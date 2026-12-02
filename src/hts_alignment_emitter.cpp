@@ -10,7 +10,6 @@
 #include "alignment.hpp"
 #include "vg/io/json2pb.h"
 #include "algorithms/find_translation.hpp"
-#include "algorithms/md5_sum_path.hpp"
 #include <vg/io/hfile_cppstream.hpp>
 #include <vg/io/stream.hpp>
 #include "crash.hpp"
@@ -138,30 +137,16 @@ SequenceDictionary get_sequence_dictionary(const string& filename, const vector<
             std::string base_path_name = Paths::strip_subrange(sequence_name, &subrange);
 
             if (subrange == PathMetadata::NO_SUBRANGE) {
-                // We're a full path, check hash and length
+                // We're a full path, check length
 
-                auto hash_and_length = algorithms::md5_sum_path_with_length(graph, path);
-
-                if (sequence_md5_sum.empty()) {
-                    sequence_md5_sum = hash_and_length.first;
-                } else if (hash_and_length.first != sequence_md5_sum) {
-                    // Hash doesn't match. TODO: Account for construct upper-casing and masking and things.
-                    cerr << "error:[vg::get_sequence_dictionary] Graph contains a path " << sequence_name << " with MD5 sum " << hash_and_length.first
-                     << " but should have an MD5 sum of " << sequence_md5_sum;
-                    if (filename) {
-                        // Report the source file.
-                        cerr << " from sequence dictionary in " << *filename;
-                    }
-                    cerr << endl;
-                    exit(1);
-                }
+                int64_t path_length = graph.get_path_length(path);
 
                 if (length == -1) {
                     // We need to infer the length
-                    length = hash_and_length.second;
-                } else if (hash_and_length.second != length) {
+                    length = path_length;
+                } else if (path_length != length) {
                     // Length was given but doesn't match
-                    cerr << "error:[vg::get_sequence_dictionary] Graph contains a path " << sequence_name << " of length " << hash_and_length.second
+                    cerr << "error:[vg::get_sequence_dictionary] Graph contains a path " << sequence_name << " of length " << path_length
                          << " but should have a length of " << length;
                     if (filename) {
                         // Report the source file.
@@ -328,10 +313,8 @@ SequenceDictionary get_sequence_dictionary(const string& filename, const vector<
                 // TODO: Max into the length map right away.
                 input_names.push_back(base_name);
                 if (graph.get_subrange(path) == PathMetadata::NO_SUBRANGE) {
-                    // This is a full path so we can determine base length and hash now in one pass.
-                    auto hash_and_length = algorithms::md5_sum_path_with_length(graph, path);
-                    input_md5_sums.emplace(base_name, std::move(hash_and_length.first));
-                    input_lengths.emplace(base_name, hash_and_length.second);
+                    // This is a full path so we can determine base length now.
+                    input_lengths.emplace(base_name, graph.get_path_length(path));
                 } 
                 // And remember we are using it.
                 base_names.insert(base_name);
@@ -809,7 +792,11 @@ void HTSAlignmentEmitter::convert_paired(Alignment& aln1, Alignment& aln2, bam_h
     convert_alignment(aln2, cigar2, pos_rev2, pos2, path_name2);
     
     // Determine the TLEN for each read.
-    auto tlens = compute_template_lengths(pos1, cigar1, pos2, cigar2);
+    pair<int32_t, int32_t> tlens{0, 0};
+    if (!path_name1.empty() && path_name1 == path_name2
+        && aln1.path().mapping_size() && aln2.path().mapping_size()) {
+        tlens = compute_template_lengths(pos1, cigar1, pos2, cigar2);
+    }
         
     dest.emplace_back(alignment_to_bam(header,
                                        aln1,
@@ -903,6 +890,52 @@ void HTSAlignmentEmitter::emit_mapped_singles(vector<vector<Alignment>>&& alns_b
 
 }
 
+
+void emit_paired_group(AlignmentEmitter& emitter,
+    vector<pair<vector<Alignment>, vector<Alignment>>>&& alternatives, int64_t tlen_limit) {
+    if (auto* hts = dynamic_cast<HTSAlignmentEmitter*>(&emitter)) {
+        hts->emit_paired_group(std::move(alternatives), tlen_limit);
+    } else {
+        vector<Alignment> records;
+        for (auto& pair : alternatives) {
+            assert(!pair.first.empty() && !pair.second.empty());
+            records.emplace_back(std::move(pair.first.front()));
+            records.emplace_back(std::move(pair.second.front()));
+            for (size_t i = 1; i < pair.first.size(); ++i) records.emplace_back(std::move(pair.first[i]));
+            for (size_t i = 1; i < pair.second.size(); ++i) records.emplace_back(std::move(pair.second[i]));
+        }
+        emitter.emit_singles(std::move(records));
+    }
+}
+
+void HTSAlignmentEmitter::emit_paired_group(
+    vector<pair<vector<Alignment>, vector<Alignment>>>&& alternatives, int64_t tlen_limit) {
+    if (alternatives.empty()) return;
+    const size_t thread_number = omp_get_thread_num();
+    const auto& first = alternatives.front().first.front();
+    bam_hdr_t* header = ensure_header(first.read_group(), first.sample_name(), thread_number);
+    vector<bam1_t*> records;
+    for (auto& pair : alternatives) {
+        assert(!pair.first.empty() && !pair.second.empty());
+        const size_t begin = records.size();
+        convert_paired(pair.first.front(), pair.second.front(), header, tlen_limit, records);
+        // TLEN is undefined when a mate is unmapped or the reference names differ.
+        if (records[begin]->core.tid != records[begin + 1]->core.tid
+            || (records[begin]->core.flag & BAM_FUNMAP) || (records[begin + 1]->core.flag & BAM_FUNMAP)) {
+            records[begin]->core.isize = records[begin + 1]->core.isize = 0;
+        }
+        for (size_t i = 1; i < pair.first.size(); ++i) convert_unpaired(pair.first[i], header, records);
+        for (size_t i = 1; i < pair.second.size(); ++i) convert_unpaired(pair.second[i], header, records);
+        // Pair compatibility was determined by the caller, including inward-facing
+        // orientation. Do not replace it with the older distance-only heuristic.
+        const bool proper = get_annotation<bool>(pair.first.front(), "proper_pair");
+        for (size_t i = begin; i < records.size(); ++i) {
+            if (proper) records[i]->core.flag |= BAM_FPROPER_PAIR;
+            else records[i]->core.flag &= ~BAM_FPROPER_PAIR;
+        }
+    }
+    save_records(header, records, thread_number);
+}
 
 void HTSAlignmentEmitter::emit_pairs(vector<Alignment>&& aln1_batch,
                                      vector<Alignment>&& aln2_batch,

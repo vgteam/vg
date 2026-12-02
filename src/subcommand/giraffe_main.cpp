@@ -10,6 +10,7 @@
 #include <cassert>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <vector>
@@ -19,6 +20,7 @@
 
 #include "subcommand.hpp"
 #include "options.hpp"
+#include "giraffe_options.hpp"
 
 #include "../snarl_seed_clusterer.hpp"
 #include "../mapper.hpp"
@@ -26,6 +28,7 @@
 #include <vg/io/vpkg.hpp>
 #include <vg/io/stream.hpp>
 #include "../hts_alignment_emitter.hpp"
+#include "../tee_alignment_emitter.hpp"
 #include "../minimizer_mapper.hpp"
 #include "../index_registry.hpp"
 #include "../utility.hpp"
@@ -34,6 +37,7 @@
 #include <bdsg/overlays/overlay_helper.hpp>
 
 #include "../gbwtgraph_helper.hpp"
+#include "../recombinator.hpp"
 
 #include <gbwtgraph/gbz.h>
 #include <gbwtgraph/minimizer.h>
@@ -291,7 +295,7 @@ static std::unique_ptr<GroupedOptionGroup> get_options() {
         double_is_nonnegative
     );
     comp_opts.add_flag(
-        "no-dp", 'O',
+        "no-dp",
         &MinimizerMapper::do_dp,
         MinimizerMapper::default_do_dp,
         "disable all gapped alignment"
@@ -448,6 +452,12 @@ static std::unique_ptr<GroupedOptionGroup> get_options() {
         MinimizerMapper::default_max_indel_bases_per_base,
         "maximum indel length in a transition when chaining, per read base"
     );
+    chaining_opts.add_flag(
+        "allow-seed-overlap",
+        &MinimizerMapper::allow_seed_overlap,
+        MinimizerMapper::default_allow_seed_overlap,
+        "allow seeds to overlap when chaining"
+    );
     chaining_opts.add_range(
         "item-bonus",
         &MinimizerMapper::item_bonus,
@@ -480,15 +490,13 @@ static std::unique_ptr<GroupedOptionGroup> get_options() {
         "chain-score-threshold",
         &MinimizerMapper::chain_score_threshold,
         MinimizerMapper::default_chain_score_threshold,
-        "only align chains if their score is within this many points of the best score",
-        double_is_nonnegative
+        "only align chains if their score is within this many points of the best score"
     );
     chaining_opts.add_range(
         "target-alignment-attempts",
         &MinimizerMapper::target_alignment_attempts,
         MinimizerMapper::default_target_alignment_attempts,
-        "ignore score threshold (but not min score) to get this many chains aligned",
-        int_is_nonnegative
+        "ignore score threshold (but not min score) to get this many chains aligned"
     );
     chaining_opts.add_range(
         "min-chain-score-per-base",
@@ -616,12 +624,6 @@ static std::unique_ptr<GroupedOptionGroup> get_options() {
         "penalize candidate alignment scores this many points per softclipped base",
         double_is_nonnegative
     );
-    chaining_opts.add_flag(
-        "sort-by-chain-score",
-        &MinimizerMapper::sort_by_chain_score,
-        MinimizerMapper::default_sort_by_chain_score,
-        "order alignment candidates by chain score instead of base-level score"
-    );
     chaining_opts.add_range(
         "min-unique-node-fraction",
         &MinimizerMapper::min_unique_node_fraction,
@@ -633,307 +635,8 @@ static std::unique_ptr<GroupedOptionGroup> get_options() {
     return parser;
 }
 
-// Try stripping all suffixes in the vector, one at a time, and return on failure.
-std::string strip_suffixes(std::string filename, const std::vector<std::string>& suffixes) {
-    for (const std::string& suffix : suffixes) {
-        if (filename.length() > suffix.length() && filename.substr(filename.length() - suffix.length()) == suffix) {
-            filename = filename.substr(0, filename.length() - suffix.length());
-        } else {
-            break;
-        }
-    }
-    return filename;
-}
-
-/**
- * Make sure that variables set by options independently controlling the min
- * and max of something actually make sense as a min and max.
- */
-template<typename T> void enforce_min_max(const T& low, const std::string& low_option, const T& high, const std::string& high_option) {
-    if (low > high) {
-        logger.error() << "Empty range: --" << low_option << " of " << low << " exceeds --" << high_option << " of " << high << std::endl;
-    }
-}
-
-//----------------------------------------------------------------------------
-
-void help_giraffe(char** argv, const BaseOptionGroup& parser, const std::map<std::string, Preset>& presets, bool full_help) {
-    cerr << "usage:" << endl
-         << "  " << argv[0] << " giraffe -Z graph.gbz [-d graph.dist [-m graph.withzip.min -z graph.zipcodes]] <input options> [other options] > output.gam" << endl
-         << "  " << argv[0] << " giraffe -Z graph.gbz --haplotype-name graph.hapl --kff-name sample.kff <input options> [other options] > output.gam" << endl
-         << endl
-         << "Fast haplotype-aware read mapper." << endl
-         << endl;
-
-    cerr << "basic options:" << endl
-         << "  -Z, --gbz-name FILE           map to this GBZ graph" << endl
-         << "  -m, --minimizer-name FILE     use this minimizer index" << endl
-         << "  -z, --zipcode-name FILE       use these additional distance hints" << endl
-         << "  -d, --dist-name FILE          cluster using this distance index" << endl
-         << "  -p, --progress                show progress" << endl
-         << "  -t, --threads N               number of mapping threads to use" << endl
-         << "  -b, --parameter-preset NAME   set computational parameters [default]" << endl
-         << "                                (";
-    for (auto p = presets.begin(); p != presets.end(); ++p) {
-        // Announce each preset name, slash-separated
-        cerr << p->first;
-        auto next_p = p;
-        ++next_p;
-        if (next_p != presets.end()) {
-            // There's another preset.
-            cerr << " / ";
-        }
-    }
-    cerr << ")" << endl
-         << "  -h, --help                    print full help with all available options" << endl;
-
-    cerr << "input options:" << endl
-         << "  -G, --gam-in FILE             read and realign these GAM-format reads" << endl
-         << "  -f, --fastq-in FILE           read and align these FASTQ/FASTA-format reads" << endl
-         << "                                (two are allowed, one for each mate)" << endl
-         << "  -i, --interleaved             GAM/FASTQ/FASTA input is interleaved pairs," << endl
-         << "                                for paired-end alignment" << endl
-         << "      --comments-as-tags        treat comments in name lines as SAM-style tags" << endl
-         << "                                and annotate alignments with them" << endl
-         << "      --index-basename STR      name prefix for autodetected and generated" << endl
-         << "                                graph/index files (default: from graph and" << endl
-         << "                                sample)" << endl;
-
-    cerr << "haplotype sampling:" << endl
-         << "      --haplotype-sampling      use per-sample personalized graph (will be" << endl
-         << "                                built if not found)" << endl
-         << "      --haplotype-name FILE     sample from haplotype information in FILE" << endl
-         << "                                (implies --haplotype-sampling)" << endl
-         << "      --kff-name FILE           sample according to kmer counts in FILE (implies" << endl
-         << "                                --haplotype-sampling)" << endl
-         << "      --set-reference STR       include this sample as a reference" << endl
-         << "                                in the personalized graph (may repeat)" << endl
-         << "      --num-haplotypes N        haplotypes candidates to sample (default: " << IndexingParameters::haplotype_sampling_num_haplotypes << ")" << endl
-         << "      --no-diploid-sampling     turn off downsampling candidates to best diploid" << endl;
-
-    cerr << "alternate graphs:" << endl
-         << "  -x, --xg-name FILE            map to this graph (if no -Z / -g)," << endl
-         << "                                or use this graph for HTSLib output" << endl
-         << "  -g, --graph-name FILE         map to this GBWTGraph (if no -Z)" << endl
-         << "  -H, --gbwt-name FILE          use this GBWT index (when mapping to -x / -g)" << endl;
-
-    cerr << "output options:" << endl
-         << "  -N, --sample NAME             add this sample name" << endl
-         << "  -R, --read-group NAME         add this read group" << endl
-         << "  -o, --output-format NAME      output the alignments in NAME format [gam]" << endl
-         << "                                {gam / gaf / json / tsv / SAM / BAM / CRAM} " << endl
-         << "      --ref-paths FILE          ordered list of paths in the graph, one per line" << endl
-         << "                                or HTSlib .dict, for HTSLib @SQ headers" << endl
-         << "      --ref-name NAME           name of reference in the graph for HTSlib output" << endl
-         << "      --named-coordinates       make GAM/GAF output in named-segment (GFA) space" << endl;
-    if (full_help) {
-        cerr << "      --add-graph-aln           annotate linear formats with graph alignment" << endl
-             << "      --left-align              attempt to left-align indels in linear formats" << endl
-             << "                                in the GR tag as a cs-style difference string" << endl
-             << "      --off-ref-position        annotate off-reference mappings in HTSLib output" << endl
-             << "                                with the nearest reference position in NR tag" << endl
-             << "  -n, --discard                 discard all output alignments (for profiling)" << endl
-             << "      --output-basename NAME    write output to a GAM file with the given prefix" << endl
-             << "                                for each setting combination. Setting values for" << endl
-             << "                                many other options can be provided as ranges" << endl
-             << "                                in the format start[:end[:step]], with end" << endl
-             << "                                being inclusive." << endl
-             << "      --report-name FILE        write a TSV of output file and mapping speed" << endl
-             << "      --show-work               log how the mapper comes to its conclusions" << endl
-             << "                                about mapping locations (use one read at a time)" << endl;
-             
-    }
-
-    if (full_help) {
-        cerr << "Giraffe parameters:" << endl
-             << "  -E, --rec-mode                activate recombination-aware mode" << endl
-             << "      --no-rec-mode             deactivate recombination-aware mode" << endl
-             << "  -A, --rescue-algorithm NAME   use this rescue algorithm [dozeu]" << endl
-             << "                                {none / dozeu / gssw}" << endl
-             << "      --fragment-mean FLOAT     force fragment length distribution to have this" << endl
-             << "                                mean (requires --fragment-stdev)" << endl
-             << "      --fragment-stdev FLOAT    force fragment length distribution to have this" << endl
-             << "                                standard deviation (requires --fragment-mean)" << endl
-             << "      --set-refpos              set refpos field on reads" << endl
-             << "                                to reference path positions they visit" << endl
-             << "      --track-provenance        track how internal intermediate alignment" << endl
-             << "                                candidates were arrived at" << endl
-             << "      --track-correctness       track if internal intermediate alignment" << endl
-             << "                                candidates are correct" << endl
-             << "                                (implies --track-provenance)" << endl
-             << "      --track-position          coarsely track linear reference positions of" << endl
-             << "                                good intermediate alignment candidates" << endl
-             << "                                (implies --track-provenance)" << endl
-             << "      --haplotype-positions     index all haplotypes for position reporting" << endl;
-             
-
-        auto helps = parser.get_help();
-        print_table(helps, cerr);
-    }
-}
-
-//----------------------------------------------------------------------------
-
-int main_giraffe(int argc, char** argv) {
-
-    std::chrono::time_point<std::chrono::system_clock> launch = std::chrono::system_clock::now();
-
-    // For haplotype sampling.
-    gbwt::Verbosity::set(gbwt::Verbosity::SILENT);
-
-    // Set up to parse options
-    std::unique_ptr<GroupedOptionGroup> parser = get_options();
-
-    constexpr int OPT_OUTPUT_BASENAME = 1000;
-    constexpr int OPT_REPORT_NAME = 1001;
-    constexpr int OPT_SET_REFPOS = 1002;
-    constexpr int OPT_FRAGMENT_MEAN = 1003;
-    constexpr int OPT_FRAGMENT_STDEV = 1004;
-    constexpr int OPT_REF_PATHS = 1005;
-    constexpr int OPT_REF_NAME = 1006;
-    constexpr int OPT_NAMED_COORDINATES = 1011;
-    constexpr int OPT_ADD_GRAPH_ALIGNMENT = 1012;
-    constexpr int OPT_COMMENTS_AS_TAGS = 1013;
-    constexpr int OPT_OFF_REF_POSITION = 1014;
-    constexpr int OPT_LEFT_ALIGN = 1015;
-    constexpr int OPT_NO_REC_MODE = 1016;
-    constexpr int OPT_HAPLOTYPE_NAME = 1100;
-
-    constexpr int OPT_KFF_NAME = 1101;
-    constexpr int OPT_INDEX_BASENAME = 1102;
-    constexpr int OPT_SET_REFERENCE = 1103;
-    constexpr int OPT_HAPLOTYPE_SAMPLING = 1104;
-    constexpr int OPT_NUM_HAPLOTYPES = 1105;
-    constexpr int OPT_NO_DIPLOID_SAMPLING = 1106;
-
-    constexpr int OPT_TRACK_PROVENANCE = 1201;
-    constexpr int OPT_TRACK_CORRECTNESS = 1202;
-    constexpr int OPT_TRACK_POSITION = 1203;
-    constexpr int OPT_HAPLOTYPE_POSITIONS = 1204;
-    constexpr int OPT_SHOW_WORK = 1205;
-
-
-
-    // initialize parameters with their default options
-    
-    // This holds and manages finding our indexes.
-    IndexRegistry registry = VGIndexes::get_vg_index_registry();
-
-    // Indexes provided to IndexRegistry in the arguments. We do not apply them
-    // immediately, because we may want to do haplotype sampling. We need them
-    // indexed for lookup. We only support one file per index (FASTQs get
-    // handled separately).
-    std::unordered_map<string, string> provided_indexes;
-    string index_basename_guess, index_basename;
-
-    // For haplotype sampling.
-    string kff_filename;
-    bool haplotype_sampling_flag = false;
-    gbwtgraph::sample_name_set reference_samples;
-
-    string output_basename;
-    string report_name;
-    bool show_progress = false;
-    
-    // Main Giraffe program options struct
-    // Not really initialized until after we load all the indexes though...
-    GiraffeMainOptions main_options;
-    // Scoring options struct
-    ScoringOptions scoring_options;
-    // What GAM should we realign?
-    string gam_filename;
-    // What FASTQs should we align.
-    // Multiple FASTQs are interpreted as paired.
-    string fastq_filename_1;
-    string fastq_filename_2;
-    // Is the input interleaved/are we in paired-end mode?
-    bool interleaved = false;
-    // True if fastq_filename_2 or interleaved is set.
-    bool paired = false;
-    // True if the FASTQ's name line comments are SAM-style tags that we want to preserve
-    bool comments_as_tags = false;
-    string param_preset = "default";
-    // Attempt up to this many rescues of reads with no pairs
-    bool forced_rescue_attempts = false;
-    // Which rescue algorithm do we use?
-    MinimizerMapper::RescueAlgorithm rescue_algorithm = MinimizerMapper::rescue_dozeu;
-    //Did we force the fragment length distribution?
-    bool forced_mean = false;
-    //And if so what is it?
-    double fragment_mean = 0.0;
-    bool forced_stdev = false;
-    double fragment_stdev = 0.0;
-    // How many pairs should we be willing to buffer before giving up on fragment length estimation?
-    size_t MAX_BUFFERED_PAIRS = 100000;
-    // What sample name if any should we apply?
-    string sample_name;
-    // What read group if any should we apply?
-    string read_group;
-    // Should we set the alignment refpos fields?
-    bool set_refpos = MinimizerMapper::default_set_refpos;
-    // Should we track candidate provenance?
-    bool track_provenance = MinimizerMapper::default_track_provenance;
-    // Should we track candidate correctness?
-    bool track_correctness = MinimizerMapper::default_track_correctness;
-    // Should we track candidate position?
-    bool track_position = MinimizerMapper::default_track_position;
-    // Should we log our mapping decision making?
-    bool show_work = MinimizerMapper::default_show_work;
-    // Should we index all haplotypes for more informative logs and dumps?
-    bool haplotype_positions = MinimizerMapper::default_haplotype_positions;
-    // TODO: We could also add machinery to index particular haplotypes for
-    // debugging using positions on them.
-    
-    // Should we throw out our alignments instead of outputting them?
-    bool discard_alignments = false;
-    
-    // Chain all the ranges and get a function that loops over all combinations.
-    auto for_each_combo = parser->get_iterator();
-    
-
-    // Formats for alignment output.
-    std::string output_format = "GAM";
-    std::set<std::string> output_formats = { "GAM", "GAF", "JSON", "TSV", "SAM", "BAM", "CRAM" };
-
-    // For HTSlib formats, where do we get sequence header info?
-    std::string ref_paths_name;
-    // What assemblies shoudl we use when autodetecting reference paths?
-    std::unordered_set<std::string> reference_assembly_names;
-    // When surjecting, should we annotate the reads with the graph alignment?
-    bool add_graph_alignment = false;
-
-    // When surjecting, should we attempt to left-align relative to the reference?
-    bool left_align = false;
-    
-    // When surjecting, should we annotate the off-reference reads with the nearest reference position?
-    bool annotate_off_ref_position = false;
-
-    // For GAM format, should we report in named-segment space instead of node ID space?
-    bool named_coordinates = false;
-
-    // Are we mapping long reads or short reads? According to the parameter preset
-    bool map_long_reads = false;
-    
-    // User-provided option for whether to do recombination-aware mapping. 
-    //
-    // If true, use a minimizer index with paths in the payloads, and do
-    // recombination-aware chaining. If false, use minimizer-only payloads and
-    // don't do recombination-aware chaining.
-    std::optional<bool> rec_mode;
-
-    // Map algorithm names to rescue algorithms
-    std::map<std::string, MinimizerMapper::RescueAlgorithm> rescue_algorithms = {
-        { "none", MinimizerMapper::rescue_none },
-        { "dozeu", MinimizerMapper::rescue_dozeu },
-        { "gssw", MinimizerMapper::rescue_gssw },
-    };
-    std::map<MinimizerMapper::RescueAlgorithm, std::string> algorithm_names =  {
-        { MinimizerMapper::rescue_none, "none" },
-        { MinimizerMapper::rescue_dozeu, "dozeu" },
-        { MinimizerMapper::rescue_gssw, "gssw" },
-    };
-    //TODO: Right now there can be two versions of the distance index. This ensures that the correct minimizer type gets built
-
+/// vg giraffe's parameter presets, by name.
+static std::map<std::string, Preset> make_giraffe_presets() {
     // Map preset names to presets
     std::map<std::string, Preset> presets;
     // We have a fast preset that sets a bunch of stuff
@@ -985,8 +688,9 @@ int main_giraffe(int argc, char** argv) {
         .add_entry<double>("gap-scale", 0.27579)
         .add_entry<int>("rec-penalty", 2)
         .add_entry<int>("rec-consistency-bonus", 12)
-        .add_entry<double>("chain-score-threshold", 234.0)
-        .add_entry<int>("target-alignment-attempts", 2)
+        .add_entry<size_t>("chain-score-threshold", 234)
+        .add_entry<size_t>("target-alignment-attempts", 2)
+        .add_entry<double>("min-unique-node-fraction", 0.2)
         .add_entry<double>("min-chain-score-per-base", 0.24)
         .add_entry<size_t>("max-chains-per-tree", 3)
         .add_entry<int>("max-min-chain-score", 46)
@@ -1006,6 +710,32 @@ int main_giraffe(int argc, char** argv) {
         .add_entry<int>("wfa-max-max-mismatches", 15)
         .add_entry<int>("rec-penalty-aln", 28)
         .add_entry<bool>("prune-low-cplx", true);
+
+    // The "blat" preset maps BLAT-style queries of any length. It is hifi, but
+    // reports every copy that scores nearly as well as the best, up to 20, with
+    // MAPQ that does not depend on query length. It keeps hifi's chain score
+    // thresholds, so weak partial hits are still dropped. The first value a
+    // preset gives for an option wins, so these entries go before hifi's.
+    Preset blat;
+    blat
+        .add_entry<size_t>("max-multimaps", 20)
+        .add_entry<size_t>("max-alignments", 20)
+        // Nearby copies, such as a tandem array or SMN1 and SMN2, fall in one
+        // zipcode tree.
+        .add_entry<size_t>("max-chains-per-tree", 20)
+        // Keep aligning chains after a clear best one, so the other copies are
+        // found.
+        .add_entry<size_t>("target-alignment-attempts", 20)
+        // Compute MAPQ from scores rescaled to a 150 bp window, with no other
+        // scaling. This makes MAPQ independent of query length. hifi's 0.001
+        // scale gives a unique short query a low MAPQ.
+        .add_entry<double>("mapq-score-scale", 1)
+        .add_entry<size_t>("mapq-score-window", 150);
+    Preset hifi_entries = presets.at("hifi");
+    for (auto& entry : hifi_entries.entries) {
+        blat.entries.push_back(std::move(entry));
+    }
+    presets.emplace("blat", std::move(blat));
 
     Preset r10_base;
 
@@ -1030,7 +760,7 @@ int main_giraffe(int argc, char** argv) {
         .add_entry<double>("pad-zipcode-tree-score-threshold", 50.0)
         .add_entry<double>("zipcode-tree-coverage-threshold", 0.5)
         .add_entry<double>("zipcode-tree-scale", 2.0)
-        //Don't do gapless extension
+        // Don't do gapless extension
         .add_entry<size_t>("gapless-extension-limit", 0)
         .add_entry<int>("min-chaining-problems", 6)
         .add_entry<int>("max-chaining-problems", std::numeric_limits<int>::max())
@@ -1044,8 +774,9 @@ int main_giraffe(int argc, char** argv) {
         .add_entry<double>("gap-scale", 0.06759721757973396)
         .add_entry<int>("rec-penalty", 2)
         .add_entry<int>("rec-consistency-bonus", 13)
-        .add_entry<double>("chain-score-threshold", 160.0)
-        .add_entry<int>("target-alignment-attempts", 2)
+        .add_entry<size_t>("chain-score-threshold", 160)
+        .add_entry<size_t>("target-alignment-attempts", 2)
+        .add_entry<double>("min-unique-node-fraction", 0.2)
         .add_entry<size_t>("max-chains-per-tree", 3)
         // Lowering this can reduce wrong reads in mapping experiments, but
         // seems to *increase* miscalls; see
@@ -1104,11 +835,11 @@ int main_giraffe(int argc, char** argv) {
         .add_entry<double>("max-graph-lookback-bases-per-base", 0)
         .add_entry<size_t>("max-indel-bases", 1600)
         .add_entry<double>("max-indel-bases-per-base", 0)
-        .add_entry<double>("chain-score-threshold", 100.0)
+        .add_entry<size_t>("chain-score-threshold", 100)
         .add_entry<double>("min-chain-score-per-base", 0.01)
         .add_entry<int>("max-min-chain-score", 200.0)
         .add_entry<int>("item-bonus", 0)
-        .add_entry<int>("target-alignment-attempts", 3)
+        .add_entry<size_t>("target-alignment-attempts", 3)
         .add_entry<size_t>("max-chains-per-tree", 5)
         .add_entry<size_t>("max-alignments", 4)
         // Don't use the WFAExtender to connect anchors because it can take tenths of seconds sometimes.
@@ -1132,11 +863,433 @@ int main_giraffe(int argc, char** argv) {
         .add_entry<int>("max-chaining-problems", std::numeric_limits<int>::max())
         .add_entry<double>("max-graph-lookback-bases-per-base", 0)
         .add_entry<double>("max-indel-bases-per-base", 0)
-        .add_entry<int>("target-alignment-attempts", 4)
+        .add_entry<size_t>("target-alignment-attempts", 4)
         .add_entry<size_t>("max-chains-per-tree", 5)
         .add_entry<size_t>("max-alignments", 5);
-        
-   
+    return presets;
+}
+
+// Try stripping all suffixes in the vector, one at a time, and return on failure.
+std::string strip_suffixes(std::string filename, const std::vector<std::string>& suffixes) {
+    for (const std::string& suffix : suffixes) {
+        if (filename.length() > suffix.length() && filename.substr(filename.length() - suffix.length()) == suffix) {
+            filename = filename.substr(0, filename.length() - suffix.length());
+        } else {
+            break;
+        }
+    }
+    return filename;
+}
+
+/**
+ * Make sure that variables set by options independently controlling the min
+ * and max of something actually make sense as a min and max.
+ */
+template<typename T> void enforce_min_max(const T& low, const std::string& low_option, const T& high, const std::string& high_option) {
+    if (low > high) {
+        logger.error() << "Empty range: --" << low_option << " of " << low << " exceeds --" << high_option << " of " << high << std::endl;
+    }
+}
+
+namespace vg {
+namespace subcommand {
+
+std::vector<std::string> giraffe_preset_names() {
+    std::vector<std::string> names;
+    for (const auto& kv : make_giraffe_presets()) {
+        names.push_back(kv.first);
+    }
+    return names;
+}
+
+std::unique_ptr<GroupedOptionGroup> make_giraffe_parser(const GiraffeParameters& params) {
+    std::unique_ptr<GroupedOptionGroup> parser = get_options();
+    std::map<std::string, Preset> presets = make_giraffe_presets();
+    auto found = presets.find(params.preset);
+    if (found == presets.end()) {
+        logger.error() << "invalid parameter preset: " << params.preset << std::endl;
+    }
+    found->second.apply(*parser);
+
+    
+    std::vector<struct option> known;
+    parser->make_long_options(known);
+    std::map<std::string, const struct option*> by_name;
+    for (const struct option& o : known) {
+        if (o.name != nullptr) {
+            by_name.emplace(o.name, &o);
+        }
+    }
+
+    // Parse each option as if it came from the command line. The option's
+    // own type parses the value, and it replaces the preset's value.
+    // A flag that a preset turned on is turned off with its no- form, as on
+    // the command line.
+    for (const auto& kv : params.options) {
+        auto it = by_name.find(kv.first);
+        if (it == by_name.end()) {
+            logger.error() << "unknown option: --" << kv.first << std::endl;
+        }
+        const struct option& o = *it->second;
+        const bool is_flag = (o.has_arg == no_argument);
+        if (is_flag && !kv.second.empty()) {
+            logger.error() << "--" << kv.first << " is a flag and takes no value" << std::endl;
+        }
+        if (!parser->parse(o.val, is_flag ? nullptr : kv.second.c_str())) {
+            logger.error() << "could not set --" << kv.first << " to " << kv.second << std::endl;
+        }
+    }
+
+    return parser;
+}
+
+bool giraffe_preset_maps_long_reads(const std::string& preset) {
+    // TODO: Can we make the presets know if they are long read presets and not
+    // list their names here? What if someone manually turns on chaining?
+    return preset == "hifi" || preset == "r10" || preset == "blat";
+}
+
+bool giraffe_rec_mode(const gbwtgraph::DefaultMinimizerIndex& minimizer_index,
+                      bool map_long_reads, std::optional<bool> rec_mode) {
+    if (rec_mode.value_or(false) && !map_long_reads) {
+        // TODO: Get a better idea of if reads are long.
+        logger.error() << "Recombination-aware mode cannot be used with short reads yet." << std::endl;
+    }
+    bool default_rec_mode = map_long_reads &&
+        has_payload(minimizer_index, MinimizerIndexParameters::PAYLOAD_ZIPCODES_WITH_PATHS);
+    bool use_rec_mode = rec_mode.value_or(default_rec_mode);
+
+    // Recombination-aware mapping needs paths in the minimizer payload.
+    // Otherwise zipcodes alone are enough.
+    std::vector<MinimizerIndexParameters::PayloadType> allowed_payloads;
+    allowed_payloads.push_back(MinimizerIndexParameters::PAYLOAD_ZIPCODES_WITH_PATHS);
+    if (!use_rec_mode) {
+        allowed_payloads.push_back(MinimizerIndexParameters::PAYLOAD_ZIPCODES);
+    }
+    require_payload(minimizer_index, allowed_payloads);
+    return use_rec_mode;
+}
+
+void set_up_giraffe_mapper(GroupedOptionGroup& parser, bool use_rec_mode, MinimizerMapper& mapper) {
+    ScoringOptions scoring_options;
+    parser.apply(mapper);
+    parser.apply(scoring_options);
+
+    enforce_min_max(mapper.wfa_max_mismatches, "wfa-max-mismatches",
+                    mapper.wfa_max_max_mismatches, "wfa-max-max-mismatches");
+    enforce_min_max(mapper.wfa_distance, "wfa-distance",
+                    mapper.wfa_max_distance, "wfa-max-distance");
+    enforce_min_max(mapper.min_chaining_problems, "min-chaining-problems",
+                    mapper.max_chaining_problems, "max-chaining-problems");
+    enforce_min_max(mapper.min_extensions, "min-extensions",
+                    mapper.max_extensions, "max-extensions");
+
+    mapper.set_alignment_scores(scoring_options.match, scoring_options.mismatch,
+        scoring_options.gap_open, scoring_options.gap_extend, scoring_options.full_length_bonus);
+    mapper.use_payload_paths &= use_rec_mode;
+}
+
+
+} // namespace subcommand
+} // namespace vg
+
+// Tries to set the given haplotype sampling preset in `IndexingParameters`.
+void apply_haplotype_sampling_preset(std::string_view preset_name, Logger& logger) {
+    auto preset = Recombinator::Parameters::parse_preset(preset_name);
+    if (preset) {
+        IndexingParameters::haplotype_sampling_preset = *preset;
+    } else {
+        logger.error() << "unknown haplotype sampling preset: " << preset_name << std::endl;
+    }
+}
+
+//----------------------------------------------------------------------------
+
+void help_giraffe(char** argv, const BaseOptionGroup& parser, const std::map<std::string, Preset>& presets, bool full_help) {
+    cerr << "usage:" << endl
+         << "  " << argv[0] << " giraffe -Z graph.gbz [-d graph.dist [-m graph.withzip.min -z graph.zipcodes]] <input options> [other options] > output.gam" << endl
+         << "  " << argv[0] << " giraffe -Z graph.gbz --haplotype-name graph.hapl --kff-name sample.kff <input options> [other options] > output.gam" << endl
+         << endl
+         << "Fast haplotype-aware read mapper." << endl
+         << endl;
+
+    cerr << "basic options:" << endl
+         << "  -Z, --gbz-name FILE           map to this GBZ graph" << endl
+         << "  -m, --minimizer-name FILE     use this minimizer index" << endl
+         << "  -z, --zipcode-name FILE       use these additional distance hints" << endl
+         << "  -d, --dist-name FILE          cluster using this distance index" << endl
+         << "  -p, --progress                show progress" << endl
+         << "  -t, --threads N               number of mapping threads to use" << endl
+         << "  -b, --parameter-preset NAME   set computational parameters [default]" << endl
+         << "                                (";
+    for (auto p = presets.begin(); p != presets.end(); ++p) {
+        // Announce each preset name, slash-separated
+        cerr << p->first;
+        auto next_p = p;
+        ++next_p;
+        if (next_p != presets.end()) {
+            // There's another preset.
+            cerr << " / ";
+        }
+    }
+    cerr << ")" << endl
+         << "  -h, --help                    print full help with all available options" << endl;
+
+    cerr << "input options:" << endl
+         << "  -G, --gam-in FILE             read and realign these GAM-format reads" << endl
+         << "  -f, --fastq-in FILE           read and align these FASTQ/FASTA-format reads" << endl
+         << "                                (two are allowed, one for each mate)" << endl
+         << "  -i, --interleaved             GAM/FASTQ/FASTA input is interleaved pairs," << endl
+         << "                                for paired-end alignment" << endl
+         << "      --comments-as-tags        treat comments in name lines as SAM-style tags" << endl
+         << "                                and annotate alignments with them" << endl
+         << "      --index-basename STR      name prefix for autodetected and generated" << endl
+         << "                                graph/index files (default: from graph and" << endl
+         << "                                sample)" << endl;
+
+    cerr << "haplotype sampling:" << endl
+         << "      --haplotype-sampling      use per-sample personalized graph (will be" << endl
+         << "                                built if not found)" << endl
+         << "      --haplotype-name FILE     sample from haplotype information in FILE" << endl
+         << "                                (implies --haplotype-sampling)" << endl
+         << "      --kff-name FILE           sample according to kmer counts in FILE (implies" << endl
+         << "                                --haplotype-sampling)" << endl
+         << "      --set-reference STR       include this sample as a reference" << endl
+         << "                                in the personalized graph (may repeat)" << endl
+         << "      --sampling-preset STR     use this haplotype sampling preset" << endl
+         << "                                " << Recombinator::Parameters::preset_list(" / ") << endl
+         << "      --num-haplotypes N        override the number of sampled haplotypes" << endl
+         << "      --no-diploid-sampling     turn off downsampling candidates to best diploid" << endl;
+
+    cerr << "alternate graphs:" << endl
+         << "  -x, --xg-name FILE            map to this graph (if no -Z / -g)," << endl
+         << "                                or use this graph for HTSLib output" << endl
+         << "  -g, --graph-name FILE         map to this GBWTGraph (if no -Z)" << endl
+         << "  -H, --gbwt-name FILE          use this GBWT index (when mapping to -x / -g)" << endl;
+
+    cerr << "output options:" << endl
+         << "  -N, --sample NAME             add this sample name" << endl
+         << "  -R, --read-group NAME         add this read group" << endl
+         << "  -o, --output-format NAME      write the alignments to standard output in" << endl
+         << "                                NAME format [gam]" << endl
+         << "                                {gam / gaf / json / tsv / SAM / BAM / CRAM} " << endl
+         << "  -O, --output-file FILE        write the alignments to FILE instead of standard" << endl
+         << "                                output. File must have a supported extension." << endl
+         << "                                {gam / gaf / json / tsv / sam / bam / cram}" << endl
+         << "                                (may repeat, one file per format)" << endl
+         << "      --ref-paths FILE          ordered list of paths in the graph, one per line" << endl
+         << "                                or HTSlib .dict, for HTSLib @SQ headers" << endl
+         << "      --ref-name NAME           name of reference in the graph for HTSlib output" << endl
+         << "      --named-coordinates       make GAM/GAF output in named-segment (GFA) space" << endl;
+    if (full_help) {
+        cerr << "      --add-graph-aln           annotate linear formats with graph alignment" << endl
+             << "      --left-align              attempt to left-align indels in linear formats" << endl
+             << "                                in the GR tag as a cs-style difference string" << endl
+             << "      --off-ref-position        annotate off-reference mappings in HTSLib output" << endl
+             << "                                with the nearest reference position in NR tag" << endl
+             << "  -n, --discard                 discard all output alignments (for profiling)" << endl
+             << "      --report-name FILE        write a TSV of output files and mapping speed" << endl
+             << "      --show-work               log how the mapper comes to its conclusions" << endl
+             << "                                about mapping locations (use one read at a time)" << endl
+             << endl
+             << "Setting values for many options can be provided as ranges in the format" << endl
+             << "start[:end[:step]], with end being inclusive. This maps the reads for each"
+             << "combination of values, to files with the settings added before the extension." << endl;
+             
+    }
+
+    if (full_help) {
+        cerr << "Giraffe parameters:" << endl
+             << "  -E, --rec-mode                activate recombination-aware mode" << endl
+             << "      --no-rec-mode             deactivate recombination-aware mode" << endl
+             << "  -A, --rescue-algorithm NAME   use this rescue algorithm [dozeu]" << endl
+             << "                                {none / dozeu / gssw}" << endl
+             << "      --fragment-mean FLOAT     force fragment length distribution to have this" << endl
+             << "                                mean (requires --fragment-stdev)" << endl
+             << "      --fragment-stdev FLOAT    force fragment length distribution to have this" << endl
+             << "                                standard deviation (requires --fragment-mean)" << endl
+             << "      --set-refpos              set refpos field on reads" << endl
+             << "                                to reference path positions they visit" << endl
+             << "      --track-provenance        track how internal intermediate alignment" << endl
+             << "                                candidates were arrived at" << endl
+             << "      --track-correctness       track if internal intermediate alignment" << endl
+             << "                                candidates are correct" << endl
+             << "                                (implies --track-provenance)" << endl
+             << "      --track-position          coarsely track linear reference positions of" << endl
+             << "                                good intermediate alignment candidates" << endl
+             << "                                (implies --track-provenance)" << endl
+             << "      --haplotype-positions     index all haplotypes for position reporting" << endl;
+             
+
+        auto helps = parser.get_help();
+        print_table(helps, cerr);
+    }
+}
+
+//----------------------------------------------------------------------------
+
+int main_giraffe(int argc, char** argv) {
+
+    std::chrono::time_point<std::chrono::system_clock> launch = std::chrono::system_clock::now();
+
+    // For haplotype sampling.
+    gbwt::Verbosity::set(gbwt::Verbosity::SILENT);
+
+    // Set up to parse options
+    std::unique_ptr<GroupedOptionGroup> parser = get_options();
+
+    constexpr int OPT_REPORT_NAME = 1001;
+    constexpr int OPT_SET_REFPOS = 1002;
+    constexpr int OPT_FRAGMENT_MEAN = 1003;
+    constexpr int OPT_FRAGMENT_STDEV = 1004;
+    constexpr int OPT_REF_PATHS = 1005;
+    constexpr int OPT_REF_NAME = 1006;
+    constexpr int OPT_NAMED_COORDINATES = 1011;
+    constexpr int OPT_ADD_GRAPH_ALIGNMENT = 1012;
+    constexpr int OPT_COMMENTS_AS_TAGS = 1013;
+    constexpr int OPT_OFF_REF_POSITION = 1014;
+    constexpr int OPT_LEFT_ALIGN = 1015;
+    constexpr int OPT_NO_REC_MODE = 1016;
+    constexpr int OPT_HAPLOTYPE_NAME = 1100;
+
+    constexpr int OPT_KFF_NAME = 1101;
+    constexpr int OPT_INDEX_BASENAME = 1102;
+    constexpr int OPT_SET_REFERENCE = 1103;
+    constexpr int OPT_HAPLOTYPE_SAMPLING = 1104;
+    constexpr int OPT_SAMPLING_PRESET = 1105;
+    constexpr int OPT_NUM_HAPLOTYPES = 1106;
+    constexpr int OPT_NO_DIPLOID_SAMPLING = 1107;
+
+    constexpr int OPT_TRACK_PROVENANCE = 1201;
+    constexpr int OPT_TRACK_CORRECTNESS = 1202;
+    constexpr int OPT_TRACK_POSITION = 1203;
+    constexpr int OPT_HAPLOTYPE_POSITIONS = 1204;
+    constexpr int OPT_SHOW_WORK = 1205;
+
+
+
+    // initialize parameters with their default options
+    
+    // This holds and manages finding our indexes.
+    IndexRegistry registry = VGIndexes::get_vg_index_registry();
+
+    // Indexes provided to IndexRegistry in the arguments. We do not apply them
+    // immediately, because we may want to do haplotype sampling. We need them
+    // indexed for lookup. We only support one file per index (FASTQs get
+    // handled separately).
+    std::unordered_map<string, string> provided_indexes;
+    string index_basename_guess, index_basename;
+
+    // For haplotype sampling.
+    string kff_filename;
+    bool haplotype_sampling_flag = false;
+    gbwtgraph::sample_name_set reference_samples;
+
+    string report_name;
+    bool show_progress = false;
+    
+    // Main Giraffe program options struct
+    // Not really initialized until after we load all the indexes though...
+    GiraffeMainOptions main_options;
+    // What GAM should we realign?
+    string gam_filename;
+    // What FASTQs should we align.
+    // Multiple FASTQs are interpreted as paired.
+    string fastq_filename_1;
+    string fastq_filename_2;
+    // Is the input interleaved/are we in paired-end mode?
+    bool interleaved = false;
+    // True if fastq_filename_2 or interleaved is set.
+    bool paired = false;
+    // True if the FASTQ's name line comments are SAM-style tags that we want to preserve
+    bool comments_as_tags = false;
+    string param_preset = "default";
+    // Attempt up to this many rescues of reads with no pairs
+    bool forced_rescue_attempts = false;
+    // Which rescue algorithm do we use?
+    MinimizerMapper::RescueAlgorithm rescue_algorithm = MinimizerMapper::rescue_dozeu;
+    //Did we force the fragment length distribution?
+    bool forced_mean = false;
+    //And if so what is it?
+    double fragment_mean = 0.0;
+    bool forced_stdev = false;
+    double fragment_stdev = 0.0;
+    // How many pairs should we be willing to buffer before giving up on fragment length estimation?
+    size_t MAX_BUFFERED_PAIRS = 100000;
+    // What sample name if any should we apply?
+    string sample_name;
+    // What read group if any should we apply?
+    string read_group;
+    // Should we set the alignment refpos fields?
+    bool set_refpos = MinimizerMapper::default_set_refpos;
+    // Should we track candidate provenance?
+    bool track_provenance = MinimizerMapper::default_track_provenance;
+    // Should we track candidate correctness?
+    bool track_correctness = MinimizerMapper::default_track_correctness;
+    // Should we track candidate position?
+    bool track_position = MinimizerMapper::default_track_position;
+    // Should we log our mapping decision making?
+    bool show_work = MinimizerMapper::default_show_work;
+    // Should we index all haplotypes for more informative logs and dumps?
+    bool haplotype_positions = MinimizerMapper::default_haplotype_positions;
+    // TODO: We could also add machinery to index particular haplotypes for
+    // debugging using positions on them.
+    
+    // Should we throw out our alignments instead of outputting them?
+    bool discard_alignments = false;
+    
+    // Chain all the ranges and get a function that loops over all combinations.
+    auto for_each_combo = parser->get_iterator();
+    
+
+    // Format for alignment output to standard output, if set.
+    std::optional<std::string> output_format;
+    // Files to write alignments to instead of standard output.
+    std::vector<std::string> output_file_names;
+    // Formats for alignment output.
+    std::set<std::string> output_formats = { "GAM", "GAF", "JSON", "TSV", "SAM", "BAM", "CRAM" };
+
+    // For HTSlib formats, where do we get sequence header info?
+    std::string ref_paths_name;
+    // What assemblies shoudl we use when autodetecting reference paths?
+    std::unordered_set<std::string> reference_assembly_names;
+    // When surjecting, should we annotate the reads with the graph alignment?
+    bool add_graph_alignment = false;
+
+    // When surjecting, should we attempt to left-align relative to the reference?
+    bool left_align = false;
+    
+    // When surjecting, should we annotate the off-reference reads with the nearest reference position?
+    bool annotate_off_ref_position = false;
+
+    // For GAM format, should we report in named-segment space instead of node ID space?
+    bool named_coordinates = false;
+
+    // Are we mapping long reads or short reads? According to the parameter preset
+    bool map_long_reads = false;
+    
+    // User-provided option for whether to do recombination-aware mapping. 
+    //
+    // If true, use a minimizer index with paths in the payloads, and do
+    // recombination-aware chaining. If false, use minimizer-only payloads and
+    // don't do recombination-aware chaining.
+    std::optional<bool> rec_mode;
+
+    // Map algorithm names to rescue algorithms
+    std::map<std::string, MinimizerMapper::RescueAlgorithm> rescue_algorithms = {
+        { "none", MinimizerMapper::rescue_none },
+        { "dozeu", MinimizerMapper::rescue_dozeu },
+        { "gssw", MinimizerMapper::rescue_gssw },
+    };
+    std::map<MinimizerMapper::RescueAlgorithm, std::string> algorithm_names =  {
+        { MinimizerMapper::rescue_none, "none" },
+        { MinimizerMapper::rescue_dozeu, "dozeu" },
+        { MinimizerMapper::rescue_gssw, "gssw" },
+    };
+    //TODO: Right now there can be two versions of the distance index. This ensures that the correct minimizer type gets built
+
+    std::map<std::string, Preset> presets = make_giraffe_presets();
+
     std::vector<struct option> long_options =
     {
         {"help", no_argument, 0, 'h'},
@@ -1153,6 +1306,7 @@ int main_giraffe(int argc, char** argv) {
         {"haplotype-name", required_argument, 0, OPT_HAPLOTYPE_NAME},
         {"kff-name", required_argument, 0, OPT_KFF_NAME},
         {"set-reference", required_argument, 0, OPT_SET_REFERENCE},
+        {"sampling-preset", required_argument, 0, OPT_SAMPLING_PRESET},
         {"num-haplotypes", required_argument, 0, OPT_NUM_HAPLOTYPES},
         {"no-diploid-sampling", no_argument, 0, OPT_NO_DIPLOID_SAMPLING},
         {"gam-in", required_argument, 0, 'G'},
@@ -1168,8 +1322,8 @@ int main_giraffe(int argc, char** argv) {
         {"off-ref-position", no_argument, 0, OPT_OFF_REF_POSITION},
         {"left-align", no_argument, 0, OPT_LEFT_ALIGN},
         {"named-coordinates", no_argument, 0, OPT_NAMED_COORDINATES},
+        {"output-file", required_argument, 0, 'O'},
         {"discard", no_argument, 0, 'n'},
-        {"output-basename", required_argument, 0, OPT_OUTPUT_BASENAME},
         {"report-name", required_argument, 0, OPT_REPORT_NAME},
         {"parameter-preset", required_argument, 0, 'b'},
         {"rec-mode", no_argument, 0, 'E'},
@@ -1188,7 +1342,7 @@ int main_giraffe(int argc, char** argv) {
     parser->make_long_options(long_options);
     long_options.push_back({0, 0, 0, 0});
     
-    std::string short_options = "h?Z:x:g:H:m:z:d:pG:f:iN:R:o:nb:t:A:E";
+    std::string short_options = "h?Z:x:g:H:m:z:d:pG:f:iN:R:o:O:nb:t:A:E";
     parser->make_short_options(short_options);
 
     if (argc == 2) {
@@ -1287,6 +1441,10 @@ int main_giraffe(int argc, char** argv) {
                 reference_samples.insert(optarg);
                 break;
 
+            case OPT_SAMPLING_PRESET:
+                apply_haplotype_sampling_preset(optarg, logger);
+                break;
+
             case OPT_NUM_HAPLOTYPES:
                 IndexingParameters::haplotype_sampling_num_haplotypes = parse<size_t>(optarg);
                 if (IndexingParameters::haplotype_sampling_num_haplotypes == 0) {
@@ -1327,15 +1485,7 @@ int main_giraffe(int argc, char** argv) {
                 break;
 
             case 'o':
-                {
-                    output_format = optarg;
-                    for (char& c : output_format) {
-                        c = std::toupper(c);
-                    }
-                    if (output_formats.find(output_format) == output_formats.end()) {
-                        logger.error() << "Invalid output format: " << output_format << std::endl;
-                    }
-                }
+                output_format = vg::toUppercase(optarg);
                 break;
                 
             case OPT_REF_PATHS:
@@ -1348,6 +1498,10 @@ int main_giraffe(int argc, char** argv) {
 
             case OPT_NAMED_COORDINATES:
                 named_coordinates = true;
+                break;
+
+            case 'O':
+                output_file_names.push_back(optarg);
                 break;
                 
             case OPT_ADD_GRAPH_ALIGNMENT:
@@ -1366,9 +1520,6 @@ int main_giraffe(int argc, char** argv) {
                 discard_alignments = true;
                 break;
                 
-            case OPT_OUTPUT_BASENAME:
-                output_basename = optarg;
-                break;
 
             case OPT_REPORT_NAME:
                 report_name = ensure_writable(logger, optarg);
@@ -1388,11 +1539,15 @@ int main_giraffe(int argc, char** argv) {
                         found->second.apply(*parser);
                     }
                 }
-                // TODO: Can we make the presets know if they are long read
-                // presets and not list their names here? What if someone
-                // manually turns on chaining?
-                if (param_preset == "hifi" || param_preset == "r10") {
+                if (giraffe_preset_maps_long_reads(param_preset)) {
                     map_long_reads = true;
+                }
+                // TODO: We would have to move all haplotype sampling options
+                // to option groups to include them in parameter presets.
+                if (param_preset == "hifi") {
+                    apply_haplotype_sampling_preset("hifi", logger);
+                } else if (param_preset == "r10") {
+                    apply_haplotype_sampling_preset("ont", logger);
                 }
                 break;
             case 'E':
@@ -1466,7 +1621,6 @@ int main_giraffe(int argc, char** argv) {
         }
     }
 
-   
     // Get positional arguments before validating user intent
     if (have_input_file(optind, argc, argv)) {
         // Must be the FASTA, but check.
@@ -1528,21 +1682,53 @@ int main_giraffe(int argc, char** argv) {
         require_exists(logger, type_and_filename.second);
     }
     
-    // Decide if we are outputting to an htslib format
-    bool hts_output = (output_format == "SAM" || output_format == "BAM" || output_format == "CRAM");
+    if (output_format && !output_file_names.empty()) {
+        logger.error() << "-o/--output-format only applies to standard output."
+                       << " Format for -O/--output-file is autodetected from the extension."
+                       << std::endl;
+    }
+    if (discard_alignments && !output_file_names.empty()) {
+        logger.error() << "Cannot discard alignments (-n) and also write them "
+                       << "to -O/--output-file." << std::endl;
+    }
+
+    // Map each output format to the file to write it to.
+    std::unordered_map<std::string, std::string> output_files;
+    if (output_file_names.empty()) {
+        std::string format = output_format.value_or("GAM");
+        if (output_formats.find(format) == output_formats.end()) {
+            logger.error() << "Invalid output format: " << format << std::endl;
+        }
+        output_files.emplace(format, "-");
+    }
+    for (const std::string& file_name : output_file_names) {
+        std::string format = vg::toUppercase(split_ext(file_name).second);
+        if (output_formats.find(format) == output_formats.end()) {
+            logger.error() << "Output file " << file_name << " must have an alignment format as its extension: "
+                           << join_delim(std::vector<std::string>(output_formats.begin(), output_formats.end()), ' ')
+                           << std::endl;
+        }
+        auto found = output_files.find(format);
+        if (found != output_files.end()) {
+            // It's convenient for us to have one file per format, and the user
+            // probably wouldn't try to generate the same file twice on
+            // purpose.
+            logger.error() << "Command line asked for " << format << " in both " << found->second
+                           << " and " << file_name << ". Probably only one was really intended."<< std::endl;
+        }
+        output_files.emplace_hint(found, format, file_name);
+    }
+
+    // Decide if we are outputting to an htslib format, and so need to surject.
+    bool hts_output = output_files.count("SAM") || output_files.count("BAM") || output_files.count("CRAM");
     
     if (!ref_paths_name.empty() && !hts_output) {
         logger.warn() << "Reference path file (--ref-paths) is only used "
-                      << "when output format (-o) is SAM, BAM, or CRAM." << std::endl;
+                      << "when writing SAM, BAM, or CRAM." << std::endl;
     }
     if (!reference_assembly_names.empty() && !hts_output) {
         logger.warn() << "Reference assembly names (--ref-name) are only used "
-                      << "when output format (-o) is SAM, BAM, or CRAM." << std::endl;
-    }
-    
-    if (output_format != "GAM" && !output_basename.empty()) {
-        logger.error() << "Using an output basename (--output-basename) "
-                       << "only makes sense for GAM format (-o GAM)." << std::endl;
+                      << "when writing SAM, BAM, or CRAM." << std::endl;
     }
     
     if (interleaved && !fastq_filename_2.empty()) {
@@ -1581,6 +1767,27 @@ int main_giraffe(int argc, char** argv) {
         // The user has specifically asked fro recombination-aware mapping on short reads, which isn't available.
         // TODO: Get a better idea of if reads are long.
         logger.error() << "Recombination-aware mode cannot be used with short reads yet." << endl;
+    }
+
+    // TODO: We don't have an O(1) way to find out if we are going to visit multiple parameter combinations.
+    size_t combinations = 0;
+    for_each_combo([&]() {
+        ++combinations;
+    });
+    if (combinations > 1) {
+        logger.info() << "Going to run " << combinations << " parameter combinations" << std::endl;
+    }
+    if (combinations == 1) {
+        // We're going to use the actual filenames specified on the command
+        // line, so make sure we can write to them before loading the indexes.
+        for (const std::string& file_name : output_file_names) {
+            if (file_name != "-") {
+                // We're unusual in using "-" to represent standard output;
+                // usually it represents standard input, so the checker thinks
+                // it can't be writable.
+                ensure_writable(logger, file_name);
+            }
+        }
     }
     
     // Use all the provided indexes
@@ -1824,21 +2031,9 @@ int main_giraffe(int argc, char** argv) {
     }
     minimizer_index = vg::io::VPKG::load_one<gbwtgraph::DefaultMinimizerIndex>(registry.require(minimizer_indexname).at(0));
 
-    // Decide if we want to do recombination-aware mapping by default, based on whether we can.
-    
-    // Whether to use recombination-aware mapping if the user did not set the option.
-    // Can't be a constant because it has to depend on the haplotype count in the index.
-    bool default_rec_mode = has_payload(*minimizer_index, MinimizerIndexParameters::PAYLOAD_ZIPCODES_WITH_PATHS) && map_long_reads;
-
-    std::vector<MinimizerIndexParameters::PayloadType> allowed_payloads;
-    allowed_payloads.push_back(MinimizerIndexParameters::PAYLOAD_ZIPCODES_WITH_PATHS);
-    if (!rec_mode.value_or(default_rec_mode)) {
-        // If we're not doing recombination-aware mapping, we can also accept a
-        // payload without path info, as long as it still has zipcodes.
-        allowed_payloads.push_back(MinimizerIndexParameters::PAYLOAD_ZIPCODES);
-    }
-    // Make sure we have a usable minimizer index payload.
-    require_payload(*minimizer_index, allowed_payloads);
+    // Decide on recombination-aware mapping, and make sure we have a usable
+    // minimizer index payload for it.
+    bool use_rec_mode = giraffe_rec_mode(*minimizer_index, map_long_reads, rec_mode);
     
     // Grab the zipcodes
     if (show_progress) {
@@ -1961,36 +2156,40 @@ int main_giraffe(int argc, char** argv) {
         // Open the report
         report.open(report_name);
         // Add a header
-        report << "#file\treads/second/thread" << endl;
+        report << "#";
+        for (const auto& format_and_file : output_files) {
+            report << format_and_file.first << " file\t";
+        }
+        report << "reads/second/thread" << endl;
     }
 
     // We need to loop over all the ranges...
     for_each_combo([&]() {
     
-        // Work out where to send the output. Default to stdout.
-        string output_filename = "-";
-        if (!output_basename.empty()) {
-            // Compose a name using all the parameters.
-            stringstream s;
-            
-            s << output_basename;
-            
-            if (interleaved) {
-                s << "-i";
+        // Generate file names with the variable settings (if any) before the extension.
+        std::unordered_map<std::string, std::string> tick_output_files;
+        for (const auto& format_and_file : output_files) {
+            std::string file_name = format_and_file.second;
+            if (file_name != "-") {
+                std::pair<std::string, std::string> parts = split_ext(file_name);
+                std::stringstream name_stream;
+                name_stream << parts.first;
+                parser->print_options(name_stream, OptionFormat::SLUG);
+                name_stream << "." << parts.second;
+                file_name = name_stream.str();
+                ensure_writable(logger, file_name);
             }
-            // Make a slug of the other options
-            parser->print_options(s, OptionFormat::SLUG);
-            s << ".gam";
-            
-            output_filename = s.str();
+            tick_output_files.emplace(format_and_file.first, file_name);
         }
     
         if (show_progress) {
             if (discard_alignments) {
                 logger.info() << "Discarding output alignments" << endl;
             } else {
-                logger.info() << "Mapping reads to \"" << output_filename
-                              << "\" (" << output_format << ")" << endl;
+                for (const auto& format_and_file : tick_output_files) {
+                    logger.info() << "Mapping reads to \"" << format_and_file.second
+                                  << "\" (" << format_and_file.first << ")" << endl;
+                }
             }
         }
 
@@ -1998,25 +2197,8 @@ int main_giraffe(int argc, char** argv) {
         if (show_progress) {
             parser->print_options(cerr);
         }
-        parser->apply(minimizer_mapper);
+        set_up_giraffe_mapper(*parser, use_rec_mode, minimizer_mapper);
         parser->apply(main_options);
-        parser->apply(scoring_options);
-
-        // Make sure that options that represent ranges are sensible, nonempty
-        // ranges.
-        //
-        // TODO: It would be nice if we did this earlier when setting up the
-        // option ranges to iterate, to make it happen before indexing/index
-        // loading, but then we'd have to know how to do the comparison on the
-        // range objects themselves.
-        enforce_min_max(minimizer_mapper.wfa_max_mismatches, "wfa-max-mismatches",
-                        minimizer_mapper.wfa_max_max_mismatches, "wfa-max-max-mismatches");
-        enforce_min_max(minimizer_mapper.wfa_distance, "wfa-distance",
-                        minimizer_mapper.wfa_max_distance, "wfa-max-distance");
-        enforce_min_max(minimizer_mapper.min_chaining_problems, "min-chaining-problems",
-                        minimizer_mapper.max_chaining_problems, "max-chaining-problems");
-        enforce_min_max(minimizer_mapper.min_extensions, "min-extensions",
-                        minimizer_mapper.max_extensions, "max-extensions");
 
         // Make a line of JSON about our command line options.
         // We may embed it in the output file later.
@@ -2080,18 +2262,13 @@ int main_giraffe(int argc, char** argv) {
             report_string("rescue-algorithm", algorithm_names[rescue_algorithm]);
         }
         minimizer_mapper.rescue_algorithm = rescue_algorithm;
-        report_paired_flag("rec-mode", rec_mode.value_or(default_rec_mode));
-        minimizer_mapper.use_payload_paths &= rec_mode.value_or(default_rec_mode);
+        report_paired_flag("rec-mode", use_rec_mode);
         
 
         params_json << "}" << std::endl;
 
         minimizer_mapper.sample_name = sample_name;
         minimizer_mapper.read_group = read_group;
-
-        // Apply scoring parameters, after they have been parsed
-        minimizer_mapper.set_alignment_scores(scoring_options.match, scoring_options.mismatch, 
-            scoring_options.gap_open, scoring_options.gap_extend, scoring_options.full_length_bonus);
 
         // Work out the number of threads we will have
         size_t thread_count = omp_get_max_threads();
@@ -2203,22 +2380,37 @@ int main_giraffe(int argc, char** argv) {
                     flags |= ALIGNMENT_EMITTER_FLAG_HTS_LEFT_ALIGN;
                 }
                 
-                // We send along the positional graph when we have it, and otherwise we send the GBWTGraph which is sufficient for GAF output.
-                // TODO: What if we need both a positional graph and a NamedNodeBackTranslation???
-                const HandleGraph* emitter_graph = path_position_graph ? (const HandleGraph*)path_position_graph : (const HandleGraph*)&(gbz->graph);
-                alignment_emitter = get_alignment_emitter(
-                    output_filename, output_format,
-                    paths, thread_count, emitter_graph, flags
-                );
+                std::vector<unique_ptr<AlignmentEmitter>> output_emitters;
+                for (const auto& format_and_file : tick_output_files) {
+                    const std::string& format = format_and_file.first;
+                    // To surject, we need a positional graph. But for GAF/GAM
+                    // in named segment space, we need a graph that knows about
+                    // the named node back-translation, so we can't use the
+                    // positional graph all the time.
+                    bool is_hts = (format == "SAM" || format == "BAM" || format == "CRAM");
+                    const HandleGraph* emitter_graph = is_hts ? (const HandleGraph*)path_position_graph
+                                                              : (const HandleGraph*)&(gbz->graph);
+                    output_emitters.push_back(get_alignment_emitter(
+                        format_and_file.second, format,
+                        paths, thread_count, emitter_graph, flags
+                    ));
+                }
 
                 // Emit GAF header lines now, if applicable.
-                // TODO: We should have a function that can take any graph and any alignment emitter
-                // and determine if there is any header information it can emit.
-                io::GafAlignmentEmitter* gaf_emitter = dynamic_cast<io::GafAlignmentEmitter*>(alignment_emitter.get());
-                if (gaf_emitter != nullptr) {
-                    gbwtgraph::GraphName graph_name = gbz->graph_name();
-                    std::vector<std::string> header_lines = graph_name.gaf_header_lines();
-                    gaf_emitter->emit_header_lines(header_lines);
+                // TODO: Redesign this to be a more general way to pass header information to formats.
+                for (auto& emitter : output_emitters) {
+                    io::GafAlignmentEmitter* gaf_emitter = dynamic_cast<io::GafAlignmentEmitter*>(emitter.get());
+                    if (gaf_emitter != nullptr) {
+                        gbwtgraph::GraphName graph_name = gbz->graph_name();
+                        std::vector<std::string> header_lines = graph_name.gaf_header_lines();
+                        gaf_emitter->emit_header_lines(header_lines);
+                    }
+                }
+
+                if (output_emitters.size() == 1) {
+                    alignment_emitter = std::move(output_emitters.front());
+                } else {
+                    alignment_emitter = make_unique<TeeAlignmentEmitter>(std::move(output_emitters));
                 }
             }
 
@@ -2333,7 +2525,7 @@ int main_giraffe(int argc, char** argv) {
                             // numeric_limits<int64_t>::max() doesn't.
                             int64_t tlen_limit = 0;
                             if (hts_output && minimizer_mapper.fragment_distr_is_finalized()) {
-                                 tlen_limit = minimizer_mapper.get_fragment_length_mean() + 6 * minimizer_mapper.get_fragment_length_stdev();
+                                 tlen_limit = minimizer_mapper.get_fragment_length_mean() + FragmentLengthDistribution::DEFAULT_FRAGMENT_LENGTH_STD_DEVS * minimizer_mapper.get_fragment_length_stdev();
                             }
                             // Emit it
                             alignment_emitter->emit_mapped_pair(std::move(mapped_pairs.first), std::move(mapped_pairs.second), tlen_limit);
@@ -2390,7 +2582,7 @@ int main_giraffe(int argc, char** argv) {
                         // Work out whether it could be properly paired or not, if that is relevant.
                         int64_t tlen_limit = 0;
                         if (hts_output && minimizer_mapper.fragment_distr_is_finalized()) {
-                             tlen_limit = minimizer_mapper.get_fragment_length_mean() + 6 * minimizer_mapper.get_fragment_length_stdev();
+                             tlen_limit = minimizer_mapper.get_fragment_length_mean() + FragmentLengthDistribution::DEFAULT_FRAGMENT_LENGTH_STD_DEVS * minimizer_mapper.get_fragment_length_stdev();
                         }
                         // Emit the read
                         alignment_emitter->emit_mapped_pair(std::move(mapped_pairs.first), std::move(mapped_pairs.second), tlen_limit);
@@ -2558,11 +2750,14 @@ int main_giraffe(int argc, char** argv) {
         
         
         if (report) {
-            // Log output filename and mapping speed in reads/second/thread to report TSV
-            report << output_filename << "\t" << reads_per_second_per_thread << endl;
+            // Log output filenames and mapping speed in reads/second/thread to report TSV
+            for (const auto& format_and_file : output_files) {
+                report << tick_output_files.at(format_and_file.first) << "\t";
+            }
+            report << reads_per_second_per_thread << endl;
         }
     });
-        
+
     return 0;
 }
 

@@ -146,7 +146,7 @@ The first step is to clone the vg repository:
     git clone --recursive https://github.com/vgteam/vg.git
     cd vg
 
-#### Mac: Install Dependencies
+#### Mac: Install and Update Dependencies
 
 VG depends on a number of packages being installed on the system where it is being built. Dependencies can be installed using either [MacPorts](https://www.macports.org/install.php) or [Homebrew](http://brew.sh/).
 
@@ -175,6 +175,52 @@ As with Linux, you can add `-j16` or other numbers at the end to run multiple bu
 **Note that static binaries cannot yet be built for Mac.**
 
 The vg Mac build targets whatever the current version of Apple Clang is, and whatever version of Apple Clang is provided by our Github Actions Mac CI system. If your Clang is up to date and vg does not build for you, please open an issue.
+
+### Mac: Check Compiler
+
+Before doing these steps, check that your Clang version is 21.0 or higher:
+
+```
+clang -v
+```
+
+To update it, first list the available software updates:
+
+```
+softwareupdate --list
+```
+
+Look for an entry whose label starts with `Command Line Tools for Xcode`. If no `Command Line Tools for Xcode` update is shown, that means your compiler should be the latest one available.
+
+``` 
+Software Update found the following new or updated software:
+* Label: Command Line Tools for Xcode 26.5-26.5
+	Title: Command Line Tools for Xcode 26.5, Version: 26.5, Size: 920416KiB, Recommended: YES, 
+* Label: Command Line Tools for Xcode 26.6-26.6
+	Title: Command Line Tools for Xcode 26.6, Version: 26.6, Size: 920431KiB, Recommended: YES, 
+* Label: Safari27.2TahoeAuto-27.2
+	Title: Safari, Version: 27.2, Size: 250130KiB, Recommended: YES, 
+* Label: macOS Tahoe 26.7.2-25G332
+	Title: macOS Tahoe 26.7.2, Version: 26.7.2, Size: 2994108KiB, Recommended: YES, Action: restart,
+```
+
+In the above example, the label is 'Command Line Tools for Xcode 26.5-26.5'.
+
+Then, install the update with that label:
+
+
+You can also install the update by opening System Settings -> General in the left sidebar -> Software Update -> Update Now
+
+> [!NOTE]
+> The Software Update panel will display whether a Command Line Tools update is going to be installed.
+
+If you have the full Xcode app installed and selected, update Xcode from the App Store instead.
+
+To confirm that your complier is 21.0 or higher, run:
+
+```    
+clang -v
+```
 
 #### Mac: Run
 
@@ -210,6 +256,19 @@ So, after migrating to an ARM Mac using e.g. Apple's migration tools:
 If you still experience build problems after this, delete the whole checkout and check out the code again.
 
 Whether or not that helps, please then [open an issue](https://github.com/vgteam/vg/issues/new) so we can help fix the build.
+
+### Build Options
+The vg `Makefile` supports some build options.
+
+You can pass `jemalloc=off` on the command line to turn off the `jemalloc` allocator and use the system allocator.
+
+You can pass `mimalloc=on` to use the `mimalloc` allocator instead.
+
+You can pass `curl=on` to build htslib with networking support (which requires libcurl, which does Bad Things in static builds when they are taken to different machines).
+
+You can pass `s3=on` to build htslib with networking support *and* S3 support (which additionally requires libcrypto).
+
+Note that the vg build system won't know to *re*build htslib; if you want to change these settings, make sure to `rm lib/libhts.a` first.
 
 ## Usage
 

@@ -14,6 +14,7 @@
 #include <functional>
 #include <limits>
 #include <queue>
+#include <optional>
 
 #include "aligner.hpp"
 #include "crash.hpp"
@@ -34,6 +35,20 @@ using namespace std;
      * Assumes the alignments actually go with the graph; the caller is
      * repsonsible for ensuring that e.g. all nodes referenced by the
      * alignments actually exist.
+     *
+     * Each input graph alignment may be primary or secondary. Surjection
+     * classifies target-path placements locally: overlapping alternatives
+     * are secondary, while disjoint read pieces may be supplementary when
+     * supplementary reporting is enabled.
+     *
+     * A supplementary group consists of one non-supplementary placement
+     * and the supplementary pieces associated with that placement. SA tags
+     * link these members to each other; locally classified secondary
+     * alternatives are not members of the group.
+     *
+     * Outputs also inherit secondary status from their input. A supplementary
+     * piece of a secondary input is therefore both secondary and supplementary.
+     * This inherited status is separate from local alternative classification.
      */
     class Surjector : public AlignerClient {
     public:
@@ -84,6 +99,106 @@ using namespace std;
                                   bool allow_negative_scores = false,
                                   bool preserve_deletions = false) const;
         
+        /// Jointly surject alternative graph placements of one unpaired read.
+        ///
+        /// For each input placement, find candidate alignments on the selected
+        /// target paths. Each candidate contains one non-supplementary alignment
+        /// and any supplementary pieces. Rank candidates by the non-supplementary
+        /// alignment's score; supplementary scores do not contribute.
+        ///
+        /// Return the winning candidate first and mark other candidates secondary.
+        /// Supplementary pieces inherit their candidate's secondary status.
+        ///
+        /// Haplotype quality compares candidates from the same input placement.
+        /// Final mapping quality (global quality) compares all candidates and is
+        /// capped by the input primary alignment's MAPQ when available.
+        ///
+        /// Paired and mapper-provided supplementary inputs are not supported.
+        vector<Alignment> surject_diploid(const vector<Alignment>& placements,
+                                         const unordered_set<path_handle_t>& paths,
+                                         bool allow_negative_scores = false,
+                                         bool preserve_deletions = false) const;
+
+        /// Cap for computed diploid haplotype and global qualities
+        int32_t max_diploid_mapping_quality = 60;
+
+        /// Fixed fragment model, supplied after learning or directly by a caller.
+        /// The standard deviation must be positive; parameters must be finite.
+        struct DiploidFragmentModel {
+            double mean = 0.0;
+            double stddev = 1.0;
+        };
+
+        /// Pair compatibility and scoring configuration; no learning occurs here.
+        struct DiploidPairingParameters {
+            /// Maximum fragment length in bases; zero means unlimited.
+            int64_t maximum_fragment_length = 0;
+
+            /// Fragment length distribution used for scoring.
+            /// If absent, pairs are scored using alignment scores alone.
+            optional<DiploidFragmentModel> fragment_model;
+        };
+
+        /// A paired surjection result containing both mates' alignments and supplementary pieces.
+        /// The alignments have their final flags, mapping qualities, and mate links.
+        struct DiploidPairResult {
+            /// Index of the original graph-placement pair in the input placements vector.
+            size_t source_pair_index = 0;
+
+            /// Mate 1: non-supplementary alignment first, followed by supplementary pieces.
+            /// Contains one unmapped alignment if this mate has no placement.
+            vector<Alignment> first;
+
+            /// Mate 2
+            vector<Alignment> second;
+
+            /// Sum of the non-supplementary alignment scores, including the
+            /// fragment length penalty when a model is supplied.
+            double score = 0.0;
+
+            /// Whether the pair passed the path, orientation, and distance checks.
+            bool compatible = false;
+        };
+
+        /// Surject all graph placements of one read pair.
+        /// Returns the winning pair first, followed by secondary alternatives.
+        ///
+        /// placements: the alternative graph placements of one fragment, each as
+        /// (mate 1, mate 2) with reciprocal fragment links. Exactly one pair is
+        /// primary; the rest are secondary on both mates. All placements of a mate
+        /// must share its name, sequence, and qualities. Supplementary alignments
+        /// are not allowed in the input.
+        ///
+        /// paths: the target paths to surject onto.
+        ///
+        /// parameters: the maximum fragment length and an optional fragment length
+        /// model for scoring.
+        ///
+        /// Each mate is paired only with its partner from the same input placement.
+        /// A pair is compatible if both mates land on the same target path, facing
+        /// each other, within the maximum fragment length (mates may overlap).
+        /// Each mate's MAPQ is capped by its original primary input MAPQ,
+        /// unless that value is 255 (unavailable).
+        ///
+        /// If no pair is compatible, returns one improper pair with MAPQ 0, chosen
+        /// by most mapped mates and then total alignment score. Empty input returns
+        /// an empty vector.
+        vector<DiploidPairResult> surject_diploid_paired(
+            const vector<pair<Alignment, Alignment>>& placements,
+            const unordered_set<path_handle_t>& paths,
+            const DiploidPairingParameters& parameters,
+            bool allow_negative_scores = false, bool preserve_deletions = false) const;
+
+        /// Get a fragment length for learning from a surject_diploid_paired() result.
+        ///
+        /// Returns the outer reference span of the first (best) pair, or nullopt if
+        /// that pair should not be used for learning: it is the incompatible fallback,
+        /// either mate has supplementary pieces, or either mate's output or original
+        /// input MAPQ is below min_diploid_fragment_mapping_quality. An unavailable
+        /// original input MAPQ (255) is also rejected. Empty input returns nullopt.
+        optional<int64_t> diploid_fragment_length(const vector<DiploidPairResult>& candidates) const;
+        int32_t min_diploid_fragment_mapping_quality = 20;
+
         /// Same semantics as with alignments except that connections are always
         /// preserved as splices. The output consists of a multipath alignment with
         /// a single path, separated by splices (either from large deletions or from
@@ -254,6 +369,9 @@ using namespace std;
         mutable atomic_flag warned_about_subgraph_size = ATOMIC_FLAG_INIT;
         
         bool prune_suspicious_anchors = false;
+        /// Remove anchors contained entirely within mapper-declared read tails.
+        /// Tail coordinates are relative to the stored read sequence.
+        bool prune_tail_region_anchors = false;
         int64_t max_tail_anchor_prune = 4;
         static constexpr int64_t DEFAULT_MAX_SLIDE = 6;
         /// Declare an anchor suspicious if it appears again at any offset up
@@ -304,14 +422,59 @@ using namespace std;
         
     protected:
 
+        /// One candidate target-path placement of a read, used during diploid selection.
+        /// Unpaired and paired diploid selection rank these to choose primary and
+        /// secondary output; until then, the alignments in pieces do not have
+        /// their final flags or MAPQs.
+        struct DiploidCandidate {
+            /// Non-supplementary alignment first, followed by its supplementary pieces.
+            vector<Alignment> pieces;
+
+            /// Target-path name, offset, and orientation for each corresponding piece.
+            vector<tuple<string, int64_t, bool>> positions;
+
+            /// Serialized input graph path, used to break ties between placements.
+            string source_path;
+
+            /// Whether this is the preferred target placement for its input placement.
+            bool preferred = false;
+
+            /// Phred-scaled confidence in the preferred target rather than the
+            /// other targets for the same input placement.
+            int32_t haplotype_quality = 0;
+        };
+        vector<DiploidCandidate> diploid_candidates(const Alignment& source,
+            const unordered_set<path_handle_t>& paths, bool allow_negative_scores,
+            bool preserve_deletions) const;
+
+        /// Return the outer reference span of a compatible inward-facing pair, else nullopt.
+        /// Uses the same mapped reference bounds as SAM TLEN, excluding terminal gaps/clips.
+        optional<int64_t> diploid_pair_span(const Alignment& first, const Alignment& second,
+                                          int64_t maximum_fragment_length) const;
+
+        /// Return the sum of the mate alignment scores, minus the fragment length
+        /// penalty when a model is supplied. The caller must check compatibility first.
+        double score_diploid_pair(const Alignment& first, const Alignment& second,
+                                  int64_t fragment_length,
+                                  const DiploidPairingParameters& parameters) const;
+
+        /// Remove SA tags from the alignment's stored SAM tags.
+        static void clear_diploid_sa(Alignment& alignment);
+
         /// Do the extra score setup for the DP-only Aligner.
         void set_dp_alignment_scores(const int8_t* score_matrix, int8_t gap_open, int8_t gap_extend, int8_t full_length_bonus);
         
+        /// When candidate_groups is provided, keep all candidate placements on the
+        /// target paths and store their indices in alns_out as groups.
+        /// Each group starts with a non-supplementary alignment, followed by its
+        /// supplementary pieces. Secondary alternative placements get separate groups.
+        /// candidate_groups can only be used with Alignment input, not multipath input.
         void surject_internal(const Alignment* source_aln, const multipath_alignment_t* source_mp_aln,
                               vector<Alignment>* alns_out, vector<multipath_alignment_t>* mp_alns_out,
                               const unordered_set<path_handle_t>& paths,
                               vector<tuple<string, int64_t, bool>>& positions_out,
-                              bool allow_negative_scores, bool preserve_deletions) const;
+                              bool allow_negative_scores, bool preserve_deletions,
+                              vector<vector<size_t>>* candidate_groups = nullptr) const;
         
         vector<pair<Alignment, pair<step_handle_t, step_handle_t>>>
         realigning_surject(const PathPositionHandleGraph* graph, const Alignment& source,
@@ -357,8 +520,19 @@ using namespace std;
                                           vector<pair<step_handle_t, step_handle_t>>& ref_chunks,
                                           vector<tuple<size_t, size_t, int32_t>>& connections) const;
         
+        /// Return true if the anchor sequence occurs again at a start position
+        /// within max_slide bases in the read or on its target path.
+        ///
+        /// Search radius is min(max_slide, 2 * anchor span), measured in
+        /// read bases (query sequence) for the read search and reference
+        /// bases (target-path sequence) for the path search.
+        bool anchor_has_nearby_repeat(
+            const string& sequence, const path_chunk_t& chunk,
+            const pair<step_handle_t, step_handle_t>& step_range) const;
+
         void prune_and_trim_anchors(const string& sequence, vector<path_chunk_t>& path_chunks,
-                                    vector<pair<step_handle_t, step_handle_t>>& step_ranges) const;
+                                    vector<pair<step_handle_t, step_handle_t>>& step_ranges,
+                                    size_t left_tail_length = 0, size_t right_tail_length = 0) const;
         
         /// Compute the widest end-inclusive interval of path positions that
         /// the realigned sequence could align to, or an interval where start >
@@ -397,17 +571,31 @@ using namespace std;
         template<class AlnType>
         string path_score_annotations(const unordered_map<pair<path_handle_t, bool>, vector<pair<AlnType, pair<step_handle_t, step_handle_t>>>>& surjections) const;
         
-        // helpers to choose one among supplementary alignments to be the primary
+        // helpers to choose one alignment as primary and classify the alternatives
+        /// Select the highest-scoring surjection as the local primary.
+        ///
+        /// Non-primary surjections that overlap the primary's query interval by more
+        /// than disjoint_interval_allowable_overlap are retained as secondary.
+        /// Disjoint surjections are retained as supplementary when
+        /// report_supplementary is enabled and are otherwise omitted.
+        ///
+        /// Classifies candidates relative to one input placement, without
+        /// accounting for whether that input was itself secondary.
+        /// Places the selected primary first and preserves the relative
+        /// order of the remaining retained candidates.
         template<class AlnType>
         void choose_primary_internal(vector<pair<AlnType, pair<step_handle_t, step_handle_t>>>& surjections,
-                                     const function<void(AlnType&)>& annotate_supplementary) const;
+                                     const function<void(AlnType&)>& annotate_supplementary,
+                                     const function<void(AlnType&)>& annotate_secondary) const;
         void choose_primary(vector<pair<Alignment, pair<step_handle_t, step_handle_t>>>& surjections) const {
             function<void(Alignment&)> annotate_supplementary = [](Alignment& aln) { set_annotation<bool>(aln, "supplementary", true); };
-            choose_primary_internal(surjections, annotate_supplementary);
+            function<void(Alignment&)> annotate_secondary = [](Alignment& aln) { aln.set_is_secondary(true); };
+            choose_primary_internal(surjections, annotate_supplementary, annotate_secondary);
         }
         void choose_primary(vector<pair<multipath_alignment_t, pair<step_handle_t, step_handle_t>>>& surjections) const {
             function<void(multipath_alignment_t&)> annotate_supplementary = [](multipath_alignment_t& mp_aln) { mp_aln.set_annotation("supplementary", true); };
-            choose_primary_internal(surjections, annotate_supplementary);
+            function<void(multipath_alignment_t&)> annotate_secondary = [](multipath_alignment_t& mp_aln) { mp_aln.set_annotation("secondary", true); };
+            choose_primary_internal(surjections, annotate_supplementary, annotate_secondary);
         }
         
         vector<tuple<Alignment, size_t, size_t>> generate_hard_clipped_alignments(const Alignment& source) const;
@@ -453,7 +641,10 @@ using namespace std;
         vector<pair<path_handle_t, bool>> 
         supplementary_cover(const unordered_map<pair<path_handle_t, bool>, vector<pair<AlnType, pair<step_handle_t, step_handle_t>>>>& surjections) const;
         
-        // identify the strand that has the best alignment to choose it as the primary, optionally restrict to a subset of strands
+        /// Select the path and orientation with the best combined score from its
+        /// local primary alignment and supplementary pieces.
+        /// If among_strands is provided, consider only the path/orientation pairs it contains.
+        /// Secondary alternatives contribute to neither the score nor the overlap penalty.
         template<class AlnType>
         pair<path_handle_t, bool> choose_primary_strand(const unordered_map<pair<path_handle_t, bool>, vector<pair<AlnType, pair<step_handle_t, step_handle_t>>>>& surjections,
                                                         const unordered_set<pair<path_handle_t, bool>>* among_strands = nullptr) const;
@@ -968,7 +1159,12 @@ using namespace std;
 
     template<class AlnType>
     void Surjector::choose_primary_internal(vector<pair<AlnType, pair<step_handle_t, step_handle_t>>>& surjections,
-                                            const function<void(AlnType&)>& annotate_supplementary) const {
+                                            const function<void(AlnType&)>& annotate_supplementary,
+                                            const function<void(AlnType&)>& annotate_secondary) const {
+        // Classify alternatives relative to this input placement.
+        for (auto& surjection : surjections) {
+            set_is_secondary(surjection.first, false);
+        }
         if (surjections.size() > 1) {
             size_t opt_idx = 0;
             int32_t opt_score = get_score(surjections.front().first);
@@ -979,10 +1175,37 @@ using namespace std;
                     opt_idx = i;
                 }
             }
-            
-            for (size_t i = 0; i < surjections.size(); ++i) {
-                if (i != opt_idx) {
+
+            // Put the local primary first, preserving alternative order.
+            std::rotate(surjections.begin(), surjections.begin() + opt_idx,
+                        surjections.begin() + opt_idx + 1);
+            opt_idx = 0;
+            const auto best_interval = aligned_interval(surjections[opt_idx].first);
+
+            // Iterate backward so supplementaries can be removed safely.
+            for (size_t i = surjections.size(); i-- > 0;) {
+                if (i == opt_idx) {
+                    continue;
+                }
+                // Compare query coverage
+                const auto interval = aligned_interval(surjections[i].first);
+                const int64_t query_overlap = max<int64_t>(
+                    0,
+                    min(best_interval.second, interval.second)
+                    - max(best_interval.first, interval.first));
+
+                // TODO: This makes overlapping alternatives secondary even when
+                // multimap_to_all_paths is off, which says secondaries are opt-in.
+                // TODO: What if two supplementaries overlap each other? Only
+                // overlap with the primary is checked.
+                if (query_overlap > disjoint_interval_allowable_overlap) {
+                    annotate_secondary(surjections[i].first);
+                }
+                else if (report_supplementary) {
                     annotate_supplementary(surjections[i].first);
+                }
+                else {
+                    surjections.erase(surjections.begin() + i);
                 }
             }
         }
@@ -1109,13 +1332,19 @@ using namespace std;
             if (among_strands && !among_strands->count(strand_surjections.first)) {
                 continue;
             }
+            vector<pair<AlnType, pair<step_handle_t, step_handle_t>>> scoring_surjections;
+            scoring_surjections.reserve(strand_surjections.second.size());
             int32_t total_score = 0;
             for (const auto& surjection : strand_surjections.second) {
+                if (get_is_secondary(surjection.first)) {
+                    continue;
+                }
+                scoring_surjections.push_back(surjection);
                 total_score += get_score(surjection.first);
             }
-            // approximate the score from overlapping alignments
+            // Approximate the overlap penalty among the primary and supplementary pieces.
             // TODO: it would be possible to make this exact
-            total_score -= total_overlap(strand_surjections.second) * get_aligner()->scorer->match;
+            total_score -= total_overlap(scoring_surjections) * get_aligner()->scorer->match;
             
             if (total_score >= score) {
 #ifdef debug_anchored_surject
@@ -1139,6 +1368,11 @@ using namespace std;
         for (const auto& strand_surjection : strand_surjections) {            
             for (size_t i = 0; i < strand_surjection.second.size(); ++i) {
                 const auto& surjection = strand_surjection.second[i];
+                // Use only local primary and supplementary alignments to cover the read;
+                // exclude secondary alternative placements.
+                if (get_is_secondary(surjection.first)) {
+                    continue;
+                }
                 auto interval = aligned_interval(surjection.first);
                 if (interval.first < interval.second) {
                     intervals.emplace_back(interval.first, interval.second, strand_surjection.first.first, strand_surjection.first.second, i);
