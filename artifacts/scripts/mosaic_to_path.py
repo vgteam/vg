@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rebuild the strands of a mosaic and check them against the graph and the VCF.
 
-Inputs: the mosaic of `vg call --mosaic-out`, with or without `--mosaic-exact`; the graph's
+Inputs: the mosaic of `vg call --mosaic-out` (version 6); the graph's
 paths, from `vg paths -x GRAPH -A`; optionally the graph, from `vg view -g GRAPH`, for its edges
 and its nodes' bases; and optionally the VCF of the same run, which needs the graph.
 
@@ -597,8 +597,8 @@ def main():
         f = line.rstrip('\n').split('\t')
         if f[0] == '#reference':
             reference_names += f[1:]
-        elif f[0] == '#mosaic-version' and f[1] not in ('5', '6'):
-            print(f"  FAIL  mosaic version {f[1]} is not one this script reads (5 or 6)")
+        elif f[0] == '#mosaic-version' and f[1] != '6':
+            print(f"  FAIL  mosaic version {f[1]} is not the one this script reads (6)")
             return 1
         elif f[0] in ('H', 'A'):
             (h_rows if f[0] == 'H' else a_rows)[(f[1], f[2], f[3])].append(f)

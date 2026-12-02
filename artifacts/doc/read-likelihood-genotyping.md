@@ -1025,7 +1025,7 @@ The file is tab-separated. Header lines start with `#` and are identified by the
 
 | Key | Meaning |
 |---|---|
-| `#mosaic-version` | the format version: 5, or 6 for a file with `A` rows (see [Called alleles](#called-alleles---mosaic-exact)) |
+| `#mosaic-version` | the format version, 6 (see [Called alleles](#called-alleles)) |
 | `#graph` | the input graph |
 | `#sample` | the sample name, set with `--sample` |
 | `#reference` | a reference path that positions refer to, one line for each, except gRef fragments |
@@ -1089,8 +1089,7 @@ crosses it, and is otherwise a row that cannot be walked. A strand can also carr
 than its haplotype at a site, as a
 [mutation](read-likelihood-linkage-model.md#mutation-and-escape), and its segment then names that
 haplotype, whose walk spells the haplotype's allele there rather than the strand's.
-`--mosaic-exact` adds the rows that give the strand's own allele at such sites (see
-[Called alleles](#called-alleles---mosaic-exact)).
+The `A` rows give the strand's own allele at such sites (see [Called alleles](#called-alleles)).
 
 Three options change how the rows are formed, and the header records each choice:
 
@@ -1103,16 +1102,15 @@ Three options change how the rows are formed, and the header records each choice
   walk crosses them by the rule above. `--mosaic-break-unexplained` writes a `*` row for them
   instead.
 
-#### Called alleles (`--mosaic-exact`)
+#### Called alleles
 
 The walk the `H` rows expand to takes each panel haplotype's own allele at every site. The strand
 was called with another allele where it carries a
 [mutation](read-likelihood-linkage-model.md#mutation-and-escape) of its haplotype, where its
 haplotype is an [unknown allele](read-likelihood-linkage-model.md#mutation-and-escape), where the
 allele is one [no panel haplotype carries](read-likelihood-direct-genotyping.md), and at a site
-with no record that lies on a segment of a haplotype with another allele. With `--mosaic-exact` the
-file also has rows that start with `A`, which put the strand's own alleles on that walk, and its
-version is 6. The `H` rows are the same with and without the option.
+with no record that lies on a segment of a haplotype with another allele. The file also has rows
+that start with `A`, which put the strand's own alleles on that walk.
 
 An `A` row gives one stretch of one strand. There are two kinds:
 
@@ -1201,8 +1199,8 @@ crosses such a site is reported as a difference.
 `--graph-out FILE` writes the input graph with the sample's strands as paths of a new sample, and
 `--gaf-out FILE` writes the input alignments with the strand of each read. Each can be used
 alone. Both need a GBZ whose haplotypes are the panel and the phase (`--phased`); the run is refused
-where the graph already has the new sample. The strands are those of the [exact
-mosaic](#called-alleles---mosaic-exact), which either option makes exact, so its paths are the
+where the graph already has the new sample. The strands are those the
+[mosaic](#called-alleles) gives, computed whether or not it is written, so its paths are the
 strands `mosaic_to_path.py` rebuilds from the mosaic. The graph used for calling does not change.
 
 **The graph** is written as GFA, with the node IDs of the input graph. It has the components of the
@@ -1491,7 +1489,7 @@ The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `-
 | [Re-genotyping](#re-genotyping-from-the-phase) | `--regenotype`, `--no-regenotype`, `--regeno-temper`, `--regeno-ceiling`, `--regeno-passes`, `--regeno-haploid`, `--no-regeno-haploid` |
 | [Quality fields](#options-that-change-the-fields) | `--no-share-quality`, `--depth-quality`, `--min-confidence` |
 | [Allele merging](#options-that-change-the-fields) | `--cluster`, `--cluster-min-len` |
-| [Mosaic](#mosaic---mosaic-out) | `--mosaic-out`, `--mosaic-patch-gaps`, `--no-mosaic-patch-gaps`, `--no-mosaic-nested`, `--mosaic-break-unexplained`, `--mosaic-exact` |
+| [Mosaic](#mosaic---mosaic-out) | `--mosaic-out`, `--mosaic-patch-gaps`, `--no-mosaic-patch-gaps`, `--no-mosaic-nested`, `--mosaic-break-unexplained` |
 | [Output graph and GAF](#output-graph-and-gaf---graph-out---gaf-out) | `--graph-out`, `--gaf-out`, `--graph-out-split`, `--graph-out-uncompressed`, `--check-output` |
 | [Anchors](#assembly-anchors---anchors-out) | `--anchors-out`, `--anchors-fill`, `--anchors-reads`, `--anchors-min-gqn`, `--anchors-min-q`, `--anchors-het-only`, `--anchors-leaf-only`, `--anchors-keep-off-call`, `--anchors-end-new`, `--anchors-phase-hets`, `--no-anchors-phase-hets`, `--anchors-hom-split`, `--split-min-q`, `--split-min-side` |
 | Presets | `--preset` |

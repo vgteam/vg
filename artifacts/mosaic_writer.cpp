@@ -380,10 +380,10 @@ public:
     /// Prepare to write the rows of `sites`, one contig's phase calls in reference order, to
     /// `out`. `reference_hap` is the reference's index in the panel, or NO_HAPLOTYPE.
     ///
-    /// With `exact`, each strand's `A` rows are written after its `H` rows.
+    /// Each strand's `A` rows are written after its `H` rows, from `exact`.
     ContigRowWriter(std::span<const PhaseCall> sites, const PanelLookup& panel,
                     size_t reference_hap, const MosaicParams& params, MosaicCounters& counters,
-                    ostream& out, const ExactInputs* exact = nullptr)
+                    ostream& out, const ExactInputs* exact)
         : sites(sites), walk(panel), reference_hap(reference_hap), params(params),
           counters(counters), out(out), exact(exact) {}
 
@@ -553,9 +553,9 @@ private:
     MosaicCounters& counters;
     /// Where the contig's rows go.
     ostream& out;
-    /// What the `A` rows are written from, or null when the mosaic is not exact.
+    /// What the `A` rows are written from.
     const ExactInputs* exact;
-    /// The current strand's walk, as its `H` rows spell it. Kept only for an exact mosaic.
+    /// The current strand's walk, as its `H` rows spell it.
     RowVisits visits;
     size_t total_rows = 0;
     size_t unexplained = 0;
@@ -585,9 +585,7 @@ void ContigRowWriter::write() {
         visits.clear();
         collect_strand_sites();
         write_runs();
-        if (exact != nullptr) {
-            write_allele_rows();
-        }
+        write_allele_rows();
     }
 }
 
@@ -1171,9 +1169,7 @@ void ContigRowWriter::print_row(const PhaseCall& a, const PhaseCall& b, int64_t 
     }
     out << "\n";
     ++total_rows;
-    if (exact != nullptr) {
-        note_row(row.position, row.end);
-    }
+    note_row(row.position, row.end);
 }
 
 void ContigRowWriter::write_reference_fill(const PhaseCall& a, const PhaseCall& b,
@@ -1193,9 +1189,7 @@ void ContigRowWriter::write_reference_fill(const PhaseCall& a, const PhaseCall& 
             << "ref\t" << haplotype_name(reference_hap)
             << "\t.\t" << fill_pos.second << "\n";
         ++total_rows;
-        if (exact != nullptr) {
-            note_row(fill_pos, fill_end);
-        }
+        note_row(fill_pos, fill_end);
         carry = fill_end;
     } else {
         ++counters.gap_left;
@@ -1211,7 +1205,7 @@ void ContigRowWriter::write_reference_fill(const PhaseCall& a, const PhaseCall& 
 /// graph can hold several references with the same contig names, and what each hap_index means,
 /// since the index is internal to the run.
 void write_header(ostream& out, const MosaicParams& params, const string& sample_name) {
-    out << "#mosaic-version\t" << (params.exact ? 6 : 5) << "\n";
+    out << "#mosaic-version\t6\n";
     out << "#graph\t" << params.graph_name << "\n";
     out << "#sample\t" << sample_name << "\n";
     // gRef fragments are counted, not listed: a cover can name thousands of contigs, and each row
@@ -1268,33 +1262,29 @@ void write_header(ostream& out, const MosaicParams& params, const string& sample
         << "the fragment has reached starts a new fragment instead -- an inversion boundary is the "
         << "usual reason, and X+ followed by X- is not a walk. A row with no position at all "
         << "(gbwt_offset .) is alone in its fragment, so it never sits inside a walk.\n";
-    if (params.exact) {
-        out << "#note\tan A row gives a stretch of a strand where the strand is not what its H "
-            << "rows spell. start_node and end_node are oriented as in H rows. walk is the "
-            << "strand's node walk from start_node to end_node, both included, written >id for a "
-            << "node read forwards and <id for one read backwards. A row is for a top-level site, "
-            << "with its two bound nodes as start_node and end_node, or for one node, which is "
-            << "both. The strand it gives is the one the VCF's records spell there, with the "
-            << "called alleles of the sites nested in the site.\n";
-        out << "#note\tto apply an A row, take the walk its fragment's H rows spell, and at each "
-            << "visit of start_node find the next visit of end_node. Replace the visits between "
-            << "the two with the steps of walk between its first and last. Then give each step of "
-            << "walk its entry of bases. No two A rows of a strand change the same visit, so "
-            << "they apply in any order.\n";
-        out << "#note\tbases is . where walk is a walk of the graph and every step of it has "
-            << "the bases of its node. Otherwise it has one entry per step of walk, separated by "
-            << "commas: the bases the strand has at that step, read along walk. Within an entry "
-            << "* stands for the bases the visit already has, so * alone leaves a step as it is. "
-            << "An entry can end with + and bases, or with + alone: those bases, or none, lie "
-            << "after the step on no node, and the next step follows them without an edge of the "
-            << "graph. A site's row leaves the bases of its two bound nodes to the rows of those "
-            << "nodes.\n";
-    }
+    out << "#note\tan A row gives a stretch of a strand where the strand is not what its H "
+        << "rows spell. start_node and end_node are oriented as in H rows. walk is the "
+        << "strand's node walk from start_node to end_node, both included, written >id for a "
+        << "node read forwards and <id for one read backwards. A row is for a top-level site, "
+        << "with its two bound nodes as start_node and end_node, or for one node, which is "
+        << "both. The strand it gives is the one the VCF's records spell there, with the "
+        << "called alleles of the sites nested in the site.\n";
+    out << "#note\tto apply an A row, take the walk its fragment's H rows spell, and at each "
+        << "visit of start_node find the next visit of end_node. Replace the visits between "
+        << "the two with the steps of walk between its first and last. Then give each step of "
+        << "walk its entry of bases. No two A rows of a strand change the same visit, so "
+        << "they apply in any order.\n";
+    out << "#note\tbases is . where walk is a walk of the graph and every step of it has "
+        << "the bases of its node. Otherwise it has one entry per step of walk, separated by "
+        << "commas: the bases the strand has at that step, read along walk. Within an entry "
+        << "* stands for the bases the visit already has, so * alone leaves a step as it is. "
+        << "An entry can end with + and bases, or with + alone: those bases, or none, lie "
+        << "after the step on no node, and the next step follows them without an edge of the "
+        << "graph. A site's row leaves the bases of its two bound nodes to the rows of those "
+        << "nodes.\n";
     out << "#H\tcontig\tstrand\tfragment\tref_start\tref_end\tstart_node\tend_node"
         << "\thap_index\thaplotype\tsites\tgbwt_offset\n";
-    if (params.exact) {
-        out << "#A\tcontig\tstrand\tfragment\tstart_node\tend_node\twalk\tbases\n";
-    }
+    out << "#A\tcontig\tstrand\tfragment\tstart_node\tend_node\twalk\tbases\n";
 }
 
 /// Return the reference's index in the panel, for filling a gap no haplotype can cross, or
@@ -1539,15 +1529,13 @@ void MosaicWriter::write(const vector<PhaseCall>& phasing, const PanelLookup& pa
     });
     // An exact mosaic also takes each contig's genotyped sites, which are grouped as the
     // phasing is.
-    if (params.exact && (genotyped == nullptr || graph == nullptr)) {
-        cerr << "error [vg call]: an exact mosaic needs the genotyped sites and the graph" << endl;
+    if (genotyped == nullptr || graph == nullptr) {
+        cerr << "error [vg call]: the mosaic needs the genotyped sites and the graph" << endl;
         return;
     }
     unordered_map<string, pair<size_t, size_t>> genotyped_of_contig;
-    if (params.exact) {
-        for (const auto& [first, past] : contig_ranges(*genotyped)) {
-            genotyped_of_contig.emplace((*genotyped)[first].contig, make_pair(first, past));
-        }
+    for (const auto& [first, past] : contig_ranges(*genotyped)) {
+        genotyped_of_contig.emplace((*genotyped)[first].contig, make_pair(first, past));
     }
     vector<string> rows(contigs.size());
     vector<size_t> segments(contigs.size(), 0);
@@ -1558,19 +1546,17 @@ void MosaicWriter::write(const vector<PhaseCall>& phasing, const PanelLookup& pa
         const size_t c = order[k];
         ostringstream contig_rows;
         ExactInputs exact;
-        if (params.exact) {
-            const auto [first, past] = genotyped_of_contig.at(phasing[contigs[c].first].contig);
-            exact.genotyped = std::span<const PhaseCall>(*genotyped).subspan(first, past - first);
-            exact.alleles = &alleles;
-            exact.graph = graph;
-            exact.called = params.called_paths ? &called[c] : nullptr;
-            exact.unphased = &unphased;
-        }
+        const auto [first, past] = genotyped_of_contig.at(phasing[contigs[c].first].contig);
+        exact.genotyped = std::span<const PhaseCall>(*genotyped).subspan(first, past - first);
+        exact.alleles = &alleles;
+        exact.graph = graph;
+        exact.called = params.called_paths ? &called[c] : nullptr;
+        exact.unphased = &unphased;
         ContigRowWriter writer(
             std::span<const PhaseCall>(phasing).subspan(contigs[c].first,
                                                         contigs[c].second - contigs[c].first),
             panel, reference_hap, params, counters, contig_rows,
-            params.exact ? &exact : nullptr);
+            &exact);
         writer.write();
         rows[c] = contig_rows.str();
         segments[c] = writer.rows_written();
@@ -1591,9 +1577,7 @@ void MosaicWriter::write(const vector<PhaseCall>& phasing, const PanelLookup& pa
     cerr << "[vg call] mosaic: " << unexplained_segments
          << " segments the panel cannot name a haplotype for" << endl;
     report_counters(counters);
-    if (params.exact) {
-        report_allele_rows(counters, alleles);
-    }
+    report_allele_rows(counters, alleles);
 }
 
 }

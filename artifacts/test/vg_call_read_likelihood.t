@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 334
+plan tests 332
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -2324,7 +2324,7 @@ is $(python3 -B ../artifacts/scripts/mosaic_to_path.py --mosaic fx.mosaic.tsv --
 rm -f fx.gfa fx_sim.gfa fx.gbz fx_sim.gbz fx.gam fx.snarls fx.err fx.mosaic.tsv \
       fx.paths.gaf fx.graph.gfa fx.expand.txt
 
-# --- the exact mosaic (--mosaic-exact) ----------------------------------------
+# --- the exact mosaic ----------------------------------------
 # A strand's H rows spell its haplotypes' alleles, which are not always the called ones. This
 # fixture has four SNPs and a panel of the reference and one haplotype with every ALT. The sample's
 # strands are neither: T#0 is the all-ALT haplotype but REF at the second SNP, and T#1 is the
@@ -2360,16 +2360,14 @@ vg sim -x mx_sim.gbz -n 300 -l 40 -a -s 23 --path "T#1#chr1#0" >> mx.gam 2>/dev/
 vg paths -x mx.gbz -A > mx.paths.gaf 2>/dev/null
 vg view -g mx.gbz > mx.graph.gfa 2>/dev/null
 vg call mx.gbz --read-likelihood --mismap-max 0.7 --gam mx.gam -t 1 -s samp --phased \
-    --mosaic-out mx.mosaic.tsv 2>/dev/null >mx.vcf
+    2>/dev/null >mx.vcf
 vg call mx.gbz --read-likelihood --mismap-max 0.7 --gam mx.gam -t 1 -s samp --phased \
-    --mosaic-out mx.exact.tsv --mosaic-exact 2>mx.exact.err >mx.exact.vcf
-is "$?" 0 "vg call --mosaic-exact runs"
+    --mosaic-out mx.exact.tsv 2>mx.exact.err >mx.exact.vcf
+is "$?" 0 "vg call --mosaic-out runs"
 is "$(grep -v '^##' mx.exact.vcf | diff - <(grep -v '^##' mx.vcf) | wc -l | tr -d ' ')" "0" \
-   "--mosaic-exact does not change the calls"
-is "$(grep '^H' mx.exact.tsv | diff - <(grep '^H' mx.mosaic.tsv) | wc -l | tr -d ' ')" "0" \
-   "--mosaic-exact leaves every H row as it is"
-is "$(awk -F'\t' '$1=="#mosaic-version" {v=$2} $1=="A" || $1=="#A" {n++} END {print v "/" n+0}' mx.mosaic.tsv)" "5/0" \
-   "without --mosaic-exact the mosaic is version 5 and has no A rows"
+   "the mosaic does not change the calls"
+# The mosaic without its A rows, which the check below must find wrong.
+grep -v '^A' mx.exact.tsv > mx.mosaic.tsv
 is "$(awk -F'\t' '$1=="#mosaic-version" {v=$2} $1=="#A" {h=NF} $1=="A" {n++; if (NF != 8) bad++}
           END {print v "/" h "/" (n > 0) "/" bad+0}' mx.exact.tsv)" "6/8/1/0" \
    "with it the mosaic is version 6, and has A rows of the eight columns its #A line names"
@@ -2489,7 +2487,7 @@ rc_row_spells() {
 }
 # In an exact mosaic, the walk of the consensus's allele row is the walk strand Y is called as, and
 # its bases change the steps of that walk to spell the consensus.
-$RCN_CALL --read-consensus --mosaic-out rcn.mos.tsv --mosaic-exact 2>/dev/null > rcn.mos.vcf
+$RCN_CALL --read-consensus --mosaic-out rcn.mos.tsv  2>/dev/null > rcn.mos.vcf
 is "$(awk -F'\t' '$1 == "A" {print $3 "/" $7}' rcn.mos.tsv)/$(rc_row_spells $RCN4 C $RCN7 < rcn.mos.tsv | grep -c "^$RCN4$RCNOVEL$RCN7$")" \
    "1/>4>5>7/1" \
    "the exact mosaic gives the consensus allele as an allele row with its bases"
@@ -2527,7 +2525,7 @@ $RCM_CALL 2>/dev/null > rcm.off.vcf
 is "$(grep -v '^#' rcm.off.vcf | cut -f3 | tr '\n' ' ')/$(grep -c $RCNOVEL rcm.off.vcf)" \
    ">1>4_0 >4>7_0 >7>10_0 /0" \
    "without --read-consensus, bases the reads have inside the node between two snarls are in no record"
-$RCM_CALL --read-consensus --mosaic-out rcm.mos.tsv --mosaic-exact 2>rcm.err > rcm.vcf
+$RCM_CALL --read-consensus --mosaic-out rcm.mos.tsv  2>rcm.err > rcm.vcf
 RCM_MERGED=G${RCN7:0:15}$RCNOVEL${RCN7:15}C
 is "$(grep -v '^#' rcm.vcf | cut -f3 | tr '\n' ' ')/$(awk -v alt=$RCM_MERGED '$3 == ">4>10" {print $2 "/" ($5 == alt) "/" ($8 ~ /;RC$/) "/" substr($10, 1, 3)}' rcm.vcf)" \
    ">1>4_0 >4>10_0 >4>10_1 >4>10_2 /" \
@@ -2544,7 +2542,7 @@ is "$(python3 -B ../artifacts/scripts/mosaic_to_path.py --mosaic rcm.mos.tsv --g
 # The nesting tags of -A are found by walking the sites, which has to reach the one site.
 is "$($RCM_CALL --read-consensus -A 2>/dev/null | awk '$3 == ">4>10" {print ($8 ~ /;LV=0;/)}')" "1" \
    "with -A the one site's record gets nesting tags as a snarl's does"
-$RCM_CALL --read-consensus --mosaic-out rcm.fmos.tsv --mosaic-exact 2>/dev/null > rcm.flat.vcf
+$RCM_CALL --read-consensus --mosaic-out rcm.fmos.tsv  2>/dev/null > rcm.flat.vcf
 is "$(grep -v '^#' rcm.flat.vcf | cut -f3 | tr '\n' ' ')/$(grep -v '^#' rcm.flat.vcf | grep -c ';RC;')/$(grep -c "C${RCNOVEL}" rcm.flat.vcf)" \
    ">1>4_0 >4>10_0 >4>10_1 >4>10_2 /0/1" \
    "written as flat records, the two sites are one run of four differences from the reference, one of them the inserted bases"

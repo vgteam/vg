@@ -44,13 +44,9 @@ struct MosaicParams {
     /// writing an unwalkable row and breaking the path. It gives up the called alleles across
     /// those sites for a contiguous path.
     bool connect_unexplained = true;
-    /// Write an `A` row wherever a strand, as the records spell it, is not what its rows'
-    /// haplotypes spell, so that the strand rebuilt from the file is the strand the records
-    /// describe. The `H` rows are the same either way.
-    bool exact = false;
-    /// Rebuild each strand as the exact mosaic gives it and keep its phased stretches as called
-    /// paths (see `MosaicWriter::called_paths`), for the output graph. Needs `exact`. The file is
-    /// written only where `path` is set.
+    /// Rebuild each strand as the mosaic gives it and keep its phased stretches as called paths
+    /// (see `MosaicWriter::called_paths`), for the output graph and GAF. The file is written only
+    /// where `path` is set.
     bool called_paths = false;
 };
 
@@ -261,8 +257,6 @@ public:
     /// Whether a mosaic is to be written.
     bool is_enabled() const { return !params.path.empty() || params.called_paths; }
 
-    /// Whether the mosaic is to be exact, which needs `strand_alleles()` filled before `write`.
-    bool is_exact() const { return is_enabled() && params.exact; }
 
     /// The phased stretches of every strand, in the order of the contigs and then of each
     /// strand's walk, once `write` has run with `MosaicParams::called_paths`.

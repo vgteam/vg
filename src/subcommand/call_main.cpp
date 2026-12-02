@@ -95,8 +95,6 @@ struct CallOptions {
     bool mosaic_keep_nested = true;
     // Where no haplotype explains a stretch, continue the flanking haplotype through it.
     bool mosaic_connect_unexplained = true;
-    // Whether the mosaic also gives the called allele wherever a strand's haplotype spells another.
-    bool mosaic_exact = false;
     // The output graph (as GFA) and GAF, and whether the graph's nodes are split at changes.
     string graph_out;
     string gaf_out;
@@ -518,9 +516,6 @@ void help_call(char** argv) {
          << "  mosaic:" << endl
          << "      --mosaic-out FILE     write the genome as a mosaic of the -z/-g" << endl
          << "                            haplotypes to FILE (implies --phased)" << endl
-         << "      --mosaic-exact        also write an allele row wherever a strand's called" << endl
-         << "                            allele is not the one its haplotype spells, so" << endl
-         << "                            that the mosaic rebuilds the called genotypes" << endl
          << "      --mosaic-break-unexplained" << endl
          << "                            end a mosaic segment where no haplotype explains" << endl
          << "                            a stretch, instead of continuing the flanking one" << endl
@@ -723,7 +718,6 @@ constexpr int OPT_NO_MOSAIC_PATCH = 1053;
 constexpr int OPT_MOSAIC_PATCH = 1054;
 constexpr int OPT_NO_MOSAIC_NESTED = 1055;
 constexpr int OPT_MOSAIC_BREAK_UNEXPL = 1056;
-constexpr int OPT_MOSAIC_EXACT = 1124;
 constexpr int OPT_READ_CONSENSUS = 1126;
 constexpr int OPT_CONSENSUS_MIN_GAIN = 1127;
 constexpr int OPT_ASSEMBLE_ALLELES = 1133;
@@ -874,7 +868,6 @@ static map<string, OptionGroup> call_option_groups() {
             {"no-mosaic-patch-gaps", no_argument, nullptr, OPT_NO_MOSAIC_PATCH},
             {"no-mosaic-nested", no_argument, nullptr, OPT_NO_MOSAIC_NESTED},
             {"mosaic-break-unexplained", no_argument, nullptr, OPT_MOSAIC_BREAK_UNEXPL},
-            {"mosaic-exact", no_argument, nullptr, OPT_MOSAIC_EXACT},
         }}},
         {"the output graph and GAF", {"--graph-out or --gaf-out", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return !opts.graph_out.empty() || !opts.gaf_out.empty(); }, {
@@ -983,9 +976,6 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_GRAPH_OUT_SPLIT:
         opts.graph_out_split = true;
-        break;
-    case OPT_MOSAIC_EXACT:
-        opts.mosaic_exact = true;
         break;
     case OPT_MOSAIC_PATCH:
         opts.mosaic_patch_gaps = true;
@@ -2644,7 +2634,6 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
                 .patch_gaps = opts.mosaic_patch_gaps,
                 .keep_nested = opts.mosaic_keep_nested,
                 .connect_unexplained = opts.mosaic_connect_unexplained,
-                .exact = opts.mosaic_exact || !opts.graph_out.empty() || !opts.gaf_out.empty(),
                 .called_paths = !opts.graph_out.empty() || !opts.gaf_out.empty(),
             };
             settings.graph_out = multipass::GraphOutParams{

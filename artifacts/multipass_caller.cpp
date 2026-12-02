@@ -1214,8 +1214,8 @@ void MultiPassCaller::render_retained_records() {
                         .push_back(std::move(region));
                 });
             }
-            if (mosaic_writer.is_exact()) {
-                // An exact mosaic needs each strand as the records spell it at every top-level
+            if (mosaic_writer.is_enabled()) {
+                // The mosaic needs each strand as the records spell it at every top-level
                 // site, and the sites are freed as they are rendered. The phase is final here.
                 StrandAlleles& kept = mosaic_writer.strand_alleles();
                 staged_sites.for_each([&](const StagedSite& site) {
