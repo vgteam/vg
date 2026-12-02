@@ -124,22 +124,6 @@ unordered_map<size_t, StagedSite*> StagedSiteTable::by_key() {
     return out;
 }
 
-void StagedSiteTable::for_each_parent_top_down(
-    const unordered_map<size_t, StagedSite*>& by_key,
-    const function<void(const StagedSite& parent, const vector<size_t>& children)>& visit) const {
-    vector<pair<size_t, size_t>> parents;
-    parents.reserve(children.size());
-    for (const auto& [parent_key, kids] : children) {
-        if (auto parent = by_key.find(parent_key); parent != by_key.end()) {
-            parents.emplace_back(parent->second->placement.level, parent_key);
-        }
-    }
-    std::ranges::sort(parents);
-    for (const auto& [level, parent_key] : parents) {
-        visit(*by_key.at(parent_key), children.at(parent_key));
-    }
-}
-
 vector<StagedSite*> StagedSiteTable::in_order(bool with_off_reference) {
     vector<StagedSite*> out;
     out.reserve(queued_count() + nested_sites.size());

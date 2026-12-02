@@ -262,16 +262,6 @@ public:
     /// render queue.
     unordered_map<size_t, StagedSite*> by_key();
 
-    /// Visit each staged parent of a gathered nested site, with the indices of its children.
-    ///
-    /// Visit parents before their children, by the parent's level, then by its record key.
-    ///
-    /// @param by_key This table's `by_key()`.
-    void for_each_parent_top_down(
-        const unordered_map<size_t, StagedSite*>& by_key,
-        const function<void(const StagedSite& parent, const vector<size_t>& children)>& visit)
-        const;
-
     /**
      * List the sites a pass reads, in the order every pass visits them.
      *

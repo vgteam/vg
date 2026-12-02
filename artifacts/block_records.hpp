@@ -13,7 +13,6 @@
 #include "../src/handle.hpp"
 #include "../src/snarls.hpp"
 #include "string_aligner.hpp"
-#include "symbolic_allele.hpp"
 #include "vcf_genotype_likelihoods.hpp"
 #include "vcf_record.hpp"
 
