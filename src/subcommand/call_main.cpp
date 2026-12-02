@@ -788,6 +788,7 @@ static map<string, OptionGroup> call_option_groups() {
         {"the read-likelihood genotyper", {"--read-likelihood", nullptr,
          [](const CallOptions& opts) { return opts.read_likelihood; }, {
             {"read-consensus", no_argument, nullptr, OPT_READ_CONSENSUS},
+            {"check-output", no_argument, nullptr, OPT_CHECK_OUTPUT},
             {"no-phased", no_argument, nullptr, OPT_NO_PHASED},
             {"gam", required_argument, nullptr, OPT_GAM},
             {"gaf-reads", required_argument, nullptr, OPT_GAF},
@@ -879,7 +880,6 @@ static map<string, OptionGroup> call_option_groups() {
          [](const CallOptions& opts) { return !opts.graph_out.empty() || !opts.gaf_out.empty(); }, {
             {"graph-out-split", no_argument, nullptr, OPT_GRAPH_OUT_SPLIT},
             {"graph-out-uncompressed", no_argument, nullptr, OPT_GRAPH_OUT_UNCOMPRESSED},
-            {"check-output", no_argument, nullptr, OPT_CHECK_OUTPUT},
         }}},
         {"read consensus", {"--read-consensus", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.read_consensus.enabled; }, {
