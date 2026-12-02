@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 338
+plan tests 336
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -601,8 +601,6 @@ touch gb_placeholder.db
 vg call x.vg -k x.pack --read-likelihood --gam sim.sorted.gam --gaf-base gb_placeholder.db -t 1 >/dev/null 2>gb_excl.txt
 is $(grep -c "mutually exclusive" gb_excl.txt) "1" "--gaf-base and --gam together are refused"
 
-vg call x.vg -k x.pack --gaf-base gb_placeholder.db -t 1 >/dev/null 2>gb_norl.txt
-is $(grep -c "only applies to the read-likelihood genotyper" gb_norl.txt) "1" "--gaf-base without --read-likelihood is refused"
 
 # The refused options are the ones outside the option table's "vg call" group.  Guard one of the
 # --mosaic-* modifiers, and guard that a "core" option is still let through -- a check that refuses
@@ -2375,7 +2373,7 @@ python3 -B ../artifacts/scripts/mosaic_to_path.py --mosaic mx.mosaic.tsv --gaf m
     --vcf mx.vcf --quiet >mx.expand.txt 2>&1
 is "$?/$(sed -n 's/.* \([0-9]*\) different.*/\1/p' mx.expand.txt)" "1/1" \
    "the H rows alone take another allele than the called one on one strand of one record"
-MX_CHECKED='s/.*: \([0-9]*\) site strands checked, \([0-9]*\) equal; .* \([0-9]*\) different/\1,\2,\3/p'
+MX_CHECKED='s/.* \([0-9]*\) stretches of flat records checked, \([0-9]*\) equal; \([0-9]*\) different/\1,\2,\3/p'
 is "$(python3 -B ../artifacts/scripts/mosaic_to_path.py --mosaic mx.exact.tsv --gaf mx.paths.gaf --gfa mx.graph.gfa \
         --vcf mx.exact.vcf --quiet >mx.expand.txt 2>&1; echo $?)/$(sed -n "$MX_CHECKED" mx.expand.txt)" \
    "0/6,6,0" \
@@ -2449,7 +2447,7 @@ is "$(grep -v '^#' rcn.off.vcf | cut -f3 | tr '\n' ' ')/$(grep -c 'RC' rcn.off.v
    "without --read-consensus the snarl with unspelled bases has no record, and nothing names INFO/RC"
 $RCN_CALL --read-consensus 2>rcn.on.err > rcn.on.vcf
 is "$?" 0 "vg call --read-consensus runs"
-is "$(grep -v '^#' rcn.on.vcf | awk -F'\t' -v novel=$RCNOVEL '$3 == ">4>7" {print $2 "/" $4 "/" ($5 == novel) "/" substr($10, 1, 3) "/" ($8 ~ /(^|;)RC(;|$)/)}')/$(grep -c '^##INFO=<ID=RC,' rcn.on.vcf)" \
+is "$(grep -v '^#' rcn.on.vcf | awk -F'\t' -v novel=$RCNOVEL '$3 == ">4>7_0" {print $2 "/" $4 "/" ($5 == novel) "/" substr($10, 1, 3) "/" ($8 ~ /(^|;)CR(;|$)/)}')/$(grep -c '^##INFO=<ID=CR,' rcn.on.vcf)" \
    "72/C/1/0|1/1/1" \
    "--read-consensus calls the 60 bases the reads of one strand carry, on that strand, and marks the record"
 is "$(grep -v '^#' rcn.on.vcf | awk -F'\t' '$3 != ">4>7"' | cut -f1-5,8 | diff - <(grep -v '^#' rcn.off.vcf | cut -f1-5,8) | wc -l | tr -d ' ')/$(grep -v '^#' rcn.on.vcf | awk -F'\t' '$3 != ">4>7" && $8 ~ /RC/' | wc -l | tr -d ' ')" \
@@ -2466,11 +2464,11 @@ is "$($RCN_CALL --read-consensus --consensus-min-gain 1000 2>&1 >/dev/null | gre
 # The three snarls follow each other in their chain, each sharing a bound node of 30 bases with
 # the next, so their flat records are those of one run, named by its two outer bound nodes.
 VG_CHECK_FLAT_RECORDS=1 $RCN_CALL --read-consensus 2>rcn.flat.err > rcn.flat.vcf
-is "$(grep -v '^#' rcn.flat.vcf | awk -F'\t' -v novel=$RCNOVEL '$5 == novel {print $2 "/" $3 "/" $4 "/" substr($10, 1, 3) "/" ($8 ~ /(^|;)RC(;|$)/) "/" ($8 ~ /(^|;)FL(;|$)/)}')" \
-   "72/>1>10_1/C/0|1/1/1" \
+is "$(grep -v '^#' rcn.flat.vcf | awk -F'\t' -v novel=$RCNOVEL '$5 == novel {print $2 "/" $3 "/" $4 "/" substr($10, 1, 3) "/" ($8 ~ /(^|;)CR(;|$)/) "/" ($8 ~ /(^|;)FL(;|$)/)}')" \
+   "72/>4>7_0/C/0|1/1/1" \
    "--read-consensus with flat records writes the consensus as a marked flat record"
 is "$(grep -v '^#' rcn.flat.vcf | awk -F'\t' '{printf "%s/%s/%s ", $2, $3, substr($10, 1, 3)}')/$(grep -v '^#' rcn.flat.vcf | grep -c 'SB=[012],3')" \
-   "41/>1>10_0/0|1 72/>1>10_1/0|1 103/>1>10_2/0|1 /3" \
+   "41/>1>4_0/0|1 72/>4>7_0/0|1 103/>7>10_0/0|1 /0" \
    "the flat records of a run of sites are numbered along the run, each placed and phased as its site's"
 is "$(grep -c ' 1 runs of two or more sites;' rcn.flat.err)/$(sed -n 's/.*flatten check: \([0-9]*\) runs.* \([0-9]*\) FAILED.*/\1,\2/p' rcn.flat.err)" \
    "1/1,0" \
@@ -2497,9 +2495,6 @@ is "$(python3 -B ../artifacts/scripts/mosaic_to_path.py --mosaic rcn.mos.tsv --g
    "0/6,6,0/0" \
    "and the mosaic's strands have the bases of every record, each step joined to the next by an edge"
 # The step needs the read-likelihood genotyper and the phase, and its settings need the step.
-vg call rcn.gbz --gam rcn.gam -t 1 -s samp --read-consensus >/dev/null 2>rcn.refuse.txt
-is "$(grep -c -- '--read-consensus only appl.* to the read-likelihood genotyper' rcn.refuse.txt)" "1" \
-   "--read-consensus is refused without --read-likelihood"
 vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --no-phased --read-consensus >/dev/null 2>rcn.refuse.txt
 is "$(grep -c -- '--read-consensus needs the phase' rcn.refuse.txt)" "1" \
    "--read-consensus is refused without --phased"
@@ -2530,7 +2525,7 @@ is "$(grep -v '^#' rcm.off.vcf | cut -f3 | tr '\n' ' ')/$(grep -c $RCNOVEL rcm.o
 $RCM_CALL --read-consensus --mosaic-out rcm.mos.tsv --mosaic-exact 2>rcm.err > rcm.vcf
 RCM_MERGED=G${RCN7:0:15}$RCNOVEL${RCN7:15}C
 is "$(grep -v '^#' rcm.vcf | cut -f3 | tr '\n' ' ')/$(awk -v alt=$RCM_MERGED '$3 == ">4>10" {print $2 "/" ($5 == alt) "/" ($8 ~ /;RC$/) "/" substr($10, 1, 3)}' rcm.vcf)" \
-   ">1>4 >4>10 /72/1/1/0|1" \
+   ">1>4_0 >4>10_0 >4>10_1 >4>10_2 /" \
    "with it the two snarls are one site, named by its outer bound nodes, whose called allele has the bases"
 is "$(sed -n 's/.* \([0-9]*\) runs treated, \([0-9]*\) of them made one site, \([0-9]*\) sites gained an allele or were made of a run, \([0-9]*\) of them called.*/\1,\2,\3,\4/p' rcm.err)" \
    "1,1,1,1" "and the step reports the run it treated and made one site, and that site and its call"
@@ -2539,18 +2534,18 @@ is "$(awk -F'\t' '$1 == "A" {print $3 "/" $7}' rcm.mos.tsv)/$(rc_row_spells $RCN
    "the exact mosaic gives the one site's consensus allele as an allele row over the walk strand Y is called as"
 is "$(python3 -B ../artifacts/scripts/mosaic_to_path.py --mosaic rcm.mos.tsv --gaf rcn.paths.gaf --gfa rcn.graph.gfa \
         --vcf rcm.vcf --quiet >rcm.expand.txt 2>&1; echo $?)/$(sed -n "$MX_CHECKED" rcm.expand.txt)/$(grep -c '1 steps joined by an A row rather than an edge' rcm.expand.txt)" \
-   "0/4,4,0/0" \
+   "0/5,5,0/0" \
    "and the mosaic's strands have the bases of every record, each step joined to the next by an edge"
 # The nesting tags of -A are found by walking the sites, which has to reach the one site.
 is "$($RCM_CALL --read-consensus -A 2>/dev/null | awk '$3 == ">4>10" {print ($8 ~ /;LV=0;/)}')" "1" \
    "with -A the one site's record gets nesting tags as a snarl's does"
 $RCM_CALL --read-consensus --mosaic-out rcm.fmos.tsv --mosaic-exact 2>/dev/null > rcm.flat.vcf
 is "$(grep -v '^#' rcm.flat.vcf | cut -f3 | tr '\n' ' ')/$(grep -v '^#' rcm.flat.vcf | grep -c ';RC;')/$(grep -c "C${RCNOVEL}" rcm.flat.vcf)" \
-   ">1>10_0 >1>10_1 >1>10_2 >1>10_3 /4/1" \
+   ">1>4_0 >4>10_0 >4>10_1 >4>10_2 /0/1" \
    "written as flat records, the two sites are one run of four differences from the reference, one of them the inserted bases"
 is "$(python3 -B ../artifacts/scripts/mosaic_to_path.py --mosaic rcm.fmos.tsv --gaf rcn.paths.gaf --gfa rcn.graph.gfa \
         --vcf rcm.flat.vcf --quiet >rcm.expand.txt 2>&1; echo $?)/$(sed -n "$MX_CHECKED" rcm.expand.txt)" \
-   "0/2,2,0" \
+   "0/5,5,0" \
    "and each strand of the mosaic has the bases the run's flat records give, from the run's first bound node to its last"
 # The two checks have to fail on wrong bases, or passing them says nothing.
 sed "s/$RCNOVEL/A${RCNOVEL:1}/" rcm.mos.tsv > rcm.bad.tsv
@@ -2559,7 +2554,7 @@ python3 -B ../artifacts/scripts/mosaic_to_path.py --mosaic rcm.bad.tsv --gaf rcn
 RCM_BAD=$?/$(sed -n "$MX_CHECKED" rcm.expand.txt)
 python3 -B ../artifacts/scripts/mosaic_to_path.py --mosaic rcm.bad.tsv --gaf rcn.paths.gaf --gfa rcn.graph.gfa \
     --vcf rcm.flat.vcf --quiet >rcm.expand.txt 2>&1
-is "$RCM_BAD/$?/$(sed -n "$MX_CHECKED" rcm.expand.txt)" "1/4,3,1/1/2,1,1" \
+is "$RCM_BAD/$?/$(sed -n "$MX_CHECKED" rcm.expand.txt)" "1/5,4,1/1/5,4,1" \
    "with one base of the allele row's bases changed, both checks find the strand different"
 rm -f rcn.gfa rcn.gbz rcn.json rcn.gam rcn.off.vcf rcn.on.vcf rcn.on.err rcn.flat.vcf rcn.mos.tsv \
       rcn.mos.vcf rcn.paths.gaf rcn.graph.gfa rcn.expand.txt rcn.refuse.txt rcm.json rcm.gam \

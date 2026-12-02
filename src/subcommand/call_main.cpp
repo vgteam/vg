@@ -1387,8 +1387,9 @@ static CallOptions parse_call_options(int argc, char** argv, const Logger& logge
     for (const auto& [subsystem, group] : call_option_groups()) {
         for (const struct option& o : group.options) {
             long_options.emplace_back(o);
-            opts.option_name[o.val] = o.name;
-            opts.option_subsystem[o.val] = subsystem;
+            // An alias shares its option's number; the option's own name, listed first, names it.
+            opts.option_name.try_emplace(o.val, o.name);
+            opts.option_subsystem.try_emplace(o.val, subsystem);
             opts.option_number[o.name] = o.val;
         }
     }
