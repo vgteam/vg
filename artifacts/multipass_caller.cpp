@@ -919,18 +919,15 @@ static const char* const CR_HEADER_LINE =
 /// The header line of INFO/SB.
 static const char* const SB_HEADER_LINE =
     "##INFO=<ID=SB,Number=2,Type=Integer,Description=\"Index and count of this "
-    "difference block within its snarl. A snarl is written as one record per "
-    "difference block where the reference and the called haplotypes differ from each "
-    "other in more than one place inside it, or where its own record would repeat a "
-    "child snarl's, so the count can be 1. A block record's ID is the snarl's ID "
-    "with _ and the index appended. DOUBLE COUNTING: the per-sample evidence is the "
-    "SNARL's, repeated on every block, not apportioned between them -- AD, GL, GQ, "
-    "GQI, GP and QUAL are identical across the set, because the genotype likelihood "
-    "was computed over whole-snarl traversals and has no per-block decomposition. "
-    "DP, DR and BL are per-site read counts and are site-level by definition. So any "
-    "consumer that sums, averages or otherwise aggregates evidence across records "
-    "must group by the snarl's ID first and count each snarl once. Records without "
-    "SB are unaffected: they are the only record their snarl emitted.\">";
+    "flat record among the flat records of its top-level snarl, or of its run of "
+    "snarls; the count can be 1. A flat record's ID is the snarl's ID with _ and the "
+    "index appended. DOUBLE COUNTING: the per-sample evidence is the SNARL's, repeated "
+    "on every flat record, not apportioned between them -- AD, GL, GQ, GQI, GP and QUAL "
+    "are identical across the set, because the genotype likelihood was computed over "
+    "whole-snarl traversals. DP, DR and BL are per-site read counts. So any consumer "
+    "that sums, averages or otherwise aggregates evidence across records must group by "
+    "the snarl's ID first and count each snarl once. Records without SB are site "
+    "records: the only record their snarl emitted.\">";
 
 /// The header line of INFO/FL.
 static const char* const FL_HEADER_LINE =

@@ -47,7 +47,7 @@ The caller works in four steps:
    genotype from the site likelihoods of the site and its neighbours, using the haplotypes stored in
    the graph, which tend to carry the same combinations of alleles at neighbouring sites as the
    sample. With [nested calling](#nested-sites), on by default, sites nested inside other sites are
-   genotyped too, and get VCF records of their own.
+   genotyped too, and their variation is written in the flat records of the top-level sites.
 3. **Phasing.** Where the linkage model runs, vg assigns each genotype's alleles to the sample's
    haplotypes, first from the stored haplotypes and then, optionally, from reads that span several
    sites. With `--regenotype`, the phase is then used to correct the site likelihoods, and
@@ -551,7 +551,8 @@ genotypes such a child as a top-level site, at the ploidy of its contig or regio
 ## Nested sites
 
 A site can contain child chains, and their sites can contain chains in turn. **Nested calling**
-genotypes the sites of each child chain and writes them in records of their own. In the direct
+genotypes the sites of each child chain and writes their variation in the flat records of the
+top-level site (see [flat records](#flat-records)). In the direct
 pass, vg genotypes the sites of a site's child chains by recursion from the site, which is called
 **descent**. A site's **level** counts the descents that reach it.
 A site that vg genotypes as a top-level site is level 0, including the child of a site that could
@@ -681,9 +682,10 @@ Two alleles of a site that take the same route except inside a child chain diffe
 chain. To report such a difference once, vg compares each called allele with the reference allele
 in **symbolic** form: the walk with each crossing of a child chain replaced by one symbol for that
 chain. A called allele whose symbolic form equals the reference allele's is written as the
-reference allele at this site, and the records of the child chain's sites report the difference.
-When every called allele is written as the reference allele, the site has no record of its own,
-and the records of its child chains' sites report all its differences.
+reference allele at this site, and the difference is reported where the child chain's sites are:
+in the flat records, or, for a site whose run is refused for flat records, in the records of the
+child chain's sites. When every called allele is written as the reference allele, the site has no
+record of its own.
 
 #### Flat records
 

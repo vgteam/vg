@@ -227,7 +227,8 @@ private:
      * With nested calling, after `TreeGenotyper` genotypes a site, it genotypes the site's child
      * chains. Nested calling also writes a called traversal whose symbolic allele equals the
      * reference traversal's as the reference allele. It differs from the reference only inside
-     * child chains, whose own records report those differences.
+     * child chains, whose differences the flat records report (or, where a run is refused for
+     * flat records, the records of the child chains' sites).
      */
     void set_nested_calling(bool on);
 
