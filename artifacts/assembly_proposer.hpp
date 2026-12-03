@@ -41,10 +41,20 @@ struct AssemblyCounts {
     /// Top-level sites given to the proposer, and those its reads select.
     size_t sites = 0;
     size_t selected = 0;
-    /// Groups of selected sites whose read windows overlap, each assembled once per strand.
+    /// Groups of selected sites whose read windows overlap, each assembled once.
     size_t units = 0;
-    /// Read sets assembled: one per strand of a unit.
-    size_t read_sets = 0;
+    /// Assemblies run: one per unit with reads.
+    size_t assemblies = 0;
+    /// Pieces of haplotype contigs given a strand by the reads placed in them, by the flank
+    /// 31-mers they carry, and given to both strands; and the cuts made where a contig's reads
+    /// change strand.
+    size_t by_reads = 0;
+    size_t by_kmers = 0;
+    size_t to_both = 0;
+    size_t cuts = 0;
+    /// For each unit, a line on whether the labelled reads at either end of each of its contigs
+    /// name one strand, and whether a read spans the unit.
+    vector<string> unit_lines;
     /// Site strands with an allele cut out of their assembly and placed on the called walk, and
     /// those of them kept, at a site where a strand's allele has a large indel, and dropped.
     size_t alleles = 0;
@@ -90,10 +100,10 @@ vector<size_t> large_indel_mappings(const Alignment& aln);
 optional<string> anchored_cut(const string& before, const string& called, const string& after,
                               const map<string, string>& contigs);
 
-/// Return which strands' read sets of a unit a read goes to: the set of the strand the read
-/// strand table puts it on (`ReadStrandTable::read_strand_of`, `strand`), where that is in the
-/// unit's phase set `phase_set`, and otherwise both. A strand the unit has no window for (`has`)
-/// has no set.
+/// Return which strands of a site a read counts on when the site is selected: the strand the
+/// read strand table puts it on (`ReadStrandTable::read_strand_of`, `strand`), where that is in
+/// the site's phase set `phase_set`, and otherwise both. A strand the site has no window for
+/// (`has`) counts no read.
 array<bool, 2> read_sets_of(const optional<pair<int, size_t>>& strand, size_t phase_set,
                             const array<bool, 2>& has);
 
@@ -108,6 +118,30 @@ bool has_large_change(const Placement& placed);
 /// allele, so the other strand needs its own.
 array<bool, 2> strands_to_propose(const array<optional<Placement>, 2>& placed,
                                   const array<bool, 2>& differs);
+
+/// A piece of a haplotype contig, its bases from `from` up to `to`, and the strands of a unit it
+/// serves.
+struct ContigPiece {
+    size_t from = 0;
+    size_t to = 0;
+    array<bool, 2> serves{true, true};
+};
+
+/// The length of the k-mers that give a contig a strand where its reads do not.
+static constexpr size_t FLANK_KMER = 31;
+
+/// Return, for each strand, the canonical `FLANK_KMER`-mers that occur once in each of the
+/// strand's `flanks` that holds them and in none of the other strand's.
+array<unordered_set<string>, 2> strand_flank_kmers(const array<vector<string>, 2>& flanks);
+
+/// Return the pieces of haplotype contig `contig` and the strands each serves. `labelled` holds,
+/// for each read the assembler placed in the contig that has a strand, where it begins in the
+/// contig and that strand. The contig is cut where the strands of its labelled reads, in the
+/// order they begin, change, at the first read after the change; each piece serves its reads'
+/// strand. A contig with no labelled read serves the strand more of whose `flank_kmers` it
+/// carries, in either orientation, and both strands where neither has more.
+vector<ContigPiece> assign_contig(const string& contig, vector<pair<size_t, int>> labelled,
+                                  const array<unordered_set<string>, 2>& flank_kmers);
 
 /// Visit the steps that strand `strand` takes after `from`, reading on the way `from` faces:
 /// along the reference path `path`, with the strand's allele of each edit site of `edits_on`
@@ -130,11 +164,11 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  *
  * ## Which sites
  *
- * A read is on the strands the read sets would put it on (`read_sets_of`). A site is selected
+ * A read counts on the strands `read_sets_of` gives. A site is selected
  * where, on either strand, enough of the strand's reads have a large indel or
  * an unaligned end inside the site in one stretch of its called walk (`local_share`,
  * `min_share`). The selected sites whose read windows (below) share a node are
- * one unit, assembled once per strand.
+ * one unit, assembled once.
  *
  * ## The reads of a strand
  *
@@ -144,20 +178,31 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  * across each. A unit's window is its sites' windows together.
  *
  * A read is taken where its one record has `min_window_bases` bases or more on the nodes of the
- * unit's window, each node counted once with all its bases. It goes to the strand the read
- * strand table puts it on, as read consensus and `--gaf-out` take it, where that strand is in
- * the phase set of every site of the unit (`read_sets_of`); otherwise it goes to both. A read is
+ * unit's window, each node counted once with all its bases, whatever its strand. A read is
  * written whole, with the bases its alignment leaves unaligned at either end.
+ *
+ * ## The contigs of each strand
+ *
+ * The unit's reads are assembled once with hifiasm, and its two sets of haplotype contigs
+ * (`asm.bp.hap1.p_ctg.gfa` and `asm.bp.hap2.p_ctg.gfa`) are given to the strands afterwards
+ * (`assign_contig`). A contig's labelled reads are those the assembler placed in it (its GFA `A`
+ * lines) that the read strand table gives a strand, as read consensus and `--gaf-out` take
+ * them. Where their strands change along the contig, it is cut at each change, and each piece
+ * serves the strand of its reads. A contig with no labelled read serves the strand more of whose
+ * flank 31-mers it carries: those that occur once in a flank of that strand at a site of the
+ * unit, its bases on either side of the site that a cut anchors in, and in no flank of the other
+ * strand
+ * (`strand_flank_kmers`). A contig with no evidence either way serves both strands.
  *
  * ## The allele
  *
- * Each read set is assembled with hifiasm. A site strand's allele is cut out of a primary contig
- * by anchors: the 31-mers that occur once in the contig and once in the strand's bases around
+ * A site strand's allele is cut out of a contig that serves the strand by anchors: the 31-mers that occur once in the contig and once in the strand's bases around
  * the site, in the longest chain that goes forward in both (`chained_matches`). At each bound,
  * where the nearest anchor outside it is followed base for base to the bound, the contig is cut
  * at the bound; otherwise the strand's called bases are kept from the bound to the nearest
  * anchor inside the site, and the contig is used from there. A site strand is refused where the
- * assembler fails or gives no primary contig, where no contig gives a cut at both bounds, or
+ * assembler fails or gives no contig that serves the strand, where no contig gives a cut at
+ * both bounds, or
  * where the allele cannot be placed on the called walk. The allele is placed on the strand's
  * called walk. Where either strand's allele changes its walk by a large indel
  * (`has_large_change`), each strand's allele that differs from the bases the strand is called as
@@ -226,8 +271,7 @@ private:
     struct StrandWalks;
     /// One strand's walk through and around a site.
     struct Window;
-    /// The selected sites whose read windows share a node, from their read sets to their
-    /// alleles.
+    /// The selected sites whose read windows share a node, from their reads to their alleles.
     struct Unit;
 
     /// Return the window of strand `strand` at `site`, or nothing where the strand does not
@@ -240,11 +284,16 @@ private:
     double share_at(const Parts& parts, const AlleleSplicer& splicer, const StagedSite& site,
                     double (&shares)[2]) const;
 
-    /// Write the reads of each strand of `unit` to a directory of its own.
+    /// Write the reads of `unit` to a directory of its own.
     void prepare(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit);
 
-    /// Assemble the reads of read set `set` of `unit` in its directory.
-    void assemble_set(Unit& unit, size_t set) const;
+    /// Assemble the reads of `unit` in its directory.
+    void assemble(Unit& unit) const;
+
+    /// Read the haplotype contigs of `unit`'s assembly and give each strand those that serve it,
+    /// by name.
+    array<map<string, string>, 2> strand_contigs(const Parts& parts, const vector<StagedSite*>& sites,
+                                                 const Unit& unit);
 
     /// Cut each site strand's allele of `unit` out of its assembly, place it, keep it where it
     /// has a large indel, and align the region's reads to the site's kept alleles. Add each

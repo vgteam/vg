@@ -244,5 +244,59 @@ TEST_CASE("A read goes to the read set of its strand, or to both", "[assembly_pr
     }
 }
 
+/// Return `length` bases drawn from a fixed generator seeded by `seed`.
+static string drawn_bases(size_t length, uint32_t seed) {
+    string bases;
+    for (size_t i = 0; i < length; ++i) {
+        seed = seed * 1103515245u + 12345u;
+        bases += "ACGT"[(seed >> 16) & 3];
+    }
+    return bases;
+}
+
+TEST_CASE("A haplotype contig is given to the strands its reads or flank k-mers name",
+          "[assembly_proposer]") {
+    const string contig = drawn_bases(400, 1);
+    const array<unordered_set<string>, 2> no_kmers;
+    SECTION("A contig whose labelled reads name one strand serves that strand") {
+        const vector<ContigPiece> pieces = assign_contig(contig, {{0, 1}, {150, 1}}, no_kmers);
+        REQUIRE(pieces.size() == 1);
+        REQUIRE(pieces[0].from == 0);
+        REQUIRE(pieces[0].to == 400);
+        REQUIRE(pieces[0].serves == array<bool, 2>{false, true});
+    }
+    SECTION("A contig is cut where its reads change strand, at the first read after the change") {
+        const vector<ContigPiece> pieces =
+            assign_contig(contig, {{300, 1}, {0, 0}, {200, 1}, {100, 0}}, no_kmers);
+        REQUIRE(pieces.size() == 2);
+        REQUIRE((pieces[0].from == 0 && pieces[0].to == 200));
+        REQUIRE(pieces[0].serves == array<bool, 2>{true, false});
+        REQUIRE((pieces[1].from == 200 && pieces[1].to == 400));
+        REQUIRE(pieces[1].serves == array<bool, 2>{false, true});
+    }
+    SECTION("A contig with no labelled read serves the strand whose flank k-mers it carries") {
+        // Strand 1's flank is in the contig, reverse complemented; strand 0's is not.
+        const array<vector<string>, 2> flanks{vector<string>{drawn_bases(200, 2)},
+                                              vector<string>{reverse_complement(contig.substr(50, 200))}};
+        const array<unordered_set<string>, 2> kmers = strand_flank_kmers(flanks);
+        const vector<ContigPiece> pieces = assign_contig(contig, {}, kmers);
+        REQUIRE(pieces.size() == 1);
+        REQUIRE(pieces[0].serves == array<bool, 2>{false, true});
+    }
+    SECTION("A contig with no evidence either way serves both strands") {
+        const vector<ContigPiece> pieces = assign_contig(contig, {}, no_kmers);
+        REQUIRE(pieces.size() == 1);
+        REQUIRE(pieces[0].serves == array<bool, 2>{true, true});
+    }
+    SECTION("A k-mer of both strands' flanks gives neither strand") {
+        const string shared = contig.substr(0, 100);
+        const array<unordered_set<string>, 2> kmers =
+            strand_flank_kmers({vector<string>{shared}, vector<string>{shared}});
+        REQUIRE(kmers[0].empty());
+        REQUIRE(kmers[1].empty());
+        REQUIRE(assign_contig(contig, {}, kmers)[0].serves == array<bool, 2>{true, true});
+    }
+}
+
 }
 }

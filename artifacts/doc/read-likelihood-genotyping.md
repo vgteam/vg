@@ -481,28 +481,34 @@ reason can gain an allele assembled from a strand's reads. It needs `--phased`, 
 `--preset ont`, and runs `hifiasm`, found on `PATH`, and giraffe, as further runs of this program.
 It runs in the same step as read consensus, before it.
 
-1. **Selection.** Each read is placed, on the strands step 3 gives it, on the strand's called walk
-   inside the snarl. A snarl is selected where, on either strand, at least a
+1. **Selection.** Each read is placed on the strand's called walk inside the snarl, on its strand
+   as the GAF gives it where the snarl lies in the read's phase set, and otherwise on both. A snarl is selected where, on either strand, at least a
    tenth of the strand's reads over one kilobase of the walk have an insertion, deletion or
    unaligned end of 50 bases or more there.
 2. **Units.** A strand's read window is the nodes its called walk takes within 300 kb of the
    snarl, across the reference path and the neighbouring top-level snarls' called walks. Selected
    snarls whose windows share a node are one unit.
-3. **Assembly.** A read with one record, of at least 1 kb on the unit's window, goes to its strand,
-   as the [GAF](#output-graph-and-gaf---graph-out---gaf-out) gives it, where the unit's snarls all
-   lie in the read's phase set, and otherwise to both. If the read strand table has no fit, every
-   read goes to both strands. Each strand's reads, whole, are assembled with hifiasm's
-   ONT mode, and its primary contigs are taken.
-4. **The allele.** Each snarl strand of the unit is cut out of a contig at the 31-mers that occur
+3. **Assembly.** Each read with one record, of at least 1 kb on the unit's window, is taken,
+   whole, whatever its strand. The unit's reads are assembled once with hifiasm's ONT mode, and
+   its two haplotype contig sets (`asm.bp.hap1.p_ctg.gfa` and `asm.bp.hap2.p_ctg.gfa`) are taken.
+4. **Contig strands.** A contig's labelled reads are the reads hifiasm placed in it (its GFA `A`
+   lines) that have a strand, as the [GAF](#output-graph-and-gaf---graph-out---gaf-out) gives
+   it. Where their strands change along the contig, in the order the reads begin, the contig is
+   cut at the first read after each change. Each piece serves the strand of its labelled reads.
+   A contig with no labelled read serves the strand more of whose flank 31-mers it carries, in
+   either orientation: those that occur once in a strand's 100 kb on one side of a snarl of the
+   unit and nowhere in the other strand's. A contig with no evidence either way serves both
+   strands.
+5. **The allele.** Each snarl strand of the unit is cut out of a contig that serves it at the 31-mers that occur
    once in the contig and once in the strand's bases around the snarl, in the longest chain that
    goes forward in both. At each bound the cut is at the bound where the nearest anchor outside
    it is followed base for base to the bound. Otherwise the strand's called bases fill from the
    bound to the nearest anchor inside, and the contig is used from there; a strand with no such
    anchor gets no allele.
-5. **The test.** The allele is placed on the strand's called walk as changes to its steps. Where
+6. **The test.** The allele is placed on the strand's called walk as changes to its steps. Where
    either strand's changes hold an insertion or deletion of 50 bases or more, each strand's allele
    that differs from the bases the strand is called as is kept; otherwise neither is.
-6. **Scoring.** The reads with a record on the snarl's nodes are aligned with giraffe to each kept
+7. **Scoring.** The reads with a record on the snarl's nodes are aligned with giraffe to each kept
    allele with 100 kb of its strand on either side; a read with more than one record is not
    aligned. Such a read is scored against the new allele by that alignment and against the other
    alleles by its own record, over the same bases of the read, with the lower of the two mapping

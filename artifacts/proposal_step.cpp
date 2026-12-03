@@ -387,13 +387,19 @@ void ProposalStep::count_called(const Parts& parts) {
 void ProposalStep::report_assembly(ostream& out, const AssemblyCounts& proposed) const {
     out << "[vg call] assembly: " << proposed.sites << " top-level sites consensus cannot take, "
         << proposed.selected << " selected, " << proposed.units << " units, "
-        << proposed.read_sets << " read sets assembled, " << proposed.alleles
+        << proposed.assemblies << " assemblies run, " << proposed.by_reads
+        << " haplotype contig pieces given a strand by their reads, " << proposed.by_kmers
+        << " by their flank 31-mers, " << proposed.to_both << " given both, " << proposed.cuts
+        << " cuts where a contig's reads change strand, " << proposed.alleles
         << " site strands placed, " << proposed.kept << " kept, " << proposed.dropped
         << " dropped (no strand with a large indel, or the called bases), " << proposed.refused
         << " refused, " << proposed.realign_failed
         << " sites whose reads could not be aligned, " << counted.assembled_filed
         << " sites filed again, " << counted.assembled_called
         << " of them called with an assembled allele" << endl;
+    for (const string& line : proposed.unit_lines) {
+        out << "[vg call] assembly unit " << line << endl;
+    }
 }
 
 void ProposalStep::report(ostream& out, const ReadConsensusCounts& proposed) const {

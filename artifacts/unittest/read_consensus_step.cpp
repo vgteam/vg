@@ -658,7 +658,8 @@ void make_long(bdsg::HashGraph& graph) {
 
 TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with that allele",
           "[read_consensus_step][assembly_proposer]") {
-    // hifiasm is a script on PATH that writes one primary contig: the flanks with the insertion.
+    // hifiasm is a script on PATH that writes one haplotype contig: the flanks with the
+    // insertion. It places no read in it, and the strands' flanks are alike, so it serves both.
     bdsg::HashGraph graph;
     make_long(graph);
     const string flank0 = graph.get_sequence(graph.get_handle(1));
@@ -668,7 +669,7 @@ TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with 
     {
         ofstream script(directory + "/hifiasm");
         script << "#!/bin/sh\nprintf 'S\\tctg1\\t%s\\n' '" << flank0 << "A" << inserted << flank1
-               << "' > asm.bp.p_ctg.gfa\n";
+               << "' > asm.bp.hap1.p_ctg.gfa\n";
     }
     chmod((directory + "/hifiasm").c_str(), 0755);
     const string path = getenv("PATH") != nullptr ? getenv("PATH") : "";

@@ -72,13 +72,12 @@ struct AssemblyProposer::Unit {
     /// The sites, as indices of the sites the proposer was given, and their windows.
     vector<size_t> members;
     vector<array<optional<Window>, 2>> windows;
-    /// Each strand's read set: its directory, empty where there is none, and how its assembly
-    /// ran.
-    struct Set {
-        string directory;
-        ExternalProgramResult ran;
-    };
-    Set sets[2];
+    /// The directory of the unit's reads and assembly, empty where it has no reads, and how its
+    /// assembly ran.
+    string directory;
+    ExternalProgramResult ran;
+    /// Whether one read's record visits both bound nodes of every site of the unit.
+    bool spanned = false;
 };
 
 void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
@@ -295,23 +294,107 @@ static void write_reads(const string& directory, const map<string, TakenRead>& r
     }
 }
 
-/// Return the primary contigs hifiasm wrote in `directory`, by name.
-static map<string, string> primary_contigs(const string& directory) {
-    map<string, string> contigs;
-    ifstream in(directory + "/asm.bp.p_ctg.gfa");
+/// A haplotype contig hifiasm wrote: its bases, and where each read it placed in it begins, by
+/// the read's name.
+struct HaplotypeContig {
+    string bases;
+    vector<pair<size_t, string>> reads;
+};
+
+/// Return the contigs of the haplotype contig GFA `file`, by name.
+static map<string, HaplotypeContig> haplotype_contigs(const string& file) {
+    map<string, HaplotypeContig> contigs;
+    ifstream in(file);
     string line;
     while (getline(in, line)) {
-        if (line.size() > 2 && line[0] == 'S' && line[1] == '\t') {
-            const size_t name_end = line.find('\t', 2);
-            const size_t sequence_end = line.find('\t', name_end + 1);
-            if (name_end != string::npos) {
-                contigs[line.substr(2, name_end - 2)] =
-                    line.substr(name_end + 1, sequence_end == string::npos
-                                                  ? string::npos : sequence_end - name_end - 1);
-            }
+        if (line.size() < 2 || line[1] != '\t' || (line[0] != 'S' && line[0] != 'A')) {
+            continue;
+        }
+        vector<string> fields;
+        for (size_t at = 0, next = 0; next != string::npos; at = next + 1) {
+            next = line.find('\t', at);
+            fields.push_back(line.substr(at, next == string::npos ? string::npos : next - at));
+        }
+        if (line[0] == 'S' && fields.size() >= 3) {
+            contigs[fields[1]].bases = std::move(fields[2]);
+        } else if (line[0] == 'A' && fields.size() >= 5) {
+            // A, contig, where the read begins in it, the read's orientation, its name.
+            contigs[fields[1]].reads.emplace_back(std::stoull(fields[2]), std::move(fields[4]));
         }
     }
     return contigs;
+}
+
+/// Return the canonical form of `kmer`: the lesser of it and its reverse complement.
+static string canonical(const string& kmer) {
+    string backward = reverse_complement(kmer);
+    return backward < kmer ? backward : kmer;
+}
+
+array<unordered_set<string>, 2> strand_flank_kmers(const array<vector<string>, 2>& flanks) {
+    array<unordered_set<string>, 2> once;
+    array<unordered_set<string>, 2> seen;
+    unordered_set<string> repeated;
+    for (int strand = 0; strand < 2; ++strand) {
+        for (const string& flank : flanks[strand]) {
+            unordered_map<string, size_t> counts;
+            for (size_t at = 0; at + FLANK_KMER <= flank.size(); ++at) {
+                ++counts[canonical(flank.substr(at, FLANK_KMER))];
+            }
+            for (auto& [kmer, count] : counts) {
+                seen[strand].insert(kmer);
+                if (count == 1) {
+                    once[strand].insert(kmer);
+                } else {
+                    repeated.insert(kmer);
+                }
+            }
+        }
+    }
+    for (int strand = 0; strand < 2; ++strand) {
+        std::erase_if(once[strand], [&](const string& kmer) {
+            return repeated.contains(kmer) || seen[1 - strand].contains(kmer);
+        });
+    }
+    return once;
+}
+
+vector<ContigPiece> assign_contig(const string& contig, vector<pair<size_t, int>> labelled,
+                                  const array<unordered_set<string>, 2>& flank_kmers) {
+    vector<ContigPiece> pieces;
+    if (labelled.empty()) {
+        size_t carried[2] = {0, 0};
+        for (size_t at = 0; at + FLANK_KMER <= contig.size(); ++at) {
+            const string kmer = canonical(contig.substr(at, FLANK_KMER));
+            for (int strand = 0; strand < 2; ++strand) {
+                carried[strand] += flank_kmers[strand].contains(kmer) ? 1 : 0;
+            }
+        }
+        ContigPiece whole{.from = 0, .to = contig.size()};
+        if (carried[0] != carried[1]) {
+            const int strand = carried[0] > carried[1] ? 0 : 1;
+            whole.serves[strand] = true;
+            whole.serves[1 - strand] = false;
+        }
+        pieces.push_back(whole);
+        return pieces;
+    }
+    std::ranges::stable_sort(labelled, {}, [](const pair<size_t, int>& read) { return read.first; });
+    size_t from = 0;
+    for (size_t i = 0; i < labelled.size(); ++i) {
+        const bool last = i + 1 == labelled.size();
+        if (!last && labelled[i + 1].second == labelled[i].second) {
+            continue;
+        }
+        const size_t to = last ? contig.size() : std::min(labelled[i + 1].first, contig.size());
+        if (to > from) {
+            ContigPiece piece{.from = from, .to = to};
+            piece.serves[1 - labelled[i].second] = false;
+            pieces.push_back(piece);
+            from = to;
+        }
+    }
+    return pieces;
 }
 
 double local_share(const vector<size_t>& step_lengths, const vector<ReadMarks>& reads,
@@ -626,21 +709,19 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
         return proposed;
     }
     map<size_t, Unit>& units = selection.held->units;
-    // Write each unit's read sets, assemble them, as many at once as the threads allow, and then
-    // cut, place and align each unit's alleles, in the order of the units.
-    vector<pair<Unit*, size_t>> jobs;
+    // Write each unit's reads, assemble them, as many units at once as the threads allow, and
+    // then cut, place and align each unit's alleles, in the order of the units.
+    vector<Unit*> jobs;
     for (auto& [first, unit] : units) {
         prepare(parts, sites, unit);
-        for (size_t set = 0; set < 2; ++set) {
-            if (!unit.sets[set].directory.empty()) {
-                jobs.emplace_back(&unit, set);
-            }
+        if (!unit.directory.empty()) {
+            jobs.push_back(&unit);
         }
     }
     const int at_once = std::max(1, omp_get_max_threads() / assembler_threads);
 #pragma omp parallel for num_threads(at_once) schedule(dynamic, 1)
     for (size_t j = 0; j < jobs.size(); ++j) {
-        assemble_set(*jobs[j].first, jobs[j].second);
+        assemble(*jobs[j]);
     }
     // Each unit's windows and contigs are let go once its alleles are made.
     for (auto unit = units.begin(); unit != units.end(); unit = units.erase(unit)) {
@@ -662,20 +743,15 @@ array<bool, 2> read_sets_of(const optional<pair<int, size_t>>& strand, size_t ph
 void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit) {
     const PathPositionHandleGraph& graph = *parts.graph;
     unordered_set<nid_t> in_window;
-    array<bool, 2> has{false, false};
+    // The bound nodes of the unit's sites, which a read spanning the unit visits.
+    unordered_set<nid_t> bounds;
     for (const array<optional<Window>, 2>& both : unit.windows) {
         for (int strand = 0; strand < 2; ++strand) {
             if (both[strand]) {
-                has[strand] = true;
                 in_window.insert(both[strand]->nodes.begin(), both[strand]->nodes.end());
+                bounds.insert(graph.get_id(both[strand]->walk.front()));
+                bounds.insert(graph.get_id(both[strand]->walk.back()));
             }
-        }
-    }
-    // A read's strand is the unit's only where its sites share one phase set.
-    size_t phase_set = parts.read_strands->phase_set_of(sites[unit.members.front()]->record_key);
-    for (const size_t member : unit.members) {
-        if (parts.read_strands->phase_set_of(sites[member]->record_key) != phase_set) {
-            phase_set = NO_PHASE_SET;
         }
     }
     const vector<pair<nid_t, nid_t>> ranges = id_ranges(in_window);
@@ -690,6 +766,9 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
         for (const nid_t id : nodes) {
             on_window += in_window.contains(id) ? graph.get_length(graph.get_handle(id)) : 0;
         }
+        unit.spanned = unit.spanned || std::ranges::all_of(bounds, [&](nid_t id) {
+            return nodes.contains(id);
+        });
         if (on_window < min_window_bases) {
             return;
         }
@@ -699,34 +778,79 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
         kept->second.quality = aln.quality();
     });
     std::erase_if(taken, [](const auto& read) { return read.second.several; });
-    vector<string> names[2];
+    if (taken.empty()) {
+        return;
+    }
+    vector<string> names;
     for (const auto& [read_name, read] : taken) {
-        const array<bool, 2> sets =
-            read_sets_of(parts.read_strands->read_strand_of(read_name), phase_set, has);
-        for (int set = 0; set < 2; ++set) {
-            if (sets[set]) {
-                names[set].push_back(read_name);
+        names.push_back(read_name);
+    }
+    unit.directory = temp_file::create_directory();
+    write_reads(unit.directory, taken, names);
+    ++counted.assemblies;
+}
+
+void AssemblyProposer::assemble(Unit& unit) const {
+    const bool qualities = std::filesystem::exists(unit.directory + "/reads.fq");
+    unit.ran = run_program(ExternalProgram{
+        .arguments = {AssemblyOptions::assembler, "--ont", "-t", std::to_string(assembler_threads), "-f0",
+                      "-o", "asm", qualities ? "reads.fq" : "reads.fa"},
+        .directory = unit.directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log"});
+}
+
+array<map<string, string>, 2> AssemblyProposer::strand_contigs(const Parts& parts,
+                                                               const vector<StagedSite*>& sites,
+                                                               const Unit& unit) {
+    array<vector<string>, 2> flanks;
+    for (const array<optional<Window>, 2>& both : unit.windows) {
+        for (int strand = 0; strand < 2; ++strand) {
+            if (both[strand]) {
+                flanks[strand].push_back(both[strand]->before);
+                flanks[strand].push_back(both[strand]->after);
             }
         }
     }
-    for (int set = 0; set < 2; ++set) {
-        if (names[set].empty()) {
-            continue;
+    const array<unordered_set<string>, 2> flank_kmers = strand_flank_kmers(flanks);
+    array<map<string, string>, 2> contigs;
+    // For the unit's line: contigs, those with a labelled read, and those whose first and last
+    // labelled reads name one strand and two.
+    size_t total = 0, labelled_contigs = 0, ends_agree = 0, ends_differ = 0;
+    for (const char* haplotype : {"hap1", "hap2"}) {
+        const string file = unit.directory + "/asm.bp." + haplotype + ".p_ctg.gfa";
+        for (auto& [name, contig] : haplotype_contigs(file)) {
+            ++total;
+            vector<pair<size_t, int>> labelled;
+            for (const auto& [position, read_name] : contig.reads) {
+                if (const auto strand = parts.read_strands->read_strand_of(read_name)) {
+                    labelled.emplace_back(position, strand->first);
+                }
+            }
+            if (!labelled.empty()) {
+                ++labelled_contigs;
+                const auto [first, last] = std::ranges::minmax(labelled);
+                ++(first.second == last.second ? ends_agree : ends_differ);
+            }
+            const vector<ContigPiece> pieces = assign_contig(contig.bases, labelled, flank_kmers);
+            counted.cuts += pieces.size() - 1;
+            for (const ContigPiece& piece : pieces) {
+                const bool both = piece.serves[0] && piece.serves[1];
+                ++(both ? counted.to_both : labelled.empty() ? counted.by_kmers : counted.by_reads);
+                for (int strand = 0; strand < 2; ++strand) {
+                    if (piece.serves[strand]) {
+                        contigs[strand][string(haplotype) + ":" + name + ":"
+                                        + std::to_string(piece.from)] =
+                            contig.bases.substr(piece.from, piece.to - piece.from);
+                    }
+                }
+            }
         }
-        const string directory = temp_file::create_directory();
-        write_reads(directory, taken, names[set]);
-        ++counted.read_sets;
-        unit.sets[set].directory = directory;
     }
-}
-
-void AssemblyProposer::assemble_set(Unit& unit, size_t which) const {
-    Unit::Set& set = unit.sets[which];
-    const bool qualities = std::filesystem::exists(set.directory + "/reads.fq");
-    set.ran = run_program(ExternalProgram{
-        .arguments = {AssemblyOptions::assembler, "--ont", "-t", std::to_string(assembler_threads), "-f0",
-                      "-o", "asm", qualities ? "reads.fq" : "reads.fa"},
-        .directory = set.directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log"});
+    counted.unit_lines.push_back(
+        sites[unit.members.front()]->id + " " + std::to_string(unit.members.size()) + " sites: "
+        + std::to_string(total) + " haplotype contigs, " + std::to_string(labelled_contigs)
+        + " with labelled reads, " + std::to_string(ends_agree) + " whose end reads name one strand, "
+        + std::to_string(ends_differ) + " two; " + (unit.spanned ? "a read spans the unit" : "no read spans the unit"));
+    return contigs;
 }
 
 vector<Alignment> AssemblyProposer::region_of(const Parts& parts, const StagedSite& site,
@@ -771,15 +895,13 @@ vector<Alignment> AssemblyProposer::region_of(const Parts& parts, const StagedSi
 void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
                               vector<SiteProposals>& proposed) {
     const PathPositionHandleGraph& graph = *parts.graph;
-    map<string, string> contigs[2];
-    for (int set = 0; set < 2; ++set) {
-        if (!unit.sets[set].directory.empty()) {
-            if (unit.sets[set].ran.ok()) {
-                contigs[set] = primary_contigs(unit.sets[set].directory);
-            }
-            // The assembler's work is let go once its contigs are read.
-            temp_file::remove(unit.sets[set].directory);
+    array<map<string, string>, 2> contigs;
+    if (!unit.directory.empty()) {
+        if (unit.ran.ok()) {
+            contigs = strand_contigs(parts, sites, unit);
         }
+        // The assembler's work is let go once its contigs are read.
+        temp_file::remove(unit.directory);
     }
     for (size_t k = 0; k < unit.members.size(); ++k) {
         const StagedSite& site = *sites[unit.members[k]];
