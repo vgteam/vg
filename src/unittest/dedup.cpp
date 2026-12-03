@@ -85,6 +85,45 @@ vector<size_t> anchor_offsets(const vector<KmerAnchor>& anchors) {
     return result;
 }
 
+/// Return `copies` copies of `unit`, with each base replaced by a random base with the given
+/// probability.
+string mutated_tandem_repeat(mt19937_64& rng, const string& unit, size_t copies, double mutation_rate) {
+    const char bases[] = "ACGT";
+    uniform_int_distribution<int> pick(0, 3);
+    bernoulli_distribution mutate(mutation_rate);
+    string result;
+    for (size_t i = 0; i < copies; i++) {
+        result += unit;
+    }
+    for (char& c : result) {
+        if (mutate(rng)) {
+            c = bases[pick(rng)];
+        }
+    }
+    return result;
+}
+
+/// Return the k-mer encoded with 2 bits per base, A, C, G and T as 0 to 3, and the last base in the
+/// low bits.
+uint64_t encode_kmer(const string& kmer) {
+    uint64_t result = 0;
+    for (char c : kmer) {
+        result = (result << 2) | string("ACGT").find(c);
+    }
+    return result;
+}
+
+/// Return the offsets of the anchors that find_anchors() reports, and check that each reported
+/// k-mer is the one at its offset.
+vector<size_t> found_anchor_offsets(const string& sequence, size_t k, size_t radius) {
+    vector<size_t> result;
+    for (const KmerAnchor& anchor : find_anchors(sequence, k, radius)) {
+        REQUIRE(anchor.kmer == encode_kmer(sequence.substr(anchor.offset, k)));
+        result.push_back(anchor.offset);
+    }
+    return result;
+}
+
 /// Check that the plan is a valid chopping of the graph, that the location of each piece holds
 /// its sequence, and that the plan has no pieces of nodes that are not chopped.
 void check_plan(const bdsg::HashGraph& graph, const ChoppingPlan& plan, const ContentChopParameters& parameters) {
@@ -179,6 +218,46 @@ TEST_CASE("Anchors are the k-mers whose hash is the strict minimum within the ra
     SECTION("with k-mers of 32 bases") {
         string sequence = random_bases(rng, 300);
         REQUIRE(anchor_offsets(find_anchors(sequence, 32, radius)) == anchors_by_definition(sequence, 32, radius));
+    }
+}
+
+TEST_CASE("Anchors in repetitive sequence are the k-mers whose hash is the strict minimum within the radius", "[dedup]") {
+    mt19937_64 rng(11);
+    size_t k = 8;
+    size_t radius = 20;
+
+    SECTION("in a tandem repeat with a period shorter than the radius") {
+        // Most k-mers occur again 12 bases later, so only k-mers that a mutation made unique
+        // can be anchors.
+        string sequence = mutated_tandem_repeat(rng, random_bases(rng, 12), 60, 0.02);
+        vector<size_t> found = found_anchor_offsets(sequence, k, radius);
+        REQUIRE(!found.empty());
+        REQUIRE(found == anchors_by_definition(sequence, k, radius));
+    }
+
+    SECTION("in a tandem repeat with a period longer than the radius") {
+        string sequence = mutated_tandem_repeat(rng, random_bases(rng, 30), 25, 0.02);
+        vector<size_t> found = found_anchor_offsets(sequence, k, radius);
+        REQUIRE(!found.empty());
+        REQUIRE(found == anchors_by_definition(sequence, k, radius));
+    }
+
+    SECTION("in random bases broken up by homopolymer runs and other characters") {
+        string sequence;
+        for (size_t i = 0; i < 8; i++) {
+            sequence += random_bases(rng, 60) + string(15, 'A') + (i % 2 == 0 ? "N" : "");
+        }
+        vector<size_t> found = found_anchor_offsets(sequence, k, radius);
+        REQUIRE(!found.empty());
+        REQUIRE(found == anchors_by_definition(sequence, k, radius));
+    }
+
+    SECTION("with a radius of 0") {
+        // Every k-mer is an anchor.
+        string sequence = random_bases(rng, 100);
+        vector<size_t> found = found_anchor_offsets(sequence, k, 0);
+        REQUIRE(found.size() == sequence.size() - k + 1);
+        REQUIRE(found == anchors_by_definition(sequence, k, 0));
     }
 }
 
