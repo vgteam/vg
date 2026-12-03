@@ -7,6 +7,7 @@
 #include "combine.hpp"
 
 #include <algorithm>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -116,82 +117,110 @@ unique_ptr<MutablePathDeletableHandleGraph> GraphCombiner::combine(vector<Input>
             ingest(in);
         }
     } else {
-        // Describe each input's reference path, and sort by base path then start offset.
-        vector<Chunk> chunks;
-        chunks.reserve(inputs.size());
-        for (Input& in : inputs) {
-            ReferenceDescription ref = describe_reference(in);
-            chunks.push_back(Chunk{std::move(in), std::move(ref)});
-        }
-        sort_by_base_path_offset(chunks);
-        validate_chunks(chunks);
-
-        for (size_t i = 0; i < chunks.size(); ++i) {
-            Chunk& chunk = chunks[i];
-
-            // The sort made each base path's chunks contiguous, so two bools tell
-            // whether this is that base path's first or last chunk.
-            auto found = seams.find(chunk.ref.base_path_key);
-            bool is_first_of_ref = (found == seams.end());
-            bool is_last_of_ref = (i + 1 == chunks.size())
-                || chunks[i + 1].ref.base_path_key != chunk.ref.base_path_key;
-
-            // Handles will be invalidated, so record IDs and orientations first.
-            nid_t new_start_id = chunk.graph->get_id(chunk.ref.start_handle);
-            bool start_is_reverse = chunk.graph->get_is_reverse(chunk.ref.start_handle);
-            nid_t ref_end_id = chunk.graph->get_id(chunk.ref.end_handle);
-            bool end_is_reverse = chunk.graph->get_is_reverse(chunk.ref.end_handle);
-            // A one-node reference path starts and ends on the node trim_and_shift replaces.
-            bool ref_is_one_node = (chunk.ref.start_handle == chunk.ref.end_handle);
-
-            // Note where each path on the end node ends, for the next chunk to meet.
-            map<GroupKey, PathAtSeam> path_ends;
-            if (!is_last_of_ref) {
-                path_ends = paths_at_seam(chunk, chunk.ref.end_handle, false);
-            }
-
-            // validate_chunks() ruled out a gap, so the subtraction cannot wrap; then
-            // trim_and_shift cuts the overlap away and gives the new start ID.
-            if (!is_first_of_ref) {
-                const SeamState& running = found->second;
-                offset_t overlap = running.end_offset - chunk.ref.start_offset;
-                size_t left_end_node_len = dest->get_length(
-                    dest->get_handle(running.end_id, running.end_is_reverse));
-                new_start_id = trim_and_shift(chunk, overlap, left_end_node_len);
-                if (ref_is_one_node) {
-                    ref_end_id = new_start_id;
-                }
-                check_paths_meet_at_seam(
-                    running,
-                    paths_at_seam(chunk, chunk.graph->get_handle(new_start_id, start_is_reverse), true),
-                    left_end_node_len, chunk.name);
-            }
-
-            // ingest() shifts the chunk's node IDs, so look up its end nodes in dest by
-            // their shifted IDs, then join it onto the end of the base path built so far.
-            int64_t shift = ingest(chunk);
-
-            handle_t chunk_ref_end = dest->get_handle((nid_t)((int64_t)ref_end_id + shift),
-                                                     end_is_reverse);
-            handle_t new_end = chunk_ref_end;
-            if (!is_first_of_ref) {
-                handle_t new_start = dest->get_handle((nid_t)((int64_t)new_start_id + shift),
-                                                     start_is_reverse);
-                new_end = connect_seam(found->second, new_start, chunk_ref_end, chunk.name);
-            }
-
-            // Update the SeamState for this chunk.
-            seams[chunk.ref.base_path_key] = SeamState{dest->get_id(new_end),
-                                                       dest->get_is_reverse(new_end),
-                                                       chunk.ref.end_offset,
-                                                       chunk.name,
-                                                       std::move(path_ends)};
-        }
+        combine_chunks(inputs);
     }
     inputs.clear();
 
     merge_path_fragments();
     return std::move(dest);
+}
+
+void GraphCombiner::combine_chunks(vector<Input>& inputs) {
+    // Describe each input's reference path, and sort by base path then start offset.
+    vector<Chunk> chunks;
+    chunks.reserve(inputs.size());
+    for (Input& in : inputs) {
+        ReferenceDescription ref = describe_reference(in);
+        chunks.push_back(Chunk{std::move(in), std::move(ref)});
+    }
+    sort_by_base_path_offset(chunks);
+    validate_chunks(chunks);
+
+    for (size_t i = 0; i < chunks.size(); ++i) {
+        Chunk& chunk = chunks[i];
+
+        // The sort made each base path's chunks contiguous, so two bools tell
+        // whether this is that base path's first or last chunk.
+        auto found = seams.find(chunk.ref.base_path_key);
+        bool is_first_of_ref = (found == seams.end());
+        bool is_last_of_ref = (i + 1 == chunks.size())
+            || chunks[i + 1].ref.base_path_key != chunk.ref.base_path_key;
+
+        // Handles will be invalidated, so record IDs and orientations first.
+        nid_t ref_end_id = chunk.graph->get_id(chunk.ref.end_handle);
+        bool end_is_reverse = chunk.graph->get_is_reverse(chunk.ref.end_handle);
+
+        // The names of the chunk's paths that cross the seam. Names stay the same in dest, but node IDs do not.
+        vector<string> crossing_paths;
+        // Whether the seam fuses nodes; trim_and_shift decides.
+        bool fusing = false;
+
+        // trim_and_shift cuts each path's overlap away, and says which paths cross the seam and whether it fuses.
+        if (!is_first_of_ref) {
+            const SeamState& running = found->second;
+            size_t left_end_node_len = dest->get_length(
+                dest->get_handle(running.end_id, running.end_is_reverse));
+            TrimResult trimmed = trim_and_shift(chunk, running, left_end_node_len);
+            for (path_handle_t p : trimmed.paths) {
+                crossing_paths.push_back(chunk.graph->get_path_name(p));
+            }
+            fusing = trimmed.fusing;
+            if (fuse && !fusing) {
+                logger.info() << "Joining \"" << running.last_input_name << "\" and \"" << chunk.name
+                              << "\" with edges, since their seam cannot be fused." << endl;
+            }
+            // Trimming can divide the reference path's last node, so read it again.
+            handle_t ref_end = describe_reference(chunk).end_handle;
+            ref_end_id = chunk.graph->get_id(ref_end);
+            end_is_reverse = chunk.graph->get_is_reverse(ref_end);
+            // paths_at_seam throws if two pieces of one path both cross the seam.
+            paths_at_seam(chunk, trimmed.paths, true);
+        }
+
+        // Note where each path ends, for the next chunk to meet. This comes after trimming,
+        // which can destroy paths and rename the ones it shifts.
+        map<GroupKey, PathAtSeam> path_ends;
+        if (!is_last_of_ref) {
+            path_ends = last_pieces(chunk);
+        }
+
+        // ingest() shifts the chunk's node IDs, so look up its reference path's last node in dest
+        // by its shifted ID, then join the chunk onto the end of the base path built so far.
+        int64_t shift = ingest(chunk);
+
+        handle_t chunk_ref_end = dest->get_handle((nid_t)((int64_t)ref_end_id + shift),
+                                                 end_is_reverse);
+        handle_t new_end = chunk_ref_end;
+        if (!is_first_of_ref) {
+            new_end = connect_seam(found->second, crossing_paths, chunk_ref_end, fusing);
+        }
+
+        // ingest() shifts IDs and fusing replaces nodes, so read each path's last node from dest by name.
+        // Fusing also lengthens a path's first node, so read where it ends from dest too.
+        read_path_ends(path_ends);
+
+        // Update the SeamState for this chunk.
+        seams[chunk.ref.base_path_key] = SeamState{dest->get_id(new_end),
+                                                   dest->get_is_reverse(new_end),
+                                                   chunk.name,
+                                                   std::move(path_ends)};
+    }
+}
+
+void GraphCombiner::read_path_ends(map<GroupKey, PathAtSeam>& path_ends) const {
+    for (auto entry = path_ends.begin(); entry != path_ends.end();) {
+        path_handle_t path = dest->get_path_handle(entry->second.name);
+        if (dest->is_empty(path)) {
+            // An empty piece has no last node to join from.
+            entry = path_ends.erase(entry);
+            continue;
+        }
+        handle_t last = dest->get_handle_of_step(dest->path_back(path));
+        entry->second.node_id = dest->get_id(last);
+        entry->second.node_is_reverse = dest->get_is_reverse(last);
+        entry->second.offset = path_end_offset(*dest, path);
+        ++entry;
+    }
 }
 
 void GraphCombiner::validate_input(const Input& input) {
@@ -301,17 +330,14 @@ void GraphCombiner::validate_chunks(const vector<Chunk>& chunks) const {
 
         // The sort made each base path's chunks contiguous, so only neighbours are joined.
         bool has_left = i > 0 && chunks[i - 1].ref.base_path_key == chunk.ref.base_path_key;
-        bool has_right = i + 1 < chunks.size()
-            && chunks[i + 1].ref.base_path_key == chunk.ref.base_path_key;
 
-        // Every step on an end node must run the same way as the reference path; at a seam
-        // it must also be its path's first (or last) step, since chunks are joined there.
+        // Every step on an end node must run the same way as the reference path.
         const MutablePathDeletableHandleGraph& graph = *chunk.graph;
-        auto check_node = [&](handle_t node, bool at_start, bool at_seam) {
+        auto check_node = [&](handle_t node, bool at_start) {
             const char* end = at_start ? "start" : "end";
             graph.for_each_step_on_handle(node, [&](const step_handle_t& step) {
-                path_handle_t p = graph.get_path_handle_of_step(step);
                 if (graph.get_is_reverse(graph.get_handle_of_step(step)) != graph.get_is_reverse(node)) {
+                    path_handle_t p = graph.get_path_handle_of_step(step);
                     stringstream message;
                     message << "Path \"" << graph.get_path_name(p) << "\" in \"" << chunk.name
                             << "\" runs against the reference path on its " << end
@@ -319,20 +345,10 @@ void GraphCombiner::validate_chunks(const vector<Chunk>& chunks) const {
                             << "). Every path has to run the same way as the reference path.";
                     throw ChunkOverlapError(message.str());
                 }
-                step_handle_t end_step = at_start ? graph.path_begin(p) : graph.path_back(p);
-                if (at_seam && step != end_step) {
-                    stringstream message;
-                    message << "Path \"" << graph.get_path_name(p) << "\" in \"" << chunk.name
-                            << "\" passes through the reference path's " << end
-                            << " node (id " << graph.get_id(node) << ") without "
-                            << (at_start ? "starting" : "ending") << " there. Chunks are joined "
-                            << "at that node, so every path on it has to " << end << " there.";
-                    throw ChunkOverlapError(message.str());
-                }
             });
         };
-        check_node(chunk.ref.start_handle, true, has_left);
-        check_node(chunk.ref.end_handle, false, has_right);
+        check_node(chunk.ref.start_handle, true);
+        check_node(chunk.ref.end_handle, false);
 
         if (!has_left) {
             continue;
@@ -361,108 +377,301 @@ void GraphCombiner::validate_chunks(const vector<Chunk>& chunks) const {
             throw ChunkOverlapError(message.str());
         }
 
-        // Read the overlap off each side. A nested chunk reads short; the checks
-        // in trim_and_shift catch that.
-        offset_t overlap = left.ref.end_offset - chunk.ref.start_offset;
-        string from_left = path_suffix(*left.graph,
-                                       left.graph->get_path_handle(left.ref.path_name),
-                                       overlap);
-        string from_right = path_prefix(graph, graph.get_path_handle(chunk.ref.path_name),
-                                        overlap);
+        check_overlap_sequences(left, chunk);
+    }
+}
 
-        // Find the first base they disagree on, if any.
-        size_t shared = std::min(from_left.size(), from_right.size());
-        size_t at = 0;
-        while (at < shared && from_left[at] == from_right[at]) {
-            ++at;
+void GraphCombiner::check_overlap_sequences(const Chunk& left, const Chunk& right) const {
+    const MutablePathDeletableHandleGraph& rg = *right.graph;
+
+    // Each path's pieces in the left chunk, with the offset where each ends.
+    auto left_pieces = pieces_by_path(left);
+
+    rg.for_each_path_handle([&](const path_handle_t& p) {
+        // An empty path does not cross the seam, so it has no overlap to check.
+        if (rg.is_empty(p)) {
+            return;
         }
-        if (at < shared) {
-            stringstream message;
-            message << "Chunks \"" << left.name << "\" and \"" << chunk.name
-                    << "\" overlap on base path coordinates ["
-                    << chunk.ref.start_offset << ", " << left.ref.end_offset
-                    << ") but disagree there: at offset "
-                    << (chunk.ref.start_offset + at) << " \"" << left.name
-                    << "\" has " << from_left[at] << " and \"" << chunk.name
-                    << "\" has " << from_right[at]
-                    << ". Trimming drops the right chunk's copy of the overlap, "
-                    << "so the two have to spell the same sequence.";
-            throw ChunkOverlapError(message.str());
+        auto found = left_pieces.find(group_key_of(rg, p));
+        if (found != left_pieces.end()) {
+            check_path_overlap(left, right, p, found->second);
+        }
+    });
+}
+
+void GraphCombiner::check_path_overlap(const Chunk& left, const Chunk& right, const path_handle_t& p,
+                                       const vector<pair<path_handle_t, PathAtSeam>>& pieces) const {
+    const MutablePathDeletableHandleGraph& lg = *left.graph;
+    const MutablePathDeletableHandleGraph& rg = *right.graph;
+    offset_t right_start = path_start_offset(rg.get_subrange(p), rg.get_phase_block(p));
+
+    // If the path goes on in the right chunk, it goes on from its piece that ends last.
+    // Only that piece may run past the right piece's start, since only it is trimmed against.
+    const pair<path_handle_t, PathAtSeam>* last = nullptr;
+    size_t past_start = 0;
+    for (const auto& piece : pieces) {
+        if (last == nullptr || last->second.offset < piece.second.offset) {
+            last = &piece;
+        }
+        if (piece.second.offset > right_start) {
+            ++past_start;
+        }
+    }
+    if (past_start > 1) {
+        stringstream message;
+        message << past_start << " pieces of path \"" << rg.get_path_name(p)
+                << "\" in \"" << left.name << "\" end after offset " << right_start
+                << ", where its piece in \"" << right.name << "\" starts. Only the piece "
+                << "that ends last can overlap the right chunk.";
+        throw ChunkOverlapError(message.str());
+    }
+
+    // The overlap is the path's end in the left chunk minus its start in the right chunk.
+    // Only an overlap above 0 is trimmed off later, so only then must both pieces spell the same sequence.
+    int64_t overlap = (int64_t)last->second.offset - (int64_t)right_start;
+    if (overlap <= 0) {
+        return;
+    }
+    // Trimming drops the right piece's copy of the overlap, so the left piece must hold all of it.
+    offset_t left_start = path_start_offset(lg.get_subrange(last->first), lg.get_phase_block(last->first));
+    if (left_start > right_start) {
+        stringstream message;
+        message << "Path \"" << rg.get_path_name(p) << "\" in \"" << right.name
+                << "\" starts at offset " << right_start << ", but its piece \""
+                << lg.get_path_name(last->first) << "\" in \"" << left.name
+                << "\" only starts at offset " << left_start << ". Trimming would drop the "
+                << (left_start - right_start) << " bp between them, which only the right chunk has.";
+        throw ChunkOverlapError(message.str());
+    }
+    string from_left = path_suffix(lg, last->first, (size_t)overlap);
+    string from_right = path_prefix(rg, p, (size_t)overlap);
+    size_t shared = std::min(from_left.size(), from_right.size());
+    size_t at = 0;
+    while (at < shared && from_left[at] == from_right[at]) {
+        ++at;
+    }
+    if (at < shared) {
+        stringstream message;
+        message << "Path \"" << rg.get_path_name(p) << "\" in \"" << right.name
+                << "\" overlaps its piece \"" << lg.get_path_name(last->first)
+                << "\" in \"" << left.name << "\" by " << overlap
+                << " bp, but they first differ at base " << (at + 1) << " of the overlap: \""
+                << left.name << "\" has " << from_left[at] << " and \""
+                << right.name << "\" has " << from_right[at]
+                << ". Trimming drops the right piece's copy of the overlap, "
+                << "so the two have to spell the same sequence.";
+        throw ChunkOverlapError(message.str());
+    }
+}
+
+map<GraphCombiner::GroupKey, vector<pair<path_handle_t, GraphCombiner::PathAtSeam>>>
+GraphCombiner::pieces_by_path(const Chunk& chunk) const {
+    map<GroupKey, vector<pair<path_handle_t, PathAtSeam>>> pieces;
+    chunk.graph->for_each_path_handle([&](const path_handle_t& p) {
+        // paths_at_seam reads one path's end coordinate and name.
+        PathAtSeam piece = paths_at_seam(chunk, vector<path_handle_t>{p}, false).begin()->second;
+        pieces[group_key_of(*chunk.graph, p)].emplace_back(p, piece);
+    });
+    return pieces;
+}
+
+map<GraphCombiner::GroupKey, GraphCombiner::PathAtSeam>
+GraphCombiner::last_pieces(const Chunk& chunk) const {
+    map<GroupKey, PathAtSeam> last;
+    for (const auto& [key, pieces] : pieces_by_path(chunk)) {
+        const PathAtSeam* latest = nullptr;
+        for (const auto& [handle, piece] : pieces) {
+            if (latest == nullptr || latest->offset < piece.offset) {
+                latest = &piece;
+            }
+        }
+        last.try_emplace(key, *latest);
+    }
+    return last;
+}
+
+GraphCombiner::TrimResult GraphCombiner::trim_and_shift(Chunk& chunk, const SeamState& left,
+                                                        size_t left_end_node_len) const {
+    vector<PathOverlap> overlaps = path_overlaps(chunk, left);
+    cut_at_overlap_ends(chunk, overlaps);
+    destroy_unvisited(chunk, pop_overlap(chunk, overlaps));
+
+    TrimResult result;
+    result.fusing = decide_fusing(chunk, left, overlaps);
+    result.paths = shift_coordinates(chunk, overlaps, result.fusing, left_end_node_len);
+
+    return result;
+}
+
+vector<GraphCombiner::PathOverlap> GraphCombiner::path_overlaps(const Chunk& chunk,
+                                                                const SeamState& left) const {
+    const MutablePathDeletableHandleGraph& graph = *chunk.graph;
+    vector<PathOverlap> overlaps;
+    graph.for_each_path_handle([&](const path_handle_t& p) {
+        PathOverlap entry{p, std::nullopt};
+        // An empty path has no first node to join to, so it does not cross the seam.
+        if (graph.is_empty(p)) {
+            overlaps.push_back(entry);
+            return;
+        }
+        if (auto found = left.path_ends.find(group_key_of(graph, p)); found != left.path_ends.end()) {
+            offset_t start = path_start_offset(graph.get_subrange(p), graph.get_phase_block(p));
+            entry.overlap = (int64_t)found->second.offset - (int64_t)start;
+        }
+        overlaps.push_back(entry);
+    });
+    return overlaps;
+}
+
+void GraphCombiner::cut_at_overlap_ends(Chunk& chunk, const vector<PathOverlap>& overlaps) {
+    MutablePathDeletableHandleGraph* graph = chunk.graph.get();
+
+    // Where to cut each node, as offsets along its forward strand.
+    map<nid_t, set<size_t>> cuts;
+    for (const PathOverlap& entry : overlaps) {
+        if (!entry.overlap.has_value() || *entry.overlap <= 0) {
+            continue;
+        }
+        auto overlap = (size_t)*entry.overlap;
+        size_t covered = 0;
+        for (handle_t h : graph->scan_path(entry.path)) {
+            size_t length = graph->get_length(h);
+            if (covered + length > overlap) {
+                // The overlap ends inside this node.
+                size_t cut = overlap - covered;
+                cuts[graph->get_id(h)].insert(graph->get_is_reverse(h) ? length - cut : cut);
+            }
+            covered += length;
+            if (covered >= overlap) {
+                break;
+            }
+        }
+    }
+
+    // A node cut at several places is divided once, at all of them.
+    for (const auto& [id, offsets] : cuts) {
+        graph->divide_handle(graph->get_handle(id, false),
+                             vector<size_t>(offsets.begin(), offsets.end()));
+    }
+}
+
+set<nid_t> GraphCombiner::pop_overlap(Chunk& chunk, vector<PathOverlap>& overlaps) {
+    MutablePathDeletableHandleGraph* graph = chunk.graph.get();
+    set<nid_t> popped;
+    vector<PathOverlap> kept;
+    for (PathOverlap& entry : overlaps) {
+        if (!entry.overlap.has_value() || *entry.overlap <= 0) {
+            kept.push_back(entry);
+            continue;
+        }
+        auto overlap = (size_t)*entry.overlap;
+
+        // A path that lies entirely in its overlap adds nothing the left chunk lacks.
+        if (get_path_length(graph, entry.path) <= overlap) {
+            if (graph->get_sense(entry.path) == PathSense::REFERENCE) {
+                stringstream message;
+                message << "Reference path \"" << graph->get_path_name(entry.path) << "\" in \""
+                        << chunk.name << "\" lies entirely in the overlap with the chunk to its left, "
+                        << "so the chunk adds nothing to its base path.";
+                throw ChunkOverlapError(message.str());
+            }
+            for (handle_t h : graph->scan_path(entry.path)) {
+                popped.insert(graph->get_id(h));
+            }
+            graph->destroy_path(entry.path);
+            continue;
+        }
+
+        // cut_at_overlap_ends put a node boundary where the overlap ends, so whole steps add up to it.
+        size_t removed = 0;
+        while (removed < overlap) {
+            handle_t h = graph->get_handle_of_step(graph->path_begin(entry.path));
+            removed += graph->get_length(h);
+            popped.insert(graph->get_id(h));
+            graph->pop_front_step(entry.path);
+        }
+        if (removed != overlap) {
+            throw std::logic_error("a path's overlap does not end on a node boundary");
+        }
+        kept.push_back(entry);
+    }
+    overlaps = std::move(kept);
+    return popped;
+}
+
+void GraphCombiner::destroy_unvisited(Chunk& chunk, const set<nid_t>& nodes) {
+    MutablePathDeletableHandleGraph* graph = chunk.graph.get();
+    for (nid_t id : nodes) {
+        handle_t h = graph->get_handle(id);
+        if (graph->get_step_count(h) == 0) {
+            graph->destroy_handle(h);
         }
     }
 }
 
-nid_t GraphCombiner::trim_and_shift(Chunk& chunk, offset_t overlap,
-                                    size_t left_end_node_len) {
+bool GraphCombiner::decide_fusing(const Chunk& chunk, const SeamState& left,
+                                  const vector<PathOverlap>& overlaps) const {
+    if (!fuse) {
+        return false;
+    }
 
-    // A raw pointer to this chunk's graph, and the ID of its reference path's start node.
-    MutablePathDeletableHandleGraph* graph = chunk.graph.get();
-    nid_t new_start_id = graph->get_id(chunk.ref.start_handle);
-
-    // Only paths starting on the reference path's first node are trimmed and shifted;
-    // validate_chunks has made sure every path on it starts there.
-    vector<path_handle_t> trimmed_paths;
-    graph->for_each_step_on_handle(chunk.ref.start_handle, [&](const step_handle_t& step) {
-        trimmed_paths.push_back(graph->get_path_handle_of_step(step));
+    // Left side: every path ends on the base path's end node, every visit to that node ends its path,
+    // and no edge leaves its right side.
+    handle_t left_end = dest->get_handle(left.end_id, left.end_is_reverse);
+    for (const auto& [key, end] : left.path_ends) {
+        if (end.node_id != left.end_id
+            || end.node_is_reverse != left.end_is_reverse) {
+            return false;
+        }
+    }
+    // A path's earlier pieces stay separate in dest until merge_path_fragments, so after an
+    // earlier fuse, an older piece can end on this node too. Only a visit that goes on stops fusing.
+    bool only_ends = true;
+    dest->for_each_step_on_handle(left_end, [&](const step_handle_t& step) {
+        only_ends = !dest->has_next_step(step);
+        return only_ends;
     });
-
-    // Two checks: the overlap must be strictly shorter than the first node.
-    if (overlap > 0) {
-        size_t start_len = graph->get_length(chunk.ref.start_handle);
-        if (overlap > start_len) {
-            stringstream message;
-            message << "Overlap of " << overlap << " bp before \""
-                    << chunk.name << "\" exceeds the length of its first node ("
-                    << start_len << " bp on node " << new_start_id
-                    << "), so the overlap is not all on that node. Re-chunk so it is.";
-            throw ChunkOverlapError(message.str());
-        }
-        if (overlap == start_len) {
-            stringstream message;
-            message << "Overlap of " << overlap
-                    << " bp exactly equals the length of the first node of \""
-                    << chunk.name << "\"; trimming it would leave a zero-length "
-                    << "node. Re-chunk so that first node extends past the overlap.";
-            throw ChunkOverlapError(message.str());
-        }
-
-        // Split the first node in two: the overlapping piece, and the remainder,
-        // which becomes the new start.
-        vector<handle_t> pieces = graph->divide_handle(chunk.ref.start_handle,
-                                                       vector<size_t>{overlap});
-        handle_t overlapping = pieces[0];
-        handle_t remainder = pieces[1];
-        new_start_id = graph->get_id(remainder);
-
-        // Drop the overlapping first step, so those paths now start at the remainder.
-        for (path_handle_t p : trimmed_paths) {
-            graph->pop_front_step(p);
-        }
-
-        // Check that no edge enters overlapping from the left; if none does,
-        // destroy it.
-        size_t inbound = 0;
-        graph->follow_edges(overlapping, true, [&](const handle_t&) { inbound++; });
-        if (inbound > 0) {
-            stringstream message;
-            message << "The first " << overlap << " bp of \"" << chunk.name
-                    << "\" overlap the chunk to its left and have to be trimmed, "
-                    << "but " << inbound << " edge(s) attach to node "
-                    << graph->get_id(overlapping)
-                    << " there and would be lost. Trimming needs nothing "
-                    << "attached before the chunk's first node.";
-            throw ChunkOverlapError(message.str());
-        }
-        graph->destroy_handle(overlapping);
+    if (!only_ends) {
+        return false;
+    }
+    size_t right_edges = 0;
+    dest->follow_edges(left_end, false, [&](const handle_t&) { ++right_edges; });
+    if (right_edges > 0) {
+        return false;
     }
 
-    // Compute the metadata shift.
-    int64_t meta_shift = (int64_t)overlap - (fuse ? (int64_t)left_end_node_len : 0);
-    if (meta_shift == 0) {
-        return new_start_id;
+    // Right side: every path from the left goes on here, all from one node, nothing else
+    // visits that node, and no edge reaches its left side.
+    const MutablePathDeletableHandleGraph& graph = *chunk.graph;
+    vector<handle_t> starts;
+    for (const PathOverlap& entry : overlaps) {
+        if (entry.overlap.has_value() && *entry.overlap >= 0) {
+            starts.push_back(graph.get_handle_of_step(graph.path_begin(entry.path)));
+        }
     }
+    if (starts.empty() || starts.size() != left.path_ends.size()) {
+        return false;
+    }
+    for (handle_t start : starts) {
+        if (start != starts.front()) {
+            return false;
+        }
+    }
+    if (graph.get_step_count(starts.front()) != starts.size()) {
+        return false;
+    }
+    size_t left_edges = 0;
+    graph.follow_edges(starts.front(), true, [&](const handle_t&) { ++left_edges; });
+    return left_edges == 0;
+}
 
-    // Collect those paths' metadata and steps.
+vector<path_handle_t> GraphCombiner::shift_coordinates(Chunk& chunk,
+                                                       const vector<PathOverlap>& overlaps,
+                                                       bool fusing,
+                                                       size_t left_end_node_len) const {
+    MutablePathDeletableHandleGraph* graph = chunk.graph.get();
+
+    // Collect each path's metadata and steps, to rebuild it with new coordinates.
     struct PathSnapshot {
         PathSense sense;         ///< Sense of the path.
         string sample;           ///< Sample name.
@@ -472,11 +681,23 @@ nid_t GraphCombiner::trim_and_shift(Chunk& chunk, offset_t overlap,
         subrange_t subrange;     ///< Coordinate range.
         bool is_circular;        ///< Whether it is circular.
         vector<handle_t> steps;  ///< Nodes visited, in order.
+        int64_t shift;           ///< How far to move its start.
     };
 
+    vector<path_handle_t> shifted;
     vector<PathSnapshot> snapshots;
     vector<path_handle_t> to_destroy;
-    for (path_handle_t p : trimmed_paths) {
+    for (const PathOverlap& entry : overlaps) {
+        if (!entry.overlap.has_value() || *entry.overlap < 0) {
+            continue;
+        }
+        // Trimming moves the start forward by the overlap; fusing moves it back by the left node.
+        int64_t shift = *entry.overlap - (fusing ? (int64_t)left_end_node_len : 0);
+        if (shift == 0) {
+            shifted.push_back(entry.path);
+            continue;
+        }
+        path_handle_t p = entry.path;
         PathSnapshot s;
         s.sense = graph->get_sense(p);
         s.sample = graph->get_sample_name(p);
@@ -485,18 +706,12 @@ nid_t GraphCombiner::trim_and_shift(Chunk& chunk, offset_t overlap,
         s.phase_block = graph->get_phase_block(p);
         s.subrange = graph->get_subrange(p);
         s.is_circular = graph->get_is_circular(p);
-        // A path without coordinates starts at 0.
-        int64_t start = 0;
-        if (s.subrange != PathMetadata::NO_SUBRANGE) {
-            start = (int64_t)s.subrange.first;
-        } else if (phase_block_is_offset && s.phase_block != PathMetadata::NO_PHASE_BLOCK) {
-            start = (int64_t)s.phase_block;
-        }
-        if (start + meta_shift < 0) {
+        s.shift = shift;
+        if (auto start = (int64_t)path_start_offset(s.subrange, s.phase_block); start + shift < 0) {
             stringstream message;
             message << "Path \"" << graph->get_path_name(p) << "\" in \"" << chunk.name
                     << "\" starts at offset " << start << ", but joining it on moves it back by "
-                    << -meta_shift << " bp, which would put its start before 0. Its "
+                    << -shift << " bp, which would put its start before 0. Its "
                     << "coordinates do not match the chunk to its left.";
             throw ChunkOverlapError(message.str());
         }
@@ -506,99 +721,59 @@ nid_t GraphCombiner::trim_and_shift(Chunk& chunk, offset_t overlap,
         snapshots.push_back(std::move(s));
         to_destroy.push_back(p);
     }
+
+    // Destroy them all before rebuilding, so a new name cannot collide with an old one.
     for (path_handle_t p : to_destroy) {
         graph->destroy_path(p);
     }
     for (PathSnapshot& s : snapshots) {
-        // Shift each path's coordinates by meta_shift, and rebuild the path.
         if (s.subrange != PathMetadata::NO_SUBRANGE) {
-            s.subrange.first = (offset_t)((int64_t)s.subrange.first + meta_shift);
+            s.subrange.first = (offset_t)((int64_t)s.subrange.first + s.shift);
         } else if (phase_block_is_offset && s.phase_block != PathMetadata::NO_PHASE_BLOCK) {
-            s.phase_block = (size_t)((int64_t)s.phase_block + meta_shift);
+            s.phase_block = (size_t)((int64_t)s.phase_block + s.shift);
         } else {
-            s.subrange = subrange_t{(offset_t)meta_shift, PathMetadata::NO_END_POSITION};
+            s.subrange = subrange_t{(offset_t)s.shift, PathMetadata::NO_END_POSITION};
         }
         path_handle_t rebuilt = graph->create_path(s.sense, s.sample, s.locus, s.haplotype,
                                                   s.phase_block, s.subrange, s.is_circular);
         for (handle_t h : s.steps) {
             graph->append_step(rebuilt, h);
         }
+        shifted.push_back(rebuilt);
     }
-    return new_start_id;
+    return shifted;
+}
+
+offset_t GraphCombiner::path_end_offset(const PathHandleGraph& graph,
+                                        const path_handle_t& path) const {
+    subrange_t subrange = graph.get_subrange(path);
+    if (subrange != PathMetadata::NO_SUBRANGE
+        && subrange.second != PathMetadata::NO_END_POSITION) {
+        return subrange.second;
+    }
+    return path_start_offset(subrange, graph.get_phase_block(path))
+        + (offset_t)get_path_length(&graph, path);
 }
 
 map<GraphCombiner::GroupKey, GraphCombiner::PathAtSeam>
-GraphCombiner::paths_at_seam(const Chunk& chunk, handle_t node, bool at_start) const {
+GraphCombiner::paths_at_seam(const Chunk& chunk, const vector<path_handle_t>& seam_paths,
+                             bool at_start) const {
     const MutablePathDeletableHandleGraph& graph = *chunk.graph;
     map<GroupKey, PathAtSeam> paths;
-    graph.for_each_step_on_handle(node, [&](const step_handle_t& step) {
-        path_handle_t p = graph.get_path_handle_of_step(step);
-        subrange_t subrange = graph.get_subrange(p);
-        offset_t offset = path_start_offset(subrange, graph.get_phase_block(p));
-        if (!at_start) {
-            offset = (subrange != PathMetadata::NO_SUBRANGE
-                      && subrange.second != PathMetadata::NO_END_POSITION)
-                ? subrange.second : offset + (offset_t)get_path_length(&graph, p);
-        }
+    for (path_handle_t p : seam_paths) {
+        offset_t offset = at_start
+            ? path_start_offset(graph.get_subrange(p), graph.get_phase_block(p))
+            : path_end_offset(graph, p);
         string name = graph.get_path_name(p);
-        if (!paths.emplace(group_key_of(graph, p), PathAtSeam{offset, name}).second) {
+        if (!paths.try_emplace(group_key_of(graph, p), PathAtSeam{offset, name}).second) {
             stringstream message;
-            message << "\"" << chunk.name << "\" has two pieces of one path on the reference "
-                    << "path's " << (at_start ? "start" : "end") << " node, one of them \""
+            message << "\"" << chunk.name << "\" has two pieces of one path at its "
+                    << (at_start ? "start" : "end") << ", one of them \""
                     << name << "\". Only one piece of a path can meet another chunk there.";
             throw ChunkOverlapError(message.str());
         }
-    });
+    }
     return paths;
-}
-
-void GraphCombiner::check_paths_meet_at_seam(const SeamState& left,
-                                             const map<GroupKey, PathAtSeam>& right,
-                                             size_t left_end_node_len,
-                                             const string& input_name) const {
-    // Fusing moves the right side's coordinates back by the left node's length.
-    offset_t fused_back = fuse ? (offset_t)left_end_node_len : 0;
-
-    // Each path ending on the left has to pick up on the right where it left off;
-    // when fusing, it also has to go on at all.
-    for (const auto& entry : left.path_ends) {
-        auto found = right.find(entry.first);
-        if (found == right.end()) {
-            if (fuse) {
-                stringstream message;
-                message << "Path \"" << entry.second.name << "\" in \"" << left.last_input_name
-                        << "\" ends on the node being fused with \"" << input_name
-                        << "\", but no piece of it starts there. Fusing would add sequence "
-                        << "that is not its own to its end.";
-                throw ChunkOverlapError(message.str());
-            }
-            continue;
-        }
-        offset_t right_start = found->second.offset + fused_back;
-        if (right_start != entry.second.offset) {
-            stringstream message;
-            message << "Path \"" << entry.second.name << "\" in \"" << left.last_input_name
-                    << "\" ends at offset " << entry.second.offset << ", but its next piece \""
-                    << found->second.name << "\" in \"" << input_name
-                    << "\" starts at offset " << right_start
-                    << " once the overlap is trimmed. The two pieces have to meet there.";
-            throw ChunkOverlapError(message.str());
-        }
-    }
-
-    // When fusing, each path starting on the right also has to come from the left.
-    if (fuse) {
-        for (const auto& entry : right) {
-            if (left.path_ends.count(entry.first) == 0) {
-                stringstream message;
-                message << "Path \"" << entry.second.name << "\" in \"" << input_name
-                        << "\" starts on the node being fused with \"" << left.last_input_name
-                        << "\", but no piece of it ends there. Fusing would add sequence "
-                        << "that is not its own to its start.";
-                throw ChunkOverlapError(message.str());
-            }
-        }
-    }
 }
 
 int64_t GraphCombiner::ingest(Input& input) {
@@ -668,26 +843,30 @@ void GraphCombiner::copy_paths_checked(Input& input) {
     });
 }
 
-handle_t GraphCombiner::connect_seam(const SeamState& base_path_end, handle_t chunk_start,
-                                     handle_t chunk_end, const string& input_name) {
+handle_t GraphCombiner::connect_seam(const SeamState& base_path_end,
+                                     const vector<string>& crossing_paths,
+                                     handle_t chunk_end, bool fusing) {
 
-    handle_t left = dest->get_handle(base_path_end.end_id, base_path_end.end_is_reverse);
-
-    // If not fusing nodes, just add an edge.
-    if (!fuse) {
-        dest->create_edge(left, chunk_start);
+    if (!fusing) {
+        // Join each path's last node on the left to its first node in the chunk, once per pair.
+        for (const string& name : crossing_paths) {
+            path_handle_t path = dest->get_path_handle(name);
+            const PathAtSeam& left_end = base_path_end.path_ends.at(group_key_of(*dest, path));
+            handle_t left = dest->get_handle(left_end.node_id, left_end.node_is_reverse);
+            handle_t right = dest->get_handle_of_step(dest->path_begin(path));
+            if (!dest->has_edge(left, right)) {
+                dest->create_edge(left, right);
+            }
+        }
         return chunk_end;
     }
 
-    // can_fuse_nodes decides whether the two nodes can be fused.
+    // decide_fusing made sure every crossing path goes from the base path's end node to one node.
+    handle_t left = dest->get_handle(base_path_end.end_id, base_path_end.end_is_reverse);
+    handle_t chunk_start = dest->get_handle_of_step(
+        dest->path_begin(dest->get_path_handle(crossing_paths.front())));
     if (!algorithms::can_fuse_nodes(*dest, left, chunk_start)) {
-        // Fusing removes both facing ends, and something is attached to one.
-        stringstream message;
-        message << "Cannot fuse node " << dest->get_id(left) << " from \""
-                << base_path_end.last_input_name << "\" to node " << dest->get_id(chunk_start)
-                << " from \"" << input_name << "\": one of them still has an edge "
-                << "on the side being fused, which fusing would have to drop.";
-        throw FuseError(message.str());
+        throw std::logic_error("decide_fusing allowed fusing two nodes that cannot be fused");
     }
 
     // Note the end node before fusing, fuse into a new node, and update the max ID.
@@ -697,220 +876,226 @@ handle_t GraphCombiner::connect_seam(const SeamState& base_path_end, handle_t ch
     return ref_ends_at_seam ? fused : chunk_end;
 }
 
-void GraphCombiner::merge_path_fragments() {
+GraphCombiner::FragmentMerger::FragmentMerger(const GraphCombiner& combiner,
+                                              MutablePathDeletableHandleGraph* dest)
+    : combiner(combiner), dest(dest) {
+}
 
-    struct Fragment {
-        path_handle_t handle;            ///< Handle to the path.
-        subrange_t subrange;             ///< Coordinate range.
-        size_t phase_block;              ///< Phase block.
-        size_t length;                   ///< Sequence length.
-        bool is_circular;               ///< Whether it is circular.
-    };
+map<GraphCombiner::GroupKey, vector<GraphCombiner::FragmentMerger::Fragment>>
+GraphCombiner::FragmentMerger::collect_fragments() const {
     map<GroupKey, vector<Fragment>> groups;
-
-    // Walk every path in dest, filling in a Fragment for each.
     dest->for_each_path_handle([&](const path_handle_t& path) {
         Fragment f;
         f.handle = path;
-        f.subrange = dest->get_subrange(path);
-        f.phase_block = dest->get_phase_block(path);
-        f.length = get_path_length(dest.get(), path);
+        f.start = combiner.path_start_offset(dest->get_subrange(path), dest->get_phase_block(path));
+        // Fusing lengthens a left fragment's last node, so start plus length can overshoot its end.
+        // path_end_offset prefers the subrange end, and any overshoot ends inside the next fragment.
+        f.end = combiner.path_end_offset(*dest, path);
         f.is_circular = dest->get_is_circular(path);
-        groups[group_key_of(*dest, path)].push_back(std::move(f));
+        groups[combiner.group_key_of(*dest, path)].push_back(std::move(f));
+    });
+    return groups;
+}
+
+vector<vector<GraphCombiner::FragmentMerger::Fragment>>
+GraphCombiner::FragmentMerger::split_into_runs(const GroupKey& key, vector<Fragment> frags) const {
+    PathSense sense = std::get<0>(key);
+
+    // Circularity is not part of the key, so the fragments have to agree on it.
+    bool is_circular = frags.front().is_circular;
+    for (const Fragment& f : frags) {
+        if (f.is_circular != is_circular) {
+            stringstream message;
+            message << "Fragments \"" << dest->get_path_name(frags.front().handle)
+                    << "\" and \"" << dest->get_path_name(f.handle)
+                    << "\" are pieces of one path, but only one of them is circular.";
+            throw InputConflictError(message.str());
+        }
+    }
+
+    std::ranges::sort(frags, [&](const Fragment& a, const Fragment& b) {
+        return a.start < b.start;
     });
 
-    // Lambdas computing a fragment's start and end coordinates.
-    auto fragment_start = [&](const Fragment& f) -> offset_t {
-        return path_start_offset(f.subrange, f.phase_block);
-    };
-    auto fragment_end = [&](const Fragment& f) -> offset_t {
-        // Fusing lengthens the left fragment's last node, so its measured length can
-        // overshoot; the subrange end, checked against the input, is the real end.
-        if (f.subrange != PathMetadata::NO_SUBRANGE
-            && f.subrange.second != PathMetadata::NO_END_POSITION) {
-            return f.subrange.second;
+    vector<vector<Fragment>> runs(1, vector{frags.front()});
+    offset_t covered_end = frags.front().end;
+    for (size_t i = 1; i < frags.size(); ++i) {
+        if (offset_t next_start = frags[i].start; covered_end < next_start) {
+            if (sense == PathSense::REFERENCE || is_circular) {
+                stringstream message;
+                message << "Gap of " << (next_start - covered_end)
+                        << " bp before fragment \""
+                        << dest->get_path_name(frags[i].handle)
+                        << "\"; the fragments before it only reach offset "
+                        << covered_end << ". "
+                        << (sense == PathSense::REFERENCE ? "A reference" : "A circular")
+                        << " path cannot have gaps.";
+                throw FragmentMergeError(message.str());
+            }
+            combiner.logger.info() << "Gap of " << (next_start - covered_end)
+                          << " bp before fragment \""
+                          << dest->get_path_name(frags[i].handle)
+                          << "\"; it is kept as a separate path." << endl;
+            runs.emplace_back();
         }
-        return fragment_start(f) + (offset_t)f.length;
-    };
+        runs.back().push_back(frags[i]);
+        covered_end = std::max(covered_end, frags[i].end);
+    }
+    return runs;
+}
 
-    // Merge each group in turn.
-    for (auto& group : groups) {
-        vector<Fragment>& frags = group.second;
+GraphCombiner::FragmentMerger::MergedPath GraphCombiner::FragmentMerger::describe_merged_path(const GroupKey& key,
+                                                              const vector<Fragment>& run) const {
+    PathSense sense = std::get<0>(key);
+    MergedPath target;
+
+    offset_t combined_end = 0;
+    for (const Fragment& f : run) {
+        combined_end = std::max(combined_end, f.end);
+    }
+    target.subrange = subrange_t{run.front().start, combined_end};
+
+    // HAPLOTYPE requires a phase block. Keep the group's own; treating phase blocks
+    // as coordinates added it to the subrange, so 0 is used there.
+    size_t group_phase_block = std::get<4>(key);
+    target.phase_block = PathMetadata::NO_PHASE_BLOCK;
+    if (sense == PathSense::HAPLOTYPE) {
+        target.phase_block = (group_phase_block == PathMetadata::NO_PHASE_BLOCK)
+            ? 0 : group_phase_block;
+    }
+    target.name = PathMetadata::create_path_name(sense, std::get<1>(key), std::get<2>(key),
+                                                 std::get<3>(key), target.phase_block,
+                                                 target.subrange);
+
+    // Can't lean on create_path(): PackedGraph throws on a duplicate, HashGraph
+    // leaves the old path unreachable by name, and VG just appends to it. So check here.
+    if (dest->has_path(target.name)) {
+        bool is_own_fragment = false;
+        for (const Fragment& f : run) {
+            if (dest->get_path_name(f.handle) == target.name) {
+                is_own_fragment = true;
+                break;
+            }
+        }
+        if (!is_own_fragment) {
+            // A path with this name has the same GroupKey and range, so it is in this run.
+            throw std::logic_error("merged path name collides with a path outside its run");
+        }
+    }
+    return target;
+}
+
+GraphCombiner::FragmentMerger::JoinedSteps GraphCombiner::FragmentMerger::join_steps(const vector<Fragment>& run,
+                                                     const MergedPath& target) const {
+    // Save each fragment's node steps into routes.
+    vector<vector<handle_t>> routes;
+    routes.reserve(run.size());
+    for (const Fragment& f : run) {
+        vector<handle_t> steps;
+        for (handle_t h : dest->scan_path(f.handle)) {
+            steps.push_back(h);
+        }
+        routes.push_back(std::move(steps));
+    }
+
+    JoinedSteps joined;
+    size_t merged_length = 0;
+    const vector<handle_t>* previous = nullptr;
+    for (const vector<handle_t>& steps : routes) {
+        if (steps.empty()) {
+            continue;
+        }
+        // `skip` is how many steps at the start of `steps` repeat the end of `previous`.
+        size_t skip = 0;
+        if (previous != nullptr) {
+            skip = repeated_steps(*previous, steps);
+            if (skip == 0) {
+                // Nothing shared, so they abut and the graph must say so.
+                joined.edges.emplace_back(previous->back(), steps.front());
+            }
+        }
+        for (size_t k = skip; k < steps.size(); ++k) {
+            joined.steps.push_back(steps[k]);
+            merged_length += dest->get_length(steps[k]);
+        }
+        previous = &steps;
+    }
+
+    // Overlap not covered by shared steps would be spelled twice.
+    if (merged_length != target.subrange.second - target.subrange.first) {
+        stringstream message;
+        message << "Fragments merged as \"" << target.name << "\" spell "
+                << merged_length << " bp, but their coordinates span "
+                << (target.subrange.second - target.subrange.first) << " bp. Pieces of one path "
+                << "can only overlap on nodes they share.";
+        if (combiner.phase_block_is_offset) {
+            message << " Phase blocks are read as offsets; are they block numbers instead?";
+        }
+        throw FragmentMergeError(message.str());
+    }
+    return joined;
+}
+
+size_t GraphCombiner::FragmentMerger::repeated_steps(const vector<handle_t>& previous, const vector<handle_t>& next) {
+    // Try the longest length first, so the longest repeat wins.
+    size_t most = std::min(previous.size(), next.size());
+    for (size_t len = most; len >= 1; --len) {
+        bool same = true;
+        for (size_t k = 0; k < len; ++k) {
+            if (previous[previous.size() - len + k] != next[k]) {
+                same = false;
+                break;
+            }
+        }
+        if (same) {
+            return len;
+        }
+    }
+    return 0;
+}
+
+void GraphCombiner::FragmentMerger::write_merged_path(const GroupKey& key, const vector<Fragment>& run,
+                                      const MergedPath& target, const JoinedSteps& joined) {
+    for (const Fragment& f : run) {
+        dest->destroy_path(f.handle);
+    }
+    for (const auto& [from, to] : joined.edges) {
+        dest->create_edge(from, to);
+    }
+    // split_into_runs made sure the fragments agree on circularity.
+    path_handle_t merged = dest->create_path(std::get<0>(key), std::get<1>(key), std::get<2>(key),
+                                            std::get<3>(key), target.phase_block, target.subrange,
+                                            run.front().is_circular);
+    for (handle_t h : joined.steps) {
+        dest->append_step(merged, h);
+    }
+
+    combiner.logger.info() << "Wrote " << run.size()
+                  << (run.size() == 1 ? " fragment" : " fragments")
+                  << " as \"" << target.name << "\"" << endl;
+}
+
+void GraphCombiner::FragmentMerger::merge() {
+
+    map<GroupKey, vector<Fragment>> groups = collect_fragments();
+
+    for (auto& [key, frags] : groups) {
         if (frags.size() <= 1) {
             // Nothing to merge, and nothing to rename: a lone path is untouched.
             continue;
         }
-        PathSense sense = std::get<0>(group.first);
-        const string& sample = std::get<1>(group.first);
-        const string& locus = std::get<2>(group.first);
-        size_t haplotype = std::get<3>(group.first);
-
-        // Circularity is not part of the key, so the fragments have to agree on it.
-        bool is_circular = frags.front().is_circular;
-        for (const Fragment& f : frags) {
-            if (f.is_circular != is_circular) {
-                stringstream message;
-                message << "Fragments \"" << dest->get_path_name(frags.front().handle)
-                        << "\" and \"" << dest->get_path_name(f.handle)
-                        << "\" are pieces of one path, but only one of them is circular.";
-                throw InputConflictError(message.str());
-            }
-        }
-
-        std::sort(frags.begin(), frags.end(),
-                  [&](const Fragment& a, const Fragment& b) {
-                      return fragment_start(a) < fragment_start(b);
-                  });
-
-        // Split the fragments at each gap into runs. A run is consecutive fragments with no
-        // gap between them, and is merged into one path. A reference or circular path may not have a gap.
-        vector<vector<Fragment>> runs(1, vector<Fragment>{frags.front()});
-        offset_t covered_end = fragment_end(frags.front());
-        for (size_t i = 1; i < frags.size(); ++i) {
-            offset_t next_start = fragment_start(frags[i]);
-            if (covered_end < next_start) {
-                if (sense == PathSense::REFERENCE || is_circular) {
-                    stringstream message;
-                    message << "Gap of " << (next_start - covered_end)
-                            << " bp before fragment \""
-                            << dest->get_path_name(frags[i].handle)
-                            << "\"; the fragments before it only reach offset "
-                            << covered_end << ". "
-                            << (sense == PathSense::REFERENCE ? "A reference" : "A circular")
-                            << " path cannot have gaps.";
-                    throw FragmentMergeError(message.str());
-                }
-                logger.info() << "Gap of " << (next_start - covered_end)
-                              << " bp before fragment \""
-                              << dest->get_path_name(frags[i].handle)
-                              << "\"; it is kept as a separate path." << endl;
-                runs.emplace_back();
-            }
-            runs.back().push_back(frags[i]);
-            covered_end = std::max(covered_end, fragment_end(frags[i]));
-        }
-
-        for (vector<Fragment>& run : runs) {
-            // Compute the merged subrange, phase block, and name.
-            offset_t combined_start = fragment_start(run.front());
-            offset_t combined_end = 0;
-            for (const Fragment& f : run) {
-                combined_end = std::max(combined_end, fragment_end(f));
-            }
-            subrange_t combined_subrange{combined_start, combined_end};
-
-            // HAPLOTYPE requires a phase block. Keep the group's own; treating phase blocks
-            // as coordinates added it to the subrange, so 0 is used there.
-            size_t group_phase_block = std::get<4>(group.first);
-            size_t merged_phase_block = PathMetadata::NO_PHASE_BLOCK;
-            if (sense == PathSense::HAPLOTYPE) {
-                merged_phase_block = (group_phase_block == PathMetadata::NO_PHASE_BLOCK)
-                    ? 0 : group_phase_block;
-            }
-            string merged_name = PathMetadata::create_path_name(sense, sample, locus, haplotype,
-                                                               merged_phase_block,
-                                                               combined_subrange);
-
-            // Can't lean on create_path(): PackedGraph throws on a duplicate, HashGraph
-            // leaves the old path unreachable by name, and VG just appends to it. So check here.
-            if (dest->has_path(merged_name)) {
-                bool is_own_fragment = false;
-                for (const Fragment& f : run) {
-                    if (dest->get_path_name(f.handle) == merged_name) {
-                        is_own_fragment = true;
-                        break;
-                    }
-                }
-                if (!is_own_fragment) {
-                    // A path with this name has the same GroupKey and range, so it is in this run.
-                    throw std::logic_error("merged path name collides with a path outside its run");
-                }
-            }
-
-            // Save each fragment's node steps into routes.
-            vector<vector<handle_t>> routes;
-            routes.reserve(run.size());
-            for (const Fragment& f : run) {
-                vector<handle_t> steps;
-                for (handle_t h : dest->scan_path(f.handle)) {
-                    steps.push_back(h);
-                }
-                routes.push_back(std::move(steps));
-            }
-
-            // Walk each fragment's steps in order, collecting the merged path's steps
-            // and the edges it needs, before changing dest.
-            vector<handle_t> merged_steps;
-            vector<edge_t> new_edges;
-            size_t merged_length = 0;
-            const vector<handle_t>* previous = nullptr;
-            for (const vector<handle_t>& steps : routes) {
-                if (steps.empty()) {
-                    continue;
-                }
-                // `skip` is how many steps at the start of `steps` repeat the end of `previous`.
-                // Try each length `len`, longest first, down to 1 (a length of 0 would always match);
-                // `k` goes through those steps, comparing step k of `steps` with step k of `previous`'s last `len` steps.
-                size_t skip = 0;
-                if (previous != nullptr) {
-                    size_t most = std::min(previous->size(), steps.size());
-                    for (size_t len = most; len >= 1; --len) {
-                        bool same = true;
-                        for (size_t k = 0; k < len; ++k) {
-                            if ((*previous)[previous->size() - len + k] != steps[k]) {
-                                same = false;
-                                break;
-                            }
-                        }
-                        if (same) {
-                            skip = len;
-                            break;
-                        }
-                    }
-                    if (skip == 0) {
-                        // Nothing shared, so they abut and the graph must say so.
-                        new_edges.emplace_back(previous->back(), steps.front());
-                    }
-                }
-                for (size_t k = skip; k < steps.size(); ++k) {
-                    merged_steps.push_back(steps[k]);
-                    merged_length += dest->get_length(steps[k]);
-                }
-                previous = &steps;
-            }
-
-            // Overlap not covered by shared steps would be spelled twice.
-            if (merged_length != combined_end - combined_start) {
-                stringstream message;
-                message << "Fragments merged as \"" << merged_name << "\" spell "
-                        << merged_length << " bp, but their coordinates span "
-                        << (combined_end - combined_start) << " bp. Pieces of one path "
-                        << "can only overlap on nodes they share.";
-                if (phase_block_is_offset) {
-                    message << " Phase blocks are read as offsets; are they block numbers instead?";
-                }
-                throw FragmentMergeError(message.str());
-            }
-
-            // Destroy the old fragments, and create the merged path.
-            for (const Fragment& f : run) {
-                dest->destroy_path(f.handle);
-            }
-            for (const edge_t& e : new_edges) {
-                dest->create_edge(e.first, e.second);
-            }
-            path_handle_t merged = dest->create_path(sense, sample, locus, haplotype,
-                                                    merged_phase_block, combined_subrange,
-                                                    is_circular);
-            for (handle_t h : merged_steps) {
-                dest->append_step(merged, h);
-            }
-
-            logger.info() << "Wrote " << run.size()
-                          << (run.size() == 1 ? " fragment" : " fragments")
-                          << " as \"" << merged_name << "\"" << endl;
+        vector<vector<Fragment>> runs = split_into_runs(key, std::move(frags));
+        for (const vector<Fragment>& run : runs) {
+            // Both of these can throw, so they run before dest is changed.
+            MergedPath target = describe_merged_path(key, run);
+            JoinedSteps joined = join_steps(run, target);
+            write_merged_path(key, run, target, joined);
         }
     }
+}
+
+void GraphCombiner::merge_path_fragments() {
+    FragmentMerger(*this, dest.get()).merge();
 }
 
 }

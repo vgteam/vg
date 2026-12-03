@@ -37,9 +37,9 @@ public:
     using GraphCombiner::validate_chunks;
     using GraphCombiner::describe_reference;
     using GraphCombiner::sort_by_base_path_offset;
+    using GraphCombiner::TrimResult;
     using GraphCombiner::trim_and_shift;
     using GraphCombiner::paths_at_seam;
-    using GraphCombiner::check_paths_meet_at_seam;
     using GraphCombiner::ingest;
     using GraphCombiner::share_nodes_by_id;
     using GraphCombiner::copy_paths_checked;
@@ -61,12 +61,29 @@ static string spell_path(const PathHandleGraph& graph, const string& name) {
     return sequence;
 }
 
+/// The node a path starts on.
+static handle_t first_node(const PathHandleGraph& graph, const path_handle_t& path) {
+    return graph.get_handle_of_step(graph.path_begin(path));
+}
+
 /// Make a chunk holding an empty HashGraph.
 static TestGraphCombiner::Chunk make_chunk(const string& name) {
     TestGraphCombiner::Chunk chunk;
     chunk.name = name;
     chunk.graph = make_unique<bdsg::HashGraph>();
     return chunk;
+}
+
+/// The left side of a seam, where each named path of `chunk` has a piece ending at the given offset.
+static TestGraphCombiner::SeamState left_ends(const TestGraphCombiner& combiner,
+                                              const TestGraphCombiner::Chunk& chunk,
+                                              const vector<pair<string, offset_t>>& ends) {
+    TestGraphCombiner::SeamState left{0, false, "left.pg"};
+    for (const auto& end : ends) {
+        path_handle_t p = chunk.graph->get_path_handle(end.first);
+        left.path_ends[combiner.group_key_of(*chunk.graph, p)] = TestGraphCombiner::PathAtSeam{end.second, end.first};
+    }
+    return left;
 }
 
 /// Create a path with the given metadata, that visits the given steps.
@@ -121,7 +138,8 @@ static TestGraphCombiner::Chunk chunk_on_base_path(const string& name,
     return chunk;
 }
 
-/// Return `chunk` with one-base chunks of its base path joined on the sides asked for, sorted for validate_chunks().
+/// Make a 1 bp chunk next to `chunk` on its left, its right, or both, and return them all in order.
+/// A left one needs `chunk` to start after 0.
 static vector<TestGraphCombiner::Chunk> with_neighbours(const TestGraphCombiner& combiner,
                                                         TestGraphCombiner::Chunk&& chunk,
                                                         bool left, bool right) {
@@ -504,31 +522,7 @@ TEST_CASE("validate_chunks rejects neighbouring chunks that spell different sequ
 
     // The overlap is [6, 10): the left chunk has AAAA there and the right chunk AACC.
     REQUIRE_THROWS_AS(combiner.validate_chunks(chunks), ChunkOverlapError);
-    REQUIRE_THROWS_WITH(combiner.validate_chunks(chunks), Catch::Contains("at offset 8"));
-}
-
-TEST_CASE("validate_chunks accepts paths that start and end on the reference path's end nodes", "[combine]") {
-    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
-
-    TestGraphCombiner::Chunk chunk = make_chunk("flush.pg");
-    handle_t n1 = chunk.graph->create_handle("AAAA");
-    handle_t n2 = chunk.graph->create_handle("C");
-    handle_t n3 = chunk.graph->create_handle("G");
-    handle_t n4 = chunk.graph->create_handle("TTTTT");
-    chunk.graph->create_edge(n1, n2);
-    chunk.graph->create_edge(n1, n3);
-    chunk.graph->create_edge(n2, n4);
-    chunk.graph->create_edge(n3, n4);
-    // Three paths through a bubble: they take different alleles but share both ends.
-    add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{10, 20}, {n1, n2, n4});
-    add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
-             subrange_t{10, 20}, {n1, n3, n4});
-    add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 2, 0,
-             subrange_t{10, 20}, {n1, n2, n4});
-    chunk.ref = combiner.describe_reference(chunk);
-
-    vector<TestGraphCombiner::Chunk> chunks = with_neighbours(combiner, std::move(chunk), true, true);
-    REQUIRE_NOTHROW(combiner.validate_chunks(chunks));
+    REQUIRE_THROWS_WITH(combiner.validate_chunks(chunks), Catch::Contains("first differ at base 3"));
 }
 
 TEST_CASE("validate_chunks rejects a path running against the reference path", "[combine]") {
@@ -547,92 +541,6 @@ TEST_CASE("validate_chunks rejects a path running against the reference path", "
     REQUIRE_THROWS_AS(combiner.validate_chunks(chunks), ChunkOverlapError);
     REQUIRE_THROWS_WITH(combiner.validate_chunks(chunks),
                         Catch::Contains("runs against the reference path"));
-}
-
-TEST_CASE("validate_chunks accepts a path that does not reach the start node", "[combine]") {
-    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
-    TestGraphCombiner::Chunk chunk = make_chunk("other_start.pg");
-    handle_t n1 = chunk.graph->create_handle("AAAA");
-    handle_t n2 = chunk.graph->create_handle("CCC");
-    handle_t n3 = chunk.graph->create_handle("T");
-    chunk.graph->create_edge(n1, n2);
-    chunk.graph->create_edge(n2, n3);
-    add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{10, 18}, {n1, n2, n3});
-    add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
-             subrange_t{14, 18}, {n2, n3});
-    chunk.ref = combiner.describe_reference(chunk);
-
-    vector<TestGraphCombiner::Chunk> chunks = with_neighbours(combiner, std::move(chunk), true, true);
-    REQUIRE_NOTHROW(combiner.validate_chunks(chunks));
-}
-
-TEST_CASE("validate_chunks accepts a path that does not reach the end node", "[combine]") {
-    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
-    TestGraphCombiner::Chunk chunk = make_chunk("other_end.pg");
-    handle_t n1 = chunk.graph->create_handle("AAAA");
-    handle_t n2 = chunk.graph->create_handle("CCC");
-    handle_t n3 = chunk.graph->create_handle("T");
-    chunk.graph->create_edge(n1, n2);
-    chunk.graph->create_edge(n2, n3);
-    add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{10, 18}, {n1, n2, n3});
-    add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
-             subrange_t{10, 17}, {n1, n2});
-    chunk.ref = combiner.describe_reference(chunk);
-
-    vector<TestGraphCombiner::Chunk> chunks = with_neighbours(combiner, std::move(chunk), true, true);
-    REQUIRE_NOTHROW(combiner.validate_chunks(chunks));
-}
-
-TEST_CASE("validate_chunks rejects a path that does not start on the start node when there is a chunk to the left", "[combine]") {
-    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
-    TestGraphCombiner::Chunk chunk = make_chunk("through_start.pg");
-    handle_t n1 = chunk.graph->create_handle("AAAA");
-    handle_t n2 = chunk.graph->create_handle("CCC");
-    handle_t n3 = chunk.graph->create_handle("T");
-    chunk.graph->create_edge(n1, n2);
-    chunk.graph->create_edge(n2, n3);
-    add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{4, 8}, {n2, n3});
-    add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
-             subrange_t{0, 8}, {n1, n2, n3});
-    chunk.ref = combiner.describe_reference(chunk);
-
-    SECTION("with a chunk to its left, the path has to start there") {
-        vector<TestGraphCombiner::Chunk> chunks = with_neighbours(combiner, std::move(chunk), true, false);
-        REQUIRE_THROWS_AS(combiner.validate_chunks(chunks), ChunkOverlapError);
-        REQUIRE_THROWS_WITH(combiner.validate_chunks(chunks),
-                            Catch::Contains("without starting there"));
-    }
-
-    SECTION("as the first chunk, the path may pass through the start node") {
-        vector<TestGraphCombiner::Chunk> chunks = with_neighbours(combiner, std::move(chunk), false, true);
-        REQUIRE_NOTHROW(combiner.validate_chunks(chunks));
-    }
-}
-
-TEST_CASE("validate_chunks rejects a path that does not end on the end node when there is a chunk to the right", "[combine]") {
-    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
-    TestGraphCombiner::Chunk chunk = make_chunk("through_end.pg");
-    handle_t n1 = chunk.graph->create_handle("AAAA");
-    handle_t n2 = chunk.graph->create_handle("CCC");
-    handle_t n3 = chunk.graph->create_handle("T");
-    chunk.graph->create_edge(n1, n2);
-    chunk.graph->create_edge(n2, n3);
-    add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{10, 17}, {n1, n2});
-    add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
-             subrange_t{10, 18}, {n1, n2, n3});
-    chunk.ref = combiner.describe_reference(chunk);
-
-    SECTION("with a chunk to its right, the path has to end there") {
-        vector<TestGraphCombiner::Chunk> chunks = with_neighbours(combiner, std::move(chunk), false, true);
-        REQUIRE_THROWS_AS(combiner.validate_chunks(chunks), ChunkOverlapError);
-        REQUIRE_THROWS_WITH(combiner.validate_chunks(chunks),
-                            Catch::Contains("without ending there"));
-    }
-
-    SECTION("as the last chunk, the path may pass through the end node") {
-        vector<TestGraphCombiner::Chunk> chunks = with_neighbours(combiner, std::move(chunk), true, false);
-        REQUIRE_NOTHROW(combiner.validate_chunks(chunks));
-    }
 }
 
 TEST_CASE("validate_chunks rejects neighbouring chunks that disagree on circularity", "[combine]") {
@@ -659,31 +567,14 @@ TEST_CASE("trim_and_shift with no overlap and no fusing leaves the chunk unchang
     handle_t n2 = chunk.graph->create_handle("CCC");
     chunk.graph->create_edge(n1, n2);
     add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{100, 107}, {n1, n2});
-    chunk.ref.start_handle = n1;
     nid_t before = chunk.graph->get_id(n1);
 
-    nid_t after = combiner.trim_and_shift(chunk, 0, 5);
+    TestGraphCombiner::TrimResult trimmed = combiner.trim_and_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-107]", 100}}), 5);
 
-    REQUIRE(after == before);
+    REQUIRE(trimmed.paths.size() == 1);
+    REQUIRE(chunk.graph->get_id(first_node(*chunk.graph, trimmed.paths[0])) == before);
     REQUIRE(chunk.graph->get_node_count() == 2);
     REQUIRE(sorted_path_names(*chunk.graph) == vector<string>{"GRCh38#0#chr1[100-107]"});
-}
-
-TEST_CASE("trim_and_shift with fusing and no overlap moves coordinates back by the left seam node length", "[combine]") {
-    // Fusing merges the left chunk's last node into this chunk's first, so
-    // this chunk's coordinates move back by that node's length.
-    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, true, false);
-    TestGraphCombiner::Chunk chunk = make_chunk("fuse.pg");
-    handle_t n1 = chunk.graph->create_handle("AAAA");
-    handle_t n2 = chunk.graph->create_handle("CCC");
-    chunk.graph->create_edge(n1, n2);
-    add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{100, 107}, {n1, n2});
-    chunk.ref.start_handle = n1;
-
-    combiner.trim_and_shift(chunk, 0, 5);
-
-    REQUIRE(chunk.graph->get_node_count() == 2);
-    REQUIRE(sorted_path_names(*chunk.graph) == vector<string>{"GRCh38#0#chr1[95-107]"});
 }
 
 TEST_CASE("trim_and_shift splits the first node at the overlap and shifts coordinates", "[combine]") {
@@ -695,29 +586,17 @@ TEST_CASE("trim_and_shift splits the first node at the overlap and shifts coordi
     add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{100, 109}, {n1, n2});
     add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
              subrange_t{100, 109}, {n1, n2});
-    chunk.ref.start_handle = n1;
 
-    nid_t new_start = combiner.trim_and_shift(chunk, 4, 5);
+    TestGraphCombiner::TrimResult trimmed = combiner.trim_and_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-109]", 104}, {"HG002#1#chr1#0[100-109]", 104}}), 5);
 
     // The overlapping "AAAA" is gone; "CC" remains and is the new start.
     REQUIRE(chunk.graph->get_node_count() == 2);
-    REQUIRE(chunk.graph->get_sequence(chunk.graph->get_handle(new_start)) == "CC");
+    REQUIRE(trimmed.paths.size() == 2);
+    for (path_handle_t p : trimmed.paths) {
+        REQUIRE(chunk.graph->get_sequence(first_node(*chunk.graph, p)) == "CC");
+    }
     REQUIRE(spell_path(*chunk.graph, "GRCh38#0#chr1[104-109]") == "CCGGG");
     REQUIRE(spell_path(*chunk.graph, "HG002#1#chr1#0[104-109]") == "CCGGG");
-}
-
-TEST_CASE("trim_and_shift with a one-base overlap removes only the first base of the node", "[combine]") {
-    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
-    TestGraphCombiner::Chunk chunk = make_chunk("thin.pg");
-    handle_t n1 = chunk.graph->create_handle("AC");
-    add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{100, 102}, {n1});
-    chunk.ref.start_handle = n1;
-
-    nid_t new_start = combiner.trim_and_shift(chunk, 1, 5);
-
-    REQUIRE(chunk.graph->get_node_count() == 1);
-    REQUIRE(chunk.graph->get_sequence(chunk.graph->get_handle(new_start)) == "C");
-    REQUIRE(spell_path(*chunk.graph, "GRCh38#0#chr1[101-102]") == "C");
 }
 
 TEST_CASE("trim_and_shift shifts the phase block instead of a subrange when phase blocks are offsets", "[combine]") {
@@ -726,9 +605,8 @@ TEST_CASE("trim_and_shift shifts the phase block instead of a subrange when phas
     handle_t n1 = chunk.graph->create_handle("AAAACC");
     add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 100,
              PathMetadata::NO_SUBRANGE, {n1});
-    chunk.ref.start_handle = n1;
 
-    combiner.trim_and_shift(chunk, 4, 5);
+    combiner.trim_and_shift(chunk, left_ends(combiner, chunk, {{"HG002#1#chr1#100", 104}}), 5);
 
     REQUIRE(sorted_path_names(*chunk.graph) == vector<string>{"HG002#1#chr1#104"});
 }
@@ -740,24 +618,10 @@ TEST_CASE("trim_and_shift adds a subrange starting at the trimmed length to a pa
     add_path(*chunk.graph, PathSense::GENERIC, PathMetadata::NO_SAMPLE_NAME, "scaffold",
              PathMetadata::NO_HAPLOTYPE, PathMetadata::NO_PHASE_BLOCK,
              PathMetadata::NO_SUBRANGE, {n1});
-    chunk.ref.start_handle = n1;
 
-    combiner.trim_and_shift(chunk, 4, 0);
+    combiner.trim_and_shift(chunk, left_ends(combiner, chunk, {{"scaffold", 4}}), 0);
 
     REQUIRE(sorted_path_names(*chunk.graph) == vector<string>{"scaffold[4]"});
-}
-
-TEST_CASE("trim_and_shift rejects a shift that would make a start coordinate negative", "[combine]") {
-    // Fusing moves coordinates back by 50, but the path only starts at 10.
-    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, true, false);
-    TestGraphCombiner::Chunk chunk = make_chunk("negative.pg");
-    handle_t n1 = chunk.graph->create_handle("AAAA");
-    add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{10, 14}, {n1});
-    chunk.ref.start_handle = n1;
-
-    REQUIRE_THROWS_AS(combiner.trim_and_shift(chunk, 0, 50), ChunkOverlapError);
-    REQUIRE_THROWS_WITH(combiner.trim_and_shift(chunk, 0, 50),
-                        Catch::Contains("GRCh38#0#chr1[10-14]"));
 }
 
 TEST_CASE("trim_and_shift keeps each path on its own alleles through a bubble", "[combine]") {
@@ -774,15 +638,15 @@ TEST_CASE("trim_and_shift keeps each path on its own alleles through a bubble", 
     add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{100, 112}, {n1, n2, n4});
     add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
              subrange_t{100, 112}, {n1, n3, n4});
-    chunk.ref.start_handle = n1;
 
-    combiner.trim_and_shift(chunk, 4, 0);
+    combiner.trim_and_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-112]", 104}, {"HG002#1#chr1#0[100-112]", 104}}), 0);
 
     REQUIRE(spell_path(*chunk.graph, "GRCh38#0#chr1[104-112]") == "CCGTTTTT");
     REQUIRE(spell_path(*chunk.graph, "HG002#1#chr1#0[104-112]") == "CCTTTTTT");
 }
 
-TEST_CASE("trim_and_shift does not trim or shift a path that does not pass through the first node", "[combine]") {
+TEST_CASE("trim_and_shift does not trim or shift a path with no piece in the left chunk", "[combine]") {
+    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
     TestGraphCombiner::Chunk chunk = make_chunk("partial.pg");
     handle_t n1 = chunk.graph->create_handle("AAAACC");
     handle_t n2 = chunk.graph->create_handle("GGG");
@@ -792,52 +656,10 @@ TEST_CASE("trim_and_shift does not trim or shift a path that does not pass throu
     add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{100, 110}, {n1, n2, n3});
     add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
              subrange_t{106, 110}, {n2, n3});
-    chunk.ref.start_handle = n1;
 
-    SECTION("trimming the overlap") {
-        TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
-        combiner.trim_and_shift(chunk, 4, 0);
-        REQUIRE(spell_path(*chunk.graph, "GRCh38#0#chr1[104-110]") == "CCGGGT");
-        REQUIRE(spell_path(*chunk.graph, "HG002#1#chr1#0[106-110]") == "GGGT");
-    }
-
-    SECTION("fusing with no overlap") {
-        TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, true, false);
-        combiner.trim_and_shift(chunk, 0, 5);
-        REQUIRE(spell_path(*chunk.graph, "GRCh38#0#chr1[95-110]") == "AAAACCGGGT");
-        REQUIRE(spell_path(*chunk.graph, "HG002#1#chr1#0[106-110]") == "GGGT");
-    }
-}
-
-TEST_CASE("trim_and_shift rejects an overlap longer than the first node", "[combine]") {
-    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
-    TestGraphCombiner::Chunk chunk = make_chunk("short.pg");
-    handle_t n1 = chunk.graph->create_handle("AA");
-    add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{0, 2}, {n1});
-    chunk.ref.start_handle = n1;
-    REQUIRE_THROWS_AS(combiner.trim_and_shift(chunk, 3, 0), ChunkOverlapError);
-    REQUIRE_THROWS_WITH(combiner.trim_and_shift(chunk, 3, 0), Catch::Contains("short.pg"));
-}
-
-TEST_CASE("trim_and_shift rejects an overlap equal to the first node", "[combine]") {
-    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
-    TestGraphCombiner::Chunk chunk = make_chunk("exact.pg");
-    handle_t n1 = chunk.graph->create_handle("AA");
-    add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{0, 2}, {n1});
-    chunk.ref.start_handle = n1;
-    REQUIRE_THROWS_AS(combiner.trim_and_shift(chunk, 2, 0), ChunkOverlapError);
-    REQUIRE_THROWS_WITH(combiner.trim_and_shift(chunk, 2, 0), Catch::Contains("exact.pg"));
-}
-
-TEST_CASE("trim_and_shift rejects an edge into the part of the first node it would cut off", "[combine]") {
-    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
-    TestGraphCombiner::Chunk chunk = make_chunk("dangle.pg");
-    handle_t other = chunk.graph->create_handle("TT");
-    handle_t n1 = chunk.graph->create_handle("AAAACC");
-    chunk.graph->create_edge(other, n1);
-    add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{0, 6}, {n1});
-    chunk.ref.start_handle = n1;
-    REQUIRE_THROWS_AS(combiner.trim_and_shift(chunk, 4, 0), ChunkOverlapError);
+    combiner.trim_and_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-110]", 104}}), 0);
+    REQUIRE(spell_path(*chunk.graph, "GRCh38#0#chr1[104-110]") == "CCGGGT");
+    REQUIRE(spell_path(*chunk.graph, "HG002#1#chr1#0[106-110]") == "GGGT");
 }
 
 TEST_CASE("paths_at_seam returns where each path starts or ends", "[combine]") {
@@ -849,117 +671,41 @@ TEST_CASE("paths_at_seam returns where each path starts or ends", "[combine]") {
     add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{100, 107}, {n1, n2});
     add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
              subrange_t{200, 207}, {n1, n2});
-    TestGraphCombiner::GroupKey ref_key = combiner.group_key_of(
-        *chunk.graph, chunk.graph->get_path_handle("GRCh38#0#chr1[100-107]"));
-    TestGraphCombiner::GroupKey hap_key = combiner.group_key_of(
-        *chunk.graph, chunk.graph->get_path_handle("HG002#1#chr1#0[200-207]"));
+    path_handle_t ref = chunk.graph->get_path_handle("GRCh38#0#chr1[100-107]");
+    path_handle_t hap = chunk.graph->get_path_handle("HG002#1#chr1#0[200-207]");
+    TestGraphCombiner::GroupKey ref_key = combiner.group_key_of(*chunk.graph, ref);
+    TestGraphCombiner::GroupKey hap_key = combiner.group_key_of(*chunk.graph, hap);
 
-    SECTION("on the start node, each path's start") {
-        auto starts = combiner.paths_at_seam(chunk, n1, true);
+    SECTION("each path's start") {
+        auto starts = combiner.paths_at_seam(chunk, vector<path_handle_t>{ref, hap}, true);
         REQUIRE(starts.size() == 2);
         REQUIRE(starts.at(ref_key).offset == 100);
         REQUIRE(starts.at(hap_key).offset == 200);
     }
 
-    SECTION("on the end node, each path's end") {
-        auto ends = combiner.paths_at_seam(chunk, n2, false);
+    SECTION("each path's end") {
+        auto ends = combiner.paths_at_seam(chunk, vector<path_handle_t>{ref, hap}, false);
         REQUIRE(ends.size() == 2);
         REQUIRE(ends.at(ref_key).offset == 107);
         REQUIRE(ends.at(hap_key).offset == 207);
     }
 }
 
-TEST_CASE("paths_at_seam rejects two pieces of one path on one node", "[combine]") {
+TEST_CASE("paths_at_seam rejects two pieces of one path among the paths given", "[combine]") {
     TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
     TestGraphCombiner::Chunk chunk = make_chunk("twice.pg");
     handle_t n1 = chunk.graph->create_handle("AAAA");
     handle_t n2 = chunk.graph->create_handle("CCC");
     chunk.graph->create_edge(n1, n2);
     add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{0, 7}, {n1, n2});
-    add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
-             subrange_t{0, 4}, {n1});
-    add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
-             subrange_t{0, 7}, {n1, n2});
-    REQUIRE_THROWS_AS(combiner.paths_at_seam(chunk, n1, true), ChunkOverlapError);
-    REQUIRE_THROWS_WITH(combiner.paths_at_seam(chunk, n1, true),
+    path_handle_t short_piece = add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
+                                         subrange_t{0, 4}, {n1});
+    path_handle_t long_piece = add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
+                                        subrange_t{0, 7}, {n1, n2});
+    vector<path_handle_t> both{short_piece, long_piece};
+    REQUIRE_THROWS_AS(combiner.paths_at_seam(chunk, both, true), ChunkOverlapError);
+    REQUIRE_THROWS_WITH(combiner.paths_at_seam(chunk, both, true),
                         Catch::Contains("two pieces of one path"));
-}
-
-TEST_CASE("check_paths_meet_at_seam accepts pieces that meet", "[combine]") {
-    TestGraphCombiner::GroupKey key{PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0};
-    TestGraphCombiner::SeamState left{1, false, 107, "left.pg"};
-    left.path_ends[key] = TestGraphCombiner::PathAtSeam{107, "HG002#1#chr1#0[100-107]"};
-
-    SECTION("without fusing, the right piece starts where the left one ends") {
-        TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
-        map<TestGraphCombiner::GroupKey, TestGraphCombiner::PathAtSeam> right{
-            {key, {107, "HG002#1#chr1#0[107-110]"}}};
-        REQUIRE_NOTHROW(combiner.check_paths_meet_at_seam(left, right, 5, "right.pg"));
-    }
-
-    SECTION("with fusing, the right piece starts the left node's length earlier") {
-        TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, true, false);
-        map<TestGraphCombiner::GroupKey, TestGraphCombiner::PathAtSeam> right{
-            {key, {102, "HG002#1#chr1#0[102-110]"}}};
-        REQUIRE_NOTHROW(combiner.check_paths_meet_at_seam(left, right, 5, "right.pg"));
-    }
-}
-
-TEST_CASE("check_paths_meet_at_seam rejects pieces that do not meet", "[combine]") {
-    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
-    TestGraphCombiner::GroupKey key{PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0};
-    TestGraphCombiner::SeamState left{1, false, 107, "left.pg"};
-    left.path_ends[key] = TestGraphCombiner::PathAtSeam{107, "HG002#1#chr1#0[100-107]"};
-    map<TestGraphCombiner::GroupKey, TestGraphCombiner::PathAtSeam> right{
-        {key, {110, "HG002#1#chr1#0[110-113]"}}};
-    REQUIRE_THROWS_AS(combiner.check_paths_meet_at_seam(left, right, 5, "right.pg"),
-                      ChunkOverlapError);
-    REQUIRE_THROWS_WITH(combiner.check_paths_meet_at_seam(left, right, 5, "right.pg"),
-                        Catch::Contains("have to meet there"));
-}
-
-TEST_CASE("check_paths_meet_at_seam accepts a path on only one side when not fusing", "[combine]") {
-    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
-    TestGraphCombiner::GroupKey key{PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0};
-    map<TestGraphCombiner::GroupKey, TestGraphCombiner::PathAtSeam> none;
-
-    SECTION("only on the left") {
-        TestGraphCombiner::SeamState left{1, false, 107, "left.pg"};
-        left.path_ends[key] = TestGraphCombiner::PathAtSeam{107, "HG002#1#chr1#0[100-107]"};
-        REQUIRE_NOTHROW(combiner.check_paths_meet_at_seam(left, none, 5, "right.pg"));
-    }
-
-    SECTION("only on the right") {
-        TestGraphCombiner::SeamState left{1, false, 107, "left.pg"};  // No paths end on the left.
-        map<TestGraphCombiner::GroupKey, TestGraphCombiner::PathAtSeam> right{
-            {key, {107, "HG002#1#chr1#0[107-110]"}}};
-        REQUIRE_NOTHROW(combiner.check_paths_meet_at_seam(left, right, 5, "right.pg"));
-    }
-}
-
-TEST_CASE("check_paths_meet_at_seam rejects a path on only one side when fusing", "[combine]") {
-    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, true, false);
-    TestGraphCombiner::GroupKey key{PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0};
-    map<TestGraphCombiner::GroupKey, TestGraphCombiner::PathAtSeam> none;
-
-    SECTION("only on the left") {
-        TestGraphCombiner::SeamState left{1, false, 107, "left.pg"};
-        left.path_ends[key] = TestGraphCombiner::PathAtSeam{107, "HG002#1#chr1#0[100-107]"};
-        REQUIRE_THROWS_AS(combiner.check_paths_meet_at_seam(left, none, 5, "right.pg"),
-                          ChunkOverlapError);
-        REQUIRE_THROWS_WITH(combiner.check_paths_meet_at_seam(left, none, 5, "right.pg"),
-                            Catch::Contains("no piece of it starts there"));
-    }
-
-    SECTION("only on the right") {
-        TestGraphCombiner::SeamState left{1, false, 107, "left.pg"};  // No paths end on the left.
-        map<TestGraphCombiner::GroupKey, TestGraphCombiner::PathAtSeam> right{
-            {key, {102, "HG002#1#chr1#0[102-110]"}}};
-        REQUIRE_THROWS_AS(combiner.check_paths_meet_at_seam(left, right, 5, "right.pg"),
-                          ChunkOverlapError);
-        REQUIRE_THROWS_WITH(combiner.check_paths_meet_at_seam(left, right, 5, "right.pg"),
-                            Catch::Contains("no piece of it ends there"));
-    }
 }
 
 TEST_CASE("ingest makes the first input dest unchanged", "[combine]") {
@@ -1150,19 +896,38 @@ TEST_CASE("copy_paths_checked rejects a path name that is already in dest", "[co
     REQUIRE_THROWS_WITH(combiner.copy_paths_checked(chunk), Catch::Contains("GRCh38#0#chr1[0-4]"));
 }
 
-TEST_CASE("connect_seam without fusing joins the chunk to the base path with an edge", "[combine]") {
+TEST_CASE("connect_seam without fusing joins each path's last node on the left to its first node in the chunk, once per pair", "[combine]") {
     TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
     combiner.dest = make_unique<bdsg::HashGraph>();
+    // On the left, the reference path and haplotype 2 end on AAAA; haplotype 1 goes on to TT.
     handle_t left = combiner.dest->create_handle("AAAA", 1);
-    handle_t start = combiner.dest->create_handle("CCC", 2);
-    handle_t end = combiner.dest->create_handle("GG", 3);
+    handle_t hap_end = combiner.dest->create_handle("TT", 2);
+    handle_t start = combiner.dest->create_handle("CCC", 3);
+    handle_t end = combiner.dest->create_handle("GG", 4);
     combiner.dest->create_edge(start, end);
+    // The chunk's pieces of all three paths start on CCC.
+    path_handle_t ref = add_ref_path(*combiner.dest, "GRCh38", "chr1", subrange_t{4, 9}, {start, end});
+    path_handle_t hap1 = add_path(*combiner.dest, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
+                                  subrange_t{6, 11}, {start, end});
+    path_handle_t hap2 = add_path(*combiner.dest, PathSense::HAPLOTYPE, "HG002", "chr1", 2, 0,
+                                  subrange_t{4, 9}, {start, end});
 
-    TestGraphCombiner::SeamState base_path_end{combiner.dest->get_id(left), false, 4, "left.pg"};
-    handle_t new_end = combiner.connect_seam(base_path_end, start, end, "right.pg");
+    TestGraphCombiner::SeamState base_path_end{combiner.dest->get_id(left), false, "left.pg"};
+    base_path_end.path_ends[combiner.group_key_of(*combiner.dest, ref)] =
+        TestGraphCombiner::PathAtSeam{4, "GRCh38#0#chr1[0-4]", combiner.dest->get_id(left), false};
+    base_path_end.path_ends[combiner.group_key_of(*combiner.dest, hap1)] =
+        TestGraphCombiner::PathAtSeam{6, "HG002#1#chr1#0[0-6]", combiner.dest->get_id(hap_end), false};
+    base_path_end.path_ends[combiner.group_key_of(*combiner.dest, hap2)] =
+        TestGraphCombiner::PathAtSeam{4, "HG002#2#chr1#0[0-4]", combiner.dest->get_id(left), false};
+
+    handle_t new_end = combiner.connect_seam(
+        base_path_end, {"GRCh38#0#chr1[4-9]", "HG002#1#chr1#0[6-11]", "HG002#2#chr1#0[4-9]"}, end, false);
 
     REQUIRE(combiner.dest->has_edge(left, start));
-    REQUIRE(combiner.dest->get_node_count() == 3);
+    REQUIRE(combiner.dest->has_edge(hap_end, start));
+    // CCC to GG, plus one edge from each of AAAA and TT.
+    REQUIRE(combiner.dest->get_edge_count() == 3);
+    REQUIRE(combiner.dest->get_node_count() == 4);
     // Nothing was fused, so the chunk's own end is still the reference's end.
     REQUIRE(new_end == end);
 }
@@ -1177,10 +942,11 @@ TEST_CASE("connect_seam with fusing merges the two seam nodes into one", "[combi
     combiner.dest->create_edge(before, left);
     combiner.dest->create_edge(start, end);
     add_ref_path(*combiner.dest, "GRCh38", "chr1", subrange_t{0, 6}, {before, left});
+    add_ref_path(*combiner.dest, "GRCh38", "chr1", subrange_t{6, 11}, {start, end});
     combiner.max_node_id = 4;
 
-    TestGraphCombiner::SeamState base_path_end{combiner.dest->get_id(left), false, 6, "left.pg"};
-    handle_t new_end = combiner.connect_seam(base_path_end, start, end, "right.pg");
+    TestGraphCombiner::SeamState base_path_end{combiner.dest->get_id(left), false, "left.pg"};
+    handle_t new_end = combiner.connect_seam(base_path_end, {"GRCh38#0#chr1[6-11]"}, end, true);
 
     REQUIRE(combiner.dest->get_node_count() == 3);
     REQUIRE(spell_path(*combiner.dest, "GRCh38#0#chr1[0-6]") == "TTAAAACCC");
@@ -1195,10 +961,11 @@ TEST_CASE("connect_seam fusing a single-node chunk returns the handle to the fus
     combiner.dest = make_unique<bdsg::HashGraph>();
     handle_t left = combiner.dest->create_handle("AAAA", 1);
     handle_t start = combiner.dest->create_handle("CCC", 2);
+    add_ref_path(*combiner.dest, "GRCh38", "chr1", subrange_t{4, 7}, {start});
     combiner.max_node_id = 2;
 
-    TestGraphCombiner::SeamState base_path_end{combiner.dest->get_id(left), false, 4, "left.pg"};
-    handle_t new_end = combiner.connect_seam(base_path_end, start, start, "right.pg");
+    TestGraphCombiner::SeamState base_path_end{combiner.dest->get_id(left), false, "left.pg"};
+    handle_t new_end = combiner.connect_seam(base_path_end, {"GRCh38#0#chr1[4-7]"}, start, true);
 
     REQUIRE(combiner.dest->get_node_count() == 1);
     REQUIRE(combiner.dest->has_node(combiner.dest->get_id(new_end)));
@@ -1206,19 +973,19 @@ TEST_CASE("connect_seam fusing a single-node chunk returns the handle to the fus
     REQUIRE(combiner.max_node_id >= combiner.dest->max_node_id());
 }
 
-TEST_CASE("connect_seam rejects fusing a seam node that has an edge on the side being fused", "[combine]") {
+TEST_CASE("connect_seam refuses to fuse a seam node that has an edge on the side being fused", "[combine]") {
     TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, true, false);
     combiner.dest = make_unique<bdsg::HashGraph>();
     handle_t left = combiner.dest->create_handle("AAAA", 1);
     handle_t start = combiner.dest->create_handle("CCC", 2);
     handle_t other = combiner.dest->create_handle("GG", 3);
     combiner.dest->create_edge(left, other);
+    add_ref_path(*combiner.dest, "GRCh38", "chr1", subrange_t{4, 7}, {start});
     combiner.max_node_id = 3;
 
-    TestGraphCombiner::SeamState base_path_end{combiner.dest->get_id(left), false, 4, "left.pg"};
-    REQUIRE_THROWS_AS(combiner.connect_seam(base_path_end, start, start, "right.pg"), FuseError);
-    REQUIRE_THROWS_WITH(combiner.connect_seam(base_path_end, start, start, "right.pg"),
-                        Catch::Contains("left.pg"));
+    TestGraphCombiner::SeamState base_path_end{combiner.dest->get_id(left), false, "left.pg"};
+    REQUIRE_THROWS_AS(combiner.connect_seam(base_path_end, {"GRCh38#0#chr1[4-7]"}, start, true),
+                      std::logic_error);
 }
 
 TEST_CASE("merge_path_fragments merges two abutting fragments into one path spanning both", "[combine]") {

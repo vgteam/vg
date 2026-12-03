@@ -34,12 +34,13 @@ void help_combine(char** argv) {
          << "  -s, --seam POLICY     how to resolve overlap between adjacent chunks:" << endl
          << "                          renumber  assume no overlap [default]" << endl
          << "                          shared    overlap by shared nodes" << endl
-         << "                          trim      overlap in reference path coordinates." << endl
+         << "                          trim      overlap in each path's own coordinates." << endl
          << "                                    Every path must run in the same direction" << endl
-         << "                                    as the reference path, and start and end" << endl
-         << "                                    on its end nodes where chunks are joined." << endl
+         << "                                    as the reference path." << endl
          << "  -u, --fuse            requires --seam trim. Fuse the two nodes at each" << endl
-         << "                        seam into one node instead of adding an edge." << endl
+         << "                        seam into one node instead of adding edges," << endl
+         << "                        where every path crosses the seam between" << endl
+         << "                        the same two nodes of the reference path." << endl
          << "  -P, --phase-block-is-offset" << endl
          << "                        treat a path's phase block as a start coordinate, so" << endl
          << "                        fragments differing only by phase block are merged." << endl
@@ -144,9 +145,6 @@ int main_combine(int argc, char** argv) {
     unique_ptr<MutablePathDeletableHandleGraph> combined;
     try {
         combined = combiner.combine(std::move(inputs));
-    } catch (const FuseError& e) {
-        logger.error() << e.what() << " Without --fuse, --seam trim joins them with an "
-                       << "edge instead and keeps everything." << endl;
     } catch (const CombineError& e) {
         logger.error() << e.what() << endl;
     }
