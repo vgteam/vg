@@ -660,6 +660,8 @@ starts from, from its parent's phase.
 A read that spans two phaseable sites shows directly whether their alleles lie on the same strand.
 `--read-phasing` uses such reads to re-decide the phase of each phaseable site, nested and
 off-reference sites included, within the phase sets the panel gave. Read phasing changes phases and keeps every genotype. It
+labels reads with strands only at a site whose called het is the best genotype under the direct pass's
+read likelihoods alone, before any strand tilt or linkage. It
 is off by default and on under `--preset ont` and `--preset hifi`. It uses its own statistics, not
 the linkage model's, and is described in [Read
 phasing](read-likelihood-read-phasing.md#read-phasing).
