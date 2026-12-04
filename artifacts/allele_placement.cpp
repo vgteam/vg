@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <omp.h>
 #include <utility>
 
 #include "site_values.hpp"
@@ -22,6 +23,9 @@ static const StringAlignerParams placement_aligner{.mismatch = 40,
                                                    .long_gap_open = 162,
                                                    .long_gap_extend = 3,
                                                    .max_cells = (size_t)1 << 29};
+/// The most threads that align the stretches between the anchors of one alignment at once. Each
+/// can hold `max_cells` bytes of one band.
+static constexpr int placement_threads = 16;
 
 /// Return the 2-bit code of `base`, or 4 for a base that is not A, C, G or T.
 static uint64_t base_code(char base) {
@@ -287,22 +291,47 @@ static void add_anchored(const string& first, const string& second, size_t pass,
         append_run(runs, AlignmentOp::Insertion, second.size());
         return;
     }
+    // The stretches before each anchor and after the last, which are aligned apart from one
+    // another: on threads, where this is not already one of several, and then joined in order.
+    struct Stretch {
+        size_t first;
+        size_t first_end;
+        size_t second;
+        size_t second_end;
+    };
+    vector<Stretch> stretches;
+    stretches.reserve(anchors.size() + 1);
     size_t i = 0;
     size_t j = 0;
-    auto add_stretch = [&](size_t to_first, size_t to_second) {
-        const string part_first = first.substr(i, to_first - i);
-        const string part_second = second.substr(j, to_second - j);
-        if (!add_aligned(part_first, part_second, aligner, runs)) {
-            add_anchored(part_first, part_second, 0, true, runs);
-        }
-    };
     for (const Anchor& anchor : anchors) {
-        add_stretch(anchor.first, anchor.second);
-        append_run(runs, AlignmentOp::Match, anchor.length);
+        stretches.push_back(Stretch{i, anchor.first, j, anchor.second});
         i = anchor.first + anchor.length;
         j = anchor.second + anchor.length;
     }
-    add_stretch(first.size(), second.size());
+    stretches.push_back(Stretch{i, first.size(), j, second.size()});
+    vector<vector<AlignmentRun>> aligned(stretches.size());
+    auto align_stretch = [&](size_t s) {
+        const Stretch& stretch = stretches[s];
+        const string part_first = first.substr(stretch.first, stretch.first_end - stretch.first);
+        const string part_second =
+            second.substr(stretch.second, stretch.second_end - stretch.second);
+        if (!add_aligned(part_first, part_second, aligner, aligned[s])) {
+            add_anchored(part_first, part_second, 0, true, aligned[s]);
+        }
+    };
+    const int threads = omp_in_parallel() ? 1 : std::min(omp_get_max_threads(), placement_threads);
+#pragma omp parallel for num_threads(threads) schedule(dynamic, 1) if(threads > 1)
+    for (size_t s = 0; s < stretches.size(); ++s) {
+        align_stretch(s);
+    }
+    for (size_t s = 0; s < stretches.size(); ++s) {
+        for (const AlignmentRun& run : aligned[s]) {
+            append_run(runs, run.op, run.length);
+        }
+        if (s < anchors.size()) {
+            append_run(runs, AlignmentOp::Match, anchors[s].length);
+        }
+    }
 }
 
 /**
