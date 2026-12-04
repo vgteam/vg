@@ -353,7 +353,11 @@ public:
         }
         const Alignment* use = &aln;
         if (aln.path().mapping_size() > 0 && aln.path().mapping(0).position().is_reverse()) {
-            flipped = reverse_complement_alignment(aln, [&](nid_t id) {
+            // Copied into `flipped` and reversed there. The copy fills the mappings and edits
+            // `flipped` holds from the read before, where a reverse complement made afresh
+            // copies each of them several times over and frees them all again.
+            flipped = aln;
+            reverse_complement_alignment_in_place(&flipped, [&](nid_t id) {
                 return (int64_t)graph.get_length(graph.get_handle(id));
             });
             use = &flipped;
