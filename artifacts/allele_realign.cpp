@@ -129,8 +129,11 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
         const string directory = temp_file::create_directory();
         vector<optional<Alignment>> aligned(order.size());
         bool ran = build_indexes(params, directory, alleles[a], out.error);
-        // The reads go to giraffe in batches, each read under its number among all of them.
-        constexpr size_t batch = 1000;
+        // The reads go to giraffe in one run, each read under its number among all of them.
+        // Giraffe's memory follows the reads its threads hold at once, not the reads of the
+        // file, and its reader hands out few reads at once at first, so that a run of few reads
+        // leaves most threads idle.
+        const size_t batch = std::max<size_t>(order.size(), 1);
         for (size_t begin = 0; ran && begin < order.size(); begin += batch) {
             const size_t end = std::min(order.size(), begin + batch);
             const optional<string> reads_file = write_reads(directory, reads, order, begin, end);

@@ -46,8 +46,8 @@ void write_read(ostream& out, const string& name, const string& sequence, const 
  * For each allele, a graph of one node holding the allele, and one path along it, is written,
  * its indexes are built and giraffe aligns the reads to it with the ONT preset, each with
  * `params.vg`, in a directory of its own made under TMPDIR, which is removed afterwards. The reads
- * are written in the order of their names, each under its number in that order, in batches of
- * 1,000, which bounds giraffe's memory; the alignments are given back their names.
+ * are written in the order of their names, each under its number in that order, and aligned in
+ * one run of giraffe; the alignments are given back their names.
  *
  * A read with more than one record is not aligned. Each alignment's mapping quality is the lower
  * of the record's and giraffe's. Alleles that are the same are aligned to once.
