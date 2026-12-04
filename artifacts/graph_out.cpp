@@ -65,6 +65,8 @@ void write_maybe_compressed(const string& path, bool compress,
     if (file == nullptr) {
         throw std::runtime_error("cannot write " + path);
     }
+    // The blocks are compressed on threads, as the output GAF's are. The file is the same.
+    bgzf_mt(file, std::max(1, omp_get_max_threads()), 256);
     {
         BgzfBuffer buffer(file);
         ostream out(&buffer);
