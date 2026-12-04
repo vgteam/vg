@@ -512,12 +512,12 @@ vector<SiteProposals> ReadConsensusStep::treat_all(const Parts& parts,
     auto treat_alone = [&](size_t i) {
         found_alone[i] = treat_run(parts, splicer, snarls, Run{{i}, {}}, proposed_alone[i], build);
     };
-#pragma omp parallel for schedule(dynamic, 1)
-    for (size_t w = 0; w < work.size(); ++w) {
+    // Do the work numbered `w`.
+    auto treat = [&](size_t w) {
         const size_t index = work[w].index;
         if (work[w].alone) {
             treat_alone(index);
-            continue;
+            return;
         }
         found_run[index] = treat_run(parts, splicer, snarls, tested[index], proposed_run[index],
                                      build);
@@ -525,6 +525,42 @@ vector<SiteProposals> ReadConsensusStep::treat_all(const Parts& parts,
             for (const size_t i : tested[index].members) {
                 if (alone[i].can_disagree) {
                     treat_alone(i);
+                }
+            }
+        }
+    };
+    // The work is in the order of its node IDs, so the work whose reads one fetch brings follows
+    // one another. A source that fetches reads a window at a time fetches a window on one thread
+    // while every thread that asks for it waits. Handed out one at a time in order, the work
+    // would leave every thread waiting for the same window, one window after another. So it is
+    // handed out a window at a time: one thread takes the first work of a window, which fetches
+    // the window, and the rest of the window's work then goes to any thread. As many windows are
+    // fetched at once as there are threads. What is found is filed by its index, as before.
+    vector<size_t> starts;
+    for (size_t w = 0; w < work.size(); ++w) {
+        if (w == 0 || (parts.read_source != nullptr
+                       && !parts.read_source->fetched_together(work[starts.back()].at, work[w].at))) {
+            starts.push_back(w);
+        }
+    }
+    starts.push_back(work.size());
+    if (starts.size() <= 2) {
+        // One fetch brings the reads of all the work, or the reads are in memory.
+#pragma omp parallel for schedule(dynamic, 1)
+        for (size_t w = 0; w < work.size(); ++w) {
+            treat(w);
+        }
+    } else {
+#pragma omp parallel
+#pragma omp single
+        for (size_t b = 0; b + 1 < starts.size(); ++b) {
+#pragma omp task firstprivate(b) default(shared)
+            {
+                treat(starts[b]);
+#pragma omp taskgroup
+                for (size_t w = starts[b] + 1; w < starts[b + 1]; ++w) {
+#pragma omp task firstprivate(w) default(shared)
+                    treat(w);
                 }
             }
         }
