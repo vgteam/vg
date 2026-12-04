@@ -32,6 +32,11 @@ using namespace std;
 struct AssemblyOptions {
     /// Whether the proposer runs.
     bool enabled = false;
+    /// Whether each unit's reads, contigs and cuts are reported on stderr.
+    bool report = false;
+    /// Where each unit's assembler directory is kept, with its site strands' bases and its reads'
+    /// strands, instead of being removed; empty to remove it.
+    string keep_directory;
     /// The assembler, found on PATH: it is run on ONT reads.
     static constexpr const char* assembler = "hifiasm";
 };
@@ -95,10 +100,10 @@ vector<size_t> large_indel_mappings(const Alignment& aln);
  * bound; otherwise the called bases are kept from the bound to the nearest anchor inside the
  * site, and the contig is used from there (see `AssemblyProposer`). Of several contigs, the one
  * with the longest chain of anchors is cut. Where no contig gives a cut at both bounds, return
- * nothing.
+ * nothing. Where `report` is given, write a line to it for each contig tried and the cut made.
  */
 optional<string> anchored_cut(const string& before, const string& called, const string& after,
-                              const map<string, string>& contigs);
+                              const map<string, string>& contigs, ostream* report = nullptr);
 
 /// Return which strands of a site a read counts on when the site is selected: the strand the
 /// read strand table puts it on (`ReadStrandTable::read_strand_of`, `strand`), where that is in

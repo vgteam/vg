@@ -390,6 +390,9 @@ void help_call(char** argv) {
          << "                            indel, assemble that haplotype's reads with" << endl
          << "                            hifiasm (found on PATH) and offer the assembled" << endl
          << "                            allele; needs --phased and --preset ont" << endl
+         << "      --assemble-keep DIR   debug: keep each assembly unit's hifiasm directory" << endl
+         << "                            in DIR/UNIT, with its site strands' bases and its" << endl
+         << "                            reads' strands, instead of removing it" << endl
          << "  read scoring:" << endl
          << "      --gap-open N          gap-open penalty for scoring reads [6]" << endl
          << "      --gap-extend N        gap-extension penalty for scoring reads [1]" << endl
@@ -721,6 +724,7 @@ constexpr int OPT_MOSAIC_BREAK_UNEXPL = 1056;
 constexpr int OPT_READ_CONSENSUS = 1126;
 constexpr int OPT_CONSENSUS_MIN_GAIN = 1127;
 constexpr int OPT_ASSEMBLE_ALLELES = 1133;
+constexpr int OPT_ASSEMBLE_KEEP = 1139;
 constexpr int OPT_GRAPH_OUT = 1134;
 constexpr int OPT_GAF_OUT = 1135;
 constexpr int OPT_GRAPH_OUT_SPLIT = 1136;
@@ -881,6 +885,10 @@ static map<string, OptionGroup> call_option_groups() {
         {"the ONT preset", {"--preset ont", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.preset == "ont"; }, {
             {"assemble-alleles", no_argument, nullptr, OPT_ASSEMBLE_ALLELES},
+        }}},
+        {"allele assembly", {"--assemble-alleles", "the ONT preset",
+         [](const CallOptions& opts) { return opts.assembly.enabled; }, {
+            {"assemble-keep", required_argument, nullptr, OPT_ASSEMBLE_KEEP},
         }}},
         // Re-genotyping needs read phasing, so it is off without it, even where a preset turned it
         // on.
@@ -1087,6 +1095,9 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_ASSEMBLE_ALLELES:
         opts.assembly.enabled = true;
+        break;
+    case OPT_ASSEMBLE_KEEP:
+        opts.assembly.keep_directory = optarg;
         break;
     case OPT_BOTTOM_UP:
         opts.bottom_up = true;
@@ -2190,6 +2201,7 @@ static void resolve_call_settings(CallOptions& opts,
     }
     if (opts.assembly.enabled && settings != nullptr) {
         settings->assembly = opts.assembly;
+        settings->assembly.report = opts.show_progress;
     }
 }
 

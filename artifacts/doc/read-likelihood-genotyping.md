@@ -520,6 +520,11 @@ snarls under it are removed. A snarl that keeps no allele, or is not made again,
 consensus as if it had not been selected. Records whose called genotype has an assembled allele
 carry `INFO/AS`.
 
+For debugging, `--assemble-keep DIR` keeps each unit's hifiasm directory as `DIR/UNIT`, named
+after the unit's first snarl, with the strands' bases before, at and after each snarl
+(`site_strands.fa`) and each read's strand, phase set and read sets (`reads.tsv`); with
+`--progress`, each unit's reads, contigs, the strands they serve and each cut are reported.
+
 Known limit: at a snarl assembled at the start of a contig, where the strand begins inside a
 record's deletion, `artifacts/scripts/mosaic_to_path.py` reports that the strand does not have the
 bases its flat records give. The records, the `--graph-out` paths and the mosaic spell the same
