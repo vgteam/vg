@@ -58,8 +58,17 @@ bool edit_is_reverse(const net_handle_t& net) {
 
 EditSnarlDecompositionOverlay::EditSnarlDecompositionOverlay(const SnarlDecomposition& inner,
                                                              const HandleGraph& graph) :
-    inner(inner), graph(graph) {
+    inner(inner), graph(graph), may_have_added(new std::atomic<uint64_t>[FILTER_BITS / 64]()) {
     // Nothing to do
+}
+
+std::pair<size_t, uint64_t>
+EditSnarlDecompositionOverlay::filter_bit(const net_handle_t& element) {
+    // The hash of a net handle can be its integer, so it is mixed before its top bits are used.
+    const uint64_t mixed = (uint64_t)std::hash<net_handle_t>()(element) * 0x9E3779B97F4A7C15ull;
+    const uint64_t bit = mixed >> (64 - 24);
+    static_assert(FILTER_BITS == (size_t)1 << 24, "filter_bit takes 24 bits of the hash");
+    return {(size_t)(bit / 64), (uint64_t)1 << (bit % 64)};
 }
 
 EditSnarlDecompositionOverlay::Edit
@@ -111,6 +120,10 @@ net_handle_t EditSnarlDecompositionOverlay::add_edit(const handle_t& start, size
     const size_t number =
         edits.emplace_back(Edit{start, start_offset, end, end_offset, lowest_holder(start, end),
                                 false});
+    // The parent's bit is set before the edit is listed, so that no thread can find the bit
+    // unset once the edit is among the parent's children.
+    const auto [word, bit] = filter_bit(edits[number].parent);
+    may_have_added[word].fetch_or(bit);
     // Taking the lock after the edit is in place lets a thread that lists it read it.
     std::scoped_lock lock(children_mutex);
     children_of[edits[number].parent].push_back(number);
@@ -121,6 +134,9 @@ net_handle_t EditSnarlDecompositionOverlay::add_merged_site(const handle_t& star
                                                             const handle_t& end) {
     const size_t number = edits.emplace_back(
         Edit{start, graph.get_length(start), end, 0, lowest_holder(start, end), true});
+    // The parent's bit is set before the site is listed, as for an edit.
+    const auto [word, bit] = filter_bit(edits[number].parent);
+    may_have_added[word].fetch_or(bit);
     // Taking the lock after the site is in place lets a thread that lists it read it.
     std::scoped_lock lock(children_mutex);
     children_of[edits[number].parent].push_back(number);
@@ -300,11 +316,14 @@ bool EditSnarlDecompositionOverlay::for_each_child_impl(
            })) {
         return false;
     }
-    // Copy the numbers out, so that the iteratee can add edits without the lock held.
+    // Copy the numbers out, so that the iteratee can add edits without the lock held. An
+    // element whose bit is not set has no added children to copy, and the lock is not taken.
     vector<size_t> numbers;
-    {
+    const net_handle_t element = canonical(traversal);
+    const auto [word, bit] = filter_bit(element);
+    if ((may_have_added[word].load() & bit) != 0) {
         std::scoped_lock lock(children_mutex);
-        if (auto found = children_of.find(canonical(traversal)); found != children_of.end()) {
+        if (auto found = children_of.find(element); found != children_of.end()) {
             numbers = found->second;
         }
     }

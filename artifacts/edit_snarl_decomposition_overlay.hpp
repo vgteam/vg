@@ -5,7 +5,9 @@
  * A snarl decomposition with edits laid over it.
  */
 
+#include <atomic>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -215,6 +217,17 @@ private:
     unordered_map<net_handle_t, vector<size_t>> children_of;
     /// Guards `children_of`.
     mutable std::mutex children_mutex;
+    /// One bit for each of `FILTER_BITS` values that an element's canonical net handle hashes to.
+    /// An element's bit is set before the element is given its first added child, and is never
+    /// cleared. So an element whose bit is not set has no added child, and a thread that lists
+    /// its children need not take `children_mutex`: most elements have none, and a walk of the
+    /// whole decomposition on many threads otherwise spends its time waiting for the lock.
+    static constexpr size_t FILTER_BITS = (size_t)1 << 24;
+    std::unique_ptr<std::atomic<uint64_t>[]> may_have_added;
+
+    /// Return the word of `may_have_added` and the bit in it for the element with canonical net
+    /// handle `element`.
+    static std::pair<size_t, uint64_t> filter_bit(const net_handle_t& element);
 };
 
 }
