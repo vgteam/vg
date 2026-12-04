@@ -132,6 +132,9 @@ double site_read_log_odds(double q0, double c) {
 
 void site_own_log_odds(const PhaseSite& site, bool flipped, unordered_map<uint64_t, double>& out) {
     out.clear();
+    if (!site.gives_strands) {
+        return;
+    }
     out.reserve(site.read_key.size() * 2);
     const double sign = flipped ? -1.0 : 1.0;
     for (size_t i = 0; i < site.read_key.size(); ++i) {

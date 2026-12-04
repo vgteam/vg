@@ -17,8 +17,7 @@ void ReadPhaser::configure(bool enable, const ReadPhasingParams& settings) {
  * field of GT and the slot column of the anchor file.
  *
  * @return Whether `site` was filled. It is not filled for a site with no two distinct strands to
- * order, no read evidence, no read that fits either allele, or a pair the reads alone do not
- * make the best genotype.
+ * order, no read evidence, or no read that fits either allele.
  */
 static bool pair_evidence(const StagedSite& rec, const LinkageCollector::PhaseCall& pc,
                           PhaseSite& site) {
@@ -42,26 +41,22 @@ static bool pair_evidence(const StagedSite& rec, const LinkageCollector::PhaseCa
         // would belong to another allele.
         return false;
     }
-    // Only a het the reads establish on their own labels reads with strands: under the direct
-    // pass's likelihoods, before any strand tilt or linkage, no genotype may beat the called het.
-    // A het with reads on one allele would otherwise put them all on one strand, and so make the
-    // het likelier at its neighbours too.
-    const map<vector<int>, double>& lls =
-        score->uncorrected_lls != nullptr ? *score->uncorrected_lls : score->genotype_lls;
-    const auto het = lls.find(vector<int> {min(pc.trav_first, pc.trav_second),
-                                           max(pc.trav_first, pc.trav_second)});
-    if (het == lls.end()) {
-        return false;
-    }
-    for (const auto& [genotype, ll] : lls) {
-        if (ll > het->second) {
-            return false;
-        }
-    }
     site = reduce_to_pair(*pe, a0, a1);
     if (site.read_key.empty()) {
         return false;
     }
+    // Only a het the reads establish on their own gives its reads strands: under the direct pass's
+    // likelihoods, before any strand tilt or linkage, no genotype may beat the called het. A het
+    // with reads on one allele would otherwise put them all on one strand, and so make the het
+    // likelier at its neighbours too. Its reads still order it.
+    const map<vector<int>, double>& lls =
+        score->uncorrected_lls != nullptr ? *score->uncorrected_lls : score->genotype_lls;
+    const auto het = lls.find(vector<int> {min(pc.trav_first, pc.trav_second),
+                                           max(pc.trav_first, pc.trav_second)});
+    site.gives_strands = het != lls.end()
+                         && std::ranges::none_of(lls, [&](const auto& g) {
+                                return g.second > het->second;
+                            });
     site.record_key = rec.record_key;
     site.position = pc.position;
     site.panel_ordered = !pc.order_arbitrary;

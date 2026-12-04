@@ -396,7 +396,7 @@ PhaseSetPhaser::PhaseSetPhaser(const PhaseSite* first_site, size_t site_count,
     // rest of the chain, and `keep_panel_order` takes the panel's order only from sites the panel
     // orders.
     for (size_t t = 0; t < n; ++t) {
-        if (site(t).reliability >= params.reliability) {
+        if (site(t).reliability >= params.reliability && site(t).gives_strands) {
             chain.push_back(t);
         } else {
             unchained.push_back(t);
@@ -852,7 +852,7 @@ void PhaseSetPhaser::order_unlinked(const vector<size_t>& unlinked) {
     vector<size_t> known;
     known.reserve(n - unlinked.size());
     for (size_t t = 0; t < n; ++t) {
-        if (!is_unlinked[t]) {
+        if (!is_unlinked[t] && site(t).gives_strands) {
             known.push_back(t);
         }
     }
