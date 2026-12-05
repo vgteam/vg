@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <functional>
 #include <cmath>
 #include <fstream>
@@ -1381,35 +1382,78 @@ static void write_header(ostream& out, const string& graph_name, const string& s
 }
 
 /// Write an anchor's A row and its R rows, to a stream set to fixed-point notation.
-static void format_anchor(ostream& os, const AnchorWriter::Anchor& a, const vector<uint32_t>& row_of) {
-    os << "A\t" << a.node << "\t" << a.snarl << "\t" << a.slot << "\t";
+/// Append `value` to `text` in decimal, as an ostream writes a whole number.
+template<typename Number>
+static void append_decimal(string& text, Number value) {
+    char digits[24];
+    const auto written = std::to_chars(digits, digits + sizeof(digits), value);
+    text.append(digits, written.ptr);
+}
+
+void append_fixed(string& text, double value, int places) {
+    if (std::isfinite(value)) {
+        // Enough for the digits of the largest double, its point, its places and a sign.
+        char digits[400];
+        const auto written = std::to_chars(digits, digits + sizeof(digits), value,
+                                           std::chars_format::fixed, places);
+        if (written.ec == std::errc()) {
+            text.append(digits, written.ptr);
+            return;
+        }
+    }
+    ostringstream os;
+    os << std::fixed << std::setprecision(places) << value;
+    text += os.str();
+}
+
+static void format_anchor(string& text, const AnchorWriter::Anchor& a,
+                          const vector<uint32_t>& row_of) {
+    text += "A\t";
+    append_decimal(text, a.node);
+    text += '\t';
+    text += a.snarl;
+    text += '\t';
+    append_decimal(text, a.slot);
+    text += '\t';
     if (a.allele < 0) {
-        os << ".";
+        text += '.';
     } else {
-        os << a.allele;
+        append_decimal(text, a.allele);
     }
-    os << "\t";
+    text += '\t';
     if (std::isnan(a.gqn)) {
-        os << ".";
+        text += '.';
     } else {
-        os << std::setprecision(3) << a.gqn;
+        append_fixed(text, a.gqn, 3);
     }
-    os << "\t";
+    text += '\t';
     if (std::isnan(a.explained)) {
-        os << ".";
+        text += '.';
     } else {
-        os << std::setprecision(3) << a.explained;
+        append_fixed(text, a.explained, 3);
     }
-    os << "\t";
+    text += '\t';
     if (a.reliability < 0.0) {
-        os << ".";
+        text += '.';
     } else {
-        os << std::setprecision(2) << a.reliability;
+        append_fixed(text, a.reliability, 2);
     }
-    os << "\t" << a.pin << "\t" << anchor_kind_name(a.kind) << "\n";
+    text += '\t';
+    append_decimal(text, a.pin);
+    text += '\t';
+    text += anchor_kind_name(a.kind);
+    text += '\n';
     for (const AnchorWriter::ReadRow& r : a.reads) {
-        os << "R\t" << row_of[r.read] << "\t" << (int)r.direction << "\t" << r.offset << "\t"
-           << std::setprecision(1) << r.score << "\n";
+        text += "R\t";
+        append_decimal(text, row_of[r.read]);
+        text += '\t';
+        append_decimal(text, (int)r.direction);
+        text += '\t';
+        append_decimal(text, r.offset);
+        text += '\t';
+        // A float is written as the double it converts to.
+        append_fixed(text, (double)r.score, 1);
+        text += '\n';
     }
 }
 
@@ -1431,14 +1475,11 @@ static void write_anchor_rows(ostream& out, const vector<AnchorWriter::Anchor>& 
         pieces.assign(piece_count, string());
 #pragma omp parallel for schedule(dynamic, 1)
         for (size_t p = 0; p < piece_count; ++p) {
-            ostringstream os;
-            os << std::fixed;
             size_t from = batch_start + p * piece_anchors;
             size_t to = min(batch_end, from + piece_anchors);
             for (size_t i = from; i < to; ++i) {
-                format_anchor(os, all[i], row_of);
+                format_anchor(pieces[p], all[i], row_of);
             }
-            pieces[p] = os.str();
         }
         for (const string& piece : pieces) {
             out.write(piece.data(), piece.size());
