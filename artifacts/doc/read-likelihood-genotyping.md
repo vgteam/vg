@@ -495,8 +495,9 @@ It runs in the same step as read consensus, before it.
    hifiasm's ONT mode, and its two haplotype contig sets (`asm.bp.hap1.p_ctg.gfa` and
    `asm.bp.hap2.p_ctg.gfa`) are taken together. With `--assemble-per-strand`, each strand's
    reads are assembled apart instead: those the [GAF](#output-graph-and-gaf---graph-out---gaf-out)
-   puts on the strand where all the unit's snarls share the read's phase set, and otherwise every
-   read on both; each strand's primary contigs (`asm.bp.p_ctg.gfa`) serve that strand.
+   puts on the strand in the unit's phase set, with every other read, those below the mapping
+   quality floor among them, on both; each strand's primary contigs (`asm.bp.p_ctg.gfa`) serve
+   that strand. A unit whose snarls do not all share one phase set is assembled together.
 4. **Placement and strands.** A strand's guide is its bases before, at and after the snarl, the
    snarl being the bases it is called as. Anchors are the 31-mers that occur exactly once in each
    of the two strings compared. A contig is placed on a guide, in the orientation that gives more
@@ -513,14 +514,20 @@ It runs in the same step as read consensus, before it.
 5. **The allele.** A strand's allele runs from the snarl's start to its end on the guide. The
    contigs that serve the strand and reach into the snarl are taken in the order of their first
    anchor; one whose last anchor is not past those of the contigs before it is dropped. Walking
-   from the snarl's start, each contig joins the allele: after the strand's called bases up to
-   the guide position its first base is placed at, where that is at or past the position reached
-   (a fill); at the base its last anchor at or before the snarl's start puts there, where the walk
-   has not left the start (a bound); at the base the previous contig ends on, by their chain of
-   anchors, where the two overlap end to end (a dovetail); and otherwise whole (an abutment). A
-   contig that reaches past the snarl's end ends at the base its first anchor at or past the end
-   puts there, and ends the walk; the strand's called bases fill the rest. A strand whose allele
-   has no contig base gets no allele.
+   from the snarl's start, each contig joins the allele. The first contig, where it has an anchor
+   that lies wholly before the snarl's start and equals the guide base for base from that anchor
+   to the start, is used from the base the nearest such anchor puts at the start (a bound), so
+   bases inserted at the start are kept; otherwise the strand's called bases fill up to its first
+   anchor that lies wholly inside the snarl, and it is used from there (a fill). A later contig
+   joins after the strand's called bases up to the guide position its first base is placed at,
+   where that is at or past the position reached (a fill); at the base the previous contig ends
+   on, by their chain of anchors, where the two overlap end to end (a dovetail); and otherwise
+   whole (an abutment). A contig that reaches past the snarl's end ends the walk: where it has an
+   anchor that lies wholly after the end and equals the guide base for base up to it, it ends
+   before the base the nearest such anchor puts at the end (a bound); otherwise it is used up to
+   its last anchor that lies wholly inside the snarl and the strand's called bases fill the rest
+   (a fill). So no contig gives a base of the flanks. A strand whose allele has no contig base
+   gets no allele.
 6. **The test.** The allele is placed on the strand's called walk as changes to its steps. Where
    either strand's changes hold an insertion or deletion of 50 bases or more, each strand's allele
    that differs from the bases the strand is called as is kept; otherwise neither is.
