@@ -398,7 +398,10 @@ void help_call(char** argv) {
          << "      --assemble-per-strand" << endl
          << "                            assemble each called haplotype's reads apart, the" << endl
          << "                            reads the read strand table puts on it, instead" << endl
-         << "                            of all of a unit's reads together" << endl
+         << "                            of all of a unit's reads together; reads with no" << endl
+         << "                            strand, which include all reads below the mapping" << endl
+         << "                            quality floor, go to both; a unit whose sites are" << endl
+         << "                            not all in one phase set is assembled together" << endl
          << "  read scoring:" << endl
          << "      --gap-open N          gap-open penalty for scoring reads [6]" << endl
          << "      --gap-extend N        gap-extension penalty for scoring reads [1]" << endl

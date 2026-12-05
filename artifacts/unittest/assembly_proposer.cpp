@@ -171,5 +171,22 @@ TEST_CASE("A read goes to the read set of its strand, or to both", "[assembly_pr
     }
 }
 
+TEST_CASE("Each strand's reads are assembled apart only where they can be told apart",
+          "[assembly_proposer]") {
+    const array<bool, 2> diploid{true, true};
+    SECTION("A unit in one phase set is assembled per strand, its contigs fixed to their strands") {
+        REQUIRE(assembled_apart(true, 7, diploid));
+    }
+    SECTION("A unit with both strands and no phase set is assembled together") {
+        REQUIRE(!assembled_apart(true, NO_PHASE_SET, diploid));
+    }
+    SECTION("A haploid unit's one strand has all its reads, so it is assembled apart") {
+        REQUIRE(assembled_apart(true, NO_PHASE_SET, {true, false}));
+    }
+    SECTION("Without per-strand assembly every unit is assembled together") {
+        REQUIRE(!assembled_apart(false, 7, diploid));
+    }
+}
+
 }
 }

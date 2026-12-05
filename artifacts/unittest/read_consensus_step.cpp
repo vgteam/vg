@@ -106,6 +106,8 @@ struct Called {
     string header;
     ReadConsensusCounts counts;
     CommitCounts committed;
+    /// What the caller reported.
+    string report;
 };
 
 /// Call the chain that `make` builds, whose panel is `panel`, from `reads` with the linkage
@@ -113,7 +115,7 @@ struct Called {
 Called call_graph(const function<void(bdsg::HashGraph&)>& make,
                   const vector<vector<nid_t>>& panel, const vector<Alignment>& reads,
                   const ReadConsensusOptions& options, bool flatten = false,
-                  bool assemble = false) {
+                  bool assemble = false, bool per_strand = false) {
     const vector<vector<nid_t>>& PANEL = panel;
     const bool consensus = options.enabled;
     bdsg::HashGraph graph;
@@ -184,6 +186,7 @@ Called call_graph(const function<void(bdsg::HashGraph&)>& make,
     settings.regenotype_passes = 2;
     settings.read_consensus = options;
     settings.assembly.enabled = assemble;
+    settings.assembly.per_strand = per_strand;
     settings.read_source = &source;
     caller.configure(settings);
     caller.add_header_lines();
@@ -200,6 +203,7 @@ Called call_graph(const function<void(bdsg::HashGraph&)>& make,
     Called called;
     called.counts = caller.read_consensus_counts();
     called.committed = caller.read_consensus_commit_counts();
+    called.report = reports.str();
     for (string line; getline(vcf, line);) {
         if (!line.empty() && line[0] != '#') {
             called.records.push_back(line);
@@ -633,8 +637,6 @@ string inserted_bases() {
     for (size_t i = 0; i < 200; ++i) {
         bases += "ACGT"[random() % 4];
     }
-    // Not the called A, so that no anchor at the site's start bound reaches into the insertion.
-    bases.back() = 'C';
     return bases;
 }
 
@@ -660,8 +662,9 @@ void make_long(bdsg::HashGraph& graph) {
 
 TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with that allele",
           "[read_consensus_step][assembly_proposer]") {
-    // hifiasm is a script on PATH that writes one haplotype contig: the flanks with the
-    // insertion. The strands' bases are alike, so the scaffolder gives it to one of them.
+    // hifiasm is a script on PATH that writes one contig, the flanks with the insertion, as a
+    // haplotype contig and as a primary one. The strands' bases are alike, so the scaffolder
+    // gives it to one of them.
     bdsg::HashGraph graph;
     make_long(graph);
     const string flank0 = graph.get_sequence(graph.get_handle(1));
@@ -671,7 +674,7 @@ TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with 
     {
         ofstream script(directory + "/hifiasm");
         script << "#!/bin/sh\nprintf 'S\\tctg1\\t%s\\n' '" << flank0 << "A" << inserted << flank1
-               << "' > asm.bp.hap1.p_ctg.gfa\n";
+               << "' > asm.bp.hap1.p_ctg.gfa\ncp asm.bp.hap1.p_ctg.gfa asm.bp.p_ctg.gfa\n";
     }
     chmod((directory + "/hifiasm").c_str(), 0755);
     const string path = getenv("PATH") != nullptr ? getenv("PATH") : "";
@@ -718,16 +721,23 @@ TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with 
         }
     }
     ReadConsensusOptions options;
-    const Called called = call_graph(make_long, {{1, 2, 4}, {1, 3, 4}, {1, 2, 4}, {1, 3, 4}}, reads,
-                                     options, false, true);
+    for (const bool per_strand : {false, true}) {
+        const Called called = call_graph(make_long, {{1, 2, 4}, {1, 3, 4}, {1, 2, 4}, {1, 3, 4}},
+                                         reads, options, false, true, per_strand);
+        CAPTURE(per_strand, called.report);
+        REQUIRE(called.committed.assembled_filed == 1);
+        const string record = record_of(called.records, ">1>4");
+        REQUIRE(!record.empty());
+        // The ALT is the insertion, written at its leftmost place.
+        REQUIRE(field(record, 4).size() == field(record, 3).size() + inserted.size());
+        REQUIRE((";" + field(record, 7) + ";").find(";AS;") != string::npos);
+        // The site is in no phase set, so its strands' reads cannot be told apart, and per-strand
+        // assembly falls back to assembling them together.
+        REQUIRE((called.report.find("strands not separable, assembled together") != string::npos)
+                == per_strand);
+    }
     setenv("PATH", path.c_str(), 1);
     temp_file::remove(directory);
-    REQUIRE(called.committed.assembled_filed == 1);
-    const string record = record_of(called.records, ">1>4");
-    REQUIRE(!record.empty());
-    // The ALT is the insertion, written at its leftmost place.
-    REQUIRE(field(record, 4).size() == field(record, 3).size() + inserted.size());
-    REQUIRE((";" + field(record, 7) + ";").find(";AS;") != string::npos);
 }
 
 }

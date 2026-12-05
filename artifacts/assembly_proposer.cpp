@@ -88,6 +88,8 @@ struct AssemblyProposer::Unit {
     vector<Assembly> assemblies;
     /// Whether one read's record visits both bound nodes of every site of the unit.
     bool spanned = false;
+    /// Whether each strand's reads were asked to be assembled apart but could not be told apart.
+    bool unseparated = false;
     /// The unit's name for its report and kept directory: its first site's id, made safe for a
     /// file name.
     string name;
@@ -603,6 +605,10 @@ array<bool, 2> read_sets_of(const optional<pair<int, size_t>>& strand, size_t ph
     return sets;
 }
 
+bool assembled_apart(bool per_strand, size_t phase_set, const array<bool, 2>& has) {
+    return per_strand && !(phase_set == NO_PHASE_SET && has[0] && has[1]);
+}
+
 /// Return `name` with each character other than a letter, digit, `.` or `-` made `_`.
 static string file_safe(const string& name) {
     string safe = name;
@@ -729,22 +735,23 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
         names.push_back(read_name);
     }
     unit.directory = temp_file::create_directory();
-    if (!options.per_strand) {
+    // The unit's phase set, where all its sites share one, and the strands its sites have.
+    size_t phase_set = parts.read_strands->phase_set_of(sites[unit.members.front()]->record_key);
+    array<bool, 2> has{false, false};
+    for (size_t k = 0; k < unit.members.size(); ++k) {
+        if (parts.read_strands->phase_set_of(sites[unit.members[k]]->record_key) != phase_set) {
+            phase_set = NO_PHASE_SET;
+        }
+        for (int strand = 0; strand < 2; ++strand) {
+            has[strand] = has[strand] || unit.windows[k][strand].has_value();
+        }
+    }
+    unit.unseparated = options.per_strand && !assembled_apart(options.per_strand, phase_set, has);
+    if (!assembled_apart(options.per_strand, phase_set, has)) {
         write_reads(unit.directory, taken, names);
         unit.assemblies.push_back(Assembly{.directory = unit.directory});
     } else {
-        // Each strand's reads: those `read_sets_of` puts on it, where a read's strand is the
-        // unit's only where its sites share one phase set.
-        size_t phase_set = parts.read_strands->phase_set_of(sites[unit.members.front()]->record_key);
-        array<bool, 2> has{false, false};
-        for (size_t k = 0; k < unit.members.size(); ++k) {
-            if (parts.read_strands->phase_set_of(sites[unit.members[k]]->record_key) != phase_set) {
-                phase_set = NO_PHASE_SET;
-            }
-            for (int strand = 0; strand < 2; ++strand) {
-                has[strand] = has[strand] || unit.windows[k][strand].has_value();
-            }
-        }
+        // Each strand's reads: those `read_sets_of` puts on it.
         vector<string> strand_names[2];
         for (const string& read_name : names) {
             const array<bool, 2> sets =
@@ -863,7 +870,8 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
             counted.unit_lines.push_back(
                 sites[unit.members.front()]->id + " " + std::to_string(unit.members.size())
                 + " sites: " + std::to_string(contigs.size()) + " haplotype contigs; "
-                + (unit.spanned ? "a read spans the unit" : "no read spans the unit"));
+                + (unit.spanned ? "a read spans the unit" : "no read spans the unit")
+                + (unit.unseparated ? "; strands not separable, assembled together" : ""));
             for (size_t k = 0; k < unit.members.size(); ++k) {
                 array<optional<ScaffoldGuide>, 2> guides;
                 for (int strand = 0; strand < 2; ++strand) {

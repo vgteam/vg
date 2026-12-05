@@ -98,6 +98,11 @@ vector<size_t> large_indel_mappings(const Alignment& aln);
 array<bool, 2> read_sets_of(const optional<pair<int, size_t>>& strand, size_t phase_set,
                             const array<bool, 2>& has);
 
+/// Return whether each strand's reads of a unit are assembled apart, where that is asked for
+/// (`per_strand`): where the unit, with the phase set `phase_set` and the strands `has`, does
+/// not have both strands with no phase set, in which case its reads cannot be told apart.
+bool assembled_apart(bool per_strand, size_t phase_set, const array<bool, 2>& has);
+
 /// Return whether `placed` changes the walk by an insertion or deletion of
 /// `LARGE_INDEL_MIN_LENGTH` bases or more.
 bool has_large_change(const Placement& placed);
@@ -158,8 +163,11 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  * allele between the site's bounds from the contigs of that strand, with the strand's called
  * bases filling where no contig reaches. Where each strand's reads are assembled apart
  * (`AssemblyOptions::per_strand`), a strand's reads are those `read_sets_of` puts on it, with
- * the unit's phase set where all its sites share one, and the primary contigs of each strand's
- * assembly (`asm.bp.p_ctg.gfa`) serve that strand. A site strand is refused where the assembler fails,
+ * the unit's phase set, and the primary contigs of each strand's assembly (`asm.bp.p_ctg.gfa`)
+ * serve that strand; a read with no strand in that phase set, which includes every read below
+ * the mapping quality floor, goes to both strands' assemblies. A unit with both strands whose
+ * sites do not all share one phase set cannot have its reads told apart, and is assembled as
+ * if they were not asked apart, the scaffolder giving its contigs their strands. A site strand is refused where the assembler fails,
  * where no contig gives its allele a base, or where the allele cannot be placed on the strand's
  * called walk. Where either strand's allele changes its walk by a large indel
  * (`has_large_change`), each strand's allele that differs from the bases the strand is called as
