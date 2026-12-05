@@ -1813,7 +1813,7 @@ void TabixGafSiteReadSource::for_each_record_in_run(
     // at least the run's first, including a record on a single node.
     hts_itr_t* itr = hts_itr_query(index->idx, 0, max<nid_t>(0, run.first - 1), run.second + 1,
                                    gaf_readrec);
-    ++queries;
+    queries += below_floor_fetch ? 0 : 1;
     if (itr == nullptr) {
         throw runtime_error("the tabix index of " + gaf_filename + " cannot be queried for "
                             "node IDs " + to_string(run.first) + "-" + to_string(run.second));
@@ -1910,11 +1910,14 @@ size_t TabixGafSiteReadSource::fetch_span_keyed(
                               gathered[i].offset);
             }
         }
-        read_us += fetch_read_us;
-        parse_us += parser.parse_time_us();
-        gaf_bytes += fetch_bytes;
-        skipped += parser.skipped_count();
-        unparsed += parser.unparsed_count();
+        // A fetch of the reads below the floor counts nothing.
+        if (!below_floor_fetch) {
+            read_us += fetch_read_us;
+            parse_us += parser.parse_time_us();
+            gaf_bytes += fetch_bytes;
+            skipped += parser.skipped_count();
+            unparsed += parser.unparsed_count();
+        }
     } catch (const std::exception& e) {
         cerr << "error[vg::TabixGafSiteReadSource] " << e.what() << endl;
         exit(EXIT_FAILURE);
@@ -2360,7 +2363,7 @@ void GafBaseSiteReadSource::query(Process& process, nid_t first, nid_t last, uin
         throw runtime_error(binary + " batch stopped before a query for " + where + " (" +
                             strerror(errno) + ")" + (errors.empty() ? "" : ": " + errors));
     }
-    ++queries;
+    queries += below_floor_fetch ? 0 : 1;
 
     size_t lines = 0;
     size_t bytes = 0;
@@ -2383,7 +2386,7 @@ void GafBaseSiteReadSource::query(Process& process, nid_t first, nid_t last, uin
     }
     wait_time_us += waited;
 
-    if (query_log != nullptr) {
+    if (query_log != nullptr && !below_floor_fetch) {
         double total_s = micros_since(started) / 1e6;
         struct timeval now;
         gettimeofday(&now, nullptr);
@@ -2497,10 +2500,13 @@ size_t GafBaseSiteReadSource::fetch_span_keyed(
                               gathered[i].key);
             }
         }
-        wait_us += fetch_wait_us;
-        parse_us += parser.parse_time_us();
-        gaf_bytes += fetch_bytes;
-        skipped += parser.skipped_count();
+        // A fetch of the reads below the floor counts nothing.
+        if (!below_floor_fetch) {
+            wait_us += fetch_wait_us;
+            parse_us += parser.parse_time_us();
+            gaf_bytes += fetch_bytes;
+            skipped += parser.skipped_count();
+        }
     } catch (const std::exception& e) {
         cerr << "error[vg::GafBaseSiteReadSource] " << e.what() << endl;
         exit(EXIT_FAILURE);
