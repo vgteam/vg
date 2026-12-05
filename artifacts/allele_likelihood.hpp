@@ -12,6 +12,7 @@
  */
 
 #include <cmath>
+#include <condition_variable>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -20,6 +21,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -635,6 +637,79 @@ private:
 };
 
 /**
+ * The reads of a run of sites computed one after another while fetches count nothing, fetched
+ * ahead on threads of its own.
+ *
+ * While one site is computed, the threads fetch the reads of the next few with
+ * `SiteReadSource::fetch_uncounted_ahead`, each for the node ranges a function gives for that
+ * site. A fetch whose ranges are those of the site being computed is answered from its reads,
+ * handed over as `SiteReadSource::for_each_read_uncounted` hands them over. Any other fetch, and
+ * one the source does not fetch ahead, reads the source as before. So each site gets the reads
+ * it gets without this, in the same order.
+ */
+class ReadsAhead {
+public:
+    /// Return the node ranges of the fetch for site `site`. Called on the fetching threads.
+    using Query = function<vector<pair<nid_t, nid_t>>(size_t site)>;
+
+    /**
+     * Fetch the reads of sites 0 to `count` - 1, in order, on up to `threads` threads: at most
+     * `ahead` sites past the one being computed, and, past that one, only while the reads
+     * fetched and not yet let go number fewer than `max_held_reads`.
+     */
+    ReadsAhead(const SiteReadSource& source, size_t count, Query query, size_t threads,
+               size_t ahead, size_t max_held_reads);
+
+    /// Stop fetching once the fetches under way end, and let the reads go.
+    ~ReadsAhead();
+
+    ReadsAhead(const ReadsAhead&) = delete;
+    ReadsAhead& operator=(const ReadsAhead&) = delete;
+
+    /// Make site `site` the one being computed, and let go the reads of the sites before it.
+    /// Sites are computed in order, on one thread.
+    void start(size_t site);
+
+    /**
+     * If `ranges` are those of the site being computed and its reads were fetched ahead, hand
+     * them to `iteratee` as `SiteReadSource::for_each_read_uncounted` would, after waiting for
+     * them if they are still being fetched, and return true. Otherwise return false: the reads
+     * are to be fetched as they would be without this.
+     */
+    bool visit(const vector<pair<nid_t, nid_t>>& ranges,
+               const function<void(const SiteRead&)>& iteratee);
+
+    /// Return how many fetches were answered from reads fetched ahead.
+    size_t answered() const;
+
+private:
+    /// What is known of one site's fetch.
+    struct Site;
+
+    /// What each fetching thread does until it is stopped.
+    void work();
+
+    const SiteReadSource& source;
+    const Query query;
+    vector<Site> sites;
+    const size_t ahead;
+    const size_t max_held_reads;
+    /// The site being computed.
+    size_t current = 0;
+    /// The next site a fetching thread takes.
+    size_t next = 0;
+    /// The reads fetched for the site being computed and those after it.
+    size_t held = 0;
+    /// The fetching threads that are fetching a site.
+    size_t busy = 0;
+    size_t answered_count = 0;
+    bool stopping = false;
+    mutable std::mutex lock;
+    std::condition_variable changed;
+    vector<std::thread> workers;
+};
+
+/**
  * A calculator that makes the matrix of reads by alleles for a site.
  */
 class AlleleLikelihoodCalculator {
@@ -712,6 +787,25 @@ public:
      */
     virtual void hold_first_fetch(bool /*on*/) const {
         // A calculator that fetches no reads holds none.
+    }
+
+    /**
+     * Return the node ranges whose reads `compute` fetches for a site with alleles at `site`'s
+     * bounds. Safe to call while a site is computed. The default, for a calculator that fetches
+     * no reads, returns none.
+     */
+    virtual vector<pair<nid_t, nid_t>> read_ranges(const MaterializedSite& /*site*/) const {
+        return {};
+    }
+
+    /**
+     * Answer the fetches that count nothing (`set_counted_fetches(false)`) from the reads `ahead`
+     * fetched ahead, where it holds them (see `ReadsAhead`), or stop where `ahead` is null. A
+     * thread's first-fetch hold (`hold_first_fetch`) comes first. Not safe to call while a site
+     * is computed. The default does nothing.
+     */
+    virtual void set_reads_ahead(ReadsAhead* /*ahead*/) {
+        // A calculator that fetches no reads has none to fetch ahead.
     }
 
     /// The limits of `compute` at a snarl with a sequence allele.
@@ -819,6 +913,10 @@ public:
     void set_counted_fetches(bool counted) override { counted_fetches = counted; }
 
     void hold_first_fetch(bool on) const override;
+
+    vector<pair<nid_t, nid_t>> read_ranges(const MaterializedSite& site) const override;
+
+    void set_reads_ahead(ReadsAhead* ahead) override { reads_ahead = ahead; }
 
     optional<double> sequence_nats(const string& bases, const string& sequence,
                                    optional<double> at_least = std::nullopt) const override;
@@ -1189,6 +1287,8 @@ private:
     const SiteReadSource& read_source;
     /// Whether `compute` fetches reads with `SiteReadSource::for_each_read`.
     bool counted_fetches = true;
+    /// The reads fetched ahead for fetches that count nothing, or null (see `set_reads_ahead`).
+    ReadsAhead* reads_ahead = nullptr;
     /// The statistics of each node-ID fallback window, by window index.
     mutable unordered_map<size_t, WindowReadStats> window_rate;
     /// The counts of each reference bucket, by reference path index and bucket.

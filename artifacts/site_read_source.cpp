@@ -784,6 +784,32 @@ void WindowedSiteReadSource::for_each_read_below_floor(
     below_floor_fetch = false;
 }
 
+optional<SiteReadSource::FetchedReads> WindowedSiteReadSource::fetch_uncounted_ahead(
+    const vector<pair<nid_t, nid_t>>& ranges) const {
+
+    if (ranges.empty()) {
+        return std::nullopt;
+    }
+    nid_t min_id = ranges.front().first;
+    nid_t max_id = ranges.front().second;
+    for (const auto& [first, last] : ranges) {
+        min_id = min(min_id, first);
+        max_id = max(max_id, last);
+    }
+    if (window_of(min_id) == window_of(max_id)) {
+        return std::nullopt;
+    }
+    // The fetch `for_each_read_uncounted` makes, keeping each read it would hand over.
+    FetchedReads fetched;
+    const vector<pair<nid_t, nid_t>> merged = merge_ranges(ranges);
+    fetched.dropped = fetch_span_keyed(ranges, [&](Alignment& aln, uint64_t) {
+        if (touches(aln, merged)) {
+            fetched.reads.push_back(std::move(aln));
+        }
+    }) > 0;
+    return fetched;
+}
+
 void WindowedSiteReadSource::deliver_wide(const vector<pair<nid_t, nid_t>>& ranges, nid_t min_id,
                                           nid_t max_id,
                                           const function<void(const SiteRead&)>& iteratee) const {

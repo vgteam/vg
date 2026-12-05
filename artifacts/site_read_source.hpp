@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -126,6 +127,28 @@ public:
     /// call concurrently.
     virtual void for_each_read_below_floor(const vector<pair<nid_t, nid_t>>& /*ranges*/,
                                            const function<void(const SiteRead&)>& /*iteratee*/) const {
+    }
+
+    /// The reads one call of `for_each_read_uncounted` delivers, fetched ahead of it.
+    struct FetchedReads {
+        /// The alignment of each read, in the order the call delivers them.
+        vector<Alignment> reads;
+        /// What the call returns.
+        bool dropped = false;
+    };
+
+    /**
+     * Fetch now the reads that `for_each_read_uncounted(ranges, ...)` would deliver, where it
+     * would hand each one over as its alignment alone, with no index of its mappings. Handing
+     * each of `FetchedReads::reads` over in turn, as a `SiteRead` with only `aln` set, then does
+     * what that call does. Return nothing where the call would deliver the reads otherwise.
+     *
+     * Like that call, it adds nothing to the source's tallies, and it is safe to call
+     * concurrently. The default fetches nothing ahead.
+     */
+    virtual optional<FetchedReads> fetch_uncounted_ahead(
+        const vector<pair<nid_t, nid_t>>& /*ranges*/) const {
+        return std::nullopt;
     }
 
     /// Visits the reads of one window that touch the given ranges, each once, as `for_each_read`
@@ -340,6 +363,12 @@ public:
     /// Fetched by the ranges, as a query over several windows is.
     void for_each_read_below_floor(const vector<pair<nid_t, nid_t>>& ranges,
                                    const function<void(const SiteRead&)>& iteratee) const final;
+
+    /// Fetch a query over several windows now, as `for_each_read_uncounted` fetches it. A query
+    /// inside one window is left to that call, which delivers it from the cache with an index of
+    /// its mappings.
+    optional<FetchedReads> fetch_uncounted_ahead(
+        const vector<pair<nid_t, nid_t>>& ranges) const final;
 
     /// Call `observer` with each window this source fetches whole, once it is cached.
     void set_window_observer(WindowObserver observer) const final;

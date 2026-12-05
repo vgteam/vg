@@ -26,6 +26,7 @@
 #include <omp.h>
 
 #include "../../src/unittest/catch.hpp"
+#include "../allele_likelihood.hpp"
 #include "../site_read_source.hpp"
 
 namespace vg {
@@ -592,6 +593,92 @@ TEST_CASE("Each thread's state stays put while other threads add theirs",
         for (int j = 0; j < i; ++j) {
             REQUIRE(taken[i] != taken[j]);
         }
+    }
+}
+
+
+/// Collect the names of the reads an uncounted fetch hands over.
+static vector<string> uncounted_names(const SiteReadSource& source,
+                                      const vector<pair<nid_t, nid_t>>& ranges) {
+    vector<string> names;
+    source.for_each_read_uncounted(ranges, [&](const SiteRead& read) {
+        names.push_back(read.aln->name());
+    });
+    return names;
+}
+
+TEST_CASE("A wide query fetched ahead holds the reads an uncounted fetch hands over, in order",
+          "[site_read_source]") {
+    FakeWindowedSource source({{"a", 90}, {"b", 110}, {"c", 150}, {"outside", 300}}, 100);
+    source.add(read_on("d", {95, 105}));
+    const vector<pair<nid_t, nid_t>> ranges = {{90, 100}, {105, 160}};
+
+    const vector<string> direct = uncounted_names(source, ranges);
+    REQUIRE(direct == vector<string>{"a", "b", "c", "d"});
+    const optional<SiteReadSource::FetchedReads> ahead = source.fetch_uncounted_ahead(ranges);
+    REQUIRE(ahead);
+    REQUIRE(!ahead->dropped);
+    vector<string> names;
+    for (const Alignment& aln : ahead->reads) {
+        names.push_back(aln.name());
+    }
+    REQUIRE(names == direct);
+    // Whole reads, as the fetch hands them over.
+    REQUIRE(ahead->reads.back().path().mapping_size() == 2);
+
+    SECTION("A query inside one window is left to the cache") {
+        REQUIRE(!source.fetch_uncounted_ahead({{10, 20}}));
+    }
+}
+
+TEST_CASE("Reads fetched ahead for a run of sites reach each site as an uncounted fetch does",
+          "[site_read_source]") {
+    FakeWindowedSource source({{"a", 90}, {"b", 110}, {"c", 150}, {"in-window", 15},
+                               {"e", 195}, {"f", 230}, {"g", 290}, {"h", 360}},
+                              100, 8);
+    source.add(read_on("across", {150, 195, 230}));
+    // Sites over several windows but the second, inside one.
+    const vector<vector<pair<nid_t, nid_t>>> sites = {
+        {{90, 160}}, {{10, 20}}, {{190, 240}}, {{285, 370}}, {{140, 200}}};
+    vector<vector<string>> expected;
+    for (const auto& ranges : sites) {
+        expected.push_back(uncounted_names(source, ranges));
+    }
+
+    auto run = [&](size_t threads, size_t ahead_sites, size_t max_held,
+                   const vector<size_t>& visited) {
+        ReadsAhead ahead(source, sites.size(), [&](size_t site) { return sites.at(site); },
+                         threads, ahead_sites, max_held);
+        for (size_t site : visited) {
+            ahead.start(site);
+            vector<string> names;
+            auto keep = [&](const SiteRead& read) { names.push_back(read.aln->name()); };
+            if (!ahead.visit(sites[site], keep)) {
+                source.for_each_read_uncounted(sites[site], keep);
+            }
+            REQUIRE(names == expected[site]);
+            // A fetch of other ranges is not answered from the site's reads.
+            REQUIRE(!ahead.visit({{1000, 1100}}, keep));
+            // A second fetch of the site's ranges is.
+            names.clear();
+            if (ahead.visit(sites[site], keep)) {
+                REQUIRE(names == expected[site]);
+            }
+        }
+        return ahead.answered();
+    };
+
+    SECTION("Each site over several windows is answered from reads fetched ahead") {
+        REQUIRE(run(2, 2, 1000, {0, 1, 2, 3, 4}) == 8);
+    }
+    SECTION("A site left out does not hold up the ones after it") {
+        REQUIRE(run(3, 3, 1000, {0, 3, 4}) == 6);
+    }
+    SECTION("With no reads to spare, only the site being computed is fetched ahead") {
+        REQUIRE(run(4, 4, 0, {0, 1, 2, 3, 4}) == 8);
+    }
+    SECTION("One thread fetches every site in turn") {
+        REQUIRE(run(1, 1, 1000, {0, 1, 2, 3, 4}) == 8);
     }
 }
 
