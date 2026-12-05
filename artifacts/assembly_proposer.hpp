@@ -38,6 +38,9 @@ struct AssemblyOptions {
     /// Where each unit's assembler directory is kept, with its site strands' bases and its reads'
     /// strands, instead of being removed; empty to remove it.
     string keep_directory;
+    /// Whether each strand's reads are assembled apart, instead of all of a unit's reads
+    /// together.
+    bool per_strand = false;
     /// The assembler, found on PATH: it is run on ONT reads.
     static constexpr const char* assembler = "hifiasm";
 };
@@ -49,7 +52,8 @@ struct AssemblyCounts {
     size_t selected = 0;
     /// Groups of selected sites whose read windows overlap, each assembled once.
     size_t units = 0;
-    /// Assemblies run: one per unit with reads.
+    /// Assemblies run: one per unit with reads, or, where each strand's reads are assembled apart,
+    /// one per strand of a unit with reads.
     size_t assemblies = 0;
     /// Haplotype contigs the assemblies gave.
     size_t contigs = 0;
@@ -150,7 +154,10 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  * `asm.bp.hap1.p_ctg.gfa` and `asm.bp.hap2.p_ctg.gfa` together, are laid along each site's two
  * strands by `scaffold_alleles`, which gives each contig a strand and builds each strand's
  * allele between the site's bounds from the contigs of that strand, with the strand's called
- * bases filling where no contig reaches. A site strand is refused where the assembler fails,
+ * bases filling where no contig reaches. Where each strand's reads are assembled apart
+ * (`AssemblyOptions::per_strand`), a strand's reads are those `read_sets_of` puts on it, with
+ * the unit's phase set where all its sites share one, and the primary contigs of each strand's
+ * assembly (`asm.bp.p_ctg.gfa`) serve that strand. A site strand is refused where the assembler fails,
  * where no contig gives its allele a base, or where the allele cannot be placed on the strand's
  * called walk. Where either strand's allele changes its walk by a large indel
  * (`has_large_change`), each strand's allele that differs from the bases the strand is called as
@@ -220,6 +227,8 @@ private:
     struct Window;
     /// The selected sites whose read windows share a node, from their reads to their alleles.
     struct Unit;
+    /// An assembly of a unit's reads.
+    struct Assembly;
 
     /// Return the window of strand `strand` at `site`, or nothing where the strand does not
     /// cross the site.
@@ -234,8 +243,8 @@ private:
     /// Write the reads of `unit` to a directory of its own.
     void prepare(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit);
 
-    /// Assemble the reads of `unit` in its directory.
-    void assemble(Unit& unit) const;
+    /// Assemble the reads of `assembly`, one of a unit's, in its directory.
+    void assemble(Assembly& assembly) const;
 
     /// Build each site strand's allele of `unit` from its assembly, place it, keep it where it
     /// has a large indel, and align the region's reads to the site's kept alleles. Add each

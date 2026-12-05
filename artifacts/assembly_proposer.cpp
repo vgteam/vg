@@ -69,14 +69,23 @@ struct AssemblyProposer::Window {
     StepSequences steps;
 };
 
+struct AssemblyProposer::Assembly {
+    /// The directory it runs in, and how it ran.
+    string directory;
+    ExternalProgramResult ran;
+    /// The strand whose reads it assembles, or none where it assembles all of a unit's.
+    optional<int> strand;
+};
+
 struct AssemblyProposer::Unit {
     /// The sites, as indices of the sites the proposer was given, and their windows.
     vector<size_t> members;
     vector<array<optional<Window>, 2>> windows;
-    /// The directory of the unit's reads and assembly, empty where it has no reads, and how its
-    /// assembly ran.
+    /// The directory of the unit's reads, empty where it has no reads.
     string directory;
-    ExternalProgramResult ran;
+    /// The unit's assemblies: one of all its reads, in `directory`, or, where each strand's reads
+    /// are assembled apart, one for each strand with reads, in `strand0` or `strand1` under it.
+    vector<Assembly> assemblies;
     /// Whether one read's record visits both bound nodes of every site of the unit.
     bool spanned = false;
     /// The unit's name for its report and kept directory: its first site's id, made safe for a
@@ -298,9 +307,10 @@ static void write_reads(const string& directory, const map<string, TakenRead>& r
     }
 }
 
-/// Add the contigs of the haplotype contig GFA `file` to `contigs`, each named `prefix` and its
-/// name there.
-static void read_contigs(const string& file, const string& prefix, vector<ScaffoldContig>& contigs) {
+/// Add the contigs of the contig GFA `file` to `contigs`, each named `prefix` and its name there,
+/// with the strand `strand` where it is given.
+static void read_contigs(const string& file, const string& prefix, optional<int> strand,
+                         vector<ScaffoldContig>& contigs) {
     ifstream in(file);
     string line;
     while (getline(in, line)) {
@@ -314,7 +324,8 @@ static void read_contigs(const string& file, const string& prefix, vector<Scaffo
         const size_t bases_end = line.find('\t', name_end + 1);
         contigs.push_back(ScaffoldContig{
             .name = prefix + line.substr(2, name_end - 2),
-            .bases = line.substr(name_end + 1, bases_end == string::npos ? string::npos : bases_end - name_end - 1)});
+            .bases = line.substr(name_end + 1, bases_end == string::npos ? string::npos : bases_end - name_end - 1),
+            .strand = strand});
     }
 }
 
@@ -563,11 +574,11 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
     map<size_t, Unit>& units = selection.held->units;
     // Write each unit's reads, assemble them, as many units at once as the threads allow, and
     // then cut, place and align each unit's alleles, in the order of the units.
-    vector<Unit*> jobs;
+    vector<Assembly*> jobs;
     for (auto& [first, unit] : units) {
         prepare(parts, sites, unit);
-        if (!unit.directory.empty()) {
-            jobs.push_back(&unit);
+        for (Assembly& assembly : unit.assemblies) {
+            jobs.push_back(&assembly);
         }
     }
     const int at_once = std::max(1, omp_get_max_threads() / assembler_threads);
@@ -703,7 +714,43 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
         names.push_back(read_name);
     }
     unit.directory = temp_file::create_directory();
-    write_reads(unit.directory, taken, names);
+    if (!options.per_strand) {
+        write_reads(unit.directory, taken, names);
+        unit.assemblies.push_back(Assembly{.directory = unit.directory});
+    } else {
+        // Each strand's reads: those `read_sets_of` puts on it, where a read's strand is the
+        // unit's only where its sites share one phase set.
+        size_t phase_set = parts.read_strands->phase_set_of(sites[unit.members.front()]->record_key);
+        array<bool, 2> has{false, false};
+        for (size_t k = 0; k < unit.members.size(); ++k) {
+            if (parts.read_strands->phase_set_of(sites[unit.members[k]]->record_key) != phase_set) {
+                phase_set = NO_PHASE_SET;
+            }
+            for (int strand = 0; strand < 2; ++strand) {
+                has[strand] = has[strand] || unit.windows[k][strand].has_value();
+            }
+        }
+        vector<string> strand_names[2];
+        for (const string& read_name : names) {
+            const array<bool, 2> sets =
+                read_sets_of(parts.read_strands->read_strand_of(read_name), phase_set, has);
+            for (int strand = 0; strand < 2; ++strand) {
+                if (sets[strand]) {
+                    strand_names[strand].push_back(read_name);
+                }
+            }
+        }
+        for (int strand = 0; strand < 2; ++strand) {
+            if (strand_names[strand].empty()) {
+                continue;
+            }
+            const string directory = unit.directory + "/strand" + std::to_string(strand);
+            std::filesystem::create_directory(directory);
+            write_reads(directory, taken, strand_names[strand]);
+            unit.assemblies.push_back(Assembly{.directory = directory, .strand = strand});
+        }
+    }
+    counted.assemblies += unit.assemblies.size();
     if (keep) {
         ofstream out(unit.directory + "/reads.tsv");
         out << "name\tstrand\tphase_set\tsite_read_sets\ttaken\n";
@@ -711,15 +758,14 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
             out << line << '\n';
         }
     }
-    ++counted.assemblies;
 }
 
-void AssemblyProposer::assemble(Unit& unit) const {
-    const bool qualities = std::filesystem::exists(unit.directory + "/reads.fq");
-    unit.ran = run_program(ExternalProgram{
+void AssemblyProposer::assemble(Assembly& assembly) const {
+    const bool qualities = std::filesystem::exists(assembly.directory + "/reads.fq");
+    assembly.ran = run_program(ExternalProgram{
         .arguments = {AssemblyOptions::assembler, "--ont", "-t", std::to_string(assembler_threads), "-f0",
                       "-o", "asm", qualities ? "reads.fq" : "reads.fa"},
-        .directory = unit.directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log"});
+        .directory = assembly.directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log"});
 }
 
 vector<Alignment> AssemblyProposer::region_of(const Parts& parts, const StagedSite& site,
@@ -777,12 +823,27 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
     // Each site's strands' alleles, scaffolded from the unit's contigs.
     vector<array<optional<ScaffoldedAllele>, 2>> scaffolded(unit.members.size());
     if (!unit.directory.empty()) {
-        if (unit.ran.ok()) {
-            vector<ScaffoldContig> contigs;
-            for (const char* haplotype : {"hap1", "hap2"}) {
-                read_contigs(unit.directory + "/asm.bp." + haplotype + ".p_ctg.gfa",
-                             string(haplotype) + ":", contigs);
+        // The haplotype contigs of an assembly of all the unit's reads, or the primary contigs
+        // of each strand's, which serve that strand.
+        vector<ScaffoldContig> contigs;
+        bool ran = false;
+        for (const Assembly& assembly : unit.assemblies) {
+            if (!assembly.ran.ok()) {
+                continue;
             }
+            ran = true;
+            if (!assembly.strand) {
+                for (const char* haplotype : {"hap1", "hap2"}) {
+                    read_contigs(assembly.directory + "/asm.bp." + haplotype + ".p_ctg.gfa",
+                                 string(haplotype) + ":", nullopt, contigs);
+                }
+            } else {
+                read_contigs(assembly.directory + "/asm.bp.p_ctg.gfa",
+                             "strand" + std::to_string(*assembly.strand) + ":", assembly.strand,
+                             contigs);
+            }
+        }
+        if (ran) {
             counted.contigs += contigs.size();
             counted.unit_lines.push_back(
                 sites[unit.members.front()]->id + " " + std::to_string(unit.members.size())
