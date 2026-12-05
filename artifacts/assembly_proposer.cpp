@@ -13,6 +13,7 @@
 #include <iostream>
 #include <cctype>
 #include <map>
+#include <sstream>
 #include <unordered_map>
 
 #include <sys/stat.h>
@@ -45,6 +46,8 @@ static constexpr size_t realign_flank = 100000;
 static constexpr size_t flank_max = realign_flank;
 /// The fewest threads the assembler runs on.
 static constexpr int assembler_threads = 4;
+/// The most units whose reads are written at once: each holds its reads in memory.
+static constexpr int preparing_threads = 8;
 
 /// The threads that programs run at once share. Each program takes its threads before it starts,
 /// in the order the programs are numbered, and gives them back when it ends.
@@ -134,6 +137,9 @@ struct AssemblyProposer::Unit {
     vector<size_t> top_members;
     /// The run of a unit of several sites, where they can be one site.
     unique_ptr<Span> span;
+    /// Its report line on its reads, under `AssemblyOptions::report`, written once all units'
+    /// reads are.
+    string report;
 };
 
 struct AssemblyProposer::Span {
@@ -647,29 +653,35 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
             }
         }
     });
-    // Select the sites, and find their windows.
-    vector<size_t> selected;
-    vector<array<optional<Window>, 2>> windows;
-    vector<unordered_set<nid_t>> window_nodes;
+    // Select the sites, and find their windows. A site's share and windows do not depend on
+    // another site's, so they are found on threads, and the selected sites are then taken in
+    // their order.
+    vector<array<optional<Window>, 2>> site_windows(sites.size());
+    vector<unordered_set<nid_t>> site_nodes(sites.size());
+#pragma omp parallel for schedule(dynamic, 1)
     for (size_t i = 0; i < sites.size(); ++i) {
         double shares[2];
         if (share_at(parts, splicer, *sites[i], shares) < min_share) {
             continue;
         }
-        array<optional<Window>, 2> both;
-        unordered_set<nid_t> nodes;
         for (int strand = 0; strand < 2; ++strand) {
-            both[strand] = window_of(parts, splicer, walks, *sites[i], strand);
-            if (both[strand]) {
-                nodes.insert(both[strand]->nodes.begin(), both[strand]->nodes.end());
+            site_windows[i][strand] = window_of(parts, splicer, walks, *sites[i], strand);
+            if (site_windows[i][strand]) {
+                site_nodes[i].insert(site_windows[i][strand]->nodes.begin(),
+                                     site_windows[i][strand]->nodes.end());
             }
         }
-        if (nodes.empty()) {
+    }
+    vector<size_t> selected;
+    vector<array<optional<Window>, 2>> windows;
+    vector<unordered_set<nid_t>> window_nodes;
+    for (size_t i = 0; i < sites.size(); ++i) {
+        if (site_nodes[i].empty()) {
             continue;
         }
         selected.push_back(i);
-        windows.push_back(std::move(both));
-        window_nodes.push_back(std::move(nodes));
+        windows.push_back(std::move(site_windows[i]));
+        window_nodes.push_back(std::move(site_nodes[i]));
     }
     counted.selected = selected.size();
     // The units: the selected sites whose windows share a node, in the order of the sites.
@@ -882,13 +894,25 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
     map<size_t, Unit>& units = selection.held->units;
     // Write each unit's reads, assemble them, as many units at once as the threads allow, and
     // then cut, place and align each unit's alleles, in the order of the units.
-    vector<Assembly*> jobs;
+    // A unit's reads do not depend on another unit's, so they are written on threads: each
+    // thread holds the reads of one unit's windows while it writes them. The units' report
+    // lines are written once all are, in the order of the units.
+    vector<Unit*> to_prepare;
     for (auto& [first, unit] : units) {
-        prepare(parts, sites, unit);
-        for (Assembly& assembly : unit.assemblies) {
+        to_prepare.push_back(&unit);
+    }
+#pragma omp parallel for schedule(dynamic, 1) num_threads(std::min(omp_get_max_threads(), preparing_threads))
+    for (size_t u = 0; u < to_prepare.size(); ++u) {
+        prepare(parts, sites, *to_prepare[u]);
+    }
+    vector<Assembly*> jobs;
+    for (Unit* unit : to_prepare) {
+        cerr << unit->report;
+        for (Assembly& assembly : unit->assemblies) {
             jobs.push_back(&assembly);
         }
     }
+    counted.assemblies += jobs.size();
     // An assembly takes time that grows faster than its reads, and the assembler makes the same
     // contigs on any number of threads. So each assembly gets a share of the threads in
     // proportion to the square of the size of its reads file, no fewer than `assembler_threads`,
@@ -973,7 +997,8 @@ static size_t n50_of(vector<size_t> lengths) {
     return 0;
 }
 
-void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit) {
+void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& sites,
+                               Unit& unit) const {
     const PathPositionHandleGraph& graph = *parts.graph;
     unordered_set<nid_t> in_window;
     // The bound nodes of the unit's sites, which a read spanning the unit visits.
@@ -1066,11 +1091,13 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
             ++(strand ? labelled[strand->first] : unlabelled);
         }
         if (options.report) {
-            cerr << "[vg call] assembly unit " << unit.name << ": " << unit.members.size()
+            std::ostringstream line;
+            line << "[vg call] assembly unit " << unit.name << ": " << unit.members.size()
                  << " sites, reads " << lengths.size() << " bases " << bases << " N50 "
                  << n50_of(lengths) << " strand0 " << labelled[0] << " strand1 " << labelled[1]
                  << " unlabelled " << unlabelled << " discarded-several " << several
-                 << " below-floor " << added << endl;
+                 << " below-floor " << added << '\n';
+            unit.report = line.str();
         }
     }
     std::erase_if(taken, [](const auto& read) { return read.second.several; });
@@ -1119,7 +1146,6 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
             unit.assemblies.push_back(Assembly{.directory = directory, .strand = strand});
         }
     }
-    counted.assemblies += unit.assemblies.size();
     if (keep) {
         ofstream out(unit.directory + "/reads.tsv");
         out << "name\tstrand\tphase_set\tsite_read_sets\ttaken\n";

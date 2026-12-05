@@ -317,8 +317,9 @@ private:
     double share_at(const Parts& parts, const AlleleSplicer& splicer, const StagedSite& site,
                     double (&shares)[2]) const;
 
-    /// Write the reads of `unit` to a directory of its own.
-    void prepare(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit);
+    /// Write the reads of `unit` to a directory of its own. It changes nothing but `unit`, so the
+    /// units can be prepared at once.
+    void prepare(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit) const;
 
     /// Assemble the reads of `assembly`, one of a unit's, in its directory, on `threads` threads.
     void assemble(Assembly& assembly, int threads) const;
