@@ -1,4 +1,7 @@
 #include <algorithm>
+#include <thread>
+#include <set>
+#include <deque>
 #include <system_error>
 #include <mutex>
 #include <condition_variable>
@@ -48,39 +51,14 @@ static constexpr size_t flank_max = realign_flank;
 static constexpr int assembler_threads = 4;
 /// The most units whose reads are written at once: each holds its reads in memory.
 static constexpr int preparing_threads = 8;
-
-/// The threads that programs run at once share. Each program takes its threads before it starts,
-/// in the order the programs are numbered, and gives them back when it ends.
-class ThreadBudget {
-public:
-    explicit ThreadBudget(int threads) : available(threads) {}
-
-    /// Wait until every program before `turn` has taken its threads and `threads` are free, and
-    /// take them.
-    void take(size_t turn, int threads) {
-        std::unique_lock<std::mutex> lock(guard);
-        changed.wait(lock, [&]() { return next == turn && available >= threads; });
-        available -= threads;
-        ++next;
-        lock.unlock();
-        changed.notify_all();
-    }
-
-    /// Give `threads` back.
-    void give_back(int threads) {
-        {
-            std::lock_guard<std::mutex> lock(guard);
-            available += threads;
-        }
-        changed.notify_all();
-    }
-
-private:
-    std::mutex guard;
-    std::condition_variable changed;
-    int available;
-    size_t next = 0;
-};
+/// The most threads a unit's finish starts with: what it runs on them, the placement of its
+/// alleles and their indexes, gains little from more, and its realignment is handed out as runs
+/// of giraffe, which take threads of their own.
+static constexpr int finish_threads = 16;
+/// The most reads in one run of giraffe, and the most threads a run asks for: one thread for
+/// each 125 of its reads, and no fewer than `assembler_threads`.
+static constexpr size_t realign_batch = 1000;
+static constexpr int realign_threads = 8;
 
 struct AssemblyProposer::StrandWalks {
     /// The top-level site a walk enters at each node, as the node is read on entering, and
@@ -110,9 +88,9 @@ struct AssemblyProposer::Window {
 };
 
 struct AssemblyProposer::Assembly {
-    /// The directory it runs in, and how it ran.
+    /// The directory it runs in, and its contigs or why it failed.
     string directory;
-    ExternalProgramResult ran;
+    ReadAssembler::Contigs result;
     /// The strand whose reads it assembles, or none where it assembles all of a unit's.
     optional<int> strand;
 };
@@ -155,6 +133,28 @@ struct AssemblyProposer::Span {
     array<optional<Window>, 2> windows;
     /// The name of the run in the report and the kept files.
     string label;
+};
+
+struct AssemblyProposer::PendingRun {
+    /// The run, with its strands' proposals and what each strand is called as across it, whose
+    /// site is made, or not, once every unit is finished.
+    SiteProposals run;
+    /// What proposing the unit's sites one by one needs, where the run is not made: the unit's
+    /// name, its sites as indices of the sites given and of the top-level sites, and each one's
+    /// windows and scaffolded alleles.
+    string name;
+    /// The run's label, for the report.
+    string label;
+    /// The edit sites between the run's sites with a change called and no phase, counted where
+    /// the run is made one site.
+    size_t unphased_edits = 0;
+    /// The unit's counts of strands (alleles, kept, dropped, refused, realign_failed) from before
+    /// the run's strands were proposed, which they go back to where the run is not filed.
+    array<size_t, 5> strands_before{};
+    vector<size_t> members;
+    vector<size_t> top_members;
+    vector<array<optional<Window>, 2>> windows;
+    vector<array<optional<ScaffoldedAllele>, 2>> scaffolded;
 };
 
 void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
@@ -371,10 +371,10 @@ static void write_reads(const string& directory, const map<string, TakenRead>& r
     }
 }
 
-/// Add the contigs of the contig GFA `file` to `contigs`, each named `prefix` and its name there,
-/// with the strand `strand` where it is given.
-static void read_contigs(const string& file, const string& prefix, optional<int> strand,
-                         vector<ScaffoldContig>& contigs) {
+/// Return the contigs of the contig GFA `file`, each its name there and its bases, in the order of
+/// the file: none where it cannot be read.
+static vector<pair<string, string>> gfa_contigs(const string& file) {
+    vector<pair<string, string>> contigs;
     ifstream in(file);
     string line;
     while (getline(in, line)) {
@@ -386,11 +386,71 @@ static void read_contigs(const string& file, const string& prefix, optional<int>
             continue;
         }
         const size_t bases_end = line.find('\t', name_end + 1);
-        contigs.push_back(ScaffoldContig{
-            .name = prefix + line.substr(2, name_end - 2),
-            .bases = line.substr(name_end + 1, bases_end == string::npos ? string::npos : bases_end - name_end - 1),
-            .strand = strand});
+        contigs.emplace_back(line.substr(2, name_end - 2),
+                             line.substr(name_end + 1, bases_end == string::npos
+                                                           ? string::npos
+                                                           : bases_end - name_end - 1));
     }
+    return contigs;
+}
+
+optional<string> HifiasmAssembler::missing() const {
+    if (find_program(program)) {
+        return std::nullopt;
+    }
+    return string(program) + " on PATH";
+}
+
+ReadAssembler::Contigs HifiasmAssembler::assemble(const string& directory, const string& reads,
+                                                  int threads, bool haplotypes) const {
+    Contigs contigs;
+    const ExternalProgramResult ran = run_program(ExternalProgram{
+        .arguments = {program, "--ont", "-t", std::to_string(threads), "-f0", "-o", "asm", reads},
+        .directory = directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log"});
+    if (!ran.ok()) {
+        contigs.error = ran.error;
+        return contigs;
+    }
+    if (haplotypes) {
+        contigs.haplotypes[0] = gfa_contigs(directory + "/asm.bp.hap1.p_ctg.gfa");
+        contigs.haplotypes[1] = gfa_contigs(directory + "/asm.bp.hap2.p_ctg.gfa");
+    } else {
+        contigs.primary = gfa_contigs(directory + "/asm.bp.p_ctg.gfa");
+    }
+    return contigs;
+}
+
+/// Put `counts`' counts of strands (alleles, kept, dropped, refused, realign_failed) back to
+/// `before`.
+static void restore_strands(AssemblyCounts& counts, const array<size_t, 5>& before) {
+    counts.alleles = before[0];
+    counts.kept = before[1];
+    counts.dropped = before[2];
+    counts.refused = before[3];
+    counts.realign_failed = before[4];
+}
+
+AssemblyCounts& AssemblyCounts::operator+=(const AssemblyCounts& other) {
+    sites += other.sites;
+    selected += other.selected;
+    units += other.units;
+    assemblies += other.assemblies;
+    contigs += other.contigs;
+    unit_lines.insert(unit_lines.end(), other.unit_lines.begin(), other.unit_lines.end());
+    alleles += other.alleles;
+    kept += other.kept;
+    dropped += other.dropped;
+    refused += other.refused;
+    realign_failed += other.realign_failed;
+    several += other.several;
+    merged += other.merged;
+    run_sites += other.run_sites;
+    between += other.between;
+    for (size_t i = 0; i < apart.size(); ++i) {
+        apart[i] += other.apart[i];
+    }
+    unphased_edits += other.unphased_edits;
+    return *this;
 }
 
 double local_share(const vector<size_t>& step_lengths, const vector<ReadMarks>& reads,
@@ -905,55 +965,273 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
     for (size_t u = 0; u < to_prepare.size(); ++u) {
         prepare(parts, sites, *to_prepare[u]);
     }
-    vector<Assembly*> jobs;
-    for (Unit* unit : to_prepare) {
-        cerr << unit->report;
-        for (Assembly& assembly : unit->assemblies) {
-            jobs.push_back(&assembly);
+    // The jobs: each assembly, and each unit's finish, which can start once the unit's
+    // assemblies end. A job's weight is the square of the size of its reads: an assembly's time
+    // grows faster than its reads, and a finish aligns its unit's reads.
+    struct Job {
+        /// The unit, by its index in `to_prepare`.
+        size_t unit = 0;
+        /// The unit's assembly it runs, or -1 for the unit's finish.
+        int assembly = -1;
+        double weight = 0.0;
+        int threads = 0;
+    };
+    vector<Job> assemblies;
+    vector<double> finish_weight(to_prepare.size(), 0.0);
+    vector<size_t> assemblies_left(to_prepare.size(), 0);
+    double assembly_weight = 0.0;
+    for (size_t u = 0; u < to_prepare.size(); ++u) {
+        cerr << to_prepare[u]->report;
+        for (size_t a = 0; a < to_prepare[u]->assemblies.size(); ++a) {
+            const string& directory = to_prepare[u]->assemblies[a].directory;
+            double weight = 0.0;
+            std::error_code missing;
+            for (const char* name : {"/reads.fq", "/reads.fa"}) {
+                const uintmax_t size = std::filesystem::file_size(directory + name, missing);
+                if (!missing) {
+                    weight = (double)size * (double)size;
+                    break;
+                }
+            }
+            assemblies.push_back(Job{u, (int)a, weight});
+            finish_weight[u] += weight;
+            assembly_weight += weight;
+            ++assemblies_left[u];
         }
     }
-    counted.assemblies += jobs.size();
-    // An assembly takes time that grows faster than its reads, and the assembler makes the same
-    // contigs on any number of threads. So each assembly gets a share of the threads in
-    // proportion to the square of the size of its reads file, no fewer than `assembler_threads`,
-    // and the assemblies start largest first, each when its threads are free: the largest, which
-    // the others would otherwise wait for, runs on the most threads.
+    counted.assemblies += assemblies.size();
+    // The assembler makes the same contigs on any number of threads, and giraffe the same
+    // alignments. So each assembly gets a share of the threads in proportion to its weight, no
+    // fewer than `assembler_threads`, and each finish, as it starts, the same share by its weight
+    // among the finishes not yet ended, so that the finishes that end the step get the most.
     const int threads = std::max(omp_get_max_threads(), assembler_threads);
-    vector<double> weights(jobs.size(), 0.0);
-    double total_weight = 0.0;
-    for (size_t j = 0; j < jobs.size(); ++j) {
-        std::error_code missing;
-        for (const char* name : {"/reads.fq", "/reads.fa"}) {
-            const uintmax_t size = std::filesystem::file_size(jobs[j]->directory + name, missing);
-            if (!missing) {
-                weights[j] = (double)size * (double)size;
-                break;
+    auto share = [&](double weight, double total) {
+        return total > 0.0 ? std::clamp((int)std::lround(threads * weight / total),
+                                        assembler_threads, threads)
+                           : assembler_threads;
+    };
+    for (Job& job : assemblies) {
+        job.threads = share(job.weight, assembly_weight);
+    }
+    std::ranges::stable_sort(assemblies, std::greater<>(), &Job::weight);
+    double unended_finish_weight = assembly_weight;
+    // The finishes ready to start, the largest first.
+    std::set<pair<double, size_t>> ready;
+    for (size_t u = 0; u < to_prepare.size(); ++u) {
+        if (assemblies_left[u] == 0) {
+            ready.emplace(-finish_weight[u], u);
+        }
+    }
+    // The jobs start one at a time: the largest ready finish, and otherwise the largest assembly
+    // left, each once its threads are free. The jobs after it wait for it, so that a job that
+    // needs many threads is not kept waiting by jobs that need few. A finish is the end of its
+    // unit's chain of jobs, so it goes before the assemblies, and the runs of giraffe it hands
+    // out go before any job: it waits for them. Each unit's proposals and counts are kept apart
+    // and taken in the order of the units at the end, so they do not depend on when it ended.
+    vector<vector<SiteProposals>> unit_proposed(to_prepare.size());
+    vector<AssemblyCounts> unit_counts(to_prepare.size());
+    // A unit made one site across its run waits for its site to be made, in the order of the
+    // units, once every unit is finished.
+    vector<optional<PendingRun>> unit_pending(to_prepare.size());
+    std::mutex guard;
+    std::mutex reporting;
+    std::condition_variable changed;
+    size_t next_assembly = 0;
+    size_t to_start = assemblies.size() + to_prepare.size();
+    size_t in_progress = 0;
+    int free_threads = threads;
+    // The runs of giraffe handed out, in turn, each with its threads and the count of its
+    // finish's runs not yet ended.
+    struct Queued {
+        RealignTask* task = nullptr;
+        int threads = 0;
+        size_t* left = nullptr;
+    };
+    std::deque<Queued> queued;
+    // Whether the first run of giraffe handed out can start: on the threads it asks for, or on
+    // fewer that are free, no fewer than `assembler_threads`, since giraffe aligns a read the
+    // same way on any number.
+    auto queued_can_start = [&]() {
+        return !queued.empty()
+               && free_threads >= std::min(queued.front().threads, assembler_threads);
+    };
+    // Run the first run of giraffe handed out, on this thread. The lock is held on entry and on
+    // return.
+    auto run_queued = [&](std::unique_lock<std::mutex>& lock) {
+        const Queued one = queued.front();
+        queued.pop_front();
+        const int given = std::min(one.threads, free_threads);
+        free_threads -= given;
+        lock.unlock();
+        one.task->run((size_t)given);
+        lock.lock();
+        free_threads += given;
+        --*one.left;
+        changed.notify_all();
+    };
+    auto work = [&]() {
+        std::unique_lock<std::mutex> lock(guard);
+        while (true) {
+            if (!queued.empty()) {
+                if (queued_can_start()) {
+                    run_queued(lock);
+                } else {
+                    changed.wait(lock);
+                }
+                continue;
+            }
+            if (to_start == 0) {
+                if (in_progress == 0) {
+                    break;
+                }
+                // A finish still running can hand out runs of giraffe.
+                changed.wait(lock);
+                continue;
+            }
+            Job job;
+            if (!ready.empty()) {
+                const size_t u = ready.begin()->second;
+                job = Job{u, -1, finish_weight[u],
+                          std::min(finish_threads, share(finish_weight[u], unended_finish_weight))};
+            } else if (next_assembly < assemblies.size()) {
+                job = assemblies[next_assembly];
+            } else {
+                // The finishes left wait for assemblies that are running.
+                changed.wait(lock);
+                continue;
+            }
+            if (job.threads > free_threads) {
+                changed.wait(lock);
+                continue;
+            }
+            if (job.assembly < 0) {
+                ready.erase(ready.begin());
+            } else {
+                ++next_assembly;
+            }
+            --to_start;
+            ++in_progress;
+            free_threads -= job.threads;
+            // The threads the job holds: a finish gives its threads to its runs of giraffe while
+            // it waits for them, and helps run them.
+            int held = job.threads;
+            auto run_tasks = [&](vector<RealignTask>& tasks) {
+                std::unique_lock<std::mutex> waiting(guard);
+                free_threads += held;
+                held = 0;
+                size_t left = tasks.size();
+                for (RealignTask& task : tasks) {
+                    queued.push_back(Queued{
+                        &task,
+                        std::min(threads, std::clamp((int)(task.reads / 125), assembler_threads,
+                                                     realign_threads)),
+                        &left});
+                }
+                changed.notify_all();
+                while (left > 0) {
+                    if (queued_can_start()) {
+                        run_queued(waiting);
+                    } else {
+                        changed.wait(waiting);
+                    }
+                }
+            };
+            lock.unlock();
+            // What the job runs on OpenMP, the placement of an allele and the indexes of an
+            // allele, takes the job's threads.
+            omp_set_num_threads(job.threads);
+            Unit& unit = *to_prepare[job.unit];
+            if (job.assembly >= 0) {
+                assemble(unit.assemblies[job.assembly], job.threads);
+            } else {
+                std::ostringstream report;
+                finish(parts, sites, unit, unit_proposed[job.unit], unit_pending[job.unit],
+                       unit_counts[job.unit], report, run_tasks);
+                // The unit's windows and contigs are let go once its alleles are made.
+                unit = Unit();
+                // Each unit's report lines are written together, as the unit ends.
+                const string lines = report.str();
+                if (!lines.empty()) {
+                    std::scoped_lock writing(reporting);
+                    cerr << lines;
+                }
+            }
+            lock.lock();
+            free_threads += held;
+            --in_progress;
+            if (job.assembly >= 0) {
+                if (--assemblies_left[job.unit] == 0) {
+                    ready.emplace(-finish_weight[job.unit], job.unit);
+                }
+            } else {
+                unended_finish_weight -= job.weight;
+            }
+            changed.notify_all();
+        }
+    };
+    const size_t workers =
+        std::max<size_t>(1, std::min<size_t>(to_start, (size_t)(threads / assembler_threads)));
+    vector<std::thread> running;
+    for (size_t w = 0; w < workers; ++w) {
+        running.emplace_back(work);
+    }
+    for (std::thread& worker : running) {
+        worker.join();
+    }
+    // Each unit made one site across its run is made, or not, here, one at a time in the order of
+    // the units, as if the units were finished one after another: making a site changes the
+    // sites. Where a run is not made, its unit's sites are proposed one by one, which changes
+    // nothing shared; giraffe aligns a read the same way on any number of threads, so each of
+    // their runs of giraffe takes all the threads.
+    for (size_t u = 0; u < to_prepare.size(); ++u) {
+        optional<PendingRun>& pending = unit_pending[u];
+        if (!pending) {
+            continue;
+        }
+        build(pending->run);
+        AssemblyCounts& counts = unit_counts[u];
+        if (pending->run.site) {
+            ++counts.merged;
+            counts.run_sites += pending->run.run.members.size();
+            counts.between += pending->run.run.members.size() - pending->members.size();
+            counts.unphased_edits += pending->unphased_edits;
+            if (options.report && pending->unphased_edits > 0) {
+                cerr << "[vg call] assembly unit " << pending->name << " site " << pending->label
+                     << ": " << pending->unphased_edits << " edit sites with an unphased change"
+                     << " called between its snarls, removed with them and written only where an"
+                     << " assembled allele carries the change" << endl;
+            }
+            unit_proposed[u].push_back(std::move(pending->run));
+            pending.reset();
+        } else {
+            // A unit is counted by what it files: the run's strands only where its site is filed.
+            ++counts.apart[(size_t)SpanRefusal::not_made];
+            restore_strands(counts, pending->strands_before);
+            if (options.report) {
+                cerr << "[vg call] assembly unit " << pending->name << " site " << pending->label
+                     << ": not made, so its lines above are not counted and its snarls are"
+                     << " proposed one by one" << endl;
             }
         }
-        total_weight += weights[j];
     }
-    vector<size_t> turns(jobs.size());
-    std::iota(turns.begin(), turns.end(), 0);
-    std::ranges::stable_sort(turns, std::greater<>(), [&](size_t j) { return weights[j]; });
-    vector<int> job_threads(jobs.size(), assembler_threads);
-    for (size_t j = 0; j < jobs.size(); ++j) {
-        if (total_weight > 0.0) {
-            job_threads[j] = std::clamp((int)std::lround(threads * weights[j] / total_weight),
-                                        assembler_threads, threads);
+    auto run_all = [&](vector<RealignTask>& tasks) {
+        for (RealignTask& task : tasks) {
+            task.run((size_t)threads);
+        }
+    };
+    for (size_t u = 0; u < to_prepare.size(); ++u) {
+        if (unit_pending[u]) {
+            std::ostringstream report;
+            omp_set_num_threads(threads);
+            propose_apart(parts, sites, *unit_pending[u], unit_proposed[u], unit_counts[u], report,
+                          run_all);
+            cerr << report.str();
+            unit_pending[u].reset();
         }
     }
-    ThreadBudget budget(threads);
-    const int at_once = std::max(1, threads / assembler_threads);
-#pragma omp parallel for num_threads(at_once) schedule(dynamic, 1)
-    for (size_t turn = 0; turn < turns.size(); ++turn) {
-        const size_t j = turns[turn];
-        budget.take(turn, job_threads[j]);
-        assemble(*jobs[j], job_threads[j]);
-        budget.give_back(job_threads[j]);
-    }
-    // Each unit's windows and contigs are let go once its alleles are made.
-    for (auto unit = units.begin(); unit != units.end(); unit = units.erase(unit)) {
-        finish(parts, sites, unit->second, proposed, build);
+    for (size_t u = 0; u < to_prepare.size(); ++u) {
+        counted += unit_counts[u];
+        std::ranges::move(unit_proposed[u], std::back_inserter(proposed));
     }
     std::ranges::sort(proposed, {}, [](const SiteProposals& run) { return run.run.members.front(); });
     return proposed;
@@ -1157,10 +1435,9 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
 
 void AssemblyProposer::assemble(Assembly& assembly, int threads) const {
     const bool qualities = std::filesystem::exists(assembly.directory + "/reads.fq");
-    assembly.ran = run_program(ExternalProgram{
-        .arguments = {AssemblyOptions::assembler, "--ont", "-t", std::to_string(threads), "-f0",
-                      "-o", "asm", qualities ? "reads.fq" : "reads.fa"},
-        .directory = assembly.directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log"});
+    assembly.result = options.assembler->assemble(assembly.directory,
+                                                  qualities ? "reads.fq" : "reads.fa", threads,
+                                                  !assembly.strand.has_value());
 }
 
 vector<Alignment> AssemblyProposer::region_of(const Parts& parts,
@@ -1216,8 +1493,9 @@ static string called_bases(const StepSequences& steps) {
 }
 
 void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
-                              vector<SiteProposals>& proposed,
-                              const function<void(SiteProposals&)>& build) {
+                              vector<SiteProposals>& proposed, optional<PendingRun>& pending,
+                              AssemblyCounts& counts, ostream& report,
+                              const function<void(vector<RealignTask>&)>& run_tasks) const {
     const PathPositionHandleGraph& graph = *parts.graph;
     // Each site's strands' alleles, scaffolded from the unit's contigs, and those across the
     // unit's run.
@@ -1229,24 +1507,29 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
         vector<ScaffoldContig> contigs;
         bool ran = false;
         for (const Assembly& assembly : unit.assemblies) {
-            if (!assembly.ran.ok()) {
+            if (!assembly.result.error.empty()) {
                 continue;
             }
             ran = true;
             if (!assembly.strand) {
-                for (const char* haplotype : {"hap1", "hap2"}) {
-                    read_contigs(assembly.directory + "/asm.bp." + haplotype + ".p_ctg.gfa",
-                                 string(haplotype) + ":", nullopt, contigs);
+                for (int haplotype = 0; haplotype < 2; ++haplotype) {
+                    for (const auto& [name, bases] : assembly.result.haplotypes[haplotype]) {
+                        contigs.push_back(ScaffoldContig{
+                            .name = "hap" + std::to_string(haplotype + 1) + ":" + name,
+                            .bases = bases, .strand = nullopt});
+                    }
                 }
             } else {
-                read_contigs(assembly.directory + "/asm.bp.p_ctg.gfa",
-                             "strand" + std::to_string(*assembly.strand) + ":", assembly.strand,
-                             contigs);
+                for (const auto& [name, bases] : assembly.result.primary) {
+                    contigs.push_back(ScaffoldContig{
+                        .name = "strand" + std::to_string(*assembly.strand) + ":" + name,
+                        .bases = bases, .strand = assembly.strand});
+                }
             }
         }
         if (ran) {
-            counted.contigs += contigs.size();
-            counted.unit_lines.push_back(
+            counts.contigs += contigs.size();
+            counts.unit_lines.push_back(
                 sites[unit.members.front()]->id + " " + std::to_string(unit.members.size())
                 + " sites: " + std::to_string(contigs.size()) + " haplotype contigs; "
                 + (unit.spanned ? "a read spans the unit" : "no read spans the unit")
@@ -1313,7 +1596,7 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
                                       | std::filesystem::copy_options::overwrite_existing,
                                   error);
             if (error) {
-                cerr << "[vg call] assembly: cannot keep " << unit.directory << " as " << kept
+                report << "[vg call] assembly: cannot keep " << unit.directory << " as " << kept
                      << ": " << error.message() << endl;
             }
         }
@@ -1321,19 +1604,20 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
         temp_file::remove(unit.directory);
     }
     if (unit.span) {
-        // The unit as one site across its run, which is proposed where it keeps an allele and is
-        // made.
+        // The unit as one site across its run: its strands' proposals are made here, and whether
+        // the run is made one site is decided once every unit is finished, in the order of the
+        // units (`propose`), since making a site changes the sites.
         const Span& span = *unit.span;
         const StagedSite& first = *span.sites.front();
         SiteProposals run{.run = span.run, .edits_between = span.edits_between};
         // A unit is counted by what it files: the run's strands only where its site is filed.
-        const array<size_t, 5> strands_before{counted.alleles, counted.kept, counted.dropped,
-                                              counted.refused, counted.realign_failed};
+        const array<size_t, 5> strands_before{counts.alleles, counts.kept, counts.dropped,
+                                              counts.refused, counts.realign_failed};
         run.proposals = propose_strands(
             parts, unit.name, span.label, first.record_key, span.sites,
             parts.sites->get_site_start(first.net),
-            parts.sites->get_site_end(span.sites.back()->net), span.windows, across);
-        SpanRefusal why = SpanRefusal::none_kept;
+            parts.sites->get_site_end(span.sites.back()->net), span.windows, across, counts,
+            report, run_tasks);
         if (!run.proposals.empty()) {
             // What each strand is called as across the run: its bases across the window, with
             // the changes called at the edit sites between the sites.
@@ -1353,44 +1637,41 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
                     run.called.push_back(std::move(called));
                 }
             }
-            build(run);
-            why = SpanRefusal::not_made;
-        }
-        if (run.site) {
-            ++counted.merged;
-            counted.run_sites += span.run.members.size();
-            counted.between += span.run.members.size() - unit.members.size();
-            counted.unphased_edits += span.unphased_edits;
-            if (options.report && span.unphased_edits > 0) {
-                cerr << "[vg call] assembly unit " << unit.name << " site " << span.label << ": "
-                     << span.unphased_edits << " edit sites with an unphased change called between"
-                     << " its snarls, removed with them and written only where an assembled"
-                     << " allele carries the change" << endl;
-            }
-            proposed.push_back(std::move(run));
+            pending = PendingRun{.run = std::move(run), .name = unit.name, .label = span.label,
+                                 .unphased_edits = span.unphased_edits,
+                                 .strands_before = strands_before,
+                                 .members = std::move(unit.members),
+                                 .top_members = std::move(unit.top_members),
+                                 .windows = std::move(unit.windows),
+                                 .scaffolded = std::move(scaffolded)};
             return;
         }
-        ++counted.apart[(size_t)why];
-        counted.alleles = strands_before[0];
-        counted.kept = strands_before[1];
-        counted.dropped = strands_before[2];
-        counted.refused = strands_before[3];
-        counted.realign_failed = strands_before[4];
+        ++counts.apart[(size_t)SpanRefusal::none_kept];
+        restore_strands(counts, strands_before);
         if (options.report) {
-            cerr << "[vg call] assembly unit " << unit.name << " site " << span.label << ": "
-                 << (why == SpanRefusal::none_kept ? "no allele kept" : "not made")
-                 << ", so its lines above are not counted and its snarls are proposed one by one"
-                 << endl;
+            report << "[vg call] assembly unit " << unit.name << " site " << span.label
+                   << ": no allele kept, so its lines above are not counted and its snarls are"
+                   << " proposed one by one" << endl;
         }
     }
-    for (size_t k = 0; k < unit.members.size(); ++k) {
-        const StagedSite& site = *sites[unit.members[k]];
+    PendingRun apart{.name = unit.name, .members = std::move(unit.members),
+                     .top_members = std::move(unit.top_members),
+                     .windows = std::move(unit.windows), .scaffolded = std::move(scaffolded)};
+    propose_apart(parts, sites, apart, proposed, counts, report, run_tasks);
+}
+
+void AssemblyProposer::propose_apart(const Parts& parts, const vector<StagedSite*>& sites,
+                                     PendingRun& pending, vector<SiteProposals>& proposed,
+                                     AssemblyCounts& counts, ostream& report,
+                                     const function<void(vector<RealignTask>&)>& run_tasks) const {
+    for (size_t k = 0; k < pending.members.size(); ++k) {
+        const StagedSite& site = *sites[pending.members[k]];
         vector<AlleleProposal> proposals = propose_strands(
-            parts, unit.name, site.id, site.record_key, {&site},
+            parts, pending.name, site.id, site.record_key, {&site},
             parts.sites->get_site_start(site.net), parts.sites->get_site_end(site.net),
-            unit.windows[k], scaffolded[k]);
+            pending.windows[k], pending.scaffolded[k], counts, report, run_tasks);
         if (!proposals.empty()) {
-            proposed.push_back(SiteProposals{.run = SiteRun{{unit.top_members[k]}, {}},
+            proposed.push_back(SiteProposals{.run = SiteRun{{pending.top_members[k]}, {}},
                                              .proposals = std::move(proposals)});
         }
     }
@@ -1400,7 +1681,8 @@ vector<AlleleProposal> AssemblyProposer::propose_strands(
         const Parts& parts, const string& unit_name, const string& label, size_t record_key,
         const vector<const StagedSite*>& scored, const handle_t& start, const handle_t& end,
         const array<optional<Window>, 2>& both,
-        const array<optional<ScaffoldedAllele>, 2>& scaffolded) {
+        const array<optional<ScaffoldedAllele>, 2>& scaffolded, AssemblyCounts& counts,
+        ostream& report, const function<void(vector<RealignTask>&)>& run_tasks) const {
     const PathPositionHandleGraph& graph = *parts.graph;
     vector<AlleleProposal> proposals;
     // Each strand's allele and where it is placed on the strand's called walk.
@@ -1422,29 +1704,29 @@ vector<AlleleProposal> AssemblyProposer::propose_strands(
             placed = place_on_called_walk(graph, window.walk, start, end, built->bases);
         }
         if (options.report) {
-            cerr << "[vg call] assembly unit " << unit_name << " site " << label
+            report << "[vg call] assembly unit " << unit_name << " site " << label
                  << " strand " << strand << ": before " << window.before.size() << " called "
                  << called.size() << " after " << window.after.size() << " contigs ";
             if (built && !built->contigs.empty()) {
                 for (size_t i = 0; i < built->contigs.size(); ++i) {
-                    cerr << (i == 0 ? "" : ",") << built->contigs[i];
+                    report << (i == 0 ? "" : ",") << built->contigs[i];
                 }
-                cerr << " junctions ";
+                report << " junctions ";
                 for (size_t i = 0; i < built->junctions.size(); ++i) {
-                    cerr << (i == 0 ? "" : ",") << junction_name(built->junctions[i]);
+                    report << (i == 0 ? "" : ",") << junction_name(built->junctions[i]);
                 }
             } else {
-                cerr << "none";
+                report << "none";
             }
-            cerr << " contig-bases " << (built ? built->contig_bases : 0) << " fill-bases "
+            report << " contig-bases " << (built ? built->contig_bases : 0) << " fill-bases "
                  << (built ? built->fill_bases : 0) << " allele "
                  << (assembled ? std::to_string(built->bases.size()) : string("none")) << ' '
                  << (placed ? "placed" : "refused") << endl;
         }
         if (!placed) {
-            ++counted.refused;
+            ++counts.refused;
         } else {
-            ++counted.alleles;
+            ++counts.alleles;
             differs[strand] = built->bases != called;
             alleles[strand] = built->bases;
             placements[strand] = std::move(placed);
@@ -1454,7 +1736,7 @@ vector<AlleleProposal> AssemblyProposer::propose_strands(
     if (options.report) {
         for (int strand = 0; strand < 2; ++strand) {
             if (placements[strand]) {
-                cerr << "[vg call] assembly unit " << unit_name << " site " << label
+                report << "[vg call] assembly unit " << unit_name << " site " << label
                      << " strand " << strand << ": "
                      << (kept[strand] ? "kept" : "dropped")
                      << (differs[strand] ? "" : " same-as-called") << endl;
@@ -1466,24 +1748,25 @@ vector<AlleleProposal> AssemblyProposer::propose_strands(
             continue;
         }
         if (!kept[strand]) {
-            ++counted.dropped;
+            ++counts.dropped;
             continue;
         }
-        ++counted.kept;
+        ++counts.kept;
         proposals.push_back(AlleleProposal{.record_key = record_key, .strand = strand,
                                            .allele = std::move(alleles[strand]),
                                            .assembled = true, .walk = both[strand]->walk,
                                            .edits = std::move(placements[strand]->edits)});
     }
     if (!proposals.empty()) {
-        realign(parts, both, region_of(parts, scored, both), proposals);
+        realign(parts, both, region_of(parts, scored, both), proposals, counts, run_tasks);
     }
     return proposals;
 }
 
 void AssemblyProposer::realign(const Parts& parts, const array<optional<Window>, 2>& windows,
                                const vector<Alignment>& region,
-                               vector<AlleleProposal>& proposals) {
+                               vector<AlleleProposal>& proposals, AssemblyCounts& counts,
+                               const function<void(vector<RealignTask>&)>& run_tasks) const {
     vector<string> targets;
     vector<shared_ptr<RealignedReads>> realigned;
     for (auto proposal = proposals.begin(); proposal != proposals.end(); ++proposal) {
@@ -1495,13 +1778,16 @@ void AssemblyProposer::realign(const Parts& parts, const array<optional<Window>,
         reads->length = targets.back().size();
         realigned.push_back(std::move(reads));
     }
+    // The runs of giraffe are handed to `run_tasks`, which gives each its threads.
     RealignParams params{.vg = own_executable().value_or("vg"),
-                         .threads = (size_t)std::max(1, omp_get_max_threads())};
+                         .threads = (size_t)std::max(1, omp_get_max_threads()),
+                         .batch_reads = realign_batch,
+                         .run_tasks = run_tasks};
     Realigned aligned = realign_reads(targets, region, params);
     if (!aligned.error.empty()) {
         // Without the reads aligned to them, the new alleles cannot be scored as the design
         // asks, so the site keeps none.
-        ++counted.realign_failed;
+        ++counts.realign_failed;
         proposals.clear();
         return;
     }
