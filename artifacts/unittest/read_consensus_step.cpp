@@ -633,6 +633,8 @@ string inserted_bases() {
     for (size_t i = 0; i < 200; ++i) {
         bases += "ACGT"[random() % 4];
     }
+    // Not the called A, so that no anchor at the site's start bound reaches into the insertion.
+    bases.back() = 'C';
     return bases;
 }
 
@@ -659,7 +661,7 @@ void make_long(bdsg::HashGraph& graph) {
 TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with that allele",
           "[read_consensus_step][assembly_proposer]") {
     // hifiasm is a script on PATH that writes one haplotype contig: the flanks with the
-    // insertion. It places no read in it, and the strands' flanks are alike, so it serves both.
+    // insertion. The strands' bases are alike, so the scaffolder gives it to one of them.
     bdsg::HashGraph graph;
     make_long(graph);
     const string flank0 = graph.get_sequence(graph.get_handle(1));

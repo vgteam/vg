@@ -21,6 +21,7 @@
 #include "allele_placement.hpp"
 #include "allele_proposal.hpp"
 #include "allele_splicer.hpp"
+#include "contig_scaffold.hpp"
 #include "external_program.hpp"
 #include "proposal_parts.hpp"
 
@@ -50,23 +51,17 @@ struct AssemblyCounts {
     size_t units = 0;
     /// Assemblies run: one per unit with reads.
     size_t assemblies = 0;
-    /// Pieces of haplotype contigs given a strand by the reads placed in them, by the flank
-    /// 31-mers they carry, and given to both strands; and the cuts made where a contig's reads
-    /// change strand.
-    size_t by_reads = 0;
-    size_t by_kmers = 0;
-    size_t to_both = 0;
-    size_t cuts = 0;
-    /// For each unit, a line on whether the labelled reads at either end of each of its contigs
-    /// name one strand, and whether a read spans the unit.
+    /// Haplotype contigs the assemblies gave.
+    size_t contigs = 0;
+    /// For each unit, a line on its contigs and whether a read spans the unit.
     vector<string> unit_lines;
-    /// Site strands with an allele cut out of their assembly and placed on the called walk, and
-    /// those of them kept, at a site where a strand's allele has a large indel, and dropped.
+    /// Site strands with an allele scaffolded from their assembly and placed on the called walk,
+    /// and those of them kept, at a site where a strand's allele has a large indel, and dropped.
     size_t alleles = 0;
     size_t kept = 0;
     size_t dropped = 0;
-    /// Site strands with no allele: the assembler failed, no contig gives a cut at both bounds,
-    /// or the allele could not be placed.
+    /// Site strands with no allele: the assembler failed, no contig gives the allele a base, or
+    /// the allele could not be placed.
     size_t refused = 0;
     /// Sites whose reads could not be aligned to their kept alleles, which keep none.
     size_t realign_failed = 0;
@@ -92,19 +87,6 @@ double local_share(const vector<size_t>& step_lengths, const vector<ReadMarks>& 
 /// deletion of `LARGE_INDEL_MIN_LENGTH` bases or more, an unaligned end among them.
 vector<size_t> large_indel_mappings(const Alignment& aln);
 
-/**
- * Return the allele `contigs` give a strand between a site's bounds, where `before` is the
- * strand's bases up to the end of the start bound node, `called` what it is called as between
- * the bounds and `after` its bases from the start of the end bound node. At each bound, where the
- * nearest anchor outside it is followed base for base to the bound, the contig is cut at the
- * bound; otherwise the called bases are kept from the bound to the nearest anchor inside the
- * site, and the contig is used from there (see `AssemblyProposer`). Of several contigs, the one
- * with the longest chain of anchors is cut. Where no contig gives a cut at both bounds, return
- * nothing. Where `report` is given, write a line to it for each contig tried and the cut made.
- */
-optional<string> anchored_cut(const string& before, const string& called, const string& after,
-                              const map<string, string>& contigs, ostream* report = nullptr);
-
 /// Return which strands of a site a read counts on when the site is selected: the strand the
 /// read strand table puts it on (`ReadStrandTable::read_strand_of`, `strand`), where that is in
 /// the site's phase set `phase_set`, and otherwise both. A strand the site has no window for
@@ -123,30 +105,6 @@ bool has_large_change(const Placement& placed);
 /// allele, so the other strand needs its own.
 array<bool, 2> strands_to_propose(const array<optional<Placement>, 2>& placed,
                                   const array<bool, 2>& differs);
-
-/// A piece of a haplotype contig, its bases from `from` up to `to`, and the strands of a unit it
-/// serves.
-struct ContigPiece {
-    size_t from = 0;
-    size_t to = 0;
-    array<bool, 2> serves{true, true};
-};
-
-/// The length of the k-mers that give a contig a strand where its reads do not.
-static constexpr size_t FLANK_KMER = 31;
-
-/// Return, for each strand, the canonical `FLANK_KMER`-mers that occur once in each of the
-/// strand's `flanks` that holds them and in none of the other strand's.
-array<unordered_set<string>, 2> strand_flank_kmers(const array<vector<string>, 2>& flanks);
-
-/// Return the pieces of haplotype contig `contig` and the strands each serves. `labelled` holds,
-/// for each read the assembler placed in the contig that has a strand, where it begins in the
-/// contig and that strand. The contig is cut where the strands of its labelled reads, in the
-/// order they begin, change, at the first read after the change; each piece serves its reads'
-/// strand. A contig with no labelled read serves the strand more of whose `flank_kmers` it
-/// carries, in either orientation, and both strands where neither has more.
-vector<ContigPiece> assign_contig(const string& contig, vector<pair<size_t, int>> labelled,
-                                  const array<unordered_set<string>, 2>& flank_kmers);
 
 /// Visit the steps that strand `strand` takes after `from`, reading on the way `from` faces:
 /// along the reference path `path`, with the strand's allele of each edit site of `edits_on`
@@ -186,34 +144,18 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  * unit's window, each node counted once with all its bases, whatever its strand. A read is
  * written whole, with the bases its alignment leaves unaligned at either end.
  *
- * ## The contigs of each strand
- *
- * The unit's reads are assembled once with hifiasm, and its two sets of haplotype contigs
- * (`asm.bp.hap1.p_ctg.gfa` and `asm.bp.hap2.p_ctg.gfa`) are given to the strands afterwards
- * (`assign_contig`). A contig's labelled reads are those the assembler placed in it (its GFA `A`
- * lines) that the read strand table gives a strand, as read consensus and `--gaf-out` take
- * them. Where their strands change along the contig, it is cut at each change, and each piece
- * serves the strand of its reads. A contig with no labelled read serves the strand more of whose
- * flank 31-mers it carries: those that occur once in a flank of that strand at a site of the
- * unit, its bases on either side of the site that a cut anchors in, and in no flank of the other
- * strand
- * (`strand_flank_kmers`). A contig with no evidence either way serves both strands.
- *
  * ## The allele
  *
- * A site strand's allele is cut out of a contig that serves the strand by anchors: the 31-mers that occur once in the contig and once in the strand's bases around
- * the site, in the longest chain that goes forward in both (`chained_matches`). At each bound,
- * where the nearest anchor outside it is followed base for base to the bound, the contig is cut
- * at the bound; otherwise the strand's called bases are kept from the bound to the nearest
- * anchor inside the site, and the contig is used from there. A site strand is refused where the
- * assembler fails or gives no contig that serves the strand, where no contig gives a cut at
- * both bounds, or
- * where the allele cannot be placed on the called walk. The allele is placed on the strand's
+ * The unit's reads are assembled once with hifiasm. Its haplotype contigs, those of
+ * `asm.bp.hap1.p_ctg.gfa` and `asm.bp.hap2.p_ctg.gfa` together, are laid along each site's two
+ * strands by `scaffold_alleles`, which gives each contig a strand and builds each strand's
+ * allele between the site's bounds from the contigs of that strand, with the strand's called
+ * bases filling where no contig reaches. A site strand is refused where the assembler fails,
+ * where no contig gives its allele a base, or where the allele cannot be placed on the strand's
  * called walk. Where either strand's allele changes its walk by a large indel
  * (`has_large_change`), each strand's allele that differs from the bases the strand is called as
- * (its steps' bases) is kept; where
- * neither does, none is. A site that is not made again with a kept allele is left to read
- * consensus as if it had not been given to the proposer.
+ * (its steps' bases) is kept; where neither does, none is. A site that is not made again with a
+ * kept allele is left to read consensus as if it had not been given to the proposer.
  *
  * ## The region's reads
  *
@@ -295,12 +237,7 @@ private:
     /// Assemble the reads of `unit` in its directory.
     void assemble(Unit& unit) const;
 
-    /// Read the haplotype contigs of `unit`'s assembly and give each strand those that serve it,
-    /// by name.
-    array<map<string, string>, 2> strand_contigs(const Parts& parts, const vector<StagedSite*>& sites,
-                                                 const Unit& unit);
-
-    /// Cut each site strand's allele of `unit` out of its assembly, place it, keep it where it
+    /// Build each site strand's allele of `unit` from its assembly, place it, keep it where it
     /// has a large indel, and align the region's reads to the site's kept alleles. Add each
     /// site's kept proposals to `proposed`.
     void finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,

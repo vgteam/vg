@@ -7,7 +7,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <sstream>
 #include <cctype>
 #include <map>
 #include <unordered_map>
@@ -18,7 +17,6 @@
 #include "allele_placement.hpp"
 #include "allele_realign.hpp"
 #include "external_program.hpp"
-#include "off_panel.hpp"
 #include "proposal_step.hpp"
 #include "read_strand_table.hpp"
 #include "../src/utility.hpp"
@@ -300,107 +298,24 @@ static void write_reads(const string& directory, const map<string, TakenRead>& r
     }
 }
 
-/// A haplotype contig hifiasm wrote: its bases, and where each read it placed in it begins, by
-/// the read's name.
-struct HaplotypeContig {
-    string bases;
-    vector<pair<size_t, string>> reads;
-};
-
-/// Return the contigs of the haplotype contig GFA `file`, by name.
-static map<string, HaplotypeContig> haplotype_contigs(const string& file) {
-    map<string, HaplotypeContig> contigs;
+/// Add the contigs of the haplotype contig GFA `file` to `contigs`, each named `prefix` and its
+/// name there.
+static void read_contigs(const string& file, const string& prefix, vector<ScaffoldContig>& contigs) {
     ifstream in(file);
     string line;
     while (getline(in, line)) {
-        if (line.size() < 2 || line[1] != '\t' || (line[0] != 'S' && line[0] != 'A')) {
+        if (line.size() < 2 || line[0] != 'S' || line[1] != '\t') {
             continue;
         }
-        vector<string> fields;
-        for (size_t at = 0, next = 0; next != string::npos; at = next + 1) {
-            next = line.find('\t', at);
-            fields.push_back(line.substr(at, next == string::npos ? string::npos : next - at));
-        }
-        if (line[0] == 'S' && fields.size() >= 3) {
-            contigs[fields[1]].bases = std::move(fields[2]);
-        } else if (line[0] == 'A' && fields.size() >= 5) {
-            // A, contig, where the read begins in it, the read's orientation, its name.
-            contigs[fields[1]].reads.emplace_back(std::stoull(fields[2]), std::move(fields[4]));
-        }
-    }
-    return contigs;
-}
-
-/// Return the canonical form of `kmer`: the lesser of it and its reverse complement.
-static string canonical(const string& kmer) {
-    string backward = reverse_complement(kmer);
-    return backward < kmer ? backward : kmer;
-}
-
-array<unordered_set<string>, 2> strand_flank_kmers(const array<vector<string>, 2>& flanks) {
-    array<unordered_set<string>, 2> once;
-    array<unordered_set<string>, 2> seen;
-    unordered_set<string> repeated;
-    for (int strand = 0; strand < 2; ++strand) {
-        for (const string& flank : flanks[strand]) {
-            unordered_map<string, size_t> counts;
-            for (size_t at = 0; at + FLANK_KMER <= flank.size(); ++at) {
-                ++counts[canonical(flank.substr(at, FLANK_KMER))];
-            }
-            for (auto& [kmer, count] : counts) {
-                seen[strand].insert(kmer);
-                if (count == 1) {
-                    once[strand].insert(kmer);
-                } else {
-                    repeated.insert(kmer);
-                }
-            }
-        }
-    }
-    for (int strand = 0; strand < 2; ++strand) {
-        std::erase_if(once[strand], [&](const string& kmer) {
-            return repeated.contains(kmer) || seen[1 - strand].contains(kmer);
-        });
-    }
-    return once;
-}
-
-vector<ContigPiece> assign_contig(const string& contig, vector<pair<size_t, int>> labelled,
-                                  const array<unordered_set<string>, 2>& flank_kmers) {
-    vector<ContigPiece> pieces;
-    if (labelled.empty()) {
-        size_t carried[2] = {0, 0};
-        for (size_t at = 0; at + FLANK_KMER <= contig.size(); ++at) {
-            const string kmer = canonical(contig.substr(at, FLANK_KMER));
-            for (int strand = 0; strand < 2; ++strand) {
-                carried[strand] += flank_kmers[strand].contains(kmer) ? 1 : 0;
-            }
-        }
-        ContigPiece whole{.from = 0, .to = contig.size()};
-        if (carried[0] != carried[1]) {
-            const int strand = carried[0] > carried[1] ? 0 : 1;
-            whole.serves[strand] = true;
-            whole.serves[1 - strand] = false;
-        }
-        pieces.push_back(whole);
-        return pieces;
-    }
-    std::ranges::stable_sort(labelled, {}, [](const pair<size_t, int>& read) { return read.first; });
-    size_t from = 0;
-    for (size_t i = 0; i < labelled.size(); ++i) {
-        const bool last = i + 1 == labelled.size();
-        if (!last && labelled[i + 1].second == labelled[i].second) {
+        const size_t name_end = line.find('\t', 2);
+        if (name_end == string::npos) {
             continue;
         }
-        const size_t to = last ? contig.size() : std::min(labelled[i + 1].first, contig.size());
-        if (to > from) {
-            ContigPiece piece{.from = from, .to = to};
-            piece.serves[1 - labelled[i].second] = false;
-            pieces.push_back(piece);
-            from = to;
-        }
+        const size_t bases_end = line.find('\t', name_end + 1);
+        contigs.push_back(ScaffoldContig{
+            .name = prefix + line.substr(2, name_end - 2),
+            .bases = line.substr(name_end + 1, bases_end == string::npos ? string::npos : bases_end - name_end - 1)});
     }
-    return pieces;
 }
 
 double local_share(const vector<size_t>& step_lengths, const vector<ReadMarks>& reads,
@@ -548,114 +463,6 @@ double AssemblyProposer::share_at(const Parts& parts, const AlleleSplicer& splic
         shares[strand] = local_share(lengths[strand], marks[strand], signal_window);
     }
     return std::max(shares[0], shares[1]);
-}
-
-optional<string> anchored_cut(const string& before, const string& called, const string& after,
-                              const map<string, string>& contigs, ostream* report) {
-    const string strand = before + called + after;
-    const size_t start_end = before.size();
-    const size_t end_start = before.size() + called.size();
-    const AnchorPass pass{31, 1};
-    const size_t k = pass.kmer;
-    optional<string> allele;
-    size_t best_chain = 0;
-    // For the report: the contig cut, and how.
-    string chosen = "none";
-    for (const auto& contig : contigs) {
-        const string backward = reverse_complement(contig.second);
-        for (const bool reverse : {false, true}) {
-            const string& bases = reverse ? backward : contig.second;
-            const vector<pair<uint32_t, uint32_t>> chain = chained_matches(strand, bases, pass);
-            if (chain.size() <= best_chain && report == nullptr) {
-                continue;
-            }
-            // Outside each bound, the nearest anchor; inside, the first and the last.
-            optional<pair<uint32_t, uint32_t>> left_out, right_out, first_in, last_in;
-            for (const auto& anchor : chain) {
-                if (anchor.first + k <= start_end) {
-                    left_out = anchor;
-                } else if (anchor.first >= end_start) {
-                    if (!right_out) {
-                        right_out = anchor;
-                    }
-                } else if (anchor.first >= start_end && anchor.first + k <= end_start) {
-                    if (!first_in) {
-                        first_in = anchor;
-                    }
-                    last_in = anchor;
-                }
-            }
-            // Where the allele begins in the contig, with any called bases before it, and where
-            // it ends, with any called bases after.
-            optional<size_t> from, to;
-            string head, tail;
-            const char* start_mode = "none";
-            const char* end_mode = "none";
-            if (left_out) {
-                const size_t gap = start_end - (left_out->first + k);
-                if (bases.compare(left_out->second + k, gap, strand, left_out->first + k, gap)
-                    == 0) {
-                    from = left_out->second + k + gap;
-                    start_mode = "exact";
-                }
-            }
-            if (!from && first_in) {
-                from = first_in->second;
-                head = strand.substr(start_end, first_in->first - start_end);
-                start_mode = "first-inside";
-            }
-            if (right_out) {
-                const size_t gap = right_out->first - end_start;
-                if (right_out->second >= gap
-                    && bases.compare(right_out->second - gap, gap, strand, end_start, gap) == 0) {
-                    to = right_out->second - gap;
-                    end_mode = "exact";
-                }
-            }
-            if (!to && last_in) {
-                to = last_in->second + k;
-                tail = strand.substr(last_in->first + k, end_start - last_in->first - k);
-                end_mode = "last-inside";
-            }
-            const bool cuts = from && to && *from <= *to;
-            if (report != nullptr) {
-                // The chain's extent on the strand, counted from the start of the called bases,
-                // and on the contig in this orientation.
-                size_t inside = 0;
-                for (const auto& anchor : chain) {
-                    inside += anchor.first >= start_end && anchor.first + k <= end_start ? 1 : 0;
-                }
-                *report << "  try " << contig.first << (reverse ? " -" : " +") << " len "
-                        << bases.size() << " chain " << chain.size() << " inside " << inside;
-                if (!chain.empty()) {
-                    *report << " strand [" << (int64_t)chain.front().first - (int64_t)start_end
-                            << "," << (int64_t)chain.back().first + (int64_t)k - (int64_t)start_end
-                            << ") of called " << called.size() << " contig ["
-                            << chain.front().second << "," << chain.back().second + k << ")";
-                }
-                *report << " start " << start_mode << " end " << end_mode
-                        << (cuts ? "" : " no-cut")
-                        << (chain.size() <= best_chain ? " shorter-chain" : "") << '\n';
-            }
-            if (chain.size() <= best_chain) {
-                continue;
-            }
-            if (!cuts) {
-                continue;
-            }
-            best_chain = chain.size();
-            allele = head + bases.substr(*from, *to - *from) + tail;
-            if (report != nullptr) {
-                chosen = contig.first + (reverse ? " -" : " +") + " start " + start_mode + " end "
-                         + end_mode + " head " + std::to_string(head.size()) + " contig "
-                         + std::to_string(*to - *from) + " tail " + std::to_string(tail.size());
-            }
-        }
-    }
-    if (report != nullptr) {
-        *report << "  chosen " << chosen << '\n';
-    }
-    return allele;
 }
 
 struct AssemblyProposer::Selected {
@@ -915,89 +722,6 @@ void AssemblyProposer::assemble(Unit& unit) const {
         .directory = unit.directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log"});
 }
 
-array<map<string, string>, 2> AssemblyProposer::strand_contigs(const Parts& parts,
-                                                               const vector<StagedSite*>& sites,
-                                                               const Unit& unit) {
-    array<vector<string>, 2> flanks;
-    for (const array<optional<Window>, 2>& both : unit.windows) {
-        for (int strand = 0; strand < 2; ++strand) {
-            if (both[strand]) {
-                flanks[strand].push_back(both[strand]->before);
-                flanks[strand].push_back(both[strand]->after);
-            }
-        }
-    }
-    const array<unordered_set<string>, 2> flank_kmers = strand_flank_kmers(flanks);
-    array<map<string, string>, 2> contigs;
-    // For the unit's line: contigs, those with a labelled read, and those whose first and last
-    // labelled reads name one strand and two.
-    size_t total = 0, labelled_contigs = 0, ends_agree = 0, ends_differ = 0;
-    for (const char* haplotype : {"hap1", "hap2"}) {
-        const string file = unit.directory + "/asm.bp." + haplotype + ".p_ctg.gfa";
-        for (auto& [name, contig] : haplotype_contigs(file)) {
-            ++total;
-            vector<pair<size_t, int>> labelled;
-            for (const auto& [position, read_name] : contig.reads) {
-                if (const auto strand = parts.read_strands->read_strand_of(read_name)) {
-                    labelled.emplace_back(position, strand->first);
-                }
-            }
-            if (!labelled.empty()) {
-                ++labelled_contigs;
-                const auto [first, last] = std::ranges::minmax(labelled);
-                ++(first.second == last.second ? ends_agree : ends_differ);
-            }
-            const vector<ContigPiece> pieces = assign_contig(contig.bases, labelled, flank_kmers);
-            counted.cuts += pieces.size() - 1;
-            if (options.report) {
-                // How the contig's strands were decided: by its labelled reads, or by the flank
-                // 31-mers of each strand it carries.
-                size_t evidence[2] = {0, 0};
-                if (labelled.empty()) {
-                    for (size_t at = 0; at + FLANK_KMER <= contig.bases.size(); ++at) {
-                        const string kmer = canonical(contig.bases.substr(at, FLANK_KMER));
-                        for (int strand = 0; strand < 2; ++strand) {
-                            evidence[strand] += flank_kmers[strand].contains(kmer) ? 1 : 0;
-                        }
-                    }
-                } else {
-                    for (const auto& read : labelled) {
-                        ++evidence[read.second];
-                    }
-                }
-                cerr << "[vg call] assembly unit " << unit.name << " contig " << haplotype << ":"
-                     << name << " len " << contig.bases.size() << " reads " << contig.reads.size()
-                     << " by " << (labelled.empty() ? "kmers" : "reads") << " s0 " << evidence[0]
-                     << " s1 " << evidence[1] << " pieces";
-                for (const ContigPiece& piece : pieces) {
-                    cerr << " [" << piece.from << "," << piece.to << ")->"
-                         << (piece.serves[0] && piece.serves[1] ? "both"
-                             : piece.serves[0]                   ? "s0"
-                                                                 : "s1");
-                }
-                cerr << endl;
-            }
-            for (const ContigPiece& piece : pieces) {
-                const bool both = piece.serves[0] && piece.serves[1];
-                ++(both ? counted.to_both : labelled.empty() ? counted.by_kmers : counted.by_reads);
-                for (int strand = 0; strand < 2; ++strand) {
-                    if (piece.serves[strand]) {
-                        contigs[strand][string(haplotype) + ":" + name + ":"
-                                        + std::to_string(piece.from)] =
-                            contig.bases.substr(piece.from, piece.to - piece.from);
-                    }
-                }
-            }
-        }
-    }
-    counted.unit_lines.push_back(
-        sites[unit.members.front()]->id + " " + std::to_string(unit.members.size()) + " sites: "
-        + std::to_string(total) + " haplotype contigs, " + std::to_string(labelled_contigs)
-        + " with labelled reads, " + std::to_string(ends_agree) + " whose end reads name one strand, "
-        + std::to_string(ends_differ) + " two; " + (unit.spanned ? "a read spans the unit" : "no read spans the unit"));
-    return contigs;
-}
-
 vector<Alignment> AssemblyProposer::region_of(const Parts& parts, const StagedSite& site,
                                               const array<optional<Window>, 2>& windows) const {
     const HandleGraph& graph = *parts.graph;
@@ -1037,33 +761,75 @@ vector<Alignment> AssemblyProposer::region_of(const Parts& parts, const StagedSi
     return near_records;
 }
 
+/// Return the bases a strand's walk across a site with step bases `steps` is called as between
+/// the site's bounds: those of its steps other than the bound nodes.
+static string called_bases(const StepSequences& steps) {
+    string called;
+    for (size_t step = 1; step + 1 < steps.size(); ++step) {
+        called += steps[step];
+    }
+    return called;
+}
+
 void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
                               vector<SiteProposals>& proposed) {
     const PathPositionHandleGraph& graph = *parts.graph;
-    array<map<string, string>, 2> contigs;
+    // Each site's strands' alleles, scaffolded from the unit's contigs.
+    vector<array<optional<ScaffoldedAllele>, 2>> scaffolded(unit.members.size());
     if (!unit.directory.empty()) {
         if (unit.ran.ok()) {
-            contigs = strand_contigs(parts, sites, unit);
+            vector<ScaffoldContig> contigs;
+            for (const char* haplotype : {"hap1", "hap2"}) {
+                read_contigs(unit.directory + "/asm.bp." + haplotype + ".p_ctg.gfa",
+                             string(haplotype) + ":", contigs);
+            }
+            counted.contigs += contigs.size();
+            counted.unit_lines.push_back(
+                sites[unit.members.front()]->id + " " + std::to_string(unit.members.size())
+                + " sites: " + std::to_string(contigs.size()) + " haplotype contigs; "
+                + (unit.spanned ? "a read spans the unit" : "no read spans the unit"));
+            for (size_t k = 0; k < unit.members.size(); ++k) {
+                array<optional<ScaffoldGuide>, 2> guides;
+                for (int strand = 0; strand < 2; ++strand) {
+                    if (const optional<Window>& window = unit.windows[k][strand]) {
+                        guides[strand] = ScaffoldGuide{window->before, called_bases(window->steps),
+                                                       window->after};
+                    }
+                }
+                if (!contigs.empty()) {
+                    scaffolded[k] = scaffold_alleles(guides, contigs);
+                }
+            }
         }
         if (!options.keep_directory.empty()) {
             // Keep the assembler's work, with each site strand's bases before, at and after the
-            // site, as a cut sees them.
+            // site, as the scaffolder sees them, and the allele scaffolded for it, with where
+            // each stretch of the allele comes from.
             ofstream fasta(unit.directory + "/site_strands.fa");
+            ofstream alleles(unit.directory + "/site_alleles.fa");
+            ofstream provenance(unit.directory + "/site_alleles.prov");
             for (size_t k = 0; k < unit.members.size(); ++k) {
                 for (int strand = 0; strand < 2; ++strand) {
+                    const string label = sites[unit.members[k]]->id + "_strand" + std::to_string(strand);
                     if (const optional<Window>& window = unit.windows[k][strand]) {
-                        string called;
-                        for (size_t step = 1; step + 1 < window->steps.size(); ++step) {
-                            called += window->steps[step];
-                        }
-                        const string label = sites[unit.members[k]]->id + "_strand" + std::to_string(strand);
                         fasta << '>' << label << "_before\n" << window->before << '\n'
-                              << '>' << label << "_called\n" << called << '\n'
+                              << '>' << label << "_called\n" << called_bases(window->steps) << '\n'
                               << '>' << label << "_after\n" << window->after << '\n';
+                    }
+                    if (const optional<ScaffoldedAllele>& allele = scaffolded[k][strand]) {
+                        alleles << '>' << label << '\n' << allele->bases << '\n';
+                        for (const ScaffoldInterval& stretch : allele->provenance) {
+                            provenance << label << '\t' << stretch.from << '\t' << stretch.to << '\t'
+                                       << (stretch.from_contig ? "contig" : "fill") << '\t'
+                                       << stretch.source << '\t' << stretch.source_from << '\t'
+                                       << stretch.source_to << '\n';
+                        }
                     }
                 }
             }
             fasta.close();
+            alleles.close();
+            provenance.close();
             const string kept = options.keep_directory + "/" + unit.name;
             std::error_code error;
             std::filesystem::create_directories(options.keep_directory, error);
@@ -1094,44 +860,42 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
                 continue;
             }
             const Window& window = *both[strand];
-            optional<string> allele;
-            string called;
-            for (size_t step = 1; step + 1 < window.steps.size(); ++step) {
-                called += window.steps[step];
+            const string called = called_bases(window.steps);
+            // An allele no contig gives a base is not proposed.
+            const optional<ScaffoldedAllele>& built = scaffolded[k][strand];
+            const bool assembled = built && built->contig_bases > 0;
+            optional<Placement> placed;
+            if (assembled) {
+                placed = place_on_called_walk(graph, window.walk,
+                                              parts.sites->get_site_start(site.net),
+                                              parts.sites->get_site_end(site.net), built->bases);
             }
             if (options.report) {
                 cerr << "[vg call] assembly unit " << unit.name << " site " << site.id
                      << " strand " << strand << ": before " << window.before.size() << " called "
-                     << called.size() << " after " << window.after.size() << " contigs "
-                     << contigs[strand].size() << '\n';
-            }
-            if (!contigs[strand].empty()) {
-                stringstream tries;
-                allele = anchored_cut(window.before, called, window.after, contigs[strand],
-                                      options.report ? &tries : nullptr);
-                for (string line; getline(tries, line);) {
-                    cerr << "[vg call] assembly unit " << unit.name << " site " << site.id
-                         << " strand " << strand << ":" << line << '\n';
+                     << called.size() << " after " << window.after.size() << " contigs ";
+                if (built && !built->contigs.empty()) {
+                    for (size_t i = 0; i < built->contigs.size(); ++i) {
+                        cerr << (i == 0 ? "" : ",") << built->contigs[i];
+                    }
+                    cerr << " junctions ";
+                    for (size_t i = 0; i < built->junctions.size(); ++i) {
+                        cerr << (i == 0 ? "" : ",") << junction_name(built->junctions[i]);
+                    }
+                } else {
+                    cerr << "none";
                 }
-            }
-            optional<Placement> placed;
-            if (allele) {
-                placed = place_on_called_walk(graph, window.walk,
-                                              parts.sites->get_site_start(site.net),
-                                              parts.sites->get_site_end(site.net), *allele);
-            }
-            if (options.report) {
-                cerr << "[vg call] assembly unit " << unit.name << " site " << site.id
-                     << " strand " << strand << ": allele "
-                     << (allele ? std::to_string(allele->size()) : string("none")) << ' '
+                cerr << " contig-bases " << (built ? built->contig_bases : 0) << " fill-bases "
+                     << (built ? built->fill_bases : 0) << " allele "
+                     << (assembled ? std::to_string(built->bases.size()) : string("none")) << ' '
                      << (placed ? "placed" : "refused") << endl;
             }
             if (!placed) {
                 ++counted.refused;
             } else {
                 ++counted.alleles;
-                differs[strand] = *allele != called;
-                alleles[strand] = std::move(*allele);
+                differs[strand] = built->bases != called;
+                alleles[strand] = built->bases;
                 placements[strand] = std::move(placed);
             }
         }
