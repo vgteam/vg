@@ -701,17 +701,21 @@ rm -f pq_hi.txt pq_ok.txt pq_off.txt pq_op.txt
 # --anchors-hom-split may split a site.  They were hardcoded, so the decision could not be swept at
 # all.  The test that matters is that naming them at their defaults changes nothing -- an additive
 # option that silently moved output would be worse than no option.
-vg call x.gbz --read-likelihood --gam sim.gam --anchors-out sq_default.tsv \
+# A split needs read strands, which only hets the reads establish give. vg sim writes no MAPQ, so
+# sim.gam's reads hit the mismap ceiling and establish no het; giraffe's MAPQ lets them.
+vg giraffe -Z x.gbz -G sim.gam -t 1 > sq_mapped.gam 2>/dev/null
+rm -f x.dist x.shortread.withzip.min x.shortread.zipcodes
+vg call x.gbz --read-likelihood --gam sq_mapped.gam --anchors-out sq_default.tsv \
     --anchors-hom-split --read-phasing -t 1 2>/dev/null >/dev/null
-vg call x.gbz --read-likelihood --gam sim.gam --anchors-out sq_explicit.tsv \
+vg call x.gbz --read-likelihood --gam sq_mapped.gam --anchors-out sq_explicit.tsv \
     --anchors-hom-split --read-phasing --split-min-q 0.5 --split-min-side 10 -t 1 2>/dev/null >/dev/null
 is $(if cmp -s sq_default.tsv sq_explicit.tsv; then echo 1; else echo 0; fi) "1" \
    "naming the split thresholds at their defaults changes nothing"
 # The test above proves nothing unless this fixture exercises the threshold at all. A non-default
-# side must move the output.
-vg call x.gbz --read-likelihood --gam sim.gam --anchors-out sq_side2.tsv \
-    --anchors-hom-split --read-phasing --split-min-side 2 -t 1 2>/dev/null >/dev/null
-is $(if cmp -s sq_default.tsv sq_side2.tsv; then echo 1; else echo 0; fi) "0" \
+# side must move the output. Every homozygote here splits at the default, so the side is raised.
+vg call x.gbz --read-likelihood --gam sq_mapped.gam --anchors-out sq_side30.tsv \
+    --anchors-hom-split --read-phasing --split-min-side 30 -t 1 2>/dev/null >/dev/null
+is $(if cmp -s sq_default.tsv sq_side30.tsv; then echo 1; else echo 0; fi) "0" \
    "and a non-default --split-min-side does change it, so that test can fail"
 
 # --split-min-q is FITTED, on chr20's phased-run length and confirmed on chr6, and it saturates
@@ -760,7 +764,7 @@ rm -f
 vg call x.vg -k x.pack --split-min-side 0 -t 1 >/dev/null 2>sq_bad.txt
 is $(grep -c -- "--split-min-side must be at least 1" sq_bad.txt) "1" \
    "--split-min-side 0 is refused rather than silently disabling the side test"
-rm -f sq_default.tsv sq_explicit.tsv sq_side2.tsv sq_noout.txt sq_bad.txt sq_lo.tsv sq_hi.tsv sq_lo.vcf sq_hi.vcf
+rm -f sq_mapped.gam sq_default.tsv sq_explicit.tsv sq_side30.tsv sq_noout.txt sq_bad.txt sq_lo.tsv sq_hi.tsv sq_lo.vcf sq_hi.vcf
 rm -f hs_norp.tsv hs_norp.txt hs_rp.tsv hs_rp.txt
 
 # The owner column generalises past --read-likelihood: --anchors-*, --mosaic-* and --regeno-* each
