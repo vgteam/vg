@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -101,9 +102,30 @@ ExternalProgramResult run_program(const ExternalProgram& program) {
     posix_spawn_file_actions_addinherit_np(&actions, STDIN_FILENO);
     posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
 #endif
+    // This process's environment, with the variables the program is given in place of any of
+    // the same name.
+    vector<string> settings;
+    vector<char*> envp;
+    if (!program.environment.empty()) {
+        for (char** variable = environ; *variable != nullptr; ++variable) {
+            const string entry(*variable);
+            const string name = entry.substr(0, entry.find('='));
+            if (std::none_of(program.environment.begin(), program.environment.end(),
+                             [&](const pair<string, string>& set) { return set.first == name; })) {
+                settings.push_back(entry);
+            }
+        }
+        for (const auto& [name, value] : program.environment) {
+            settings.push_back(name + "=" + value);
+        }
+        for (string& setting : settings) {
+            envp.push_back(setting.data());
+        }
+        envp.push_back(nullptr);
+    }
     pid_t child = 0;
     const int failure = posix_spawn(&child, path->c_str(), &actions, &attributes, argv.data(),
-                                    environ);
+                                    envp.empty() ? environ : envp.data());
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attributes);
     if (failure != 0) {

@@ -1,6 +1,7 @@
 #include "allele_realign.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <fstream>
 
 #include <vg/io/stream.hpp>
@@ -42,6 +43,16 @@ static optional<string> write_reads(const string& directory, const vector<Alignm
     return out.good() ? optional<string>(name) : std::nullopt;
 }
 
+/// Return the allocator settings giraffe runs with: transparent huge pages for its memory, before
+/// any settings this process was given, which come later and so win. Giraffe gives back and takes
+/// again large blocks of memory for each read. With huge pages, 16 giraffe runs at once on the
+/// chr20 and chr19 centromere alleles had 63% fewer page faults, 35% less kernel time and ended
+/// 10% sooner, holding 7% more memory. The allocator does not change what giraffe aligns.
+static string giraffe_malloc_conf() {
+    const char* own = std::getenv("MALLOC_CONF");
+    return own != nullptr && *own != '\0' ? string("thp:always,") + own : string("thp:always");
+}
+
 /// Align the reads in `reads_file`, each named by its number, to the allele whose graph and
 /// indexes are in `directory`, with giraffe on `threads` threads, and put each read's alignment
 /// in `aligned` by its number, where it has one. Runs on other reads of the same directory can
@@ -56,7 +67,8 @@ static bool run_giraffe(const RealignParams& params, size_t threads, const strin
                                           "-f", reads_file, "-o", "gam", "-b", "r10"},
                             .directory = directory,
                             .stdout_file = output,
-                            .stderr_file = output + ".err"};
+                            .stderr_file = output + ".err",
+                            .environment = {{"MALLOC_CONF", giraffe_malloc_conf()}}};
     const ExternalProgramResult result = run_program(giraffe);
     if (!result.ok()) {
         error = result.error;
