@@ -1,0 +1,192 @@
+/// \file assembly_proposer.cpp
+///
+/// Unit tests for the assembly proposer's selection signal and its test of a placed allele.
+
+#include "../../src/unittest/catch.hpp"
+#include "../assembly_proposer.hpp"
+#include "../off_panel.hpp"
+#include "../regenotype.hpp"
+#include "support/staged_nested_sites.hpp"
+
+#include <bdsg/overlays/path_position_overlays.hpp>
+
+#include <map>
+#include <string>
+#include <unordered_map>
+
+namespace vg {
+namespace unittest {
+
+using namespace vg::multipass;
+
+TEST_CASE("The local share counts reads with a large indel in one stretch", "[assembly_proposer]") {
+    // Ten steps of 500 bases: stretches of 1 kb hold two steps each.
+    const vector<size_t> lengths(10, 500);
+    vector<ReadMarks> reads;
+    // Ten reads over steps 0 to 5, three of them with a large indel at step 2 or 3, in the
+    // second stretch.
+    for (size_t r = 0; r < 10; ++r) {
+        ReadMarks read;
+        for (size_t step = 0; step < 6; ++step) {
+            read.visited.push_back(step);
+        }
+        if (r < 3) {
+            read.events.push_back(r < 2 ? 2 : 3);
+        }
+        reads.push_back(read);
+    }
+    REQUIRE(local_share(lengths, reads, 1000) == Approx(0.3));
+    SECTION("Indels spread over stretches count where most of them are") {
+        reads[2].events = {8};
+        reads[2].visited.push_back(8);
+        REQUIRE(local_share(lengths, reads, 1000) == Approx(0.2));
+    }
+    SECTION("A read with two indels in a stretch counts once") {
+        reads[0].events = {2, 3};
+        REQUIRE(local_share(lengths, reads, 1000) == Approx(0.3));
+    }
+    SECTION("No read with an indel gives 0") {
+        for (ReadMarks& read : reads) {
+            read.events.clear();
+        }
+        REQUIRE(local_share(lengths, reads, 1000) == 0.0);
+    }
+}
+
+TEST_CASE("A large indel or unaligned end is found in a read's path", "[assembly_proposer]") {
+    Alignment aln;
+    auto add = [&](nid_t node, int from, int to) {
+        Mapping* mapping = aln.mutable_path()->add_mapping();
+        mapping->mutable_position()->set_node_id(node);
+        Edit* edit = mapping->add_edit();
+        edit->set_from_length(from);
+        edit->set_to_length(to);
+    };
+    add(1, 0, (int)LARGE_INDEL_MIN_LENGTH);          // an unaligned start
+    add(2, 100, 100);
+    add(3, 100, 100 - (int)LARGE_INDEL_MIN_LENGTH + 1);  // one base short of large
+    add(4, 100 + (int)LARGE_INDEL_MIN_LENGTH, 100);  // a large deletion
+    REQUIRE(large_indel_mappings(aln) == vector<size_t>{0, 3});
+}
+
+TEST_CASE("Both strands' alleles are proposed where either has a large insertion or deletion",
+          "[assembly_proposer]") {
+    Placement small;
+    small.runs = {{AlignmentOp::Match, 1000}, {AlignmentOp::Mismatch, 5},
+                  {AlignmentOp::Insertion, LARGE_INDEL_MIN_LENGTH - 1}};
+    small.edits = {AlleleEdit{0, 10, 1, "A"}};
+    REQUIRE(!has_large_change(small));
+    Placement large = small;
+    large.runs.push_back({AlignmentOp::Deletion, LARGE_INDEL_MIN_LENGTH});
+    REQUIRE(has_large_change(large));
+    Placement same;
+    same.runs = {{AlignmentOp::Match, 1000}};
+
+    SECTION("a strand with a small change is proposed beside one with a large change") {
+        REQUIRE(strands_to_propose({small, large}, {true, true}) == array<bool, 2>{true, true});
+    }
+    SECTION("a strand whose allele is the bases it is called as is not") {
+        REQUIRE(strands_to_propose({large, same}, {true, false}) == array<bool, 2>{true, false});
+    }
+    SECTION("a strand whose allele differs from its called bases, though not from its walk's "
+            "nodes, is") {
+        REQUIRE(strands_to_propose({large, same}, {true, true}) == array<bool, 2>{true, true});
+    }
+    SECTION("without a large change on either strand, neither is") {
+        REQUIRE(strands_to_propose({small, small}, {true, true}) == array<bool, 2>{false, false});
+        REQUIRE(strands_to_propose({small, std::nullopt}, {true, false}) == array<bool, 2>{false, false});
+    }
+    SECTION("a strand with no allele is not") {
+        REQUIRE(strands_to_propose({std::nullopt, large}, {false, true}) == array<bool, 2>{false, true});
+    }
+}
+
+TEST_CASE("A strand walks the reference path and its walk across a site it enters",
+          "[assembly_proposer]") {
+    StagedNestedSites fixture;
+    VG& graph = fixture.nested.graph;
+    const path_handle_t ref = graph.create_path_handle("ref");
+    for (const nid_t id : {1, 2, 3, 4, 5, 7, 8}) {
+        graph.append_step(ref, fixture.nested.handle(id));
+    }
+    bdsg::PositionOverlay positioned(&graph);
+    fixture.phase(fixture.top_key, 0, 0);
+    fixture.phase(fixture.middle_key, 0, 1);
+    fixture.phase(fixture.inner_key, 1, -1, 1, 0);
+    fixture.index();
+    const StagedSite* top = &fixture.site(fixture.top_key);
+    const handle_t start = fixture.nested.handle(1);
+    const handle_t end = fixture.nested.handle(8);
+    const unordered_map<handle_t, pair<const StagedSite*, bool>> entered{
+        {start, {top, false}}, {graph.flip(end), {top, true}}};
+    const unordered_map<nid_t, vector<const StagedSite*>> no_edits;
+    // The nodes visited, each signed by the way it is read, and their bases.
+    auto walked = [&](handle_t from, int strand, const StagedSite* left, size_t most) {
+        vector<nid_t> ids;
+        string bases;
+        walk_on(positioned, fixture.splicer, entered, no_edits, ref, from, strand, left,
+                [&](handle_t node, const string& seq) {
+                    ids.push_back(graph.get_is_reverse(node) ? -graph.get_id(node)
+                                                             : graph.get_id(node));
+                    bases += seq;
+                    return ids.size() < most;
+                });
+        return make_pair(ids, bases);
+    };
+    SECTION("Each strand crosses the site it enters by its own walk, and stops at the path's end") {
+        REQUIRE(walked(start, 0, nullptr, 100)
+                == make_pair(vector<nid_t>{2, 3, 5, 7, 8}, string("TGGCAGCTGA")));
+        REQUIRE(walked(start, 1, nullptr, 100)
+                == make_pair(vector<nid_t>{2, 6, 7, 8}, string("TTGCTGA")));
+    }
+    SECTION("A strand entering at the end bound reads its walk backwards") {
+        REQUIRE(walked(graph.flip(end), 0, nullptr, 100)
+                == make_pair(vector<nid_t>{-7, -5, -3, -2, -1}, string("CTGCCATGC")));
+    }
+    SECTION("The site it is leaving is not entered again, so the path is followed") {
+        REQUIRE(walked(start, 0, top, 100).first == vector<nid_t>{2, 3, 4, 5, 7, 8});
+    }
+    SECTION("The walk stops where the visitor says") {
+        REQUIRE(walked(start, 0, nullptr, 2).first == vector<nid_t>{2, 3});
+    }
+}
+
+TEST_CASE("A read goes to the read set of its strand, or to both", "[assembly_proposer]") {
+    const array<bool, 2> diploid{true, true};
+    SECTION("A read placed in the unit's phase set goes to its strand's set") {
+        REQUIRE(read_sets_of(make_pair(0, (size_t)7), 7, diploid) == array<bool, 2>{true, false});
+        REQUIRE(read_sets_of(make_pair(1, (size_t)7), 7, diploid) == array<bool, 2>{false, true});
+    }
+    SECTION("A read the table cannot place goes to both") {
+        REQUIRE(read_sets_of(std::nullopt, 7, diploid) == array<bool, 2>{true, true});
+    }
+    SECTION("A read placed in another phase set, or a unit in none, goes to both") {
+        REQUIRE(read_sets_of(make_pair(0, (size_t)3), 7, diploid) == array<bool, 2>{true, true});
+        REQUIRE(read_sets_of(make_pair(0, NO_PHASE_SET), NO_PHASE_SET, diploid)
+                == array<bool, 2>{true, true});
+    }
+    SECTION("In a haploid region every read goes to the one strand's set") {
+        REQUIRE(read_sets_of(make_pair(1, (size_t)7), 7, {true, false}) == array<bool, 2>{true, false});
+        REQUIRE(read_sets_of(std::nullopt, 7, {true, false}) == array<bool, 2>{true, false});
+    }
+}
+
+TEST_CASE("Each strand's reads are assembled apart only where they can be told apart",
+          "[assembly_proposer]") {
+    const array<bool, 2> diploid{true, true};
+    SECTION("A unit in one phase set is assembled per strand, its contigs fixed to their strands") {
+        REQUIRE(assembled_apart(true, 7, diploid));
+    }
+    SECTION("A unit with both strands and no phase set is assembled together") {
+        REQUIRE(!assembled_apart(true, NO_PHASE_SET, diploid));
+    }
+    SECTION("A haploid unit's one strand has all its reads, so it is assembled apart") {
+        REQUIRE(assembled_apart(true, NO_PHASE_SET, {true, false}));
+    }
+    SECTION("Without per-strand assembly every unit is assembled together") {
+        REQUIRE(!assembled_apart(false, 7, diploid));
+    }
+}
+
+}
+}

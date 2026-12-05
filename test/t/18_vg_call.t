@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 205
+plan tests 210
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -224,6 +224,15 @@ grep -v "^#" rl_autoz_full.vcf > rl_autoz.vcf
 grep -v "^#" callrl_nopack_z.vcf > rl_explicit_z.vcf
 is $(diff rl_explicit_z.vcf rl_autoz.vcf | wc -l | tr -d ' ') "0" \
    "the default enumeration mode is identical to an explicit -z"
+# With neither reads nor a pack there is nothing to call from, and the error names both.
+vg call x.gbz > /dev/null 2> noinput_err.txt
+is "$?" "1" "vg call with neither reads nor a pack is an error"
+is "$(grep -c -- '--gaf-reads, --gam or --gaf-base) for the read-likelihood path, or a pack (-k)' noinput_err.txt)" "1" \
+   "the error names reads and a pack"
+# Reads choose the read-likelihood path, so --read-likelihood is not needed.
+vg call x.gbz --gam sim.gam > rl_noflag_full.vcf 2>/dev/null
+is "$(diff <(grep -v "^##" rl_noflag_full.vcf) <(grep -v "^##" rl_autoz_full.vcf) | wc -l | tr -d ' ')" "0" \
+   "reads alone choose the read-likelihood path, with the output of --read-likelihood"
 # The thread count does not change the output.
 vg call x.gbz --read-likelihood --gam sim.gam -z -t 1 2>/dev/null | grep -v "^#" > rl_t1.vcf
 vg call x.gbz --read-likelihood --gam sim.gam -z -t 4 2>/dev/null | grep -v "^#" > rl_t4.vcf
@@ -310,10 +319,16 @@ is $(grep -v "^#" nest_nested.vcf | awk 'length($4) == 1 && length($5) == 1' | w
 vg sim -x nest.gbz -n 300 -l 40 -a -s 31 --path "p2#0#chr1#0" > nest_hap.gam 2>/dev/null
 vg sim -x nest.gbz -n 300 -l 40 -a -s 37 --path "p2#1#chr1#0" >> nest_hap.gam 2>/dev/null
 vg call nest.gbz --read-likelihood --gam nest_hap.gam -t 1 -s samp --nested --phased 2>nest_hap_err.txt > nest_hap.vcf
-is $(grep -v "^#" nest_hap.vcf | awk '$2 == 30' | cut -f10 | cut -d: -f1) "1|0" \
-   "the parent is called het for the deletion that spans the nested chain"
-is $(grep -v "^#" nest_hap.vcf | awk '$2 == 51' | cut -f10 | cut -d: -f1) ".|1" \
-   "the nested SNP has an allele on strand 1 only, since strand 0 deletes the chain"
+is $(grep -v "^#" nest_hap.vcf | awk '$2 == 30' | cut -f10 | cut -d: -f1) "1|2" \
+   "the deletion that spans the nested chain is on strand 0, and strand 1 is * for its SNP there"
+is $(grep -v "^#" nest_hap.vcf | awk '$2 == 51' | cut -f10 | cut -d: -f1) "2|1" \
+   "the nested SNP is on strand 1 only, and strand 0 is * since it deletes the chain"
+# The nested check applies the written lines to each strand: the parent's deletion and the nested
+# SNP spell both strands of the one top-level site.
+vg call nest.gbz --check-output --read-likelihood --gam nest_hap.gam -t 1 -s samp --nested --phased \
+    2> nest_check_err.txt > /dev/null
+is "$(grep -o "nested check: 2 lines, 0 FAILED" nest_check_err.txt)" \
+   "nested check: 2 lines, 0 FAILED" "the nested check finds that the lines spell each strand"
 # Fill anchors 10 bp apart, each printed as its ID, slot and kind. fill1 is outside the parent, where
 # both strands pass. fill2, fill5 and fill9 are on the chain, where only strand 1 passes.
 vg call nest.gbz --read-likelihood --gam nest_hap.gam -t 1 -s samp --nested --phased \
@@ -339,21 +354,21 @@ calls_of() {
 }
 vg call nest_off.gbz --read-likelihood --gam nest_off.gam -t 1 -s samp --mismap-max 0.95 \
     2>/dev/null > nest_off.vcf
-is "$(calls_of nest_off.vcf)" "47:2|1 71:0|1 " \
+is "$(calls_of nest_off.vcf)" "47:1|2 71:0|1 " \
    "by default the insertion is called on both strands, and the SNP on one"
 vg call nest_off.gbz --read-likelihood --gam nest_off.gam -t 1 -s samp --mismap-max 0.95 \
     --no-group-candidates 2>/dev/null > nest_off_walks.vcf
-is "$(calls_of nest_off_walks.vcf)" "29:0|1 47:1|. 71:1|. " \
-   "with --no-group-candidates a deletion is called on one strand"
+is "$(calls_of nest_off_walks.vcf)" "29:2|1 47:1|2 71:1|2 " \
+   "with --no-group-candidates a deletion is called on one strand, which is * in the other's records"
 
 rm -f x.vg x.gbz x.gbwt sim.gam x.pack call.vcf callg.vcf callz.vcf callg.6 callz.6 \
-      callrl_nopack.vcf callrl_nopack_z.vcf rl_autoz_full.vcf rl_autoz.vcf rl_explicit_z.vcf \
+      callrl_nopack.vcf callrl_nopack_z.vcf rl_autoz_full.vcf rl_autoz.vcf rl_explicit_z.vcf rl_noflag_full.vcf noinput_err.txt \
       rl_t1.vcf rl_t4.vcf rl_link_off.vcf rl_link_default.vcf \
       rl_default.vcf rl_mosaic.tsv rl_paths.gaf rl_graph.gfa rl_expand.txt \
       rl_anchors.tsv rl_anchors.vcf rl_anchors.err rl_fill0.tsv rl_fill0.vcf rl_fill20.tsv \
       rl_fill20.vcf rl_fill20_t4.tsv rl_fill_alone.err rl_sorted.gam rl_sorted.gam.gai \
       rl_ix_0_1.* rl_ix_20_1.* rl_ix_20_4.* \
-      nest.gbz nest.gam nest_default.vcf nest_nested.vcf nest_hap.gam nest_hap.vcf nest_hap_err.txt \
+      nest.gbz nest.gam nest_default.vcf nest_nested.vcf nest_hap.gam nest_hap.vcf nest_hap_err.txt nest_check_err.txt \
       nest_hap_anchors.tsv \
       nest_off.gbz nest_off.gam nest_off.vcf nest_off_walks.vcf
 
@@ -1230,3 +1245,37 @@ is $(grep -v "^#" island_call.vcf | grep -c "RC=chr1_1_alt") 0 "call: no record 
 
 rm -f island_call.pg island_call.gam island_call.pack island_call.vcf
 
+# Reads choose the read-likelihood path, so --read-likelihood changes nothing, with read consensus
+# as without it.
+RCN1=CCTAGGCTTAGGACCTGATCGGATCCAGTATTGACCAGTT; RCN4=GGCATTAGCCTTAGACCGATCAGGACTTAC
+RCN7=AACCGGTTACGTTGCAATCGTGCAAGTCCA; RCN10=GGATCCTAGCATTCGGATCCAAGTTCCAGATTCAGGCATA
+RCNOVEL=TGCATGCAAGTCGATCGGATTACAGCTAGCTAGGATCCATGCAATGCCGTAAGCTTGCAT
+{
+  printf 'H\tVN:Z:1.1\n'
+  printf 'S\t1\t%s\nS\t2\tA\nS\t3\tT\nS\t4\t%s\nS\t5\tC\nS\t6\tG\nS\t7\t%s\nS\t8\tA\nS\t9\tC\nS\t10\t%s\n' \
+    $RCN1 $RCN4 $RCN7 $RCN10
+  printf 'L\t1\t+\t2\t+\t0M\nL\t1\t+\t3\t+\t0M\nL\t2\t+\t4\t+\t0M\nL\t3\t+\t4\t+\t0M\n'
+  printf 'L\t4\t+\t5\t+\t0M\nL\t4\t+\t6\t+\t0M\nL\t5\t+\t7\t+\t0M\nL\t6\t+\t7\t+\t0M\n'
+  printf 'L\t7\t+\t8\t+\t0M\nL\t7\t+\t9\t+\t0M\nL\t8\t+\t10\t+\t0M\nL\t9\t+\t10\t+\t0M\n'
+  printf 'P\tGRCh#0#chr1\t1+,2+,4+,5+,7+,8+,10+\t*\n'
+  printf 'W\tp1\t0\tchr1\t0\t143\t>1>2>4>5>7>8>10\n'
+  printf 'W\tp1\t1\tchr1\t0\t143\t>1>3>4>6>7>9>10\n'
+  printf 'W\tp2\t0\tchr1\t0\t143\t>1>2>4>5>7>8>10\n'
+  printf 'W\tp2\t1\tchr1\t0\t143\t>1>3>4>5>7>9>10\n'
+} > rcn.gfa
+vg gbwt -G rcn.gfa --gbz-format -g rcn.gbz --set-reference GRCh 2>/dev/null
+rcn_match() { printf '{"position":{"node_id":"%s"},"edit":[{"from_length":%s,"to_length":%s}]}' $1 $2 $2; }
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  printf '{"name":"x%s","mapping_quality":60,"sequence":"%sA%sC%sA%s","path":{"mapping":[%s,%s,%s,%s,%s,%s,%s]}}\n' \
+    $i $RCN1 $RCN4 $RCN7 $RCN10 "$(rcn_match 1 40)" "$(rcn_match 2 1)" "$(rcn_match 4 30)" \
+    "$(rcn_match 5 1)" "$(rcn_match 7 30)" "$(rcn_match 8 1)" "$(rcn_match 10 40)"
+  printf '{"name":"y%s","mapping_quality":60,"sequence":"%sT%s%s%sC%s","path":{"mapping":[%s,%s,{"position":{"node_id":"4"},"edit":[{"from_length":30,"to_length":30},{"to_length":60,"sequence":"%s"}]},%s,%s,%s]}}\n' \
+    $i $RCN1 $RCN4 $RCNOVEL $RCN7 $RCN10 "$(rcn_match 1 40)" "$(rcn_match 3 1)" $RCNOVEL \
+    "$(rcn_match 7 30)" "$(rcn_match 9 1)" "$(rcn_match 10 40)"
+done > rcn.json
+vg view -JaG rcn.json > rcn.gam
+vg call rcn.gbz --gam rcn.gam -t 1 -s samp --read-consensus 2>/dev/null > rcn.implied.vcf
+vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --read-consensus 2>/dev/null > rcn.explicit.vcf
+is "$(cmp -s rcn.implied.vcf rcn.explicit.vcf && grep -vc '^#' rcn.explicit.vcf)" "2" \
+   "call: --read-consensus gives the same calls with and without --read-likelihood"
+rm -f rcn.gfa rcn.gbz rcn.json rcn.gam rcn.implied.vcf rcn.explicit.vcf

@@ -3,12 +3,15 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
+#include "block_records.hpp"
 #include "descent_policy.hpp"
 #include "linkage_model.hpp"
 #include "panel_lookup.hpp"
@@ -92,9 +95,7 @@ struct StagedSite {
      * The linkage pass revises some fields of a nested chain from the genotype chosen for its
      * parent. It moves `parent_offset` to where the chain starts along that genotype, so that an
      * off-reference chain is placed along an allele of it. It computes `parent_crossing` and
-     * `crossing_known` again for the children of a chain it revises or first files. Under the
-     * linkage model it decides `reported_inline` again, which holds back the line of the site as
-     * `reference.no_reference` does.
+     * `crossing_known` again for the children of a chain it revises or first files.
      *
      * Its `no_reference` says that an ancestor chain is off the reference, which can hold even
      * when a reference path visits this site (see `reference`).
@@ -128,6 +129,9 @@ struct StagedSite {
     /// For a nested chain, it is the number of the parent's called alleles that cross the chain,
     /// or the parent's ploidy when none does. `score` also holds the answer at the other ploidy.
     int ploidy = 2;
+    /// For a nested chain, the number of the sample's haplotypes in the region around the site
+    /// (`Ploidies::region_ploidy`), and 0 for any other site.
+    int region_ploidy = 0;
     /// The genotyper's call, which the record is written from.
     unique_ptr<SnarlCaller::CallInfo> call_info;
     /// The object `call_info` holds, typed as a read-likelihood score, or null if another genotyper
@@ -165,6 +169,33 @@ struct StagedSite {
     /// sites under it. The render sets them while it writes the site's records, and then
     /// frees them.
     optional<SplicedAlleles> spliced;
+
+    /// The site's part of the flat records of its run, if it is a
+    /// top-level site of the run or owns a record of it. The render sets it before it writes any
+    /// record, and frees it once the site's records are written.
+    optional<FlatSite> flat;
+
+    /// The index of the first allele that is a consensus of the site's reads (see
+    /// `ReadConsensusStep`), or the largest number where the site has none. Every allele from it
+    /// on is one.
+    size_t first_consensus_allele = std::numeric_limits<size_t>::max();
+
+    /// Return whether allele `allele` is a consensus of the site's reads.
+    bool is_consensus_allele(int allele) const {
+        return allele >= 0 && (size_t)allele >= first_consensus_allele
+               && (size_t)allele < alleles.walks.size();
+    }
+
+    /// The index of the first allele that is assembled from the reads of a strand (see
+    /// `AlleleProposal::assembled`), or the largest number where the site has none. Every
+    /// allele from it on is one.
+    size_t first_assembled_allele = std::numeric_limits<size_t>::max();
+
+    /// Return whether allele `allele` is assembled from the reads of a strand.
+    bool is_assembled_allele(int allele) const {
+        return allele >= 0 && (size_t)allele >= first_assembled_allele
+               && (size_t)allele < alleles.walks.size();
+    }
 };
 
 /// The sources the passes read for what a staged site does not hold.
@@ -231,23 +262,12 @@ public:
     /// render queue.
     unordered_map<size_t, StagedSite*> by_key();
 
-    /// Visit each staged parent of a gathered nested site, with the indices of its children.
-    ///
-    /// Visit parents before their children, by the parent's level, then by its record key.
-    ///
-    /// @param by_key This table's `by_key()`.
-    void for_each_parent_top_down(
-        const unordered_map<size_t, StagedSite*>& by_key,
-        const function<void(const StagedSite& parent, const vector<size_t>& children)>& visit)
-        const;
-
     /**
      * List the sites a pass reads, in the order every pass visits them.
      *
      * The order is the render queues in turn, then the gathered nested list. Leave out the nested
-     * sites that are `dropped` or `placement.reported_inline`, which the hand-off will hold back,
-     * so that the list matches what is rendered. Both flags can change between linkage passes, so
-     * each call tests them again.
+     * sites that are `dropped`, which the hand-off will discard, so that the list matches what is
+     * rendered. The flag can change between linkage passes, so each call tests it again.
      *
      * @param with_off_reference Include sites with no reference path. They get no line, but they
      * are genotyped, get anchors, and have a meaningful strand.
@@ -257,10 +277,25 @@ public:
     /// Visit every staged site, dropped or not, one at a time, in the order of `in_order`.
     void for_each(const function<void(StagedSite&)>& visit);
 
+    /**
+     * Remove the sites whose record keys are in `keys`, and every gathered nested site under a
+     * site with one of those keys, at any depth, dropped or not.
+     *
+     * A key need not be staged: the nested sites whose parent it names are removed all the
+     * same. This moves the sites that stay, so no pointer to a staged site and no index in
+     * `nested()` survives it.
+     *
+     * Never call this during a pass, or before the first linkage pass has gathered the nested
+     * sites.
+     *
+     * @param removed Called on each site before it is removed.
+     * @return The number of sites removed.
+     */
+    size_t remove_with_nested(const unordered_set<size_t>& keys,
+                              const function<void(const StagedSite&)>& removed);
+
     /// The counts of sites that `hand_off` held back.
     struct HandOff {
-        /// Nested sites an enclosing block's ALT spells.
-        size_t inline_unrendered = 0;
         /// Nested sites with no reference path.
         size_t no_ref_unrendered = 0;
     };
@@ -268,8 +303,7 @@ public:
     /// Move every nested site that gets a line of its own into the render queues, spread over them
     /// in turn.
     ///
-    /// Discard the `dropped` sites. Keep the `placement.reported_inline` sites and those with no
-    /// reference path in `unrendered()`. Call it once, after the last linkage pass.
+    /// Discard the `dropped` sites. Keep those with no reference path in `unrendered()`. Call it once, after the last linkage pass.
     HandOff hand_off();
 
     /// Count the render queues.

@@ -121,6 +121,10 @@ struct PhaseSite {
     /// as for a heterozygote whose ALT no haplotype carries. Such a site is ordered by its reads
     /// alone, and never lends the panel's order to another site.
     bool panel_ordered = true;
+    /// Whether the site's alleles give its reads strands. A site whose reads alone do not make its
+    /// het the best genotype is still ordered by the reads of other sites, but neither joins the
+    /// phase chain nor adds to any read's strand log-odds.
+    bool gives_strands = true;
     /// The run that the site's order is relative to, or `NO_RUN`. `read_phase_flips` fills it.
     ///
     /// A run of the phase chain is a series of its pieces, each linked by reads to the one before

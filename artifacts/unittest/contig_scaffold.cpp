@@ -1,0 +1,223 @@
+/// \file contig_scaffold.cpp
+///
+/// Unit tests for the scaffolder that builds a site's alleles from assembled contigs.
+
+#include "../../src/unittest/catch.hpp"
+#include "../contig_scaffold.hpp"
+
+#include <algorithm>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace vg {
+namespace unittest {
+
+using namespace vg::multipass;
+
+namespace {
+
+/// Return `length` random bases drawn with `seed`.
+string scaffold_bases(size_t length, unsigned seed) {
+    std::mt19937 draw(seed);
+    string out(length, 'A');
+    for (char& base : out) {
+        base = "ACGT"[draw() % 4];
+    }
+    return out;
+}
+
+/// Return `bases` with every `every`th base changed.
+string substituted(string bases, size_t every) {
+    for (size_t at = every / 2; at < bases.size(); at += every) {
+        bases[at] = bases[at] == 'A' ? 'C' : 'A';
+    }
+    return bases;
+}
+
+/// Return `bases` with the base at `at` changed.
+string changed(string bases, size_t at) {
+    bases[at] = bases[at] == 'A' ? 'C' : 'A';
+    return bases;
+}
+
+/// Return `bases` reverse complemented.
+string reverse_complement(const string& bases) {
+    string out;
+    for (auto base = bases.rbegin(); base != bases.rend(); ++base) {
+        out += *base == 'A' ? 'T' : *base == 'C' ? 'G' : *base == 'G' ? 'C' : 'A';
+    }
+    return out;
+}
+
+vector<string> junction_names(const ScaffoldedAllele& allele) {
+    vector<string> names;
+    for (const ScaffoldJunction junction : allele.junctions) {
+        names.emplace_back(junction_name(junction));
+    }
+    return names;
+}
+
+}
+
+TEST_CASE("A site's alleles are scaffolded from contigs placed along its strands", "[contig_scaffold]") {
+    const string before = scaffold_bases(2000, 1);
+    const string called = scaffold_bases(1000, 2);
+    const string after = scaffold_bases(2000, 3);
+    const array<optional<ScaffoldGuide>, 2> one{ScaffoldGuide{before, called, after}, nullopt};
+
+    SECTION("One contig that spans the site gives the allele, cut exactly at the bounds") {
+        const string allele = called.substr(0, 500) + scaffold_bases(200, 4) + called.substr(500);
+        const auto alleles = scaffold_alleles(one, {{"c", before.substr(500) + allele + after.substr(0, 1500), nullopt}});
+        REQUIRE(alleles[0]);
+        REQUIRE(!alleles[1]);
+        REQUIRE(alleles[0]->bases == allele);
+        REQUIRE(alleles[0]->contig_bases == allele.size());
+        REQUIRE(alleles[0]->fill_bases == 0);
+        REQUIRE(alleles[0]->contigs == vector<string>{"c+"});
+        REQUIRE(junction_names(*alleles[0]) == vector<string>{"bound", "bound"});
+        REQUIRE(alleles[0]->provenance.size() == 1);
+        REQUIRE(alleles[0]->provenance[0].source_from == 1500);
+    }
+    SECTION("A contig read the other way is placed reversed") {
+        const string forward = before.substr(1000) + called + after.substr(0, 1000);
+        string reversed;
+        for (auto base = forward.rbegin(); base != forward.rend(); ++base) {
+            reversed += *base == 'A' ? 'T' : *base == 'C' ? 'G' : *base == 'G' ? 'C' : 'A';
+        }
+        const auto alleles = scaffold_alleles(one, {{"c", reversed, nullopt}});
+        REQUIRE(alleles[0]->bases == called);
+        REQUIRE(alleles[0]->contigs == vector<string>{"c-"});
+    }
+    SECTION("Called bases fill a gap between two contigs") {
+        const auto alleles = scaffold_alleles(one, {{"a", before.substr(1000) + called.substr(0, 300), nullopt},
+                                                    {"b", called.substr(700) + after.substr(0, 1000), nullopt}});
+        REQUIRE(alleles[0]->bases == called);
+        REQUIRE(alleles[0]->contig_bases == 600);
+        REQUIRE(alleles[0]->fill_bases == 400);
+        REQUIRE(alleles[0]->contigs == vector<string>{"a+", "b+"});
+        REQUIRE(junction_names(*alleles[0]) == vector<string>{"bound", "fill", "bound"});
+        REQUIRE(!alleles[0]->provenance[1].from_contig);
+        REQUIRE(alleles[0]->provenance[1].source == "called");
+        REQUIRE(alleles[0]->provenance[1].source_from == 300);
+        REQUIRE(alleles[0]->provenance[1].source_to == 700);
+    }
+    SECTION("Overlapping contigs are joined end to end, and a contained one is dropped") {
+        const auto alleles = scaffold_alleles(one, {{"a", before.substr(1000) + called.substr(0, 600), nullopt},
+                                                    {"b", called.substr(400) + after.substr(0, 1000), nullopt},
+                                                    {"c", called.substr(100, 300), nullopt}});
+        REQUIRE(alleles[0]->bases == called);
+        REQUIRE(alleles[0]->fill_bases == 0);
+        REQUIRE(alleles[0]->contigs == vector<string>{"a+", "b+"});
+        REQUIRE(junction_names(*alleles[0]) == vector<string>{"bound", "dovetail", "bound"});
+        REQUIRE(alleles[0]->provenance[1].source_from == 200);
+    }
+    SECTION("A contig sharing too few anchors with the strand is not placed") {
+        const string spurious = scaffold_bases(1000, 5) + called.substr(200, 60) + scaffold_bases(1000, 6);
+        const auto alleles = scaffold_alleles(one, {{"c", spurious, nullopt}});
+        REQUIRE(alleles[0]->bases == called);
+        REQUIRE(alleles[0]->contig_bases == 0);
+        REQUIRE(alleles[0]->contigs.empty());
+        REQUIRE(junction_names(*alleles[0]) == vector<string>{"fill"});
+    }
+}
+
+TEST_CASE("An allele's ends are cut exactly at the site's bounds or filled from the called bases",
+          "[contig_scaffold]") {
+    const string before = scaffold_bases(2000, 11);
+    const string called = scaffold_bases(1000, 12);
+    const string after = scaffold_bases(2000, 13);
+    const string inserted = scaffold_bases(200, 14);
+    const array<optional<ScaffoldGuide>, 2> one{ScaffoldGuide{before, called, after}, nullopt};
+    // Each case is checked as built and mirrored: the guide and the contig reverse complemented,
+    // which swaps the two ends.
+    auto check = [&](const string& left, const string& site, const string& right, const string& contig,
+                     const string& allele, const vector<string>& junctions, size_t fill) {
+        for (const bool mirrored : {false, true}) {
+            const array<optional<ScaffoldGuide>, 2> guides{
+                mirrored ? ScaffoldGuide{reverse_complement(right), reverse_complement(site),
+                                         reverse_complement(left)}
+                         : ScaffoldGuide{left, site, right},
+                nullopt};
+            const auto alleles = scaffold_alleles(guides, {{"c", mirrored ? reverse_complement(contig) : contig, nullopt}});
+            REQUIRE(alleles[0]);
+            REQUIRE(alleles[0]->bases == (mirrored ? reverse_complement(allele) : allele));
+            vector<string> expected = junctions;
+            if (mirrored) {
+                std::reverse(expected.begin(), expected.end());
+            }
+            REQUIRE(junction_names(*alleles[0]) == expected);
+            REQUIRE(alleles[0]->fill_bases == fill);
+            REQUIRE(alleles[0]->contig_bases + fill == alleles[0]->bases.size());
+        }
+    };
+    SECTION("A pure insertion: no called bases, the contig's inserted bases are the allele") {
+        check(before, "", after, before.substr(1000) + inserted + after.substr(0, 1000), inserted,
+              {"bound", "bound"}, 0);
+    }
+    // With one called base, an anchor at the start bound is the called base and the bases after
+    // the site, which the contig also has where the insertion ends in that base.
+    const string base = called.substr(0, 1);
+    SECTION("An insertion at the start bound is kept, though its last base is the called one") {
+        string at_bound = inserted;
+        at_bound.back() = base[0];
+        check(before, base, after, before.substr(1000) + at_bound + base + after.substr(0, 1000),
+              at_bound + base, {"bound", "bound"}, 0);
+    }
+    SECTION("An insertion at the end bound is kept, though its first base is the called one") {
+        string at_bound = inserted;
+        at_bound.front() = base[0];
+        check(before, base, after, before.substr(1000) + base + at_bound + after.substr(0, 1000),
+              base + at_bound, {"bound", "bound"}, 0);
+    }
+    // A contig that differs from the called bases 5 bases into the site, so that no anchor
+    // spans the start bound, with a change in the flank between its nearest anchor and the bound.
+    const string differing = changed(called, 5);
+    SECTION("An insertion in the flank near the bound: no flank base is used, no site base lost") {
+        check(before, called, after,
+              before.substr(1000, 985) + "T" + before.substr(1985) + differing + after.substr(0, 1000),
+              called, {"fill", "bound"}, 6);
+    }
+    SECTION("A deletion in the flank near the bound: no flank base is used, no site base lost") {
+        check(before, called, after,
+              before.substr(1000, 985) + before.substr(1986) + differing + after.substr(0, 1000),
+              called, {"fill", "bound"}, 6);
+    }
+    SECTION("A contig that begins 20 bases before the bound and differs right at it") {
+        check(before, called, after, before.substr(1980) + changed(called, 0) + after.substr(0, 1000),
+              called, {"fill", "bound"}, 1);
+    }
+}
+
+TEST_CASE("Two haplotypes' contigs go to opposite strands", "[contig_scaffold]") {
+    // Two strands that differ by a base in every 97, and by an insertion inside the site.
+    const string zero = scaffold_bases(5000, 7);
+    const string one = substituted(zero, 97);
+    const string inserted = scaffold_bases(150, 8);
+    const array<optional<ScaffoldGuide>, 2> guides{
+        ScaffoldGuide{zero.substr(0, 2000), zero.substr(2000, 1000), zero.substr(3000)},
+        ScaffoldGuide{one.substr(0, 2000), one.substr(2000, 500) + inserted + one.substr(2500, 500), one.substr(3000)}};
+    const string haplotype_one = one.substr(500, 2000) + inserted + one.substr(2500, 2000);
+    SECTION("By the strand-specific 31-mers they carry and the guide they share") {
+        // Named so that name order does not put them on their strands.
+        const auto alleles = scaffold_alleles(guides, {{"a", haplotype_one, nullopt},
+                                                       {"b", zero.substr(500, 4000), nullopt}});
+        REQUIRE(alleles[0]->contigs == vector<string>{"b+"});
+        REQUIRE(alleles[1]->contigs == vector<string>{"a+"});
+        REQUIRE(alleles[0]->bases == guides[0]->called);
+        REQUIRE(alleles[1]->bases == guides[1]->called);
+        REQUIRE(alleles[0]->left_agreement[0] > 0);
+        REQUIRE(alleles[0]->left_agreement[1] == 0);
+        REQUIRE(alleles[1]->right_agreement[0] > 0);
+        REQUIRE(alleles[1]->right_agreement[1] == 0);
+    }
+    SECTION("A fixed strand is kept whatever the evidence") {
+        const auto alleles = scaffold_alleles(guides, {{"a", haplotype_one, 0}, {"b", zero.substr(500, 4000), 1}});
+        REQUIRE(alleles[0]->contigs == vector<string>{"a+"});
+        REQUIRE(alleles[1]->contigs == vector<string>{"b+"});
+        REQUIRE(alleles[1]->bases == zero.substr(2000, 1000));
+    }
+}
+
+}
+}

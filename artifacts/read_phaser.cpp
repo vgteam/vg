@@ -45,6 +45,18 @@ static bool pair_evidence(const StagedSite& rec, const LinkageCollector::PhaseCa
     if (site.read_key.empty()) {
         return false;
     }
+    // Only a het the reads establish on their own gives its reads strands: under the direct pass's
+    // likelihoods, before any strand tilt or linkage, no genotype may beat the called het. A het
+    // with reads on one allele would otherwise put them all on one strand, and so make the het
+    // likelier at its neighbours too. Its reads still order it.
+    const map<vector<int>, double>& lls =
+        score->uncorrected_lls != nullptr ? *score->uncorrected_lls : score->genotype_lls;
+    const auto het = lls.find(vector<int> {min(pc.trav_first, pc.trav_second),
+                                           max(pc.trav_first, pc.trav_second)});
+    site.gives_strands = het != lls.end()
+                         && std::ranges::none_of(lls, [&](const auto& g) {
+                                return g.second > het->second;
+                            });
     site.record_key = rec.record_key;
     site.position = pc.position;
     site.panel_ordered = !pc.order_arbitrary;
@@ -98,9 +110,7 @@ void ReadPhaser::collect_sites(
 /**
  * List the phased sites of `staged` that are not dropped, with their parents and levels.
  *
- * A chain that an enclosing record spells inline (`reported_inline`) is included. It still has
- * anchors read from its strand, and the strands of its children depend on its own. A dropped
- * chain is left out, since the sample carries neither it nor anything inside it.
+ * A dropped chain is left out, since the sample carries neither it nor anything inside it.
  */
 static vector<PhaseTable::NestedLink> nested_links(
     StagedSiteTable& staged, const unordered_map<size_t, size_t>& phase_index) {

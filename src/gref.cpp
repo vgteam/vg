@@ -1714,6 +1714,97 @@ void GrefCover::write_gref_segments(ostream& os) {
     }
 }
 
+/// Return the gRef path with a step on `handle`, or "" if there is none.
+static string gref_path_on(const PathHandleGraph& graph, handle_t handle) {
+    string owner;
+    graph.for_each_step_on_handle(handle, [&](const step_handle_t& step) {
+        if (const string n = graph.get_path_name(graph.get_path_handle_of_step(step));
+            GrefCover::is_gref_derived(n)) {
+            owner = n;
+            return false;
+        }
+        return true;
+    });
+    return owner;
+}
+
+/**
+ * Return a gRef path, other than `path_name` itself, that has a node next to an end of path
+ * `path_name`, or "" if there is none.
+ *
+ * For a fragment, either end will do. A fragment is a maximal run of uncovered nodes, so its
+ * neighbours at both ends are boundary nodes of the same enclosing snarl.
+ */
+static string gref_neighbor_of(const PathHandleGraph& graph, const string& path_name) {
+    string neighbor;
+    if (!graph.has_path(path_name)) {
+        return neighbor;
+    }
+    const path_handle_t p = graph.get_path_handle(path_name);
+    if (graph.is_empty(p)) {
+        return neighbor;
+    }
+    for (bool left : {true, false}) {
+        const handle_t end = graph.get_handle_of_step(left ? graph.path_begin(p) : graph.path_back(p));
+        graph.follow_edges(end, left, [&](const handle_t& next) {
+            if (const string owner = gref_path_on(graph, next); !owner.empty() && owner != path_name) {
+                neighbor = owner;
+                return false;
+            }
+            return true;
+        });
+        if (!neighbor.empty()) {
+            break;
+        }
+    }
+    return neighbor;
+}
+
+/**
+ * Return how many levels of non-reference sequence a path lies in.
+ *
+ * A base contig, or the gRef copy of one, is level 0. A fragment is one level deeper than the gRef
+ * path next to it, since the paths of a gRef cover share no nodes. A fragment with no gRef path
+ * next to it is level 1, as when the fragment next to it was too short to be written.
+ *
+ * @param by_path The levels found so far, by path name.
+ * @param in_progress The paths whose levels are being found.
+ */
+static int gref_level_of(const PathHandleGraph& graph, const string& path_name,
+                         map<string, int>& by_path, unordered_set<string>& in_progress) {
+    // A clipped fragment is a subpath, so its name ends in [offset].
+    if (!GrefCover::is_gref_name(Paths::strip_subrange(path_name))) {
+        return 0;
+    }
+    if (auto seen = by_path.find(path_name); seen != by_path.end()) {
+        return seen->second;
+    }
+    if (!in_progress.insert(path_name).second) {
+        // A cover is a tree, so this means a broken cover. Stop rather than recurse forever.
+        return 1;
+    }
+    const string neighbor = gref_neighbor_of(graph, path_name);
+    const int level = neighbor.empty() ? 1 : gref_level_of(graph, neighbor, by_path, in_progress) + 1;
+    in_progress.erase(path_name);
+    by_path[path_name] = level;
+    return level;
+}
+
+map<string, int> gref_contig_levels(const PathHandleGraph& graph,
+                                    const vector<string>& ref_paths) {
+    map<string, int> gref_levels;
+    map<string, int> by_path;
+    unordered_set<string> in_progress;
+    for (const string& ref_path : ref_paths) {
+        const int level = gref_level_of(graph, ref_path, by_path, in_progress);
+        if (level > 0) {
+            const string locus = PathMetadata::parse_locus_name(ref_path);
+            gref_levels[locus != PathMetadata::NO_LOCUS_NAME ? locus : ref_path] = level;
+        }
+    }
+    return gref_levels;
+}
+
 namespace {
 
 /// Return the index of the last column with the given name, or otherwise if no

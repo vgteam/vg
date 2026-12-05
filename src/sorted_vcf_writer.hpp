@@ -45,7 +45,7 @@ public:
     struct BufferedRecordKey {
         string contig;
         size_t position = 0;
-        /// The ID column.
+        /// The ID column, or the name given to order the record by in its place.
         string id;
         /// The number of the difference block of its snarl that the record holds, or 0 for a
         /// record of a whole snarl. Two blocks of one snarl share an ID and can share a POS.
@@ -68,10 +68,16 @@ public:
      *
      * @param block The number of the difference block of its site that the record holds, or 0
      * for a record of a whole site. Two blocks of one site share an ID and can share a POS.
+     * @param order_id If not null, the name that orders the record among those at its POS in
+     * place of its ID, as for records numbered along one run that differ in ID.
      * @return false, without adding the record, if its line is longer than
      * `max_vcf_line_length`.
      */
-    bool add_variant(vcflib::Variant& var, size_t block = 0, bool hidden = false);
+    bool add_variant(vcflib::Variant& var, size_t block = 0, bool hidden = false,
+                     const string* order_id = nullptr);
+
+    /// Call `visit` on the text of each record added and not yet written, in no set order.
+    void for_each_line(const function<void(const string&)>& visit) const;
 
     /// A contig of the reference, for a ##contig line of the header.
     struct ReferenceContig {
