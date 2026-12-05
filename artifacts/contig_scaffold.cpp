@@ -440,7 +440,57 @@ array<optional<ScaffoldedAllele>, 2> scaffold_alleles(const array<optional<Scaff
             allele.provenance.push_back({at, allele.bases.size(), from_contig, source, size_t(from), size_t(to)});
             (from_contig ? allele.contig_bases : allele.fill_bases) += clipped_to - clipped_from;
         };
+        const string& on_guide_bases = joined[strand];
+        const int64_t kmer = SCAFFOLD_KMER;
+        // The contig base at the start of the site, through the nearest anchor that lies wholly
+        // before it and from which the contig equals the guide up to it. Anchors on one diagonal
+        // fail together from the nearest one out, so each diagonal is compared once.
+        auto exact_start = [&](const vector<Anchor>& anchors, const string& bases) -> optional<int64_t> {
+            vector<int64_t> failed;
+            auto at = std::lower_bound(anchors.begin(), anchors.end(), start, [&](const Anchor& a, int64_t x) {
+                return int64_t(a.first) + kmer <= x;
+            });
+            while (at != anchors.begin()) {
+                --at;
+                const int64_t diagonal = int64_t(at->second) - at->first;
+                if (std::find(failed.begin(), failed.end(), diagonal) != failed.end()) {
+                    continue;
+                }
+                const int64_t length = start - at->first;
+                if (int64_t(at->second) + length <= int64_t(bases.size())
+                    && on_guide_bases.compare(at->first, length, bases, at->second, length) == 0) {
+                    return int64_t(at->second) + length;
+                }
+                failed.push_back(diagonal);
+            }
+            return nullopt;
+        };
+        // The contig base at the end of the site, through the nearest anchor that lies wholly
+        // after it and up to which the contig equals the guide from it.
+        auto exact_end = [&](const vector<Anchor>& anchors, const string& bases) -> optional<int64_t> {
+            vector<int64_t> failed;
+            for (const Anchor& anchor : anchors) {
+                const int64_t diagonal = int64_t(anchor.second) - anchor.first;
+                if (int64_t(anchor.first) < end
+                    || std::find(failed.begin(), failed.end(), diagonal) != failed.end()) {
+                    continue;
+                }
+                const int64_t length = int64_t(anchor.first) + kmer - end;
+                const int64_t from = int64_t(anchor.second) + kmer - length;
+                if (from >= 0 && on_guide_bases.compare(end, length, bases, from, length) == 0) {
+                    return from;
+                }
+                failed.push_back(diagonal);
+            }
+            return nullopt;
+        };
+        // Whether `anchor` lies wholly inside the site.
+        auto inside = [&](const Anchor& anchor) {
+            return int64_t(anchor.first) >= start && int64_t(anchor.first) + kmer <= end;
+        };
         int64_t reached = start;
+        // Whether the walk ended at a contig cut short of the end of the site.
+        bool ended_inside = false;
         // The previous contig used, as placed, and where it ends.
         optional<pair<string, int64_t>> previous;
         string oriented;
@@ -449,55 +499,68 @@ array<optional<ScaffoldedAllele>, 2> scaffold_alleles(const array<optional<Scaff
             oriented = item.placed->reverse ? reverse_complemented(contig.bases) : contig.bases;
             const vector<Anchor>& anchors = item.placed->anchors;
             const string name = contig.name + (item.placed->reverse ? "-" : "+");
+            // Called bases fill from the position reached to `fill_to`, then the contig is used
+            // from `from`.
+            int64_t fill_to = reached;
             int64_t from = 0;
             ScaffoldJunction junction;
-            if (item.projected_start >= reached) {
-                const int64_t fill_to = std::min(item.projected_start, end);
-                add(guide.called, reached - start, fill_to - start, false, "called");
+            if (allele.contigs.empty()) {
+                if (const auto exact = exact_start(anchors, oriented)) {
+                    from = *exact;
+                    junction = ScaffoldJunction::bound;
+                } else {
+                    const auto first_inside = std::find_if(anchors.begin(), anchors.end(), inside);
+                    if (first_inside == anchors.end()) {
+                        continue;
+                    }
+                    fill_to = first_inside->first;
+                    from = first_inside->second;
+                    junction = ScaffoldJunction::fill;
+                }
+            } else if (item.projected_start >= reached) {
+                fill_to = std::min(item.projected_start, end);
                 junction = ScaffoldJunction::fill;
             } else {
-                // The last anchor at or before the position reached.
-                const auto after = std::upper_bound(anchors.begin(), anchors.end(), reached,
-                                                    [](int64_t x, const Anchor& a) { return x < int64_t(a.first); });
-                if (reached == start && after != anchors.begin()) {
-                    const Anchor& last = *(after - 1);
-                    from = int64_t(last.second) + (reached - int64_t(last.first));
-                    junction = ScaffoldJunction::bound;
-                } else if (previous) {
-                    const string& before_bases = previous->first;
-                    const int64_t previous_end = previous->second;
-                    const vector<Anchor> overlap = chain(unique_kmers(before_bases), unique_kmers(oriented));
-                    optional<Anchor> through;
-                    for (const auto& [seg_from, seg_to] : segments(overlap)) {
-                        const int64_t span = int64_t(overlap[seg_to - 1].first) - overlap[seg_from].first;
-                        if (int64_t(overlap[seg_from].second) > span
-                            || previous_end - int64_t(overlap[seg_to - 1].first) > span) {
-                            continue;
-                        }
-                        for (size_t k = seg_from; k < seg_to; ++k) {
-                            if (int64_t(overlap[k].first) < previous_end) {
-                                through = overlap[k];
-                            }
+                const string& before_bases = previous->first;
+                const int64_t previous_end = previous->second;
+                const vector<Anchor> overlap = chain(unique_kmers(before_bases), unique_kmers(oriented));
+                optional<Anchor> through;
+                for (const auto& [seg_from, seg_to] : segments(overlap)) {
+                    const int64_t span = int64_t(overlap[seg_to - 1].first) - overlap[seg_from].first;
+                    if (int64_t(overlap[seg_from].second) > span
+                        || previous_end - int64_t(overlap[seg_to - 1].first) > span) {
+                        continue;
+                    }
+                    for (size_t k = seg_from; k < seg_to; ++k) {
+                        if (int64_t(overlap[k].first) < previous_end) {
+                            through = overlap[k];
                         }
                     }
-                    if (through) {
-                        from = int64_t(through->second) + (previous_end - int64_t(through->first));
-                        junction = ScaffoldJunction::dovetail;
-                    } else {
-                        junction = ScaffoldJunction::abut;
-                    }
+                }
+                if (through) {
+                    from = int64_t(through->second) + (previous_end - int64_t(through->first));
+                    junction = ScaffoldJunction::dovetail;
                 } else {
                     junction = ScaffoldJunction::abut;
                 }
             }
+            const bool passes = item.projected_end > end;
+            bool cut_inside = false;
             int64_t to;
             int64_t next;
-            if (item.projected_end > end) {
-                const auto past = std::lower_bound(anchors.begin(), anchors.end(), end,
-                                                   [](const Anchor& a, int64_t x) { return int64_t(a.first) < x; });
-                to = past != anchors.end() ? int64_t(past->second) - (int64_t(past->first) - end)
-                                           : int64_t(oriented.size()) - (item.projected_end - end);
-                next = end;
+            if (passes) {
+                if (const auto exact = exact_end(anchors, oriented)) {
+                    to = *exact;
+                    next = end;
+                } else {
+                    const auto last_inside = std::find_if(anchors.rbegin(), anchors.rend(), inside);
+                    if (last_inside == anchors.rend()) {
+                        continue;
+                    }
+                    to = int64_t(last_inside->second) + kmer;
+                    next = int64_t(last_inside->first) + kmer;
+                    cut_inside = true;
+                }
             } else {
                 to = oriented.size();
                 next = item.projected_end;
@@ -505,17 +568,19 @@ array<optional<ScaffoldedAllele>, 2> scaffold_alleles(const array<optional<Scaff
             if (to <= from) {
                 continue;
             }
+            add(guide.called, reached - start, fill_to - start, false, "called");
             allele.junctions.push_back(junction);
             add(oriented, from, to, true, name);
             allele.contigs.push_back(name);
             reached = std::max(reached, next);
+            ended_inside = cut_inside;
             previous.emplace(std::move(oriented), to);
             oriented.clear();
-            if (reached >= end) {
+            if (passes || reached >= end) {
                 break;
             }
         }
-        if (reached < end) {
+        if (reached < end || ended_inside) {
             add(guide.called, reached - start, end - start, false, "called");
             allele.junctions.push_back(ScaffoldJunction::fill);
         } else if (!allele.contigs.empty()) {

@@ -5,6 +5,7 @@
 #include "../../src/unittest/catch.hpp"
 #include "../contig_scaffold.hpp"
 
+#include <algorithm>
 #include <random>
 #include <string>
 #include <vector>
@@ -32,6 +33,21 @@ string substituted(string bases, size_t every) {
         bases[at] = bases[at] == 'A' ? 'C' : 'A';
     }
     return bases;
+}
+
+/// Return `bases` with the base at `at` changed.
+string changed(string bases, size_t at) {
+    bases[at] = bases[at] == 'A' ? 'C' : 'A';
+    return bases;
+}
+
+/// Return `bases` reverse complemented.
+string reverse_complement(const string& bases) {
+    string out;
+    for (auto base = bases.rbegin(); base != bases.rend(); ++base) {
+        out += *base == 'A' ? 'T' : *base == 'C' ? 'G' : *base == 'G' ? 'C' : 'A';
+    }
+    return out;
 }
 
 vector<string> junction_names(const ScaffoldedAllele& allele) {
@@ -103,6 +119,73 @@ TEST_CASE("A site's alleles are scaffolded from contigs placed along its strands
         REQUIRE(alleles[0]->contig_bases == 0);
         REQUIRE(alleles[0]->contigs.empty());
         REQUIRE(junction_names(*alleles[0]) == vector<string>{"fill"});
+    }
+}
+
+TEST_CASE("An allele's ends are cut exactly at the site's bounds or filled from the called bases",
+          "[contig_scaffold]") {
+    const string before = scaffold_bases(2000, 11);
+    const string called = scaffold_bases(1000, 12);
+    const string after = scaffold_bases(2000, 13);
+    const string inserted = scaffold_bases(200, 14);
+    const array<optional<ScaffoldGuide>, 2> one{ScaffoldGuide{before, called, after}, nullopt};
+    // Each case is checked as built and mirrored: the guide and the contig reverse complemented,
+    // which swaps the two ends.
+    auto check = [&](const string& left, const string& site, const string& right, const string& contig,
+                     const string& allele, const vector<string>& junctions, size_t fill) {
+        for (const bool mirrored : {false, true}) {
+            const array<optional<ScaffoldGuide>, 2> guides{
+                mirrored ? ScaffoldGuide{reverse_complement(right), reverse_complement(site),
+                                         reverse_complement(left)}
+                         : ScaffoldGuide{left, site, right},
+                nullopt};
+            const auto alleles = scaffold_alleles(guides, {{"c", mirrored ? reverse_complement(contig) : contig, nullopt}});
+            REQUIRE(alleles[0]);
+            REQUIRE(alleles[0]->bases == (mirrored ? reverse_complement(allele) : allele));
+            vector<string> expected = junctions;
+            if (mirrored) {
+                std::reverse(expected.begin(), expected.end());
+            }
+            REQUIRE(junction_names(*alleles[0]) == expected);
+            REQUIRE(alleles[0]->fill_bases == fill);
+            REQUIRE(alleles[0]->contig_bases + fill == alleles[0]->bases.size());
+        }
+    };
+    SECTION("A pure insertion: no called bases, the contig's inserted bases are the allele") {
+        check(before, "", after, before.substr(1000) + inserted + after.substr(0, 1000), inserted,
+              {"bound", "bound"}, 0);
+    }
+    // With one called base, an anchor at the start bound is the called base and the bases after
+    // the site, which the contig also has where the insertion ends in that base.
+    const string base = called.substr(0, 1);
+    SECTION("An insertion at the start bound is kept, though its last base is the called one") {
+        string at_bound = inserted;
+        at_bound.back() = base[0];
+        check(before, base, after, before.substr(1000) + at_bound + base + after.substr(0, 1000),
+              at_bound + base, {"bound", "bound"}, 0);
+    }
+    SECTION("An insertion at the end bound is kept, though its first base is the called one") {
+        string at_bound = inserted;
+        at_bound.front() = base[0];
+        check(before, base, after, before.substr(1000) + base + at_bound + after.substr(0, 1000),
+              base + at_bound, {"bound", "bound"}, 0);
+    }
+    // A contig that differs from the called bases 5 bases into the site, so that no anchor
+    // spans the start bound, with a change in the flank between its nearest anchor and the bound.
+    const string differing = changed(called, 5);
+    SECTION("An insertion in the flank near the bound: no flank base is used, no site base lost") {
+        check(before, called, after,
+              before.substr(1000, 985) + "T" + before.substr(1985) + differing + after.substr(0, 1000),
+              called, {"fill", "bound"}, 6);
+    }
+    SECTION("A deletion in the flank near the bound: no flank base is used, no site base lost") {
+        check(before, called, after,
+              before.substr(1000, 985) + before.substr(1986) + differing + after.substr(0, 1000),
+              called, {"fill", "bound"}, 6);
+    }
+    SECTION("A contig that begins 20 bases before the bound and differs right at it") {
+        check(before, called, after, before.substr(1980) + changed(called, 0) + after.substr(0, 1000),
+              called, {"fill", "bound"}, 1);
     }
 }
 
