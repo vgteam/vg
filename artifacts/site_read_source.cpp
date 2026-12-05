@@ -640,7 +640,14 @@ size_t WindowedSiteReadSource::window_of(nid_t id) const {
     return (size_t)(id / (nid_t)window_size);
 }
 
+/// Whether this thread is in `for_each_read_below_floor`.
+thread_local bool below_floor_fetch = false;
+
 bool WindowedSiteReadSource::passes_filter(const Alignment& aln) const {
+    if (below_floor_fetch) {
+        return !aln.is_secondary() && aln.mapping_quality() < filter.min_mapq
+               && aln.path().mapping_size() != 0;
+    }
     if (aln.is_secondary()) {
         ++counters.filtered;
         return false;
@@ -657,7 +664,9 @@ bool WindowedSiteReadSource::passes_filter(const Alignment& aln) const {
 }
 
 void WindowedSiteReadSource::count_fetched() const {
-    ++counters.fetched;
+    if (!below_floor_fetch) {
+        ++counters.fetched;
+    }
 }
 
 vector<pair<nid_t, nid_t>> WindowedSiteReadSource::merge_ranges(vector<pair<nid_t, nid_t>> ranges) {
@@ -755,6 +764,24 @@ bool WindowedSiteReadSource::for_each_read_uncounted(
             iteratee(read);
         }
     }) > 0;
+}
+
+void WindowedSiteReadSource::for_each_read_below_floor(
+    const vector<pair<nid_t, nid_t>>& ranges,
+    const function<void(const SiteRead&)>& iteratee) const {
+    if (ranges.empty() || filter.min_mapq <= 0) {
+        return;
+    }
+    const vector<pair<nid_t, nid_t>> merged = merge_ranges(ranges);
+    below_floor_fetch = true;
+    fetch_span_keyed(ranges, [&](Alignment& aln, uint64_t) {
+        if (touches(aln, merged)) {
+            SiteRead read;
+            read.aln = &aln;
+            iteratee(read);
+        }
+    });
+    below_floor_fetch = false;
 }
 
 void WindowedSiteReadSource::deliver_wide(const vector<pair<nid_t, nid_t>>& ranges, nid_t min_id,
@@ -1832,7 +1859,7 @@ size_t TabixGafSiteReadSource::fetch_span_keyed(
             }
             count_fetched();
             if (!seen.insert(name_and_start(*aln)).second) {
-                ++duplicates_dropped;
+                duplicates_dropped += below_floor_fetch ? 0 : 1;
                 ++fetch_dropped;
                 return;
             }
@@ -2403,7 +2430,7 @@ size_t GafBaseSiteReadSource::fetch_span_keyed(
             }
             count_fetched();
             if (!seen.insert(name_and_start(*aln)).second) {
-                ++duplicates_dropped;
+                duplicates_dropped += below_floor_fetch ? 0 : 1;
                 ++fetch_dropped;
                 return;
             }

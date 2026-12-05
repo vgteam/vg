@@ -120,6 +120,14 @@ public:
         return false;
     }
 
+    /// Call `iteratee` with each read touching the given ranges that the filter drops for its
+    /// mapping quality alone, each with a distinct name and start, without caching or counting
+    /// them. A source that drops such reads as it loads them has none to give. Must be safe to
+    /// call concurrently.
+    virtual void for_each_read_below_floor(const vector<pair<nid_t, nid_t>>& /*ranges*/,
+                                           const function<void(const SiteRead&)>& /*iteratee*/) const {
+    }
+
     /// Visits the reads of one window that touch the given ranges, each once, as `for_each_read`
     /// would.
     using WindowReads = function<void(const vector<pair<nid_t, nid_t>>& ranges,
@@ -329,6 +337,10 @@ public:
     bool for_each_read_uncounted(const vector<pair<nid_t, nid_t>>& ranges,
                                  const function<void(const SiteRead&)>& iteratee) const final;
 
+    /// Fetched by the ranges, as a query over several windows is.
+    void for_each_read_below_floor(const vector<pair<nid_t, nid_t>>& ranges,
+                                   const function<void(const SiteRead&)>& iteratee) const final;
+
     /// Call `observer` with each window this source fetches whole, once it is cached.
     void set_window_observer(WindowObserver observer) const final;
 
@@ -465,12 +477,13 @@ protected:
     virtual void fetch_span(const vector<pair<nid_t, nid_t>>& ranges,
                             const function<void(Alignment&)>& iteratee) const = 0;
 
-    /// Apply the filter to a read, counting a rejection.
+    /// Apply the filter to a read, counting a rejection. Within `for_each_read_below_floor`, pass
+    /// only the reads the filter drops for their mapping quality alone, counting nothing.
     ///
     /// Subclasses call this on each candidate read before handing it to fetch_span's iteratee.
     bool passes_filter(const Alignment& aln) const;
 
-    /// Count a read as fetched.
+    /// Count a read as fetched; within `for_each_read_below_floor`, count nothing.
     ///
     /// This is separate from passes_filter so a subclass can decide the order in which it filters
     /// and counts.

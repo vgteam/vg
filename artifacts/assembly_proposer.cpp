@@ -644,7 +644,9 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
     }
     const vector<pair<nid_t, nid_t>> ranges = id_ranges(in_window);
     map<string, TakenRead> taken;
-    parts.read_source->for_each_read_uncounted(ranges, [&](const SiteRead& read) {
+    // The reads the mapping quality floor drops, which are assembled and scored nowhere.
+    map<string, TakenRead> below_floor;
+    auto take = [&](const SiteRead& read, map<string, TakenRead>& into, bool scored) {
         const Alignment& aln = *read.aln;
         unordered_set<nid_t> nodes;
         for (const Mapping& mapping : aln.path().mapping()) {
@@ -654,17 +656,29 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
         for (const nid_t id : nodes) {
             on_window += in_window.contains(id) ? graph.get_length(graph.get_handle(id)) : 0;
         }
-        unit.spanned = unit.spanned || std::ranges::all_of(bounds, [&](nid_t id) {
+        unit.spanned = unit.spanned || (scored && std::ranges::all_of(bounds, [&](nid_t id) {
             return nodes.contains(id);
-        });
+        }));
         if (on_window < min_window_bases) {
             return;
         }
-        const auto [kept, first] = taken.try_emplace(aln.name());
+        const auto [kept, first] = into.try_emplace(aln.name());
         kept->second.several = !first;
         kept->second.sequence = aln.sequence();
         kept->second.quality = aln.quality();
-    });
+    };
+    parts.read_source->for_each_read_uncounted(
+        ranges, [&](const SiteRead& read) { take(read, taken, true); });
+    parts.read_source->for_each_read_below_floor(
+        ranges, [&](const SiteRead& read) { take(read, below_floor, false); });
+    // A read below the floor is taken where no record of it passes.
+    size_t added = 0;
+    for (auto& [read_name, read] : below_floor) {
+        const bool several = read.several;
+        if (taken.try_emplace(read_name, std::move(read)).second && !several) {
+            ++added;
+        }
+    }
     unit.name = file_safe(sites[unit.members.front()]->id);
     // For the report and the kept directory: each read's strand, phase set and the strands it
     // counts on at each site of the unit, and whether it was taken.
@@ -702,7 +716,8 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
             cerr << "[vg call] assembly unit " << unit.name << ": " << unit.members.size()
                  << " sites, reads " << lengths.size() << " bases " << bases << " N50 "
                  << n50_of(lengths) << " strand0 " << labelled[0] << " strand1 " << labelled[1]
-                 << " unlabelled " << unlabelled << " discarded-several " << several << endl;
+                 << " unlabelled " << unlabelled << " discarded-several " << several
+                 << " below-floor " << added << endl;
         }
     }
     std::erase_if(taken, [](const auto& read) { return read.second.several; });

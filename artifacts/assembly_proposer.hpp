@@ -145,8 +145,10 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  * across each. A unit's window is its sites' windows together.
  *
  * A read is taken where its one record has `min_window_bases` bases or more on the nodes of the
- * unit's window, each node counted once with all its bases, whatever its strand. A read is
- * written whole, with the bases its alignment leaves unaligned at either end.
+ * unit's window, each node counted once with all its bases, whatever its strand. The reads the
+ * read source drops for their mapping quality alone (`SiteReadSource::for_each_read_below_floor`)
+ * are taken the same way where no record of theirs passes; they are assembled and scored
+ * nowhere. A read is written whole, with the bases its alignment leaves unaligned at either end.
  *
  * ## The allele
  *
