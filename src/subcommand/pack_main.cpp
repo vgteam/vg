@@ -176,6 +176,10 @@ int main_pack(int argc, char** argv) {
         logger.error() << "-g cannot be used with -a" << endl;
     }
 
+    if (!packs_in.empty() && (!gam_in.empty() || !gaf_in.empty())) {
+        logger.error() << "Existing packs (-i) cannot be combined with alignment input (-g or -a)" << endl;
+    }
+
     if (packs_out.empty() && write_table == false && write_edge_table == false && write_qual_table == false) {
         logger.error() << "Output must be selected with -o, -d, -D or -u" << endl;
     }
