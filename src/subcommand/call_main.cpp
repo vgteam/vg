@@ -387,12 +387,14 @@ void help_call(char** argv) {
          << "  allele assembly:" << endl
          << "      --assemble-alleles    at a top-level snarl read consensus cannot take," << endl
          << "                            where a called haplotype's reads show a large" << endl
-         << "                            indel, assemble that haplotype's reads with" << endl
-         << "                            hifiasm (found on PATH) and offer the assembled" << endl
-         << "                            allele; needs --phased and --preset ont" << endl
+         << "                            indel, assemble the reads around it with hifiasm" << endl
+         << "                            (found on PATH), build each haplotype's allele" << endl
+         << "                            from the contigs laid along it, and offer it;" << endl
+         << "                            needs --phased and --preset ont" << endl
          << "      --assemble-keep DIR   debug: keep each assembly unit's hifiasm directory" << endl
-         << "                            in DIR/UNIT, with its site strands' bases and its" << endl
-         << "                            reads' strands, instead of removing it" << endl
+         << "                            in DIR/UNIT, with its site strands' bases, their" << endl
+         << "                            alleles and its reads' strands, instead of" << endl
+         << "                            removing it" << endl
          << "      --assemble-per-strand assemble each called haplotype's reads apart, the" << endl
          << "                            reads the read strand table puts on it, instead" << endl
          << "                            of all of a unit's reads together" << endl

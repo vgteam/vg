@@ -489,22 +489,38 @@ It runs in the same step as read consensus, before it.
    snarl, across the reference path and the neighbouring top-level snarls' called walks. Selected
    snarls whose windows share a node are one unit.
 3. **Assembly.** Each read with one record, of at least 1 kb on the unit's window, is taken,
-   whole, whatever its strand. The unit's reads are assembled once with hifiasm's ONT mode, and
-   its two haplotype contig sets (`asm.bp.hap1.p_ctg.gfa` and `asm.bp.hap2.p_ctg.gfa`) are taken.
-4. **Contig strands.** A contig's labelled reads are the reads hifiasm placed in it (its GFA `A`
-   lines) that have a strand, as the [GAF](#output-graph-and-gaf---graph-out---gaf-out) gives
-   it. Where their strands change along the contig, in the order the reads begin, the contig is
-   cut at the first read after each change. Each piece serves the strand of its labelled reads.
-   A contig with no labelled read serves the strand more of whose flank 31-mers it carries, in
-   either orientation: those that occur once in a strand's 100 kb on one side of a snarl of the
-   unit and nowhere in the other strand's. A contig with no evidence either way serves both
-   strands.
-5. **The allele.** Each snarl strand of the unit is cut out of a contig that serves it at the 31-mers that occur
-   once in the contig and once in the strand's bases around the snarl, in the longest chain that
-   goes forward in both. At each bound the cut is at the bound where the nearest anchor outside
-   it is followed base for base to the bound. Otherwise the strand's called bases fill from the
-   bound to the nearest anchor inside, and the contig is used from there; a strand with no such
-   anchor gets no allele.
+   whole, whatever its strand; so is each read the mapping quality floor drops, where no record
+   of it passes the floor, though it is scored nowhere. A read source that drops such reads as it
+   loads them, as one without an index does, gives none. The unit's reads are assembled once with
+   hifiasm's ONT mode, and its two haplotype contig sets (`asm.bp.hap1.p_ctg.gfa` and
+   `asm.bp.hap2.p_ctg.gfa`) are taken together. With `--assemble-per-strand`, each strand's
+   reads are assembled apart instead: those the [GAF](#output-graph-and-gaf---graph-out---gaf-out)
+   puts on the strand where all the unit's snarls share the read's phase set, and otherwise every
+   read on both; each strand's primary contigs (`asm.bp.p_ctg.gfa`) serve that strand.
+4. **Placement and strands.** A strand's guide is its bases before, at and after the snarl, the
+   snarl being the bases it is called as. Anchors are the 31-mers that occur exactly once in each
+   of the two strings compared. A contig is placed on a guide, in the orientation that gives more
+   anchors, by the longest chain of anchors that goes forward in both. The chain is cut where the
+   bases between consecutive anchors on its two sides differ by more than three times the shorter
+   and 50 kb; a piece with fewer than 50 anchors is dropped, and so is one whose one side spans
+   more than twice the other and more than 50 kb. The run of consecutive pieces with the most
+   anchors, not so stretched as a whole, places the contig. Each placed contig then serves one
+   strand: the assignment that maximises, over all contigs, the 31-mers a contig carries, in
+   either orientation, that are in its strand's guide and not the other's, plus, for each two
+   contigs given different strands, the guide positions both use as anchors. It starts from each
+   contig's better strand and moves the contig that gains most until no move gains. With
+   `--assemble-per-strand` each contig keeps the strand of its assembly.
+5. **The allele.** A strand's allele runs from the snarl's start to its end on the guide. The
+   contigs that serve the strand and reach into the snarl are taken in the order of their first
+   anchor; one whose last anchor is not past those of the contigs before it is dropped. Walking
+   from the snarl's start, each contig joins the allele: after the strand's called bases up to
+   the guide position its first base is placed at, where that is at or past the position reached
+   (a fill); at the base its last anchor at or before the snarl's start puts there, where the walk
+   has not left the start (a bound); at the base the previous contig ends on, by their chain of
+   anchors, where the two overlap end to end (a dovetail); and otherwise whole (an abutment). A
+   contig that reaches past the snarl's end ends at the base its first anchor at or past the end
+   puts there, and ends the walk; the strand's called bases fill the rest. A strand whose allele
+   has no contig base gets no allele.
 6. **The test.** The allele is placed on the strand's called walk as changes to its steps. Where
    either strand's changes hold an insertion or deletion of 50 bases or more, each strand's allele
    that differs from the bases the strand is called as is kept; otherwise neither is.
@@ -521,9 +537,13 @@ consensus as if it had not been selected. Records whose called genotype has an a
 carry `INFO/AS`.
 
 For debugging, `--assemble-keep DIR` keeps each unit's hifiasm directory as `DIR/UNIT`, named
-after the unit's first snarl, with the strands' bases before, at and after each snarl
-(`site_strands.fa`) and each read's strand, phase set and read sets (`reads.tsv`); with
-`--progress`, each unit's reads, contigs, the strands they serve and each cut are reported.
+after the unit's first snarl (with `--assemble-per-strand`, each strand's under it as `strand0` and
+`strand1`), with the strands' bases before, at and after each snarl (`site_strands.fa`), each
+strand's allele (`site_alleles.fa`), where each stretch of it comes from (`site_alleles.prov`:
+the allele, its range, `contig` or `fill`, the contig as placed or `called`, and the range there)
+and each read's strand, phase set and read sets (`reads.tsv`); with `--progress`, each unit's
+reads are reported, and for each snarl strand the contigs used, their junctions, the allele's
+contig and fill bases, and whether it was placed and kept.
 
 Known limit: at a snarl assembled at the start of a contig, where the strand begins inside a
 record's deletion, `artifacts/scripts/mosaic_to_path.py` reports that the strand does not have the
