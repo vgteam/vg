@@ -282,15 +282,16 @@ void write_gfa_piece_nodes(
 }
 
 // Custom version of graph_to_gfa() that uses write_gfa_piece_nodes()
-// instead of write_gfa_nodes().
+// instead of write_gfa_nodes(). Build the path lines with the given number of
+// threads.
 void write_chopped_gfa(
     const handlegraph::PathHandleGraph& graph, const PieceDirectory& directory,
-    const std::string& name_prefix, std::ostream& out
+    const std::string& name_prefix, size_t threads, std::ostream& out
 ) {
     write_gfa_header(&graph, out);
     write_gfa_piece_nodes(graph, directory, name_prefix, out);
     write_gfa_edges(&graph, out);
-    write_gfa_paths(&graph, out);
+    write_gfa_paths(&graph, out, {}, false, true, threads);
 }
 
 void write_to_file(const std::string& filename, const std::function<void(std::ostream&)>& writer, Logger& logger) {
@@ -395,7 +396,7 @@ int main_dedup(int argc, char** argv) {
             logger.info() << "Writing the GFA to " << config.gfa_output << std::endl;
         }
         write_to_file(config.gfa_output, [&](std::ostream& out) {
-            write_chopped_gfa(*graph, directory, config.name_prefix, out);
+            write_chopped_gfa(*graph, directory, config.name_prefix, omp_get_max_threads(), out);
         }, logger);
         if (config.verbose) {
             logger.info() << "Wrote the GFA in " << (gbwt::readTimer() - checkpoint) << " seconds" << std::endl;
