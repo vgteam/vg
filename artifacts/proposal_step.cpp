@@ -388,10 +388,25 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
         // not.
         AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
         const StringAlignerParams& aligner = consensus.get_options().consensus.aligner;
+        // Once a site is genotyped, each read of its region is held whole for each allele it was
+        // realigned to: they are let go, unless the GAF of the reads moved onto the rebuilt
+        // alleles is written, which needs them.
+        auto let_go = [&](SiteProposals& one) {
+            if (keep_realigned) {
+                return;
+            }
+            for (AlleleProposal& proposal : one.proposals) {
+                proposal.realigned.reset();
+            }
+            if (one.site) {
+                one.site->alleles.realigned.clear();
+            }
+        };
         auto build = [&](SiteProposals& one) {
             calculator.set_counted_fetches(false);
             build_site(parts, splicer, dispatched.top_level, aligner, one);
             calculator.set_counted_fetches(true);
+            let_go(one);
         };
         Selection selected = select(parts, splicer, consensus, assembly, nullptr, &dispatched);
         assembled = assembly.propose(parts, dispatched.candidates, std::move(selected.assembly),
@@ -433,6 +448,7 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
                 ahead->start(k);
             }
             build_site(parts, splicer, dispatched.top_level, aligner, assembled[to_build[k]]);
+            let_go(assembled[to_build[k]]);
         }
         calculator.set_reads_ahead(nullptr);
         calculator.set_counted_fetches(true);

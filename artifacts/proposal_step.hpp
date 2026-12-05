@@ -162,6 +162,11 @@ public:
     /// Get what the commit did.
     const CommitCounts& counts() const { return counted; }
 
+    /// Set whether the reads realigned to each assembled allele are kept once its site is
+    /// genotyped. Writing a GAF with the reads moved onto the rebuilt alleles (`--gaf-out`) needs
+    /// them, and nothing else reads them then. They are kept unless this says otherwise.
+    void set_keep_realigned(bool keep) { keep_realigned = keep; }
+
 private:
     /// Make the one site that `proposed.run`, of `sites`, becomes, with what each strand is
     /// called as across the run and each proposal as its alleles, and genotype it, into
@@ -182,6 +187,7 @@ private:
                   vector<SiteProposals>& proposed);
 
     CommitCounts counted;
+    bool keep_realigned = true;
     /// The record keys of the sites filed again with read consensus's proposals, and with
     /// assembly's.
     vector<size_t> changed;
