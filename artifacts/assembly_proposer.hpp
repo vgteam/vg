@@ -320,8 +320,8 @@ private:
     /// Write the reads of `unit` to a directory of its own.
     void prepare(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit);
 
-    /// Assemble the reads of `assembly`, one of a unit's, in its directory.
-    void assemble(Assembly& assembly) const;
+    /// Assemble the reads of `assembly`, one of a unit's, in its directory, on `threads` threads.
+    void assemble(Assembly& assembly, int threads) const;
 
     /// Build each site strand's allele of `unit` from its assembly, place it, keep it where it
     /// has a large indel, and align the region's reads to the site's kept alleles. Add each

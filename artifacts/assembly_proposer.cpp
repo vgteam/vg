@@ -1,4 +1,8 @@
 #include <algorithm>
+#include <system_error>
+#include <mutex>
+#include <condition_variable>
+#include <cmath>
 #include <array>
 #include <functional>
 #include <numeric>
@@ -39,8 +43,41 @@ static constexpr size_t min_window_bases = 1000;
 /// either side, and the anchors of a cut are found in these bases.
 static constexpr size_t realign_flank = 100000;
 static constexpr size_t flank_max = realign_flank;
-/// The threads the assembler runs on.
+/// The fewest threads the assembler runs on.
 static constexpr int assembler_threads = 4;
+
+/// The threads that programs run at once share. Each program takes its threads before it starts,
+/// in the order the programs are numbered, and gives them back when it ends.
+class ThreadBudget {
+public:
+    explicit ThreadBudget(int threads) : available(threads) {}
+
+    /// Wait until every program before `turn` has taken its threads and `threads` are free, and
+    /// take them.
+    void take(size_t turn, int threads) {
+        std::unique_lock<std::mutex> lock(guard);
+        changed.wait(lock, [&]() { return next == turn && available >= threads; });
+        available -= threads;
+        ++next;
+        lock.unlock();
+        changed.notify_all();
+    }
+
+    /// Give `threads` back.
+    void give_back(int threads) {
+        {
+            std::lock_guard<std::mutex> lock(guard);
+            available += threads;
+        }
+        changed.notify_all();
+    }
+
+private:
+    std::mutex guard;
+    std::condition_variable changed;
+    int available;
+    size_t next = 0;
+};
 
 struct AssemblyProposer::StrandWalks {
     /// The top-level site a walk enters at each node, as the node is read on entering, and
@@ -852,10 +889,43 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
             jobs.push_back(&assembly);
         }
     }
-    const int at_once = std::max(1, omp_get_max_threads() / assembler_threads);
-#pragma omp parallel for num_threads(at_once) schedule(dynamic, 1)
+    // An assembly takes time that grows faster than its reads, and the assembler makes the same
+    // contigs on any number of threads. So each assembly gets a share of the threads in
+    // proportion to the square of the size of its reads file, no fewer than `assembler_threads`,
+    // and the assemblies start largest first, each when its threads are free: the largest, which
+    // the others would otherwise wait for, runs on the most threads.
+    const int threads = std::max(omp_get_max_threads(), assembler_threads);
+    vector<double> weights(jobs.size(), 0.0);
+    double total_weight = 0.0;
     for (size_t j = 0; j < jobs.size(); ++j) {
-        assemble(*jobs[j]);
+        std::error_code missing;
+        for (const char* name : {"/reads.fq", "/reads.fa"}) {
+            const uintmax_t size = std::filesystem::file_size(jobs[j]->directory + name, missing);
+            if (!missing) {
+                weights[j] = (double)size * (double)size;
+                break;
+            }
+        }
+        total_weight += weights[j];
+    }
+    vector<size_t> turns(jobs.size());
+    std::iota(turns.begin(), turns.end(), 0);
+    std::ranges::stable_sort(turns, std::greater<>(), [&](size_t j) { return weights[j]; });
+    vector<int> job_threads(jobs.size(), assembler_threads);
+    for (size_t j = 0; j < jobs.size(); ++j) {
+        if (total_weight > 0.0) {
+            job_threads[j] = std::clamp((int)std::lround(threads * weights[j] / total_weight),
+                                        assembler_threads, threads);
+        }
+    }
+    ThreadBudget budget(threads);
+    const int at_once = std::max(1, threads / assembler_threads);
+#pragma omp parallel for num_threads(at_once) schedule(dynamic, 1)
+    for (size_t turn = 0; turn < turns.size(); ++turn) {
+        const size_t j = turns[turn];
+        budget.take(turn, job_threads[j]);
+        assemble(*jobs[j], job_threads[j]);
+        budget.give_back(job_threads[j]);
     }
     // Each unit's windows and contigs are let go once its alleles are made.
     for (auto unit = units.begin(); unit != units.end(); unit = units.erase(unit)) {
@@ -1059,10 +1129,10 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
     }
 }
 
-void AssemblyProposer::assemble(Assembly& assembly) const {
+void AssemblyProposer::assemble(Assembly& assembly, int threads) const {
     const bool qualities = std::filesystem::exists(assembly.directory + "/reads.fq");
     assembly.ran = run_program(ExternalProgram{
-        .arguments = {AssemblyOptions::assembler, "--ont", "-t", std::to_string(assembler_threads), "-f0",
+        .arguments = {AssemblyOptions::assembler, "--ont", "-t", std::to_string(threads), "-f0",
                       "-o", "asm", qualities ? "reads.fq" : "reads.fa"},
         .directory = assembly.directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log"});
 }
