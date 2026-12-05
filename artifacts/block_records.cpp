@@ -664,7 +664,23 @@ shared_ptr<FlatRun> BlockRecordWriter::align_flat(
             if (!aligned && !anchored && flat_wide_cells > flat_aligner.max_cells) {
                 StringAlignerParams wide = flat_aligner;
                 wide.max_cells = flat_wide_cells;
-                std::scoped_lock lock(flat_wide_lock);
+                // Wait for a turn, and give it back however the alignment ends.
+                {
+                    std::unique_lock lock(flat_wide_lock);
+                    flat_wide_ended.wait(lock,
+                                         [&]() { return flat_wide_running < FLAT_WIDE_AT_ONCE; });
+                    ++flat_wide_running;
+                }
+                struct Turn {
+                    const BlockRecordWriter& writer;
+                    ~Turn() {
+                        {
+                            std::scoped_lock lock(writer.flat_wide_lock);
+                            --writer.flat_wide_running;
+                        }
+                        writer.flat_wide_ended.notify_one();
+                    }
+                } turn{*this};
                 aligned = align(s, strand.sequence, wide);
             }
             if (!aligned && anchors) {

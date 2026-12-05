@@ -3,6 +3,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -324,8 +325,8 @@ public:
      * gives it corners, at the least cost inside the region they guide, widened by
      * `FLAT_GUIDE_MARGIN` (see `align_guided`). Its gaps are then moved as far left as they go
      * without leaving the first base of the run. An alignment that does not fit the aligner's
-     * cells is made again with up to `flat_wide_cells`, one such alignment at a time, since the
-     * aligner keeps a byte for each cell. Where that does not fit either and `anchors` is given,
+     * cells is made again with up to `flat_wide_cells`, at most `FLAT_WIDE_AT_ONCE` such
+     * alignments at a time, since the aligner keeps a byte for each cell. Where that does not fit either and `anchors` is given,
      * the strand is aligned between the anchors that `anchors` returns for it, from the strand's
      * index and sequence and the reference (see `align_anchored`). With `anchored`, it is aligned
      * between them straight away.
@@ -420,10 +421,16 @@ private:
                                      .long_gap_open = 162,
                                      .long_gap_extend = 3};
     /// The most cells of a band that `align_flat` traces for an alignment that does not fit
-    /// those of `flat_aligner`, and the lock that one such alignment at a time holds. A site
-    /// with a deletion of 10,000 of its 14,000 reference bases needs 140 million cells.
+    /// those of `flat_aligner`. A site with a deletion of 10,000 of its 14,000 reference bases
+    /// needs 140 million cells.
     size_t flat_wide_cells = (size_t)1 << 30;
+    /// The most such alignments made at once, each tracing up to `flat_wide_cells` bytes.
+    static constexpr size_t FLAT_WIDE_AT_ONCE = 8;
+    /// The alignments that do not fit `flat_aligner`'s cells being made now, and what guards
+    /// the count and tells a waiting thread that one has ended.
+    mutable size_t flat_wide_running = 0;
     mutable std::mutex flat_wide_lock;
+    mutable std::condition_variable flat_wide_ended;
     /// The selected gRef fragments, if any.
     const RouteFragments* route_fragments = nullptr;
     /// What the writer has done with flat records, for the report.
