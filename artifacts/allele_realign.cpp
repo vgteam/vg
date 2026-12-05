@@ -25,15 +25,15 @@ void write_read(ostream& out, const string& name, const string& sequence, const 
     out << '\n';
 }
 
-/// Write `reads` to a file in `directory`, the read numbered `k` in `order` under the name `k`:
-/// as FASTQ where every read has qualities, and as FASTA otherwise. Return the file's name in
-/// `directory`, or nothing where it could not be written.
+/// Write the reads numbered `begin` to `end` in `order` of `reads` to a file in `directory`, the
+/// read numbered `k` under the name `k`: as FASTQ where every read has qualities, and as FASTA
+/// otherwise. Return the file's name in `directory`, or nothing where it could not be written.
 static optional<string> write_reads(const string& directory, const vector<Alignment>& reads,
                                     const vector<size_t>& order, size_t begin, size_t end) {
     const bool qualities = std::ranges::all_of(reads, [](const Alignment& read) {
         return read.quality().size() == read.sequence().size() && !read.sequence().empty();
     });
-    const string name = qualities ? "reads.fq" : "reads.fa";
+    const string name = "reads_" + to_string(begin) + (qualities ? ".fq" : ".fa");
     std::ofstream out(directory + "/" + name);
     for (size_t k = begin; k < end; ++k) {
         const Alignment& read = reads[order[k]];
@@ -43,24 +43,26 @@ static optional<string> write_reads(const string& directory, const vector<Alignm
 }
 
 /// Align the reads in `reads_file`, each named by its number, to the allele whose graph and
-/// indexes are in `directory`, with giraffe, and put each read's alignment in `aligned` by its
-/// number, where it has one. Return false where giraffe fails, with `error` saying why.
-static bool run_giraffe(const RealignParams& params, const string& directory,
+/// indexes are in `directory`, with giraffe on `threads` threads, and put each read's alignment
+/// in `aligned` by its number, where it has one. Runs on other reads of the same directory can
+/// run at once. Return false where giraffe fails, with `error` saying why.
+static bool run_giraffe(const RealignParams& params, size_t threads, const string& directory,
                         const string& reads_file, size_t reads,
                         vector<optional<Alignment>>& aligned, string& error) {
+    const string output = reads_file.substr(0, reads_file.find('.')) + ".gam";
     ExternalProgram giraffe{.arguments = {params.vg, "giraffe", "-Z", "allele.gbz", "-d",
                                           "allele.dist", "-m", "allele.min", "-z",
-                                          "allele.zipcodes", "-t", to_string(params.threads),
+                                          "allele.zipcodes", "-t", to_string(threads),
                                           "-f", reads_file, "-o", "gam", "-b", "r10"},
                             .directory = directory,
-                            .stdout_file = "aligned.gam",
-                            .stderr_file = "giraffe.err"};
+                            .stdout_file = output,
+                            .stderr_file = output + ".err"};
     const ExternalProgramResult result = run_program(giraffe);
     if (!result.ok()) {
         error = result.error;
         return false;
     }
-    std::ifstream in(directory + "/aligned.gam");
+    std::ifstream in(directory + "/" + output);
     vg::io::for_each<Alignment>(in, [&](Alignment& alignment) {
         const size_t k = std::stoul(alignment.name());
         if (k < reads && alignment.path().mapping_size() > 0 && !aligned[k]) {
@@ -118,46 +120,96 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
         }
     }
     std::ranges::sort(order, {}, [&](size_t k) -> const string& { return reads[k].name(); });
-    out.by_allele.resize(alleles.size());
+    // Each allele is aligned to once: an allele equal to one before it has its alignments.
+    vector<size_t> first_of(alleles.size());
+    // For each allele aligned to: its directory with its graph and indexes, each read's alignment
+    // by its number, and what went wrong.
+    struct Target {
+        size_t allele = 0;
+        string directory;
+        vector<optional<Alignment>> aligned;
+        string error;
+    };
+    vector<Target> targets;
     for (size_t a = 0; a < alleles.size(); ++a) {
-        // An allele equal to one before it has the same alignments.
-        const auto same = std::find(alleles.begin(), alleles.begin() + a, alleles[a]);
-        if (same != alleles.begin() + a) {
-            out.by_allele[a] = out.by_allele[same - alleles.begin()];
+        first_of[a] = (size_t)(std::find(alleles.begin(), alleles.begin() + a, alleles[a])
+                               - alleles.begin());
+        if (first_of[a] == a) {
+            Target& target = targets.emplace_back();
+            target.allele = a;
+            target.directory = temp_file::create_directory();
+            target.aligned.resize(order.size());
+            build_indexes(params, target.directory, alleles[a], target.error);
+        }
+    }
+    // The runs of giraffe: each allele's reads in batches.
+    const size_t batch = params.batch_reads > 0 ? params.batch_reads
+                                                 : std::max<size_t>(order.size(), 1);
+    vector<RealignTask> tasks;
+    vector<string> errors;
+    vector<pair<size_t, size_t>> task_of;
+    for (size_t t = 0; t < targets.size(); ++t) {
+        if (!targets[t].error.empty()) {
             continue;
         }
-        const string directory = temp_file::create_directory();
-        vector<optional<Alignment>> aligned(order.size());
-        bool ran = build_indexes(params, directory, alleles[a], out.error);
-        // The reads go to giraffe in one run, each read under its number among all of them.
-        // Giraffe's memory follows the reads its threads hold at once, not the reads of the
-        // file, and its reader hands out few reads at once at first, so that a run of few reads
-        // leaves most threads idle.
-        const size_t batch = std::max<size_t>(order.size(), 1);
-        for (size_t begin = 0; ran && begin < order.size(); begin += batch) {
-            const size_t end = std::min(order.size(), begin + batch);
-            const optional<string> reads_file = write_reads(directory, reads, order, begin, end);
+        for (size_t begin = 0; begin < order.size(); begin += batch) {
+            task_of.emplace_back(t, begin);
+        }
+    }
+    errors.resize(task_of.size());
+    for (size_t i = 0; i < task_of.size(); ++i) {
+        const auto [t, begin] = task_of[i];
+        const size_t end = std::min(order.size(), begin + batch);
+        tasks.push_back(RealignTask{end - begin, [&, i, t, begin, end](size_t threads) {
+            Target& target = targets[t];
+            const optional<string> reads_file =
+                write_reads(target.directory, reads, order, begin, end);
             if (!reads_file) {
-                out.error = "could not write the reads in " + directory;
-                ran = false;
-                break;
+                errors[i] = "could not write the reads in " + target.directory;
+                return;
             }
-            ran = run_giraffe(params, directory, *reads_file, order.size(), aligned, out.error);
+            run_giraffe(params, threads, target.directory, *reads_file, order.size(),
+                        target.aligned, errors[i]);
+        }});
+    }
+    if (params.run_tasks) {
+        params.run_tasks(tasks);
+    } else {
+        for (RealignTask& task : tasks) {
+            task.run(params.threads);
         }
-        temp_file::remove(directory);
-        if (!ran) {
-            out.by_allele.clear();
-            break;
+    }
+    for (Target& target : targets) {
+        temp_file::remove(target.directory);
+        if (out.error.empty()) {
+            out.error = target.error;
         }
+    }
+    for (const string& error : errors) {
+        if (out.error.empty()) {
+            out.error = error;
+        }
+    }
+    if (!out.error.empty()) {
+        return out;
+    }
+    out.by_allele.resize(alleles.size());
+    for (Target& target : targets) {
+        map<string, Alignment>& aligned_to = out.by_allele[target.allele];
         for (size_t k = 0; k < order.size(); ++k) {
-            if (aligned[k]) {
-                Alignment& alignment = *aligned[k];
+            if (target.aligned[k]) {
+                Alignment& alignment = *target.aligned[k];
                 const Alignment& read = reads[order[k]];
                 alignment.set_name(read.name());
                 alignment.set_mapping_quality(std::min(alignment.mapping_quality(),
                                                        read.mapping_quality()));
-                out.by_allele[a].emplace(read.name(), std::move(alignment));
+                aligned_to.emplace(read.name(), std::move(alignment));
             }
+        }
+    }
+    for (size_t a = 0; a < alleles.size(); ++a) {
+        if (first_of[a] != a) {
+            out.by_allele[a] = out.by_allele[first_of[a]];
         }
     }
     return out;

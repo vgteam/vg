@@ -76,6 +76,61 @@ TEST_CASE("A read with more than one record is not aligned", "[.][allele_realign
     REQUIRE(aligned.at("low").mapping_quality() == 5);
 }
 
+TEST_CASE("Reads aligned in runs of a few, in any order, are aligned as in one run",
+          "[.][allele_realign_vg]") {
+    const char* vg = std::getenv("VG_REALIGN_VG");
+    if (vg == nullptr) {
+        SUCCEED("VG_REALIGN_VG is not set");
+        return;
+    }
+    std::mt19937 generator(11);
+    auto random_bases = [&](size_t length) {
+        string bases;
+        for (size_t i = 0; i < length; ++i) {
+            bases += "ACGT"[generator() % 4];
+        }
+        return bases;
+    };
+    const string allele = random_bases(20000);
+    // The second allele has an insertion, and the third is the first again.
+    const string inserted = allele.substr(0, 9000) + random_bases(300) + allele.substr(9000);
+    const vector<string> alleles{allele, inserted, allele};
+    vector<Alignment> reads;
+    for (size_t i = 0; i < 7; ++i) {
+        Alignment& read = reads.emplace_back();
+        read.set_name("read" + std::to_string(i));
+        read.set_sequence(inserted.substr(1500 * i, 4000));
+        read.set_mapping_quality(60);
+    }
+    const Realigned whole = realign_reads(alleles, reads, RealignParams{.vg = vg});
+    REQUIRE(whole.error.empty());
+    // Runs of two reads, run last first, each on one thread.
+    size_t runs = 0;
+    RealignParams params{.vg = vg, .batch_reads = 2};
+    params.run_tasks = [&](vector<RealignTask>& tasks) {
+        runs = tasks.size();
+        for (auto task = tasks.rbegin(); task != tasks.rend(); ++task) {
+            task->run(1);
+        }
+    };
+    const Realigned batched = realign_reads(alleles, reads, params);
+    REQUIRE(batched.error.empty());
+    // Two alleles aligned to, each in four runs.
+    REQUIRE(runs == 8);
+    REQUIRE(batched.by_allele.size() == alleles.size());
+    for (size_t a = 0; a < alleles.size(); ++a) {
+        REQUIRE(batched.by_allele[a].size() == whole.by_allele[a].size());
+        // The time giraffe took over a read is all that differs.
+        for (const auto& [name, alignment] : whole.by_allele[a]) {
+            const Alignment& other = batched.by_allele[a].at(name);
+            REQUIRE(other.path().SerializeAsString() == alignment.path().SerializeAsString());
+            REQUIRE(other.sequence() == alignment.sequence());
+            REQUIRE(other.score() == alignment.score());
+            REQUIRE(other.mapping_quality() == alignment.mapping_quality());
+        }
+    }
+}
+
 TEST_CASE("Reads are aligned to recorded alleles", "[.][allele_realign_cases]") {
     // A line naming the case, its reads as FASTQ, their mapping qualities (name and value, one a
     // line), and the file of each allele with flanks, as FASTA of one line.
