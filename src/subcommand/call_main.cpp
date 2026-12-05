@@ -395,7 +395,8 @@ void help_call(char** argv) {
          << "                            in DIR/UNIT, with its site strands' bases, their" << endl
          << "                            alleles and its reads' strands, instead of" << endl
          << "                            removing it" << endl
-         << "      --assemble-per-strand assemble each called haplotype's reads apart, the" << endl
+         << "      --assemble-per-strand" << endl
+         << "                            assemble each called haplotype's reads apart, the" << endl
          << "                            reads the read strand table puts on it, instead" << endl
          << "                            of all of a unit's reads together" << endl
          << "  read scoring:" << endl
