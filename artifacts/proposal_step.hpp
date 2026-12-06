@@ -34,6 +34,22 @@ optional<Traversal> join_walks(const vector<StagedSite*>& sites, const SiteRun& 
 void place_on_walk(const HandleGraph& graph, const optional<Traversal>& walk,
                    const StringAlignerParams& aligner, AlleleProposal& allele);
 
+/// Return whether one phase orders the strands of `a` and `b`: their render phases in `phases`
+/// have one contig, phase set, ploidy and nested strand.
+bool same_phase(const PhaseTable& phases, const StagedSite& a, const StagedSite& b);
+
+/// Return whether the members of `run`, of `sites`, can be one site: each is placed on the
+/// reference and in the nesting tree as the first is, with its ploidy, and has a reference
+/// allele where a reference path visits it.
+bool placed_alike(const vector<StagedSite*>& sites, const SiteRun& run);
+
+/// Add to `found` the record key of each edit site of `edits_on` (by node ID) inside a node of
+/// the junctions of `run`, each once, and return whether a change is called at one of them: its
+/// render phase, or its genotype where it has none, has an allele other than its reference one.
+bool edits_between(const HandleGraph& graph, const PhaseTable& phases,
+                   const unordered_map<nid_t, vector<const StagedSite*>>& edits_on,
+                   const SiteRun& run, vector<size_t>& found);
+
 /// What the commit did, for the report.
 struct CommitCounts {
     /// Runs of several snarls that were treated: each is to become one site.

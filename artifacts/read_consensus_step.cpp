@@ -130,14 +130,8 @@ vector<ReadConsensusStep::Run> ReadConsensusStep::find_runs(const Parts& parts,
         return alone[i].measured && alone[i].longest <= max_bases;
     };
     // Two sites can be in one run where one phase orders the strands of both.
-    auto same_phase = [&](size_t a, size_t b) {
-        const LinkageCollector::PhaseCall* first = parts.phase_table->rendered(
-            snarls[a]->record_key);
-        const LinkageCollector::PhaseCall* second = parts.phase_table->rendered(
-            snarls[b]->record_key);
-        return first->contig == second->contig && first->phase_set == second->phase_set
-               && first->ploidy == second->ploidy
-               && first->nested_strand == second->nested_strand;
+    auto phased_alike = [&](size_t a, size_t b) {
+        return same_phase(*parts.phase_table, *snarls[a], *snarls[b]);
     };
     unordered_map<handle_t, size_t> by_start;
     for (size_t i = 0; i < snarls.size(); ++i) {
@@ -186,7 +180,7 @@ vector<ReadConsensusStep::Run> ReadConsensusStep::find_runs(const Parts& parts,
                 return true;
             },
             nodes, bases);
-        if (reached && same_phase(i, found) && !follows[found]) {
+        if (reached && phased_alike(i, found) && !follows[found]) {
             next[i] = found;
             follows[found] = 1;
             nodes_after[i] = nodes;
@@ -461,52 +455,13 @@ ReadConsensusStep::RunFinding ReadConsensusStep::examine_run(const Parts& parts,
 
 bool ReadConsensusStep::can_merge(const Parts& parts, const vector<StagedSite*>& snarls,
                                   const Run& run, RunFinding& found) const {
-    const StagedSite& first = *snarls[run.members.front()];
-    for (const size_t i : run.members) {
-        const StagedSite& member = *snarls[i];
-        // The one site is placed on the reference as its first member is, and has a reference
-        // allele where every member has one.
-        if (member.reference.path_name != first.reference.path_name
-            || member.reference.offset != first.reference.offset
-            || member.reference.no_reference != first.reference.no_reference
-            || member.placement.level != first.placement.level
-            || member.placement.parent_record_key != first.placement.parent_record_key
-            || member.ploidy != first.ploidy
-            || (member.alleles.ref_allele < 0 && !member.reference.no_reference)) {
-            return false;
-        }
-    }
-    // An edit site inside a node between two members is no member, and what is called at it is
-    // not in the strands' called sequences. The run is left as it is where one has a change
-    // called.
-    for (const vector<handle_t>& junction : run.junctions) {
-        for (const handle_t& node : junction) {
-            const auto on_node = edit_sites_on.find(parts.graph->get_id(node));
-            if (on_node == edit_sites_on.end()) {
-                continue;
-            }
-            for (const StagedSite* edit : on_node->second) {
-                vector<int> carried = edit->genotype;
-                if (const LinkageCollector::PhaseCall* phase =
-                        parts.phase_table->rendered(edit->record_key)) {
-                    carried = {phase->trav_first};
-                    if (phase->ploidy != 1) {
-                        carried.push_back(phase->trav_second);
-                    }
-                }
-                if (std::ranges::any_of(carried, [&](int allele) {
-                        return allele != edit->alleles.ref_allele;
-                    })) {
-                    return false;
-                }
-                if (std::ranges::find(found.edits_between, edit->record_key)
-                    == found.edits_between.end()) {
-                    found.edits_between.push_back(edit->record_key);
-                }
-            }
-        }
-    }
-    return true;
+    // The one site is placed on the reference as its first member is, and has a reference
+    // allele where every member has one. An edit site inside a node between two members is no
+    // member, and what is called at it is not in the strands' called sequences. The run is left
+    // as it is where one has a change called.
+    return placed_alike(snarls, run)
+           && !edits_between(*parts.graph, *parts.phase_table, edit_sites_on, run,
+                             found.edits_between);
 }
 
 void ReadConsensusStep::index_edit_sites(const Parts& parts) {

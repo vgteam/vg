@@ -487,7 +487,18 @@ It runs in the same step as read consensus, before it.
    unaligned end of 50 bases or more there.
 2. **Units.** A strand's read window is the nodes its called walk takes within 300 kb of the
    snarl, across the reference path and the neighbouring top-level snarls' called walks. Selected
-   snarls whose windows share a node are one unit.
+   snarls whose windows share a node are one unit. A unit of several snarls is one site across
+   its run: the top-level snarls of one chain from its first snarl to its last, those between
+   them included, where from each snarl the chain goes on, through nodes every walk of the chain
+   takes, to the next one's start bound, every node it reaches is in the unit's windows, no
+   top-level snarl without a phase and a call lies between, the run can be
+   [one site](#a-run-as-one-site) (one phase set, ploidy and placement), and each strand that
+   crosses one of its snarls crosses them all. A strand's window across the run is its walk from
+   the first snarl's start bound to the last one's end bound, with the window before the first
+   snarl and after the last, and its called bases are the strand's bases along that walk, a
+   change called at an edit site between two snarls among them. The unit's reads are also those
+   on the walk across the run. Where the run cannot be formed, keeps no allele (step 6) or cannot
+   be made again, each snarl of the unit is taken on its own, from the same contigs.
 3. **Assembly.** Each read with one record, of at least 1 kb on the unit's window, is taken,
    whole, whatever its strand; so is each read the mapping quality floor drops, where no record
    of it passes the floor, though it is scored nowhere. A read source that drops such reads as it
@@ -499,7 +510,8 @@ It runs in the same step as read consensus, before it.
    quality floor among them, on both; each strand's primary contigs (`asm.bp.p_ctg.gfa`) serve
    that strand. A unit whose snarls do not all share one phase set is assembled together.
 4. **Placement and strands.** A strand's guide is its bases before, at and after the snarl, the
-   snarl being the bases it is called as. Anchors are the 31-mers that occur exactly once in each
+   snarl being the bases it is called as; for a unit of several snarls, before, across and after
+   its run. Anchors are the 31-mers that occur exactly once in each
    of the two strings compared. A contig is placed on a guide, in the orientation that gives more
    anchors, by the longest chain of anchors that goes forward in both. The chain is cut where the
    bases between consecutive anchors on its two sides differ by more than three times the shorter
@@ -543,13 +555,20 @@ It runs in the same step as read consensus, before it.
 
 The snarl is then made again with its reference allele, each strand's called allele and the kept
 alleles, genotyped, and filed in place of the old one, as a [run of one](#a-run-as-one-site); the
-snarls under it are removed. A snarl that keeps no allele, or is not made again, is given to read
+snarls under it are removed. A unit made one site is made from the reference across its run, each
+strand's called bases across it and the kept alleles, and filed in place of the run's first snarl
+as a [run](#a-run-as-one-site): its other snarls, those between them, the snarls under any of
+them and the edit sites between them are removed, so what was called between the selected snarls
+is in the one site's alleles. Where a unit has several snarls, vg reports on standard error how
+many units were made one site, the top-level snarls their runs hold and how many of those were not
+selected, and how many units were left to their snarls, by reason. A snarl that keeps no allele, or is not made again, is given to read
 consensus as if it had not been selected. Records whose called genotype has an assembled allele
 carry `INFO/AS`.
 
 For debugging, `--assemble-keep DIR` keeps each unit's hifiasm directory as `DIR/UNIT`, named
 after the unit's first snarl (with `--assemble-per-strand`, each strand's under it as `strand0` and
-`strand1`), with the strands' bases before, at and after each snarl (`site_strands.fa`), each
+`strand1`), with the strands' bases before, at and after each snarl and, for a unit of several,
+its run, named `FIRST..LAST` (`site_strands.fa`), each
 strand's allele (`site_alleles.fa`), where each stretch of it comes from (`site_alleles.prov`:
 the allele, its range, `contig` or `fill`, the contig as placed or `called`, and the range there)
 and each read's strand, phase set and read sets (`reads.tsv`); with `--progress`, each unit's

@@ -69,7 +69,47 @@ struct AssemblyCounts {
     size_t refused = 0;
     /// Sites whose reads could not be aligned to their kept alleles, which keep none.
     size_t realign_failed = 0;
+    /// Units of two or more selected sites; those made one site across their run, the top-level
+    /// sites those runs hold, and those of them that were not selected.
+    size_t several = 0;
+    size_t merged = 0;
+    size_t run_sites = 0;
+    size_t between = 0;
+    /// Units of two or more selected sites left to their sites, by why (`SpanRefusal`).
+    array<size_t, 6> apart{};
 };
+
+/// Why the selected sites of a unit are not made one site across their run.
+enum class SpanRefusal {
+    /// They are not on one chain, in order, within the unit's window.
+    chain,
+    /// A top-level site with no phase or call lies between two of them.
+    uncalled,
+    /// Two sites of the run differ in their phase set, ploidy or placement.
+    phase,
+    /// A strand has a walk across some of the sites but not all, or none crosses the run.
+    walk,
+    /// The run keeps no allele.
+    none_kept,
+    /// The run's site could not be made.
+    not_made
+};
+
+/**
+ * Return the run of top-level sites from the first of `selected` to the last, in the order of
+ * their chain, with every site between them, or nothing, with `refusal` set, where there is
+ * none. Sites are indices: each has an end bound in `ends` and is named by its start bound in
+ * `starts`, as the chain reads them. From each selected site the walk goes from its end bound
+ * to the next site's start bound through nodes that every walk of the chain takes
+ * (`walk_to_next_site`, at most `max_bases` bases), and on across that site, until it comes to
+ * a selected site. It stops at a start bound in `uncalled`, a site with no call, and where the
+ * next start bound is not in `window`, the nodes of the unit's window.
+ */
+optional<SiteRun> chain_run(const HandleGraph& graph, const vector<handle_t>& ends,
+                            const unordered_map<handle_t, size_t>& starts,
+                            const unordered_set<handle_t>& uncalled,
+                            const vector<size_t>& selected, const unordered_set<nid_t>& window,
+                            size_t max_bases, SpanRefusal& refusal);
 
 /// The visits of one read to the steps of a walk, by step index, and the steps at which it has
 /// a large indel.
@@ -142,6 +182,19 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  * `min_share`). The selected sites whose read windows (below) share a node are
  * one unit, assembled once.
  *
+ * ## A unit of several sites
+ *
+ * A unit of several sites is one site across its run (`chain_run`): the top-level sites from its
+ * first site to its last along their chain, with every one between, where they can be one site
+ * (`placed_alike`, `same_phase`) and each strand that crosses one of its sites crosses them all.
+ * A strand's window across the run is its walk from the first site's start bound to the last
+ * site's end bound, with its bases along the reference path and its walk across each site, the
+ * changes called at edit sites among them, the first site's window before it and the last's
+ * after it. The unit's reads are also those on that walk. The run is scaffolded, placed, kept and
+ * aligned to as one site, and is made, as a run, by the caller's `build`. Where the run cannot be
+ * formed, keeps no allele, or is not made, each site of the unit is proposed on its own, from the
+ * same contigs.
+ *
  * ## The reads of a strand
  *
  * The window of a strand at a site is the nodes its walk takes from `flank` bases
@@ -212,23 +265,26 @@ public:
     };
 
     /**
-     * Select among `sites` those whose reads show a large indel, and group them into units.
+     * Select among `sites` those whose reads show a large indel, and group them into units. Find
+     * the run of each unit of several sites.
      *
      * @param top_level The top-level sites with a phase and a call, whose strand walks make up
-     * the strands' whole walks.
+     * the strands' whole walks. `sites` are among them, in their order.
      */
     Selection select(const Parts& parts, const AlleleSplicer& splicer,
                      const vector<StagedSite*>& top_level, const vector<StagedSite*>& sites);
 
     /**
      * Assemble the units of `selection`, made by `select` from `sites`, and propose the alleles
-     * kept.
+     * kept. A unit with a run is proposed as one site across it, which `build` makes; where the
+     * run keeps no allele or `build` makes no site, its sites are proposed one by one.
      *
-     * @return The proposals of each site that keeps any, as a run of one whose member is its
-     * index in `sites`.
+     * @return The proposals of each run that keeps any and is made, and of each site that keeps
+     * any, its members as indices in the `top_level` given to `select`.
      */
     vector<SiteProposals> propose(const Parts& parts, const vector<StagedSite*>& sites,
-                                  Selection&& selection);
+                                  Selection&& selection,
+                                  const function<void(SiteProposals&)>& build);
 
 private:
     /// The strands' walks across the top-level sites of a contig.
@@ -239,6 +295,13 @@ private:
     struct Unit;
     /// An assembly of a unit's reads.
     struct Assembly;
+    /// The run of a unit of several sites, made one site.
+    struct Span;
+
+    /// Give each unit of several sites of `selected`, of `top_level`, its span where it has one,
+    /// and count why where it has none.
+    void find_spans(const Parts& parts, const AlleleSplicer& splicer,
+                    const vector<StagedSite*>& top_level, Selected& selected);
 
     /// Return the window of strand `strand` at `site`, or nothing where the strand does not
     /// cross the site.
@@ -260,21 +323,30 @@ private:
     /// has a large indel, and align the region's reads to the site's kept alleles. Add each
     /// site's kept proposals to `proposed`.
     void finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
-                vector<SiteProposals>& proposed);
+                vector<SiteProposals>& proposed, const function<void(SiteProposals&)>& build);
 
-    /// Return the records of the reads that can be scored at `site` against an allele aligned to
-    /// with flanks from `windows`: every record on the nodes either strand's walk takes within
-    /// `realign_flank` bases of the site, of each read with a record on the
-    /// site's nodes.
-    vector<Alignment> region_of(const Parts& parts, const StagedSite& site,
+    /// Place each strand's allele of `built` on its called walk in `both`, from `start` to
+    /// `end`, keep those `strands_to_propose` keeps, align the reads scored at `scored` to them,
+    /// and return them as proposals for `record_key`. `label` names the site in the report.
+    vector<AlleleProposal> propose_strands(const Parts& parts, const string& unit_name,
+                                           const string& label, size_t record_key,
+                                           const vector<const StagedSite*>& scored,
+                                           const handle_t& start, const handle_t& end,
+                                           const array<optional<Window>, 2>& both,
+                                           const array<optional<ScaffoldedAllele>, 2>& built);
+
+    /// Return the records of the reads that can be scored at the sites `scored`, made one site,
+    /// against an allele aligned to with flanks from `windows`: every record on the nodes either
+    /// strand's walk takes within `realign_flank` bases of the site, of each read with a record
+    /// on the nodes of the sites' walks or the strands' walks across them.
+    vector<Alignment> region_of(const Parts& parts, const vector<const StagedSite*>& scored,
                                 const array<optional<Window>, 2>& windows) const;
 
-    /// Align `region`, the records of the reads of `site`'s region, to each of `site`'s
-    /// proposals in `proposals` with flanks from `windows`, and set their `realigned`. Remove the
-    /// site's proposals where that fails.
-    void realign(const Parts& parts, const StagedSite& site,
-                 const array<optional<Window>, 2>& windows, const vector<Alignment>& region,
-                 vector<AlleleProposal>& proposals);
+    /// Align `region`, the records of the reads of a site's region, to each of its proposals in
+    /// `proposals` with flanks from `windows`, and set their `realigned`. Remove the proposals
+    /// where that fails.
+    void realign(const Parts& parts, const array<optional<Window>, 2>& windows,
+                 const vector<Alignment>& region, vector<AlleleProposal>& proposals);
 
     AssemblyOptions options;
     AssemblyCounts counted;

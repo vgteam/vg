@@ -740,5 +740,131 @@ TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with 
     temp_file::remove(directory);
 }
 
+TEST_CASE("Two snarls the reads assemble to insertions are filed as one site with the snarl "
+          "between them", "[read_consensus_step][assembly_proposer]") {
+    // Three snarls in a chain, 1-4, 4-7 and 7-10, each a choice of two single bases, with long
+    // nodes between them. The sample has 200 bases after node 2's A and 200 after node 8's A.
+    auto make_three = [](bdsg::HashGraph& graph) {
+        std::mt19937 random(29);
+        auto bases = [&](size_t length) {
+            string seq;
+            for (size_t i = 0; i < length; ++i) {
+                seq += "ACGT"[random() % 4];
+            }
+            return seq;
+        };
+        const vector<string> sequences{bases(1500), "A", "T", bases(800), "C", "G", bases(800),
+                                       "A", "T", bases(1500)};
+        for (size_t i = 0; i < sequences.size(); ++i) {
+            graph.create_handle(sequences[i], (nid_t)i + 1);
+        }
+        for (const auto& [from, to] : vector<pair<nid_t, nid_t>>{
+                 {1, 2}, {1, 3}, {2, 4}, {3, 4}, {4, 5}, {4, 6}, {5, 7}, {6, 7}, {7, 8}, {7, 9},
+                 {8, 10}, {9, 10}}) {
+            graph.create_edge(graph.get_handle(from), graph.get_handle(to));
+        }
+    };
+    bdsg::HashGraph graph;
+    make_three(graph);
+    auto node = [&](nid_t id) { return graph.get_sequence(graph.get_handle(id)); };
+    const string first = inserted_bases();
+    string second;
+    {
+        std::mt19937 random(7);
+        for (size_t i = 0; i < 200; ++i) {
+            second += "ACGT"[random() % 4];
+        }
+    }
+    // hifiasm is a script on PATH that writes one contig across both insertions.
+    const string directory = temp_file::create_directory();
+    {
+        ofstream script(directory + "/hifiasm");
+        script << "#!/bin/sh\nprintf 'S\\tctg1\\t%s\\n' '" << node(1) << "A" << first << node(4)
+               << "C" << node(7) << "A" << second << node(10)
+               << "' > asm.bp.hap1.p_ctg.gfa\ncp asm.bp.hap1.p_ctg.gfa asm.bp.p_ctg.gfa\n";
+    }
+    chmod((directory + "/hifiasm").c_str(), 0755);
+    const string path = getenv("PATH") != nullptr ? getenv("PATH") : "";
+    setenv("PATH", (directory + ":" + path).c_str(), 1);
+    // Every read ends in an insertion, so none spans either outer snarl: some come from the left
+    // flank, some go from the first insertion to the second, across the middle snarl, and some
+    // go on from the second to the right flank.
+    vector<Alignment> reads;
+    for (size_t i = 0; i < 6; ++i) {
+        const size_t bases = 1300 + 20 * i;
+        Alignment left;
+        Alignment middle;
+        Alignment right;
+        auto add_mapping = [](Alignment& aln, nid_t id, size_t offset) {
+            Mapping* mapping = aln.mutable_path()->add_mapping();
+            mapping->mutable_position()->set_node_id(id);
+            mapping->mutable_position()->set_offset((int64_t)offset);
+            return mapping;
+        };
+        auto insert = [](Mapping* mapping, const string& inserted) {
+            Edit* edit = mapping->add_edit();
+            edit->set_to_length((int32_t)inserted.size());
+            edit->set_sequence(inserted);
+        };
+        auto match = [](Mapping* mapping, size_t length) {
+            Edit* edit = mapping->add_edit();
+            edit->set_from_length((int32_t)length);
+            edit->set_to_length((int32_t)length);
+        };
+        left.set_name("l" + std::to_string(i));
+        match(add_mapping(left, 1, node(1).size() - bases), bases);
+        Mapping* into = add_mapping(left, 2, 0);
+        match(into, 1);
+        insert(into, first);
+        left.set_sequence(node(1).substr(node(1).size() - bases) + "A" + first);
+        middle.set_name("m" + std::to_string(i));
+        Mapping* from = add_mapping(middle, 4, 0);
+        insert(from, first);
+        match(from, node(4).size());
+        match(add_mapping(middle, 5, 0), 1);
+        match(add_mapping(middle, 7, 0), node(7).size());
+        Mapping* to = add_mapping(middle, 8, 0);
+        match(to, 1);
+        insert(to, second);
+        middle.set_sequence(first + node(4) + "C" + node(7) + "A" + second);
+        right.set_name("r" + std::to_string(i));
+        Mapping* out = add_mapping(right, 10, 0);
+        insert(out, second);
+        match(out, bases);
+        right.set_sequence(second + node(10).substr(0, bases));
+        for (Alignment* aln : {&left, &middle, &right}) {
+            aln->set_quality(string(aln->sequence().size(), (char)30));
+            aln->set_mapping_quality(60);
+            reads.push_back(*aln);
+        }
+    }
+    ReadConsensusOptions options;
+    const Called called = call_graph(
+        make_three, {{1, 2, 4, 5, 7, 8, 10}, {1, 3, 4, 6, 7, 9, 10}, {1, 2, 4, 5, 7, 8, 10},
+                     {1, 3, 4, 6, 7, 9, 10}},
+        reads, options, false, true, false);
+    CAPTURE(called.report);
+    REQUIRE(called.committed.assembled_filed == 1);
+    REQUIRE(called.report.find("1 units of several snarls, 1 made one site across their run, "
+                               "holding 3 top-level snarls, 1 of them not selected")
+            != string::npos);
+    // The one site runs from the first snarl's start bound to the last one's end bound, and an
+    // ALT has both insertions.
+    const string record = record_of(called.records, ">1>10");
+    REQUIRE(!record.empty());
+    stringstream alts(field(record, 4));
+    bool both = false;
+    for (string alt; getline(alts, alt, ',');) {
+        both = both || alt.size() == field(record, 3).size() + first.size() + second.size();
+    }
+    REQUIRE(both);
+    REQUIRE((";" + field(record, 7) + ";").find(";AS;") != string::npos);
+    for (const string id : {">1>4", ">4>7", ">7>10"}) {
+        REQUIRE(record_of(called.records, id).empty());
+    }
+    setenv("PATH", path.c_str(), 1);
+    temp_file::remove(directory);
+}
+
 }
 }

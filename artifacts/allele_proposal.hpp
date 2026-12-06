@@ -69,6 +69,9 @@ struct SiteProposals {
     vector<size_t> edits_between;
     /// The proposals, each for the first member's record key.
     vector<AlleleProposal> proposals;
+    /// What each strand is called as across the run, where the proposer gives it, as the walk
+    /// the strand takes with changes to its steps; otherwise the commit spells it.
+    vector<AlleleProposal> called;
     /// The site with the proposals as alleles, genotyped, once the commit has made it.
     optional<StagedSite> site;
     /// The proposals the site has as a walk with changes, and as bases alone.

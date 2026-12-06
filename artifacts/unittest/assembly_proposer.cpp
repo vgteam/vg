@@ -8,6 +8,7 @@
 #include "../regenotype.hpp"
 #include "support/staged_nested_sites.hpp"
 
+#include <bdsg/hash_graph.hpp>
 #include <bdsg/overlays/path_position_overlays.hpp>
 
 #include <map>
@@ -185,6 +186,62 @@ TEST_CASE("Each strand's reads are assembled apart only where they can be told a
     }
     SECTION("Without per-strand assembly every unit is assembled together") {
         REQUIRE(!assembled_apart(false, 7, diploid));
+    }
+}
+
+TEST_CASE("The selected sites of a unit make one run along their chain, with the sites between",
+          "[assembly_proposer]") {
+    // Three sites in a chain, 1-4, 4-7 and 7-10, each a choice of two single bases.
+    bdsg::HashGraph graph;
+    const vector<string> sequences{"GATTACA", "A", "T", "CCGGA", "C", "G", "TTGCA", "A", "C",
+                                   "GGCAT"};
+    for (size_t i = 0; i < sequences.size(); ++i) {
+        graph.create_handle(sequences[i], (nid_t)i + 1);
+    }
+    for (const auto& [from, to] : vector<pair<nid_t, nid_t>>{
+             {1, 2}, {1, 3}, {2, 4}, {3, 4}, {4, 5}, {4, 6}, {5, 7}, {6, 7}, {7, 8}, {7, 9},
+             {8, 10}, {9, 10}}) {
+        graph.create_edge(graph.get_handle(from), graph.get_handle(to));
+    }
+    auto handle = [&](nid_t id) { return graph.get_handle(id); };
+    const vector<handle_t> ends{handle(4), handle(7), handle(10)};
+    unordered_map<handle_t, size_t> starts{{handle(1), 0}, {handle(4), 1}, {handle(7), 2}};
+    const unordered_set<handle_t> none;
+    unordered_set<nid_t> window;
+    for (nid_t id = 1; id <= 10; ++id) {
+        window.insert(id);
+    }
+    SpanRefusal why = SpanRefusal::walk;
+    SECTION("The run holds the site between the selected ones, whatever order they are given in") {
+        for (const vector<size_t>& selected : {vector<size_t>{0, 2}, vector<size_t>{2, 0}}) {
+            const optional<SiteRun> run = chain_run(graph, ends, starts, none, selected, window,
+                                                    1000, why);
+            REQUIRE(run);
+            REQUIRE(run->members == vector<size_t>{0, 1, 2});
+            REQUIRE(run->junctions
+                    == vector<vector<handle_t>>{{handle(4)}, {handle(7)}});
+        }
+    }
+    SECTION("Neighbouring selected sites are a run of two") {
+        const optional<SiteRun> run = chain_run(graph, ends, starts, none, {1, 2}, window, 1000,
+                                                why);
+        REQUIRE(run);
+        REQUIRE(run->members == vector<size_t>{1, 2});
+    }
+    SECTION("A site with no call between them keeps them apart") {
+        starts.erase(handle(4));
+        const unordered_set<handle_t> uncalled{handle(4)};
+        REQUIRE(!chain_run(graph, ends, starts, uncalled, {0, 2}, window, 1000, why));
+        REQUIRE(why == SpanRefusal::uncalled);
+    }
+    SECTION("A site whose start bound is outside the unit's window keeps them apart") {
+        window.erase(7);
+        REQUIRE(!chain_run(graph, ends, starts, none, {0, 2}, window, 1000, why));
+        REQUIRE(why == SpanRefusal::chain);
+    }
+    SECTION("A junction of more bases than allowed keeps them apart") {
+        REQUIRE(!chain_run(graph, ends, starts, none, {0, 2}, window, 3, why));
+        REQUIRE(why == SpanRefusal::chain);
     }
 }
 

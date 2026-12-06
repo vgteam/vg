@@ -93,6 +93,23 @@ struct AssemblyProposer::Unit {
     /// The unit's name for its report and kept directory: its first site's id, made safe for a
     /// file name.
     string name;
+    /// The index of each member in the top-level sites.
+    vector<size_t> top_members;
+    /// The run of a unit of several sites, where they can be one site.
+    unique_ptr<Span> span;
+};
+
+struct AssemblyProposer::Span {
+    /// The run, its members as indices in the top-level sites, and those sites in its order.
+    SiteRun run;
+    vector<const StagedSite*> sites;
+    /// The record keys of the edit sites inside the nodes of the junctions.
+    vector<size_t> edits_between;
+    /// Each strand's window across the run, from the first site's start bound to the last
+    /// site's end bound.
+    array<optional<Window>, 2> windows;
+    /// The name of the run in the report and the kept files.
+    string label;
 };
 
 void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
@@ -484,6 +501,82 @@ struct AssemblyProposer::Selected {
     map<size_t, Unit> units;
 };
 
+optional<SiteRun> chain_run(const HandleGraph& graph, const vector<handle_t>& ends,
+                            const unordered_map<handle_t, size_t>& starts,
+                            const unordered_set<handle_t>& uncalled,
+                            const vector<size_t>& selected, const unordered_set<nid_t>& window,
+                            size_t max_bases, SpanRefusal& refusal) {
+    const unordered_set<size_t> wanted(selected.begin(), selected.end());
+    // From each selected site, the sites passed up to the next selected one, that one last, and
+    // the junctions before each.
+    unordered_map<size_t, SiteRun> onward;
+    unordered_set<size_t> followed;
+    bool stopped_uncalled = false;
+    for (const size_t from : selected) {
+        SiteRun hops;
+        size_t at = from;
+        while (hops.members.size() <= starts.size()) {
+            vector<handle_t> nodes;
+            size_t bases = 0;
+            size_t found = at;
+            const bool reached = walk_to_next_site(
+                graph, ends[at], max_bases,
+                [&](const handle_t& node) {
+                    const auto starting = starts.find(node);
+                    if (starting == starts.end() || starting->second == at) {
+                        return false;
+                    }
+                    found = starting->second;
+                    return true;
+                },
+                nodes, bases);
+            if (!reached) {
+                stopped_uncalled = stopped_uncalled || uncalled.contains(nodes.back());
+                break;
+            }
+            if (!window.contains(graph.get_id(nodes.back()))) {
+                break;
+            }
+            hops.junctions.push_back(std::move(nodes));
+            hops.members.push_back(found);
+            if (wanted.contains(found)) {
+                followed.insert(found);
+                onward[from] = std::move(hops);
+                break;
+            }
+            at = found;
+        }
+    }
+    // The run starts at the one selected site no other is followed by, and goes on until every
+    // selected site is in it.
+    vector<size_t> heads;
+    for (const size_t site : selected) {
+        if (!followed.contains(site)) {
+            heads.push_back(site);
+        }
+    }
+    SiteRun run;
+    if (heads.size() == 1) {
+        run.members.push_back(heads.front());
+        size_t reached = 1;
+        for (auto next = onward.find(heads.front()); next != onward.end();
+             next = onward.find(run.members.back())) {
+            run.members.insert(run.members.end(), next->second.members.begin(),
+                               next->second.members.end());
+            run.junctions.insert(run.junctions.end(), next->second.junctions.begin(),
+                                 next->second.junctions.end());
+            if (++reached > selected.size()) {
+                break;
+            }
+        }
+        if (reached == selected.size()) {
+            return run;
+        }
+    }
+    refusal = stopped_uncalled ? SpanRefusal::uncalled : SpanRefusal::chain;
+    return std::nullopt;
+}
+
 AssemblyProposer::Selection::Selection() = default;
 AssemblyProposer::Selection::Selection(Selection&&) noexcept = default;
 AssemblyProposer::Selection& AssemblyProposer::Selection::operator=(Selection&&) noexcept = default;
@@ -557,18 +650,190 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
         }
     }
     map<size_t, Unit>& units = selection.held->units;
+    unordered_map<const StagedSite*, size_t> top_index;
+    for (size_t t = 0; t < top_level.size(); ++t) {
+        top_index[top_level[t]] = t;
+    }
     for (size_t k = 0; k < selected.size(); ++k) {
         Unit& unit = units[root(k)];
         unit.members.push_back(selected[k]);
+        unit.top_members.push_back(top_index.at(sites[selected[k]]));
         unit.windows.push_back(std::move(windows[k]));
     }
     counted.units = units.size();
+    find_spans(parts, splicer, top_level, *selection.held);
     return selection;
+}
+
+void AssemblyProposer::find_spans(const Parts& parts, const AlleleSplicer& splicer,
+                                  const vector<StagedSite*>& top_level, Selected& selected) {
+    if (std::ranges::none_of(selected.units, [](const auto& unit) {
+            return unit.second.members.size() > 1;
+        })) {
+        return;
+    }
+    const PathPositionHandleGraph& graph = *parts.graph;
+    // The top-level sites by their bounds, the start bounds of the top-level sites with no phase
+    // or call, and the edit sites on each node.
+    vector<handle_t> ends;
+    unordered_map<handle_t, size_t> starts;
+    for (size_t t = 0; t < top_level.size(); ++t) {
+        ends.push_back(parts.sites->get_site_end(top_level[t]->net));
+        starts[parts.sites->get_site_start(top_level[t]->net)] = t;
+    }
+    unordered_set<handle_t> uncalled;
+    unordered_map<nid_t, vector<const StagedSite*>> edits_on;
+    parts.staged_sites->for_each([&](StagedSite& site) {
+        if (parts.sites->is_edit(site.net)) {
+            if (!site.dropped && !site.alleles.walks.empty()) {
+                for (const handle_t& node : site.alleles.walks.front()) {
+                    edits_on[graph.get_id(node)].push_back(&site);
+                }
+            }
+        } else if (site.placement.level == 0) {
+            const handle_t start = parts.sites->get_site_start(site.net);
+            if (!starts.contains(start)) {
+                uncalled.insert(start);
+            }
+        }
+    });
+    for (auto& [first, unit] : selected.units) {
+        if (unit.members.size() < 2) {
+            continue;
+        }
+        ++counted.several;
+        auto refuse = [&](SpanRefusal why) { ++counted.apart[(size_t)why]; };
+        unordered_set<nid_t> window;
+        for (const array<optional<Window>, 2>& both : unit.windows) {
+            for (const optional<Window>& strand : both) {
+                if (strand) {
+                    window.insert(strand->nodes.begin(), strand->nodes.end());
+                }
+            }
+        }
+        SpanRefusal why = SpanRefusal::chain;
+        const optional<SiteRun> run = chain_run(graph, ends, starts, uncalled, unit.top_members,
+                                                window, flank_bases, why);
+        if (!run) {
+            refuse(why);
+            continue;
+        }
+        bool alike = placed_alike(top_level, *run);
+        for (size_t m = 1; alike && m < run->members.size(); ++m) {
+            alike = same_phase(*parts.phase_table, *top_level[run->members[m - 1]],
+                               *top_level[run->members[m]]);
+        }
+        if (!alike) {
+            refuse(SpanRefusal::phase);
+            continue;
+        }
+        auto span = std::make_unique<Span>();
+        span->run = *run;
+        for (const size_t t : run->members) {
+            span->sites.push_back(top_level[t]);
+        }
+        const StagedSite& head = *span->sites.front();
+        const StagedSite& tail = *span->sites.back();
+        auto position = [&](size_t t) {
+            return (size_t)(std::ranges::find(unit.top_members, t) - unit.top_members.begin());
+        };
+        const array<optional<Window>, 2>& head_windows = unit.windows[position(run->members.front())];
+        const array<optional<Window>, 2>& tail_windows = unit.windows[position(run->members.back())];
+        bool walked = graph.has_path(head.reference.path_name);
+        for (int strand = 0; strand < 2 && walked; ++strand) {
+            const size_t crossing = std::ranges::count_if(unit.windows, [&](const auto& both) {
+                return both[strand].has_value();
+            });
+            if (crossing == 0) {
+                continue;
+            }
+            walked = crossing == unit.windows.size();
+            // The strand's walk across the run: its walk across each site, with the junctions.
+            Traversal expected;
+            for (size_t m = 0; walked && m < run->members.size(); ++m) {
+                Traversal walk;
+                StepSequences steps;
+                walked = splicer.strand_walk(*span->sites[m], strand, walk, steps)
+                         && walk.size() >= 2;
+                if (m > 0) {
+                    expected.insert(expected.end(), run->junctions[m - 1].begin() + 1,
+                                    run->junctions[m - 1].end());
+                }
+                expected.insert(expected.end(), walk.begin() + (m > 0 ? 1 : 0), walk.end());
+            }
+            if (!walked) {
+                break;
+            }
+            // The window across the run: the first site's, its walk followed to the last site's
+            // end bound with the strand's bases, and the last site's flank after it.
+            Window across = *head_windows[strand];
+            walked = across.walk.size() <= expected.size()
+                     && std::equal(across.walk.begin(), across.walk.end(), expected.begin());
+            size_t next = across.walk.size();
+            walk_on(graph, splicer, selected.walks.entered, selected.walks.edits_on,
+                    graph.get_path_handle(head.reference.path_name), across.walk.back(), strand,
+                    &head, [&](handle_t node, const string& bases) {
+                        if (!walked || next >= expected.size() || node != expected[next]) {
+                            walked = false;
+                            return false;
+                        }
+                        across.walk.push_back(node);
+                        across.steps.push_back(bases);
+                        return ++next < expected.size();
+                    });
+            walked = walked && next == expected.size();
+            if (!walked) {
+                break;
+            }
+            const Window& last = *tail_windows[strand];
+            across.after = last.after;
+            across.end_bound = last.end_bound;
+            // Its nodes are those of every site's window and of the walk, each once.
+            unordered_set<nid_t> seen;
+            vector<nid_t> nodes;
+            vector<nid_t> near;
+            auto add = [&](vector<nid_t>& into, nid_t id) {
+                if (seen.insert(id).second) {
+                    into.push_back(id);
+                }
+            };
+            for (const array<optional<Window>, 2>& both : unit.windows) {
+                for (const nid_t id : both[strand]->nodes) {
+                    add(nodes, id);
+                }
+            }
+            for (const handle_t& node : across.walk) {
+                add(nodes, graph.get_id(node));
+            }
+            seen.clear();
+            for (const array<optional<Window>, 2>& both : unit.windows) {
+                for (const nid_t id : both[strand]->near) {
+                    add(near, id);
+                }
+            }
+            for (const handle_t& node : across.walk) {
+                add(near, graph.get_id(node));
+            }
+            across.nodes = std::move(nodes);
+            across.near = std::move(near);
+            span->windows[strand] = std::move(across);
+        }
+        if (!walked || (!span->windows[0] && !span->windows[1])) {
+            refuse(SpanRefusal::walk);
+            continue;
+        }
+        // A change called at an edit site between two sites is in the strands' bases across the
+        // run, so it does not keep the sites apart.
+        edits_between(graph, *parts.phase_table, edits_on, span->run, span->edits_between);
+        span->label = head.id + ".." + tail.id;
+        unit.span = std::move(span);
+    }
 }
 
 vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
                                                 const vector<StagedSite*>& sites,
-                                                Selection&& selection) {
+                                                Selection&& selection,
+                                                const function<void(SiteProposals&)>& build) {
     vector<SiteProposals> proposed;
     if (!selection.held) {
         return proposed;
@@ -590,7 +855,7 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
     }
     // Each unit's windows and contigs are let go once its alleles are made.
     for (auto unit = units.begin(); unit != units.end(); unit = units.erase(unit)) {
-        finish(parts, sites, unit->second, proposed);
+        finish(parts, sites, unit->second, proposed, build);
     }
     std::ranges::sort(proposed, {}, [](const SiteProposals& run) { return run.run.members.front(); });
     return proposed;
@@ -645,6 +910,14 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
                 in_window.insert(both[strand]->nodes.begin(), both[strand]->nodes.end());
                 bounds.insert(graph.get_id(both[strand]->walk.front()));
                 bounds.insert(graph.get_id(both[strand]->walk.back()));
+            }
+        }
+    }
+    // A unit made one site also takes the reads on the strands' walks across its run.
+    if (unit.span) {
+        for (const optional<Window>& across : unit.span->windows) {
+            if (across) {
+                in_window.insert(across->nodes.begin(), across->nodes.end());
             }
         }
     }
@@ -790,15 +1063,18 @@ void AssemblyProposer::assemble(Assembly& assembly) const {
         .directory = assembly.directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log"});
 }
 
-vector<Alignment> AssemblyProposer::region_of(const Parts& parts, const StagedSite& site,
+vector<Alignment> AssemblyProposer::region_of(const Parts& parts,
+                                              const vector<const StagedSite*>& scored,
                                               const array<optional<Window>, 2>& windows) const {
     const HandleGraph& graph = *parts.graph;
     // The site's nodes, which the reads scored at it visit, and the nodes near it.
     unordered_set<nid_t> on_site;
     unordered_set<nid_t> near;
-    for (const Traversal& walk : site.alleles.walks) {
-        for (const handle_t& node : walk) {
-            on_site.insert(graph.get_id(node));
+    for (const StagedSite* site : scored) {
+        for (const Traversal& walk : site->alleles.walks) {
+            for (const handle_t& node : walk) {
+                on_site.insert(graph.get_id(node));
+            }
         }
     }
     for (const optional<Window>& window : windows) {
@@ -840,10 +1116,13 @@ static string called_bases(const StepSequences& steps) {
 }
 
 void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
-                              vector<SiteProposals>& proposed) {
+                              vector<SiteProposals>& proposed,
+                              const function<void(SiteProposals&)>& build) {
     const PathPositionHandleGraph& graph = *parts.graph;
-    // Each site's strands' alleles, scaffolded from the unit's contigs.
+    // Each site's strands' alleles, scaffolded from the unit's contigs, and those across the
+    // unit's run.
     vector<array<optional<ScaffoldedAllele>, 2>> scaffolded(unit.members.size());
+    array<optional<ScaffoldedAllele>, 2> across;
     if (!unit.directory.empty()) {
         // The haplotype contigs of an assembly of all the unit's reads, or the primary contigs
         // of each strand's, which serve that strand.
@@ -872,17 +1151,22 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
                 + " sites: " + std::to_string(contigs.size()) + " haplotype contigs; "
                 + (unit.spanned ? "a read spans the unit" : "no read spans the unit")
                 + (unit.unseparated ? "; strands not separable, assembled together" : ""));
-            for (size_t k = 0; k < unit.members.size(); ++k) {
+            auto scaffold = [&](const array<optional<Window>, 2>& windows) {
                 array<optional<ScaffoldGuide>, 2> guides;
                 for (int strand = 0; strand < 2; ++strand) {
-                    if (const optional<Window>& window = unit.windows[k][strand]) {
+                    if (const optional<Window>& window = windows[strand]) {
                         guides[strand] = ScaffoldGuide{window->before, called_bases(window->steps),
                                                        window->after};
                     }
                 }
-                if (!contigs.empty()) {
-                    scaffolded[k] = scaffold_alleles(guides, contigs);
-                }
+                return contigs.empty() ? array<optional<ScaffoldedAllele>, 2>()
+                                       : scaffold_alleles(guides, contigs);
+            };
+            for (size_t k = 0; k < unit.members.size(); ++k) {
+                scaffolded[k] = scaffold(unit.windows[k]);
+            }
+            if (unit.span) {
+                across = scaffold(unit.span->windows);
             }
         }
         if (!options.keep_directory.empty()) {
@@ -892,15 +1176,22 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
             ofstream fasta(unit.directory + "/site_strands.fa");
             ofstream alleles(unit.directory + "/site_alleles.fa");
             ofstream provenance(unit.directory + "/site_alleles.prov");
-            for (size_t k = 0; k < unit.members.size(); ++k) {
+            // A unit made one site has its run last.
+            const size_t written = unit.members.size() + (unit.span ? 1 : 0);
+            for (size_t k = 0; k < written; ++k) {
+                const bool run = k == unit.members.size();
+                const array<optional<Window>, 2>& windows = run ? unit.span->windows
+                                                                : unit.windows[k];
+                const array<optional<ScaffoldedAllele>, 2>& built = run ? across : scaffolded[k];
                 for (int strand = 0; strand < 2; ++strand) {
-                    const string label = sites[unit.members[k]]->id + "_strand" + std::to_string(strand);
-                    if (const optional<Window>& window = unit.windows[k][strand]) {
+                    const string label = (run ? unit.span->label : sites[unit.members[k]]->id)
+                                         + "_strand" + std::to_string(strand);
+                    if (const optional<Window>& window = windows[strand]) {
                         fasta << '>' << label << "_before\n" << window->before << '\n'
                               << '>' << label << "_called\n" << called_bases(window->steps) << '\n'
                               << '>' << label << "_after\n" << window->after << '\n';
                     }
-                    if (const optional<ScaffoldedAllele>& allele = scaffolded[k][strand]) {
+                    if (const optional<ScaffoldedAllele>& allele = built[strand]) {
                         alleles << '>' << label << '\n' << allele->bases << '\n';
                         for (const ScaffoldInterval& stretch : allele->provenance) {
                             provenance << label << '\t' << stretch.from << '\t' << stretch.to << '\t'
@@ -929,97 +1220,147 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
         // The assembler's work is let go once its contigs are read.
         temp_file::remove(unit.directory);
     }
+    if (unit.span) {
+        // The unit as one site across its run, which is proposed where it keeps an allele and is
+        // made.
+        const Span& span = *unit.span;
+        const StagedSite& first = *span.sites.front();
+        SiteProposals run{.run = span.run, .edits_between = span.edits_between};
+        run.proposals = propose_strands(
+            parts, unit.name, span.label, first.record_key, span.sites,
+            parts.sites->get_site_start(first.net),
+            parts.sites->get_site_end(span.sites.back()->net), span.windows, across);
+        SpanRefusal why = SpanRefusal::none_kept;
+        if (!run.proposals.empty()) {
+            // What each strand is called as across the run: its bases across the window, with
+            // the changes called at the edit sites between the sites.
+            for (int strand = 0; strand < 2; ++strand) {
+                if (const optional<Window>& window = span.windows[strand]) {
+                    AlleleProposal called{.record_key = first.record_key, .strand = strand,
+                                          .allele = called_bases(window->steps),
+                                          .walk = window->walk};
+                    for (size_t i = 0; i < window->walk.size(); ++i) {
+                        const string node = graph.get_sequence(window->walk[i]);
+                        if (window->steps[i] != node) {
+                            called.edits.push_back(AlleleEdit{.step = i, .at = 0,
+                                                              .removed = node.size(),
+                                                              .added = window->steps[i]});
+                        }
+                    }
+                    run.called.push_back(std::move(called));
+                }
+            }
+            build(run);
+            why = SpanRefusal::not_made;
+        }
+        if (run.site) {
+            ++counted.merged;
+            counted.run_sites += span.run.members.size();
+            counted.between += span.run.members.size() - unit.members.size();
+            proposed.push_back(std::move(run));
+            return;
+        }
+        ++counted.apart[(size_t)why];
+    }
     for (size_t k = 0; k < unit.members.size(); ++k) {
         const StagedSite& site = *sites[unit.members[k]];
-        const array<optional<Window>, 2>& both = unit.windows[k];
-        vector<AlleleProposal> proposals;
-        // Each strand's allele and where it is placed on the strand's called walk.
-        array<optional<Placement>, 2> placements;
-        string alleles[2];
-        // Whether each strand's allele differs from the bases it is called as, those of its
-        // steps.
-        array<bool, 2> differs{false, false};
-        for (int strand = 0; strand < 2; ++strand) {
-            if (!both[strand]) {
-                continue;
-            }
-            const Window& window = *both[strand];
-            const string called = called_bases(window.steps);
-            // An allele no contig gives a base is not proposed.
-            const optional<ScaffoldedAllele>& built = scaffolded[k][strand];
-            const bool assembled = built && built->contig_bases > 0;
-            optional<Placement> placed;
-            if (assembled) {
-                placed = place_on_called_walk(graph, window.walk,
-                                              parts.sites->get_site_start(site.net),
-                                              parts.sites->get_site_end(site.net), built->bases);
-            }
-            if (options.report) {
-                cerr << "[vg call] assembly unit " << unit.name << " site " << site.id
-                     << " strand " << strand << ": before " << window.before.size() << " called "
-                     << called.size() << " after " << window.after.size() << " contigs ";
-                if (built && !built->contigs.empty()) {
-                    for (size_t i = 0; i < built->contigs.size(); ++i) {
-                        cerr << (i == 0 ? "" : ",") << built->contigs[i];
-                    }
-                    cerr << " junctions ";
-                    for (size_t i = 0; i < built->junctions.size(); ++i) {
-                        cerr << (i == 0 ? "" : ",") << junction_name(built->junctions[i]);
-                    }
-                } else {
-                    cerr << "none";
-                }
-                cerr << " contig-bases " << (built ? built->contig_bases : 0) << " fill-bases "
-                     << (built ? built->fill_bases : 0) << " allele "
-                     << (assembled ? std::to_string(built->bases.size()) : string("none")) << ' '
-                     << (placed ? "placed" : "refused") << endl;
-            }
-            if (!placed) {
-                ++counted.refused;
-            } else {
-                ++counted.alleles;
-                differs[strand] = built->bases != called;
-                alleles[strand] = built->bases;
-                placements[strand] = std::move(placed);
-            }
-        }
-        const array<bool, 2> kept = strands_to_propose(placements, differs);
-        if (options.report) {
-            for (int strand = 0; strand < 2; ++strand) {
-                if (placements[strand]) {
-                    cerr << "[vg call] assembly unit " << unit.name << " site " << site.id
-                         << " strand " << strand << ": "
-                         << (kept[strand] ? "kept" : "dropped")
-                         << (differs[strand] ? "" : " same-as-called") << endl;
-                }
-            }
-        }
-        for (int strand = 0; strand < 2; ++strand) {
-            if (!placements[strand]) {
-                continue;
-            }
-            if (!kept[strand]) {
-                ++counted.dropped;
-                continue;
-            }
-            ++counted.kept;
-            proposals.push_back(AlleleProposal{.record_key = site.record_key, .strand = strand,
-                                               .allele = std::move(alleles[strand]),
-                                               .assembled = true, .walk = both[strand]->walk,
-                                               .edits = std::move(placements[strand]->edits)});
-        }
+        vector<AlleleProposal> proposals = propose_strands(
+            parts, unit.name, site.id, site.record_key, {&site},
+            parts.sites->get_site_start(site.net), parts.sites->get_site_end(site.net),
+            unit.windows[k], scaffolded[k]);
         if (!proposals.empty()) {
-            realign(parts, site, both, region_of(parts, site, both), proposals);
-        }
-        if (!proposals.empty()) {
-            proposed.push_back(SiteProposals{.run = SiteRun{{unit.members[k]}, {}},
+            proposed.push_back(SiteProposals{.run = SiteRun{{unit.top_members[k]}, {}},
                                              .proposals = std::move(proposals)});
         }
     }
 }
 
-void AssemblyProposer::realign(const Parts& parts, const StagedSite& site,
-                               const array<optional<Window>, 2>& windows,
+vector<AlleleProposal> AssemblyProposer::propose_strands(
+        const Parts& parts, const string& unit_name, const string& label, size_t record_key,
+        const vector<const StagedSite*>& scored, const handle_t& start, const handle_t& end,
+        const array<optional<Window>, 2>& both,
+        const array<optional<ScaffoldedAllele>, 2>& scaffolded) {
+    const PathPositionHandleGraph& graph = *parts.graph;
+    vector<AlleleProposal> proposals;
+    // Each strand's allele and where it is placed on the strand's called walk.
+    array<optional<Placement>, 2> placements;
+    string alleles[2];
+    // Whether each strand's allele differs from the bases it is called as, those of its steps.
+    array<bool, 2> differs{false, false};
+    for (int strand = 0; strand < 2; ++strand) {
+        if (!both[strand]) {
+            continue;
+        }
+        const Window& window = *both[strand];
+        const string called = called_bases(window.steps);
+        // An allele no contig gives a base is not proposed.
+        const optional<ScaffoldedAllele>& built = scaffolded[strand];
+        const bool assembled = built && built->contig_bases > 0;
+        optional<Placement> placed;
+        if (assembled) {
+            placed = place_on_called_walk(graph, window.walk, start, end, built->bases);
+        }
+        if (options.report) {
+            cerr << "[vg call] assembly unit " << unit_name << " site " << label
+                 << " strand " << strand << ": before " << window.before.size() << " called "
+                 << called.size() << " after " << window.after.size() << " contigs ";
+            if (built && !built->contigs.empty()) {
+                for (size_t i = 0; i < built->contigs.size(); ++i) {
+                    cerr << (i == 0 ? "" : ",") << built->contigs[i];
+                }
+                cerr << " junctions ";
+                for (size_t i = 0; i < built->junctions.size(); ++i) {
+                    cerr << (i == 0 ? "" : ",") << junction_name(built->junctions[i]);
+                }
+            } else {
+                cerr << "none";
+            }
+            cerr << " contig-bases " << (built ? built->contig_bases : 0) << " fill-bases "
+                 << (built ? built->fill_bases : 0) << " allele "
+                 << (assembled ? std::to_string(built->bases.size()) : string("none")) << ' '
+                 << (placed ? "placed" : "refused") << endl;
+        }
+        if (!placed) {
+            ++counted.refused;
+        } else {
+            ++counted.alleles;
+            differs[strand] = built->bases != called;
+            alleles[strand] = built->bases;
+            placements[strand] = std::move(placed);
+        }
+    }
+    const array<bool, 2> kept = strands_to_propose(placements, differs);
+    if (options.report) {
+        for (int strand = 0; strand < 2; ++strand) {
+            if (placements[strand]) {
+                cerr << "[vg call] assembly unit " << unit_name << " site " << label
+                     << " strand " << strand << ": "
+                     << (kept[strand] ? "kept" : "dropped")
+                     << (differs[strand] ? "" : " same-as-called") << endl;
+            }
+        }
+    }
+    for (int strand = 0; strand < 2; ++strand) {
+        if (!placements[strand]) {
+            continue;
+        }
+        if (!kept[strand]) {
+            ++counted.dropped;
+            continue;
+        }
+        ++counted.kept;
+        proposals.push_back(AlleleProposal{.record_key = record_key, .strand = strand,
+                                           .allele = std::move(alleles[strand]),
+                                           .assembled = true, .walk = both[strand]->walk,
+                                           .edits = std::move(placements[strand]->edits)});
+    }
+    if (!proposals.empty()) {
+        realign(parts, both, region_of(parts, scored, both), proposals);
+    }
+    return proposals;
+}
+
+void AssemblyProposer::realign(const Parts& parts, const array<optional<Window>, 2>& windows,
                                const vector<Alignment>& region,
                                vector<AlleleProposal>& proposals) {
     vector<string> targets;
