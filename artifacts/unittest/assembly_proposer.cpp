@@ -5,6 +5,8 @@
 #include "../../src/unittest/catch.hpp"
 #include "../assembly_proposer.hpp"
 #include "../off_panel.hpp"
+#include "../phase_table.hpp"
+#include "../proposal_step.hpp"
 #include "../regenotype.hpp"
 #include "support/staged_nested_sites.hpp"
 
@@ -243,6 +245,49 @@ TEST_CASE("The selected sites of a unit make one run along their chain, with the
         REQUIRE(!chain_run(graph, ends, starts, none, {0, 2}, window, 3, why));
         REQUIRE(why == SpanRefusal::chain);
     }
+}
+
+TEST_CASE("An unphased change between two snarls of a run is counted, and does not keep them apart",
+          "[assembly_proposer]") {
+    // Two snarls share node 1, the junction between them, which holds three edit sites: one with
+    // a phase, one with no phase and its change called on both strands, and one with no phase
+    // called as its reference.
+    bdsg::HashGraph graph;
+    const handle_t junction = graph.create_handle("ACGTACGT", 1);
+    auto edit_site = [&](size_t key, vector<int> genotype) {
+        StagedSite site;
+        site.record_key = key;
+        site.genotype = std::move(genotype);
+        site.alleles.walks = {{junction}, {junction}};
+        site.alleles.ref_allele = 0;
+        return site;
+    };
+    const StagedSite phased = edit_site(1, {0, 1});
+    const StagedSite unphased = edit_site(2, {1, 1});
+    const StagedSite reference = edit_site(3, {0, 0});
+    unordered_map<nid_t, vector<const StagedSite*>> edits_on{{1, {&phased, &unphased, &reference}}};
+    PhaseTable phases;
+    PhaseTable::PhaseCall call;
+    call.record_key = 1;
+    call.ploidy = 2;
+    call.trav_first = 0;
+    call.trav_second = 1;
+    phases.calls().push_back(call);
+    phases.freeze_for_render(true);
+    const SiteRun run{{0, 1}, {{junction}}};
+    vector<size_t> found;
+    size_t count = 0;
+    // A change is called between them, and all three sites are removed with the run; only the
+    // unphased one with a change is counted.
+    REQUIRE(edits_between(graph, phases, edits_on, run, found, &count));
+    REQUIRE(found == vector<size_t>{1, 2, 3});
+    REQUIRE(count == 1);
+    // Each site is counted once, however many junction nodes it is on.
+    const SiteRun twice{{0, 1, 2}, {{junction}, {junction}}};
+    found.clear();
+    count = 0;
+    edits_between(graph, phases, edits_on, twice, found, &count);
+    REQUIRE(count == 1);
 }
 
 }

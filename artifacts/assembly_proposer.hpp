@@ -76,8 +76,10 @@ struct AssemblyCounts {
     size_t run_sites = 0;
     size_t between = 0;
     /// Units of two or more selected sites left to their sites, by why (`SpanRefusal`).
-    array<size_t, 7> apart{};
-    /// Edit sites between the sites of such units with a change called and no phase.
+    array<size_t, 6> apart{};
+    /// Edit sites between the sites of the runs made one site that have a change called and no
+    /// phase. Each is removed with the run, and its change is in none of the strands' called
+    /// bases across the run, so it is written only where an assembled allele carries it.
     size_t unphased_edits = 0;
 };
 
@@ -91,9 +93,6 @@ enum class SpanRefusal {
     phase,
     /// A strand has a walk across some of the sites but not all, or none crosses the run.
     walk,
-    /// An edit site between two of them has a change called and no phase, so no strand's bases
-    /// across the run can carry it.
-    unphased_edit,
     /// The run keeps no allele.
     none_kept,
     /// The run's site could not be made.

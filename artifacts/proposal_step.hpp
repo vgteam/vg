@@ -46,9 +46,11 @@ bool placed_alike(const vector<StagedSite*>& sites, const SiteRun& run);
 /// Add to `found` the record key of each edit site of `edits_on` (by node ID) inside a node of
 /// the junctions of `run`, each once, and return whether a change is called at one of them: its
 /// render phase, or its genotype where it has none, has an allele other than its reference one.
+/// Where `unphased` is given, add to it the number of those edit sites found with a change called
+/// and no render phase.
 bool edits_between(const HandleGraph& graph, const PhaseTable& phases,
                    const unordered_map<nid_t, vector<const StagedSite*>>& edits_on,
-                   const SiteRun& run, vector<size_t>& found);
+                   const SiteRun& run, vector<size_t>& found, size_t* unphased = nullptr);
 
 /// What the commit did, for the report.
 struct CommitCounts {

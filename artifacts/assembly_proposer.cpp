@@ -105,6 +105,8 @@ struct AssemblyProposer::Span {
     vector<const StagedSite*> sites;
     /// The record keys of the edit sites inside the nodes of the junctions.
     vector<size_t> edits_between;
+    /// How many of them have a change called and no phase, which no strand's called bases carry.
+    size_t unphased_edits = 0;
     /// Each strand's window across the run, from the first site's start bound to the last
     /// site's end bound.
     array<optional<Window>, 2> windows;
@@ -823,32 +825,10 @@ void AssemblyProposer::find_spans(const Parts& parts, const AlleleSplicer& splic
             continue;
         }
         // A change called at an edit site between two sites is in the strands' bases across the
-        // run where the site has a phase, which says which strand carries it, so only an
-        // unphased one keeps the sites apart: the site would be absorbed with its change in no
-        // allele.
-        unordered_set<const StagedSite*> unphased;
-        for (const vector<handle_t>& junction : span->run.junctions) {
-            for (const handle_t& node : junction) {
-                const auto on_node = edits_on.find(graph.get_id(node));
-                if (on_node == edits_on.end()) {
-                    continue;
-                }
-                for (const StagedSite* edit : on_node->second) {
-                    if (parts.phase_table->rendered(edit->record_key) == nullptr
-                        && std::ranges::any_of(edit->genotype, [&](int allele) {
-                               return allele != edit->alleles.ref_allele;
-                           })) {
-                        unphased.insert(edit);
-                    }
-                }
-            }
-        }
-        if (!unphased.empty()) {
-            counted.unphased_edits += unphased.size();
-            refuse(SpanRefusal::unphased_edit);
-            continue;
-        }
-        edits_between(graph, *parts.phase_table, edits_on, span->run, span->edits_between);
+        // run where the site has a phase, which says which strand carries it. One with no phase
+        // does not keep the sites apart: it is counted, and removed with the run.
+        edits_between(graph, *parts.phase_table, edits_on, span->run, span->edits_between,
+                      &span->unphased_edits);
         span->label = head.id + ".." + tail.id;
         unit.span = std::move(span);
     }
@@ -1284,6 +1264,13 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
             ++counted.merged;
             counted.run_sites += span.run.members.size();
             counted.between += span.run.members.size() - unit.members.size();
+            counted.unphased_edits += span.unphased_edits;
+            if (options.report && span.unphased_edits > 0) {
+                cerr << "[vg call] assembly unit " << unit.name << " site " << span.label << ": "
+                     << span.unphased_edits << " edit sites with an unphased change called between"
+                     << " its snarls, removed with them and written only where an assembled"
+                     << " allele carries the change" << endl;
+            }
             proposed.push_back(std::move(run));
             return;
         }

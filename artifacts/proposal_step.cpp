@@ -90,7 +90,7 @@ bool placed_alike(const vector<StagedSite*>& sites, const SiteRun& run) {
 
 bool edits_between(const HandleGraph& graph, const PhaseTable& phases,
                    const unordered_map<nid_t, vector<const StagedSite*>>& edits_on,
-                   const SiteRun& run, vector<size_t>& found) {
+                   const SiteRun& run, vector<size_t>& found, size_t* unphased) {
     bool changed = false;
     for (const vector<handle_t>& junction : run.junctions) {
         for (const handle_t& node : junction) {
@@ -106,11 +106,16 @@ bool edits_between(const HandleGraph& graph, const PhaseTable& phases,
                         carried.push_back(phase->trav_second);
                     }
                 }
-                changed = changed || std::ranges::any_of(carried, [&](int allele) {
+                const bool called = std::ranges::any_of(carried, [&](int allele) {
                     return allele != edit->alleles.ref_allele;
                 });
+                changed = changed || called;
                 if (std::ranges::find(found, edit->record_key) == found.end()) {
                     found.push_back(edit->record_key);
+                    if (unphased != nullptr && called
+                        && phases.rendered(edit->record_key) == nullptr) {
+                        ++*unphased;
+                    }
                 }
             }
         }
@@ -473,10 +478,11 @@ void ProposalStep::report_assembly(ostream& out, const AssemblyCounts& proposed)
             << " not one chain, " << apart(SpanRefusal::uncalled)
             << " an uncalled snarl between, " << apart(SpanRefusal::phase)
             << " phase set, ploidy or placement differ, " << apart(SpanRefusal::walk)
-            << " a strand without a called walk across, " << apart(SpanRefusal::unphased_edit)
-            << " an unphased change called between (" << proposed.unphased_edits
-            << " edit sites), " << apart(SpanRefusal::none_kept)
-            << " no allele kept, " << apart(SpanRefusal::not_made) << " not made" << endl;
+            << " a strand without a called walk across, " << apart(SpanRefusal::none_kept)
+            << " no allele kept, " << apart(SpanRefusal::not_made) << " not made; "
+            << proposed.unphased_edits
+            << " edit sites with an unphased change called between snarls made one site, removed"
+            << " with them and written only where an assembled allele carries the change" << endl;
     }
     for (const string& line : proposed.unit_lines) {
         out << "[vg call] assembly unit " << line << endl;
