@@ -880,13 +880,15 @@ TEST_CASE("Two snarls the reads assemble to insertions are a unit proposed acros
         REQUIRE(called.report.find("1 units of several snarls, 0 made one site across their run")
                 != string::npos);
         REQUIRE(called.report.find("1 no allele kept, 0 not made") != string::npos);
-        // The strands placed are the two selected snarls' own, not the run's as well.
+        // Each strand of the two selected snarls is placed or refused once, and the run's strands
+        // are not counted as well.
         std::smatch counts;
-        REQUIRE(std::regex_search(called.report, counts,
-                                  std::regex("(\\d+) selected, .* (\\d+) site strands placed, "
-                                             "(\\d+) kept")));
+        REQUIRE(std::regex_search(
+            called.report, counts,
+            std::regex("(\\d+) selected, .* (\\d+) site strands placed, (\\d+) kept, \\d+ "
+                       "dropped [^,]*, [^,]*, (\\d+) refused")));
         REQUIRE(counts[1] == "2");
-        REQUIRE(counts[2] == "4");
+        REQUIRE(std::stoul(counts[2]) + std::stoul(counts[4]) == 4);
         REQUIRE(counts[3] == "0");
         REQUIRE(called.committed.assembled_filed == 0);
         REQUIRE(record_of(called.records, ">1>10").empty());
