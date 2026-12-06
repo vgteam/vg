@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <numeric>
 #include <utility>
@@ -242,6 +243,58 @@ vector<Anchor> best_run(const vector<Anchor>& anchors) {
     return out;
 }
 
+/// Return the fewest unit-cost edits that align all of `x` to a prefix of `y`, if at most `most`,
+/// and the length of that prefix: of the prefixes with those edits, the one nearest `x`'s length,
+/// the shorter on a tie. The alignment is banded to `most` off the diagonal, which holds every
+/// alignment with at most `most` edits.
+optional<pair<int64_t, int64_t>> prefix_edits(const string& x, const string& y, int64_t most) {
+    constexpr int64_t never = int64_t(1) << 40;
+    const int64_t n = x.size();
+    const int64_t m = std::min<int64_t>(y.size(), n + most);
+    // Two rows, each holding its band and `never` elsewhere.
+    vector<int64_t> previous(m + 1, never), current(m + 1, never);
+    int64_t previous_lo = 0, previous_hi = std::min(m, most);
+    for (int64_t j = previous_lo; j <= previous_hi; ++j) {
+        previous[j] = j;
+    }
+    int64_t current_lo = 0, current_hi = -1;
+    for (int64_t i = 1; i <= n; ++i) {
+        const int64_t lo = std::max<int64_t>(0, i - most);
+        const int64_t hi = std::min(m, i + most);
+        if (lo > hi) {
+            return nullopt;
+        }
+        for (int64_t j = current_lo; j <= current_hi; ++j) {
+            current[j] = never;
+        }
+        int64_t left = never;
+        for (int64_t j = lo; j <= hi; ++j) {
+            int64_t best = std::min(previous[j] + 1, left + 1);
+            if (j > 0) {
+                best = std::min(best, previous[j - 1] + (y[j - 1] != x[i - 1] ? 1 : 0));
+            }
+            current[j] = std::min(best, never);
+            left = current[j];
+        }
+        current_lo = previous_lo;
+        current_hi = previous_hi;
+        previous_lo = lo;
+        previous_hi = hi;
+        std::swap(previous, current);
+    }
+    int64_t edits = never, length = 0;
+    for (int64_t j = previous_lo; j <= previous_hi; ++j) {
+        if (previous[j] < edits || (previous[j] == edits && std::abs(j - n) < std::abs(length - n))) {
+            edits = previous[j];
+            length = j;
+        }
+    }
+    if (edits > most) {
+        return nullopt;
+    }
+    return make_pair(edits, length);
+}
+
 /// Where a contig is placed on a strand's guide: its orientation and its anchors, guide position
 /// first.
 struct Placed {
@@ -265,6 +318,7 @@ const char* junction_name(ScaffoldJunction junction) {
     switch (junction) {
     case ScaffoldJunction::fill: return "fill";
     case ScaffoldJunction::bound: return "bound";
+    case ScaffoldJunction::flank: return "flank";
     case ScaffoldJunction::dovetail: return "dovetail";
     case ScaffoldJunction::abut: return "abut";
     }
@@ -484,6 +538,77 @@ array<optional<ScaffoldedAllele>, 2> scaffold_alleles(const array<optional<Scaff
             }
             return nullopt;
         };
+        // The contig base at the start (`left`) or end of the site through `anchors`, a flank
+        // chain: the exact cut if there is one (`bound`); otherwise, of the anchors nearest the
+        // bound on each diagonal, back to the chain's most common diagonal, the one from which
+        // the guide up to the bound aligns to the contig with the fewest edits per guide base,
+        // the nearest on a tie, cuts where its alignment ends (`flank`).
+        auto flank_cut = [&](const vector<Anchor>& anchors, const string& bases,
+                             bool left) -> optional<pair<int64_t, ScaffoldJunction>> {
+            if (anchors.empty()) {
+                return nullopt;
+            }
+            if (const auto exact = left ? exact_start(anchors, bases) : exact_end(anchors, bases)) {
+                return make_pair(*exact, ScaffoldJunction::bound);
+            }
+            map<int64_t, size_t> count;
+            for (const Anchor& anchor : anchors) {
+                ++count[int64_t(anchor.second) - anchor.first];
+            }
+            int64_t main = 0;
+            size_t most = 0;
+            for (const Anchor& anchor : anchors) {
+                const size_t here = count[int64_t(anchor.second) - anchor.first];
+                if (here > most) {
+                    most = here;
+                    main = int64_t(anchor.second) - anchor.first;
+                }
+            }
+            vector<int64_t> seen;
+            // The best edits, guide bases and cut so far.
+            optional<array<int64_t, 3>> best;
+            for (size_t i = 0; i < anchors.size(); ++i) {
+                const Anchor& anchor = anchors[left ? anchors.size() - 1 - i : i];
+                const int64_t p = anchor.first, q = anchor.second;
+                const int64_t diagonal = q - p;
+                if (std::find(seen.begin(), seen.end(), diagonal) != seen.end()) {
+                    continue;
+                }
+                seen.push_back(diagonal);
+                string flank, contig;
+                if (left) {
+                    flank = on_guide_bases.substr(p, start - p);
+                    contig = bases.substr(std::min<int64_t>(q, bases.size()), 2 * (start - p));
+                } else {
+                    flank.assign(on_guide_bases.rbegin() + (on_guide_bases.size() - (p + kmer)),
+                                 on_guide_bases.rbegin() + (on_guide_bases.size() - end));
+                    const int64_t from = std::max<int64_t>(0, q + kmer - 2 * (p + kmer - end));
+                    contig.assign(bases.rbegin() + (bases.size() - (q + kmer)), bases.rbegin() + (bases.size() - from));
+                }
+                const int64_t n = flank.size();
+                const int64_t band = best ? ((*best)[0] * n + (*best)[1] - 1) / (*best)[1] - 1 : n;
+                const auto aligned = band >= 0 ? prefix_edits(flank, contig, band) : nullopt;
+                if (aligned && (!best || aligned->first * (*best)[1] < (*best)[0] * n)) {
+                    best = array<int64_t, 3>{aligned->first, n, left ? q + aligned->second : q + kmer - aligned->second};
+                }
+                if (diagonal == main) {
+                    break;
+                }
+            }
+            if (!best) {
+                return nullopt;
+            }
+            return make_pair((*best)[2], ScaffoldJunction::flank);
+        };
+        // The flank chain of the contig `bases` on one side: the chain of that flank alone
+        // against it, cut and filtered as in placement, in guide positions.
+        auto flank_chain = [&](const string& flank, const Unique& contig_kmers, int64_t offset) {
+            vector<Anchor> anchors = best_run(chain(unique_kmers(flank), contig_kmers));
+            for (Anchor& anchor : anchors) {
+                anchor.first += offset;
+            }
+            return anchors;
+        };
         // Whether `anchor` lies wholly inside the site.
         auto inside = [&](const Anchor& anchor) {
             return int64_t(anchor.first) >= start && int64_t(anchor.first) + kmer <= end;
@@ -491,6 +616,8 @@ array<optional<ScaffoldedAllele>, 2> scaffold_alleles(const array<optional<Scaff
         int64_t reached = start;
         // Whether the walk ended at a contig cut short of the end of the site.
         bool ended_inside = false;
+        // How the last contig cut at the end of the site joins it.
+        ScaffoldJunction end_junction = ScaffoldJunction::bound;
         // The previous contig used, as placed, and where it ends.
         optional<pair<string, int64_t>> previous;
         string oriented;
@@ -499,15 +626,22 @@ array<optional<ScaffoldedAllele>, 2> scaffold_alleles(const array<optional<Scaff
             oriented = item.placed->reverse ? reverse_complemented(contig.bases) : contig.bases;
             const vector<Anchor>& anchors = item.placed->anchors;
             const string name = contig.name + (item.placed->reverse ? "-" : "+");
+            optional<Unique> oriented_kmers;
+            auto kmers_of_oriented = [&]() -> const Unique& {
+                if (!oriented_kmers) {
+                    oriented_kmers = unique_kmers(oriented);
+                }
+                return *oriented_kmers;
+            };
             // Called bases fill from the position reached to `fill_to`, then the contig is used
             // from `from`.
             int64_t fill_to = reached;
             int64_t from = 0;
             ScaffoldJunction junction;
             if (allele.contigs.empty()) {
-                if (const auto exact = exact_start(anchors, oriented)) {
-                    from = *exact;
-                    junction = ScaffoldJunction::bound;
+                if (const auto cut = flank_cut(flank_chain(guide.before, kmers_of_oriented(), 0), oriented, true)) {
+                    from = cut->first;
+                    junction = cut->second;
                 } else {
                     const auto first_inside = std::find_if(anchors.begin(), anchors.end(), inside);
                     if (first_inside == anchors.end()) {
@@ -549,9 +683,10 @@ array<optional<ScaffoldedAllele>, 2> scaffold_alleles(const array<optional<Scaff
             int64_t to;
             int64_t next;
             if (passes) {
-                if (const auto exact = exact_end(anchors, oriented)) {
-                    to = *exact;
+                if (const auto cut = flank_cut(flank_chain(guide.after, kmers_of_oriented(), end), oriented, false)) {
+                    to = cut->first;
                     next = end;
+                    end_junction = cut->second;
                 } else {
                     const auto last_inside = std::find_if(anchors.rbegin(), anchors.rend(), inside);
                     if (last_inside == anchors.rend()) {
@@ -584,7 +719,7 @@ array<optional<ScaffoldedAllele>, 2> scaffold_alleles(const array<optional<Scaff
             add(guide.called, reached - start, end - start, false, "called");
             allele.junctions.push_back(ScaffoldJunction::fill);
         } else if (!allele.contigs.empty()) {
-            allele.junctions.push_back(ScaffoldJunction::bound);
+            allele.junctions.push_back(end_junction);
         }
         alleles[strand] = std::move(allele);
     }

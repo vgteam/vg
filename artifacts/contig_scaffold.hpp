@@ -33,7 +33,7 @@ struct ScaffoldContig {
 };
 
 /// How a piece of an allele joins what comes before it.
-enum class ScaffoldJunction { fill, bound, dovetail, abut };
+enum class ScaffoldJunction { fill, bound, flank, dovetail, abut };
 
 /// Return the name of `junction`.
 const char* junction_name(ScaffoldJunction junction);
@@ -94,23 +94,28 @@ struct ScaffoldedAllele {
  * 4. The allele. The contigs that serve the strand, are placed on it and whose projected span
  *    meets the site are taken in the order of their anchored starts; one whose anchored end is
  *    not past those before it is dropped as contained. The allele is walked from the start of
- *    the site, the guide position reached. The first contig used starts the allele: where it has
- *    an anchor that lies wholly before the start of the site and from which it equals the guide
- *    base for base up to it, the nearest such anchor puts the base it is used from (`bound`), so
- *    that bases inserted at the bound, even ones the flank could also explain, are kept;
- *    otherwise the called bases fill from the start of the site to its first anchor that lies
- *    wholly inside the site, and it is used from that anchor (`fill`); a contig with neither is
- *    not used. For each later contig: where its projected start is at or past the position
+ *    the site, the guide position reached. Each end of the allele is cut from the flank on that
+ *    side: the flank chain of a contig is the flank (`before` or `after`) alone chained against
+ *    it, cut and filtered as in 1. Where the contig equals the guide base for base from an anchor
+ *    of the flank chain to the bound, the nearest such anchor puts the cut (`bound`), so that
+ *    bases inserted at the bound, even ones the flank could also explain, are kept. Otherwise the
+ *    candidates are the anchors of the flank chain nearest the bound, one per diagonal, back to
+ *    the chain's most common diagonal; from each, the guide from the anchor to the bound is
+ *    aligned whole to the contig from the anchor, with the contig's end free and unit costs; the
+ *    candidate with the fewest edits per guide base, the nearest on a tie, cuts where its
+ *    alignment ends (`flank`). The first contig used starts the allele at its cut at the start of
+ *    the site; without a flank chain, the called bases fill from the start of the site to its
+ *    first anchor that lies wholly inside the site, and it is used from that anchor (`fill`); a
+ *    contig with neither is not used. For each later contig: where its projected start is at or past the position
  *    reached, the called bases fill to it (`fill`) and the contig is used from its start;
  *    otherwise the previous contig is chained against this one, cut and filtered as in 1, and of
  *    the segments that are end-to-end overlaps, neither unanchored tail longer than the segment's
  *    span, the last anchor before the previous contig's end puts the base this contig is used
  *    from (`dovetail`); without one this contig is used whole (`abut`). A contig whose projected
- *    end passes the end of the site ends the walk, and so ends the allele: where it has an anchor
- *    that lies wholly after the end of the site and up to which it equals the guide base for base
- *    from it, the nearest such anchor puts the base it ends before (`bound`); otherwise it is
- *    used up to the end of its last anchor that lies wholly inside the site, and the called bases
- *    fill from there (`fill`); a contig with neither is not used. Called bases fill the rest of the
+ *    end passes the end of the site ends the walk, and so ends the allele: at its cut at the end
+ *    of the site (`bound` or `flank`); without a flank chain, it is used up to the end of its last
+ *    anchor that lies wholly inside the site, and the called bases fill from there (`fill`); a
+ *    contig with neither is not used. A cut from a flank chain overrides anchors inside the site. Called bases fill the rest of the
  *    site after the last contig. So at the bounds no contig gives a base of the flanks and no
  *    base of the site is lost.
  * 5. Flank agreement, reported only: the 31-mers of the strand's `before` that are not in the

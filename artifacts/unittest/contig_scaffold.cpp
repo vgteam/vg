@@ -122,7 +122,7 @@ TEST_CASE("A site's alleles are scaffolded from contigs placed along its strands
     }
 }
 
-TEST_CASE("An allele's ends are cut exactly at the site's bounds or filled from the called bases",
+TEST_CASE("An allele's ends are cut from the flanks or filled from the called bases",
           "[contig_scaffold]") {
     const string before = scaffold_bases(2000, 11);
     const string called = scaffold_bases(1000, 12);
@@ -171,17 +171,32 @@ TEST_CASE("An allele's ends are cut exactly at the site's bounds or filled from 
               base + at_bound, {"bound", "bound"}, 0);
     }
     // A contig that differs from the called bases 5 bases into the site, so that no anchor
-    // spans the start bound, with a change in the flank between its nearest anchor and the bound.
+    // spans the start bound, with a change in the flank between its nearest anchor and the bound:
+    // the flank aligned from that anchor still cuts at the bound.
     const string differing = changed(called, 5);
-    SECTION("An insertion in the flank near the bound: no flank base is used, no site base lost") {
+    SECTION("An insertion in the flank near the bound: cut at the bound, no flank base used") {
         check(before, called, after,
               before.substr(1000, 985) + "T" + before.substr(1985) + differing + after.substr(0, 1000),
-              called, {"fill", "bound"}, 6);
+              differing, {"flank", "bound"}, 0);
     }
-    SECTION("A deletion in the flank near the bound: no flank base is used, no site base lost") {
+    SECTION("A deletion in the flank near the bound: cut at the bound, no flank base used") {
         check(before, called, after,
               before.substr(1000, 985) + before.substr(1986) + differing + after.substr(0, 1000),
-              called, {"fill", "bound"}, 6);
+              differing, {"flank", "bound"}, 0);
+    }
+    SECTION("A mismatch in the flank near the bound: cut at the bound") {
+        check(before, called, after, changed(before, 1990).substr(1000) + called + after.substr(0, 1000),
+              called, {"flank", "bound"}, 0);
+    }
+    SECTION("A chance anchor on another diagonal nearer the bound loses to the chain's diagonal") {
+        // A copy of the flank's 31-mer 34 bases before the bound inside the site, and a mismatch
+        // 5 bases before the bound that no anchor of the flank's own diagonal spans.
+        const string copied = called.substr(0, 500) + before.substr(1966, 31) + called.substr(500);
+        check(before, called, after, changed(before, 1995).substr(1000) + copied + after.substr(0, 1000),
+              copied, {"flank", "bound"}, 0);
+    }
+    SECTION("A contig with no flank chain is used from its first anchor inside the site") {
+        check(before, called, after, called.substr(100) + after.substr(0, 1000), called, {"fill", "bound"}, 100);
     }
     SECTION("A contig that begins 20 bases before the bound and differs right at it") {
         check(before, called, after, before.substr(1980) + changed(called, 0) + after.substr(0, 1000),

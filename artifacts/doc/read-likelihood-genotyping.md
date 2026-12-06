@@ -514,19 +514,23 @@ It runs in the same step as read consensus, before it.
 5. **The allele.** A strand's allele runs from the snarl's start to its end on the guide. The
    contigs that serve the strand and reach into the snarl are taken in the order of their first
    anchor; one whose last anchor is not past those of the contigs before it is dropped. Walking
-   from the snarl's start, each contig joins the allele. The first contig, where it has an anchor
-   that lies wholly before the snarl's start and equals the guide base for base from that anchor
-   to the start, is used from the base the nearest such anchor puts at the start (a bound), so
-   bases inserted at the start are kept; otherwise the strand's called bases fill up to its first
-   anchor that lies wholly inside the snarl, and it is used from there (a fill). A later contig
+   from the snarl's start, each contig joins the allele. Each end of the allele is cut from the
+   flank on that side, chained alone against the contig as in placement. Where the contig equals
+   the guide base for base from an anchor of that flank chain to the bound, the nearest such
+   anchor puts the cut (a bound), so bases inserted at the bound are kept. Otherwise the
+   candidates are the flank chain's anchors nearest the bound, one per diagonal, back to its most
+   common diagonal; from each, the guide from the anchor to the bound is aligned whole to the
+   contig from the anchor, the contig's end free, at unit costs, and the candidate with the fewest
+   edits per guide base, the nearest on a tie, cuts where its alignment ends (a flank cut). A cut
+   from the flank overrides anchors inside the snarl. The first contig is used from its cut at the
+   start; where it has no flank chain, the strand's called bases fill up to its first anchor that
+   lies wholly inside the snarl, and it is used from there (a fill). A later contig
    joins after the strand's called bases up to the guide position its first base is placed at,
    where that is at or past the position reached (a fill); at the base the previous contig ends
    on, by their chain of anchors, where the two overlap end to end (a dovetail); and otherwise
-   whole (an abutment). A contig that reaches past the snarl's end ends the walk: where it has an
-   anchor that lies wholly after the end and equals the guide base for base up to it, it ends
-   before the base the nearest such anchor puts at the end (a bound); otherwise it is used up to
-   its last anchor that lies wholly inside the snarl and the strand's called bases fill the rest
-   (a fill). So no contig gives a base of the flanks. A strand whose allele has no contig base
+   whole (an abutment). A contig that reaches past the snarl's end ends the walk at its cut at the
+   end (a bound or a flank cut); where it has no flank chain, it is used up to its last anchor
+   that lies wholly inside the snarl and the strand's called bases fill the rest (a fill). So no contig gives a base of the flanks. A strand whose allele has no contig base
    gets no allele.
 6. **The test.** The allele is placed on the strand's called walk as changes to its steps. Where
    either strand's changes hold an insertion or deletion of 50 bases or more, each strand's allele
