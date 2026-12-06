@@ -209,6 +209,9 @@ struct MosaicCounters {
     std::atomic<size_t> patched{0};
     /// Rows whose own haplotype does not span them, rewritten as a reference substitution.
     std::atomic<size_t> row_to_ref{0};
+    /// Rows with a haplotype that neither it nor the reference walks across, in either
+    /// orientation. Each loses its steps from the mosaic, so it is reported when not zero.
+    std::atomic<size_t> rows_unwalked{0};
     /// Run boundaries where the walk enters a child snarl, stated at the child's start node.
     std::atomic<size_t> nested_enter{0};
     /// Run boundaries where the walk leaves a child snarl, stated at the child's end node.

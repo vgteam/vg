@@ -31,10 +31,6 @@ namespace {
 
 using PhaseCall = LinkageCollector::PhaseCall;
 
-/// How far a walk may run before it is abandoned. Walks go only in a direction already
-/// established, so this limits a long run rather than a wrong-way search.
-const size_t WALK_LIMIT = 1u << 17;
-
 /// Finds and follows panel haplotypes in the GBWT, for one contig of a mosaic. Each contig is
 /// written by one thread with its own walker, so its caches need no locking.
 class PanelWalker {
@@ -122,8 +118,11 @@ public:
             if (out_end != nullptr) *out_end = start.first;
             return true;
         }
+        // The walk runs until it reaches the node or the haplotype ends. A GBWT path is finite,
+        // so a walk that never reaches the node stops at the path's end; any shorter bound
+        // could cut off a row as long as a large assembled site.
         gbwt::edge_type at = start;
-        for (size_t step = 0; step < WALK_LIMIT; ++step) {
+        while (true) {
             at = index->LF(at);
             if (at == gbwt::invalid_edge() || at.first == gbwt::ENDMARKER) {
                 return false;
@@ -133,7 +132,6 @@ public:
                 return true;
             }
         }
-        return false;
     }
 
     /// Append the oriented nodes the haplotype at `start` visits, from there to where `follow`
@@ -147,10 +145,9 @@ public:
         const size_t before = out.size();
         out.push_back(start.first);
         gbwt::edge_type at = start;
-        for (size_t step = 0; gbwt::Node::id(at.first) != gbwt::Node::id(end); ++step) {
+        while (gbwt::Node::id(at.first) != gbwt::Node::id(end)) {
             at = index->LF(at);
-            if (step >= WALK_LIMIT || at == gbwt::invalid_edge()
-                || at.first == gbwt::ENDMARKER) {
+            if (at == gbwt::invalid_edge() || at.first == gbwt::ENDMARKER) {
                 out.resize(before);
                 return false;
             }
@@ -1105,6 +1102,7 @@ ContigRowWriter::RowWalk ContigRowWriter::find_row_walk(size_t hap, int64_t from
         check_direction(row, carry_applies);
     }
     if (!row.walkable) {
+        ++counters.rows_unwalked;
         row.position = gbwt::invalid_edge();
         row.end = gbwt::Node::encode(to_node, false);
     }
@@ -1342,6 +1340,11 @@ void report_counters(const MosaicCounters& counters) {
          << " segments name a haplotype the graph does not carry across them, of which "
          << counters.head_clipped.load() << " are a clipped head whose remainder is walkable; "
          << counters.row_to_ref.load() << " rewritten as a reference substitution" << endl;
+    if (counters.rows_unwalked.load() != 0) {
+        cerr << "[vg call] mosaic: " << counters.rows_unwalked.load()
+             << " rows neither their haplotype nor the reference walks across, each starting"
+             << " a new fragment that drops its steps up to the next phased site" << endl;
+    }
 }
 
 /// Print the counters of an exact mosaic's `A` rows to stderr.
