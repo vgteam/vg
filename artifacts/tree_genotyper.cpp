@@ -609,6 +609,7 @@ optional<StagedSite> TreeGenotyper::merged_site(const StagedSite& first, const S
     site->ploidy = first.ploidy;
     site->region_ploidy = first.region_ploidy;
     if (!regenotype(*site, first_added)) {
+        parts.sites->remove_merged_site(site->net);
         return std::nullopt;
     }
     return site;

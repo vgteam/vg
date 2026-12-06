@@ -95,6 +95,10 @@ public:
      */
     net_handle_t add_merged_site(const handle_t& start, const handle_t& end);
 
+    /// Take a merged site that was not made back out of its parent's children, so that the
+    /// decomposition lists what it listed before the site was added.
+    void remove_merged_site(const net_handle_t& net);
+
     /// Return true if `net` is a merged site.
     bool is_merged_site(const net_handle_t& net) const;
 

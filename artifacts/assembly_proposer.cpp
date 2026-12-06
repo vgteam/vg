@@ -823,7 +823,31 @@ void AssemblyProposer::find_spans(const Parts& parts, const AlleleSplicer& splic
             continue;
         }
         // A change called at an edit site between two sites is in the strands' bases across the
-        // run, so it does not keep the sites apart.
+        // run where the site has a phase, which says which strand carries it, so only an
+        // unphased one keeps the sites apart: the site would be absorbed with its change in no
+        // allele.
+        unordered_set<const StagedSite*> unphased;
+        for (const vector<handle_t>& junction : span->run.junctions) {
+            for (const handle_t& node : junction) {
+                const auto on_node = edits_on.find(graph.get_id(node));
+                if (on_node == edits_on.end()) {
+                    continue;
+                }
+                for (const StagedSite* edit : on_node->second) {
+                    if (parts.phase_table->rendered(edit->record_key) == nullptr
+                        && std::ranges::any_of(edit->genotype, [&](int allele) {
+                               return allele != edit->alleles.ref_allele;
+                           })) {
+                        unphased.insert(edit);
+                    }
+                }
+            }
+        }
+        if (!unphased.empty()) {
+            counted.unphased_edits += unphased.size();
+            refuse(SpanRefusal::unphased_edit);
+            continue;
+        }
         edits_between(graph, *parts.phase_table, edits_on, span->run, span->edits_between);
         span->label = head.id + ".." + tail.id;
         unit.span = std::move(span);
@@ -1226,6 +1250,9 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
         const Span& span = *unit.span;
         const StagedSite& first = *span.sites.front();
         SiteProposals run{.run = span.run, .edits_between = span.edits_between};
+        // A unit is counted by what it files: the run's strands only where its site is filed.
+        const array<size_t, 5> strands_before{counted.alleles, counted.kept, counted.dropped,
+                                              counted.refused, counted.realign_failed};
         run.proposals = propose_strands(
             parts, unit.name, span.label, first.record_key, span.sites,
             parts.sites->get_site_start(first.net),
@@ -1261,6 +1288,17 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
             return;
         }
         ++counted.apart[(size_t)why];
+        counted.alleles = strands_before[0];
+        counted.kept = strands_before[1];
+        counted.dropped = strands_before[2];
+        counted.refused = strands_before[3];
+        counted.realign_failed = strands_before[4];
+        if (options.report) {
+            cerr << "[vg call] assembly unit " << unit.name << " site " << span.label << ": "
+                 << (why == SpanRefusal::none_kept ? "no allele kept" : "not made")
+                 << ", so its lines above are not counted and its snarls are proposed one by one"
+                 << endl;
+        }
     }
     for (size_t k = 0; k < unit.members.size(); ++k) {
         const StagedSite& site = *sites[unit.members[k]];

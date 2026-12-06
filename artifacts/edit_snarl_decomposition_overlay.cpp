@@ -127,6 +127,19 @@ net_handle_t EditSnarlDecompositionOverlay::add_merged_site(const handle_t& star
     return edit_net(number, false);
 }
 
+void EditSnarlDecompositionOverlay::remove_merged_site(const net_handle_t& net) {
+    const size_t number = edit_number(net);
+    std::scoped_lock lock(children_mutex);
+    const auto listed = children_of.find(edits[number].parent);
+    if (listed == children_of.end()) {
+        return;
+    }
+    std::erase(listed->second, number);
+    if (listed->second.empty()) {
+        children_of.erase(listed);
+    }
+}
+
 bool EditSnarlDecompositionOverlay::is_added(const net_handle_t& net) const {
     return (handlegraph::as_integer(net) & EDIT_BIT) != 0;
 }

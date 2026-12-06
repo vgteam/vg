@@ -473,7 +473,9 @@ void ProposalStep::report_assembly(ostream& out, const AssemblyCounts& proposed)
             << " not one chain, " << apart(SpanRefusal::uncalled)
             << " an uncalled snarl between, " << apart(SpanRefusal::phase)
             << " phase set, ploidy or placement differ, " << apart(SpanRefusal::walk)
-            << " a strand without a called walk across, " << apart(SpanRefusal::none_kept)
+            << " a strand without a called walk across, " << apart(SpanRefusal::unphased_edit)
+            << " an unphased change called between (" << proposed.unphased_edits
+            << " edit sites), " << apart(SpanRefusal::none_kept)
             << " no allele kept, " << apart(SpanRefusal::not_made) << " not made" << endl;
     }
     for (const string& line : proposed.unit_lines) {

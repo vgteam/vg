@@ -491,14 +491,16 @@ It runs in the same step as read consensus, before it.
    its run: the top-level snarls of one chain from its first snarl to its last, those between
    them included, where from each snarl the chain goes on, through nodes every walk of the chain
    takes, to the next one's start bound, every node it reaches is in the unit's windows, no
-   top-level snarl without a phase and a call lies between, the run can be
+   top-level snarl without a phase and a call lies between, no edit site between two of them
+   has a change called and no phase, the run can be
    [one site](#a-run-as-one-site) (one phase set, ploidy and placement), and each strand that
    crosses one of its snarls crosses them all. A strand's window across the run is its walk from
    the first snarl's start bound to the last one's end bound, with the window before the first
    snarl and after the last, and its called bases are the strand's bases along that walk, a
    change called at an edit site between two snarls among them. The unit's reads are also those
    on the walk across the run. Where the run cannot be formed, keeps no allele (step 6) or cannot
-   be made again, each snarl of the unit is taken on its own, from the same contigs.
+   be made again, each snarl of the unit is taken on its own, from the same contigs, and the
+   unit's site strands are counted by what its snarls give.
 3. **Assembly.** Each read with one record, of at least 1 kb on the unit's window, is taken,
    whole, whatever its strand; so is each read the mapping quality floor drops, where no record
    of it passes the floor, though it is scored nowhere. A read source that drops such reads as it
@@ -561,7 +563,8 @@ as a [run](#a-run-as-one-site): its other snarls, those between them, the snarls
 them and the edit sites between them are removed, so what was called between the selected snarls
 is in the one site's alleles. Where a unit has several snarls, vg reports on standard error how
 many units were made one site, the top-level snarls their runs hold and how many of those were not
-selected, and how many units were left to their snarls, by reason. A snarl that keeps no allele, or is not made again, is given to read
+selected, and how many units were left to their snarls, by reason, with the edit sites that
+left them so. A snarl that keeps no allele, or is not made again, is given to read
 consensus as if it had not been selected. Records whose called genotype has an assembled allele
 carry `INFO/AS`.
 

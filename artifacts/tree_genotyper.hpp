@@ -141,7 +141,8 @@ public:
      * `first` to the end bound node of `last`.
      * @param first_added The index of the first allele that is a group of its own where groups
      * choose the genotype (see `regenotype`).
-     * @return The site, or nothing if it could not be genotyped.
+     * @return The site, or nothing if it could not be genotyped, in which case the
+     * decomposition is left as it was.
      */
     optional<StagedSite> merged_site(const StagedSite& first, const StagedSite& last,
                                      CandidateAlleles alleles, size_t first_added) const;

@@ -27,6 +27,7 @@
 #include <limits>
 #include <map>
 #include <random>
+#include <regex>
 #include <sstream>
 
 #include <sys/stat.h>
@@ -640,6 +641,29 @@ string inserted_bases() {
     return bases;
 }
 
+/// A stand-in hifiasm on PATH, a script that writes `contig` as a haplotype contig and as a
+/// primary one. It is taken off PATH when the guard goes, however the test ends.
+struct HifiasmOnPath {
+    string directory = temp_file::create_directory();
+    string path = getenv("PATH") != nullptr ? getenv("PATH") : "";
+
+    explicit HifiasmOnPath(const string& contig) {
+        {
+            ofstream script(directory + "/hifiasm");
+            script << "#!/bin/sh\nprintf 'S\\tctg1\\t%s\\n' '" << contig
+                   << "' > asm.bp.hap1.p_ctg.gfa\ncp asm.bp.hap1.p_ctg.gfa asm.bp.p_ctg.gfa\n";
+        }
+        chmod((directory + "/hifiasm").c_str(), 0755);
+        setenv("PATH", (directory + ":" + path).c_str(), 1);
+    }
+    HifiasmOnPath(const HifiasmOnPath&) = delete;
+    HifiasmOnPath& operator=(const HifiasmOnPath&) = delete;
+    ~HifiasmOnPath() {
+        setenv("PATH", path.c_str(), 1);
+        temp_file::remove(directory);
+    }
+};
+
 /// Two flanks of 1,500 bases around a snarl 1-4 whose middle is node 2's A or node 3's T.
 void make_long(bdsg::HashGraph& graph) {
     std::mt19937 random(23);
@@ -670,15 +694,7 @@ TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with 
     const string flank0 = graph.get_sequence(graph.get_handle(1));
     const string flank1 = graph.get_sequence(graph.get_handle(4));
     const string inserted = inserted_bases();
-    const string directory = temp_file::create_directory();
-    {
-        ofstream script(directory + "/hifiasm");
-        script << "#!/bin/sh\nprintf 'S\\tctg1\\t%s\\n' '" << flank0 << "A" << inserted << flank1
-               << "' > asm.bp.hap1.p_ctg.gfa\ncp asm.bp.hap1.p_ctg.gfa asm.bp.p_ctg.gfa\n";
-    }
-    chmod((directory + "/hifiasm").c_str(), 0755);
-    const string path = getenv("PATH") != nullptr ? getenv("PATH") : "";
-    setenv("PATH", (directory + ":" + path).c_str(), 1);
+    const HifiasmOnPath hifiasm(flank0 + "A" + inserted + flank1);
     // Every read ends in the insertion, so none spans the snarl and read consensus cannot take
     // it: half come from the left flank and half go on to the right one.
     vector<Alignment> reads;
@@ -736,12 +752,10 @@ TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with 
         REQUIRE((called.report.find("strands not separable, assembled together") != string::npos)
                 == per_strand);
     }
-    setenv("PATH", path.c_str(), 1);
-    temp_file::remove(directory);
 }
 
-TEST_CASE("Two snarls the reads assemble to insertions are filed as one site with the snarl "
-          "between them", "[read_consensus_step][assembly_proposer]") {
+TEST_CASE("Two snarls the reads assemble to insertions are a unit proposed across its run",
+          "[read_consensus_step][assembly_proposer]") {
     // Three snarls in a chain, 1-4, 4-7 and 7-10, each a choice of two single bases, with long
     // nodes between them. The sample has 200 bases after node 2's A and 200 after node 8's A.
     auto make_three = [](bdsg::HashGraph& graph) {
@@ -775,17 +789,6 @@ TEST_CASE("Two snarls the reads assemble to insertions are filed as one site wit
             second += "ACGT"[random() % 4];
         }
     }
-    // hifiasm is a script on PATH that writes one contig across both insertions.
-    const string directory = temp_file::create_directory();
-    {
-        ofstream script(directory + "/hifiasm");
-        script << "#!/bin/sh\nprintf 'S\\tctg1\\t%s\\n' '" << node(1) << "A" << first << node(4)
-               << "C" << node(7) << "A" << second << node(10)
-               << "' > asm.bp.hap1.p_ctg.gfa\ncp asm.bp.hap1.p_ctg.gfa asm.bp.p_ctg.gfa\n";
-    }
-    chmod((directory + "/hifiasm").c_str(), 0755);
-    const string path = getenv("PATH") != nullptr ? getenv("PATH") : "";
-    setenv("PATH", (directory + ":" + path).c_str(), 1);
     // Every read ends in an insertion, so none spans either outer snarl: some come from the left
     // flank, some go from the first insertion to the second, across the middle snarl, and some
     // go on from the second to the right flank.
@@ -839,31 +842,55 @@ TEST_CASE("Two snarls the reads assemble to insertions are filed as one site wit
         }
     }
     ReadConsensusOptions options;
-    const Called called = call_graph(
-        make_three, {{1, 2, 4, 5, 7, 8, 10}, {1, 3, 4, 6, 7, 9, 10}, {1, 2, 4, 5, 7, 8, 10},
-                     {1, 3, 4, 6, 7, 9, 10}},
-        reads, options, false, true, false);
-    CAPTURE(called.report);
-    REQUIRE(called.committed.assembled_filed == 1);
-    REQUIRE(called.report.find("1 units of several snarls, 1 made one site across their run, "
-                               "holding 3 top-level snarls, 1 of them not selected")
-            != string::npos);
-    // The one site runs from the first snarl's start bound to the last one's end bound, and an
-    // ALT has both insertions.
-    const string record = record_of(called.records, ">1>10");
-    REQUIRE(!record.empty());
-    stringstream alts(field(record, 4));
-    bool both = false;
-    for (string alt; getline(alts, alt, ',');) {
-        both = both || alt.size() == field(record, 3).size() + first.size() + second.size();
+    auto call = [&]() {
+        return call_graph(make_three, {{1, 2, 4, 5, 7, 8, 10}, {1, 3, 4, 6, 7, 9, 10},
+                                       {1, 2, 4, 5, 7, 8, 10}, {1, 3, 4, 6, 7, 9, 10}},
+                          reads, options, false, true, false);
+    };
+    SECTION("A contig across both insertions makes them one site with the snarl between them") {
+        const HifiasmOnPath hifiasm(node(1) + "A" + first + node(4) + "C" + node(7) + "A" + second
+                                    + node(10));
+        const Called called = call();
+        CAPTURE(called.report);
+        REQUIRE(called.committed.assembled_filed == 1);
+        REQUIRE(called.report.find("1 units of several snarls, 1 made one site across their run, "
+                                   "holding 3 top-level snarls, 1 of them not selected")
+                != string::npos);
+        // The one site runs from the first snarl's start bound to the last one's end bound, and an
+        // ALT has both insertions.
+        const string record = record_of(called.records, ">1>10");
+        REQUIRE(!record.empty());
+        stringstream alts(field(record, 4));
+        bool both = false;
+        for (string alt; getline(alts, alt, ',');) {
+            both = both || alt.size() == field(record, 3).size() + first.size() + second.size();
+        }
+        REQUIRE(both);
+        REQUIRE((";" + field(record, 7) + ";").find(";AS;") != string::npos);
+        for (const string id : {">1>4", ">4>7", ">7>10"}) {
+            REQUIRE(record_of(called.records, id).empty());
+        }
     }
-    REQUIRE(both);
-    REQUIRE((";" + field(record, 7) + ";").find(";AS;") != string::npos);
-    for (const string id : {">1>4", ">4>7", ">7>10"}) {
-        REQUIRE(record_of(called.records, id).empty());
+    SECTION("A run that keeps no allele is proposed snarl by snarl, its strands counted once") {
+        // The one contig spells the strands' called bases, so neither the run nor a snarl keeps
+        // an allele.
+        const HifiasmOnPath hifiasm(node(1) + "A" + node(4) + "C" + node(7) + "A" + node(10));
+        const Called called = call();
+        CAPTURE(called.report);
+        REQUIRE(called.report.find("1 units of several snarls, 0 made one site across their run")
+                != string::npos);
+        REQUIRE(called.report.find("1 no allele kept, 0 not made") != string::npos);
+        // The strands placed are the two selected snarls' own, not the run's as well.
+        std::smatch counts;
+        REQUIRE(std::regex_search(called.report, counts,
+                                  std::regex("(\\d+) selected, .* (\\d+) site strands placed, "
+                                             "(\\d+) kept")));
+        REQUIRE(counts[1] == "2");
+        REQUIRE(counts[2] == "4");
+        REQUIRE(counts[3] == "0");
+        REQUIRE(called.committed.assembled_filed == 0);
+        REQUIRE(record_of(called.records, ">1>10").empty());
     }
-    setenv("PATH", path.c_str(), 1);
-    temp_file::remove(directory);
 }
 
 }
