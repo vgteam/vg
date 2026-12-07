@@ -601,3 +601,6 @@ A variety of commands are available:
 
 MIT
 
+## Related MCP server
+
+- [Europe PMC Life Sciences MCP](https://mcpstamp.com/free-servers/europepmc-life-sciences-mcp/) lets AI agents search open access life sciences papers and abstracts with no API key.
