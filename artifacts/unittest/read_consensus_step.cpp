@@ -854,7 +854,7 @@ TEST_CASE("Two snarls the reads assemble to insertions are a unit proposed acros
         CAPTURE(called.report);
         REQUIRE(called.committed.assembled_filed == 1);
         REQUIRE(called.report.find("1 units of several snarls, 1 made one site across their run, "
-                                   "holding 3 top-level snarls, 1 of them not selected")
+                                   "holding 3 top-level snarls, 1 of them unselected snarls between selected ones")
                 != string::npos);
         // The one site runs from the first snarl's start bound to the last one's end bound, and an
         // ALT has both insertions.

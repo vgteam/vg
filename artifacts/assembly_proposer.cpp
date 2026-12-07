@@ -1324,6 +1324,9 @@ struct AssemblyProposer::Scaffolding {
     /// What the scaffolder made of it, with its bounds where they are where a move could not
     /// be made.
     ScaffoldResult result;
+    /// Its sides whose candidate list stops at the bound of another site or run the proposer
+    /// assembles.
+    size_t candidates_stopped = 0;
 };
 
 AssemblyProposer::Scaffolding AssemblyProposer::scaffold(const Parts& parts,
@@ -1376,7 +1379,7 @@ AssemblyProposer::Scaffolding AssemblyProposer::scaffold(const Parts& parts,
     done.candidates = bound_candidates(graph, selected.starts_of, selected.ends_of,
                                        selected.starts, selected.flipped_ends, members.front(),
                                        members.back(), flank_bases, stops, position,
-                                       counted.candidates_stopped);
+                                       done.candidates_stopped);
     for (const vector<BoundCandidate>& side : done.candidates) {
         for (const BoundCandidate& candidate : side) {
             done.pairs.push_back(candidate.pair);
@@ -1384,7 +1387,6 @@ AssemblyProposer::Scaffolding AssemblyProposer::scaffold(const Parts& parts,
     }
     std::ranges::sort(done.pairs);
     done.result = scaffold_alleles(guides, contigs, done.pairs);
-    add_counters(counted.scaffolder, done.result.counters);
     return done;
 }
 
@@ -1573,7 +1575,6 @@ unique_ptr<AssemblyProposer::Span> AssemblyProposer::grow(
         }
     }
     done.result = scaffold_alleles(guides, contigs, {});
-    add_counters(counted.scaffolder, done.result.counters);
     return nullptr;
 }
 
@@ -1610,7 +1611,13 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
             + (unit.spanned ? "a read spans the unit" : "no read spans the unit")
             + (unit.unseparated ? "; strands not separable, assembled together" : ""));
     }
+    // A site or run is counted where its scaffold is used, once, as first scaffolded (the bound
+    // moves a growth tries): a unit's sites only where its run is not made one site.
     vector<Scaffolding> done;
+    auto count_used = [&](const Scaffolding& one) {
+        counted.candidates_stopped += one.candidates_stopped;
+        add_counters(counted.scaffolder, one.result.counters);
+    };
     auto add = [&](const string& label, const vector<size_t>& members,
                    const array<optional<Window>, 2>& windows) {
         done.push_back(ran ? scaffold(parts, selected, contigs, label, members, windows)
@@ -1630,6 +1637,7 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
         // The unit as one site across its run, which is proposed where it keeps an allele and is
         // made; across the run grown to where the scaffolder moved its bounds, where it can be.
         const Span& span = *unit.span;
+        count_used(done.back());
         vector<const array<optional<Window>, 2>*> windows;
         for (const array<optional<Window>, 2>& both : unit.windows) {
             windows.push_back(&both);
@@ -1647,7 +1655,7 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
             run_made = true;
             ++counted.merged;
             counted.run_sites += made.run.members.size();
-            counted.between += std::ranges::count_if(made.run.members, [&](size_t t) {
+            counted.between += std::ranges::count_if(span.run.members, [&](size_t t) {
                 return std::ranges::find(unit.top_members, t) == unit.top_members.end();
             });
             selected.claimed.insert(made.run.members.begin(), made.run.members.end());
@@ -1663,6 +1671,7 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
     }
     for (size_t k = 0; k < unit.members.size() && !run_made; ++k) {
         const StagedSite& site = *sites[unit.members[k]];
+        count_used(done[k]);
         if (grow(parts, unit, selected, contigs, done[k], unit.windows[k], unit.windows[k],
                  {&unit.windows[k]}, proposed, build)) {
             continue;

@@ -282,6 +282,28 @@ TEST_CASE("Contigs are bridges between their landings, and bounds move to candid
         REQUIRE(result.counters.redundant == 1);
         REQUIRE(result.counters.contained == 0);
     }
+    SECTION("A start bound moved over a bridge's flank landing: those bases are its, not filled again") {
+        // The bridge differs from the flank at a base in every 60 near the bound, so it agrees
+        // again only 570 bases out, then turns back into the site; a second contig ends the site.
+        string flank = before;
+        for (size_t at = 1430; at <= 1910; at += 60) {
+            flank = changed(flank, at);
+        }
+        flank = changed(flank, 1940);
+        const string short_called = called.substr(0, 6000);
+        const array<optional<ScaffoldGuide>, 2> near{ScaffoldGuide{before, short_called, after}, nullopt};
+        const ScaffoldResult result = scaffold_alleles(
+            near, {{"a", flank + reverse_complement(short_called.substr(0, 1500)), nullopt},
+                   {"b", short_called.substr(2000) + after.substr(0, 1000), nullopt}},
+            {{1000, 1000}});
+        REQUIRE(result.counters.bridges == 1);
+        REQUIRE(result.moves[0]);
+        REQUIRE(result.moves[0]->pair == ScaffoldBoundPair{1000, 1000});
+        REQUIRE(result.alleles[0]->start == 1000);
+        REQUIRE(result.alleles[0]->bases == flank.substr(1000) + reverse_complement(short_called.substr(0, 1500))
+                                                + short_called.substr(1500));
+        REQUIRE(junction_names(*result.alleles[0]) == vector<string>{"bound", "fill", "bound"});
+    }
 }
 
 TEST_CASE("Two haplotypes' contigs go to opposite strands", "[contig_scaffold]") {

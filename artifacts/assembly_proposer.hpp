@@ -70,7 +70,8 @@ struct AssemblyCounts {
     /// Sites whose reads could not be aligned to their kept alleles, which keep none.
     size_t realign_failed = 0;
     /// Units of two or more selected sites; those made one site across their run, the top-level
-    /// sites those runs hold, and those of them that were not selected.
+    /// sites those runs hold, and the unselected top-level sites between the selected sites of
+    /// those runs (not those a growth adds beyond them).
     size_t several = 0;
     size_t merged = 0;
     size_t run_sites = 0;
@@ -85,9 +86,10 @@ struct AssemblyCounts {
     /// again with its bounds where they were.
     array<size_t, 8> growth_refused{};
     /// Sides of a site or run whose candidate bound pairs stop at the bound of another site or run
-    /// the proposer assembles.
+    /// the proposer assembles, and what the scaffolder counted: over the sites and runs whose
+    /// scaffold is used, each once, as first scaffolded (a unit's sites only where its run is not
+    /// made one site).
     size_t candidates_stopped = 0;
-    /// What the scaffolder counted, over every site and run it was given.
     ScaffoldCounters scaffolder;
     /// Edit sites between the sites of the runs made one site that have a change called and no
     /// phase. Each is removed with the run, and its change is in none of the strands' called

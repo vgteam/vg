@@ -1034,16 +1034,13 @@ Walk Scaffolder::walk(int strand, int64_t start, int64_t end, const vector<const
         furthest = kept.empty() ? item->span_end : std::max(furthest, item->span_end);
         kept.push_back(item);
     }
-    // The stretches of the site a kept bridge covers, each site landing's.
+    // The stretches of the site a kept bridge covers, each landing's, flank landings included.
     vector<pair<int64_t, int64_t>> covered;
     for (const Item* item : kept) {
         if (item->in_line) {
             continue;
         }
         for (const Landing& landing : item->landings) {
-            if (landing.kind != 'S') {
-                continue;
-            }
             const int64_t first = landing.reversed ? landing.anchors.back().first : landing.anchors.front().first;
             const int64_t last = landing.reversed ? landing.anchors.front().first : landing.anchors.back().first;
             const int64_t low = std::max(start, first), high = std::min(end, last + kmer);

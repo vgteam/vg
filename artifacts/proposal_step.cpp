@@ -474,7 +474,7 @@ void ProposalStep::report_assembly(ostream& out, const AssemblyCounts& proposed)
         out << "[vg call] assembly: " << proposed.several << " units of several snarls, "
             << proposed.merged << " made one site across their run, holding "
             << proposed.run_sites << " top-level snarls, " << proposed.between
-            << " of them not selected; left to their snarls: " << apart(SpanRefusal::chain)
+            << " of them unselected snarls between selected ones; left to their snarls: " << apart(SpanRefusal::chain)
             << " not one chain, " << apart(SpanRefusal::uncalled)
             << " an uncalled snarl between, " << apart(SpanRefusal::phase)
             << " phase set, ploidy or placement differ, " << apart(SpanRefusal::walk)
