@@ -135,28 +135,6 @@ struct AssemblyProposer::Span {
     string label;
 };
 
-struct AssemblyProposer::PendingRun {
-    /// The run, with its strands' proposals and what each strand is called as across it, whose
-    /// site is made, or not, once every unit is finished.
-    SiteProposals run;
-    /// What proposing the unit's sites one by one needs, where the run is not made: the unit's
-    /// name, its sites as indices of the sites given and of the top-level sites, and each one's
-    /// windows and scaffolded alleles.
-    string name;
-    /// The run's label, for the report.
-    string label;
-    /// The edit sites between the run's sites with a change called and no phase, counted where
-    /// the run is made one site.
-    size_t unphased_edits = 0;
-    /// The unit's counts of strands (alleles, kept, dropped, refused, realign_failed) from before
-    /// the run's strands were proposed, which they go back to where the run is not filed.
-    array<size_t, 5> strands_before{};
-    vector<size_t> members;
-    vector<size_t> top_members;
-    vector<array<optional<Window>, 2>> windows;
-    vector<array<optional<ScaffoldedAllele>, 2>> scaffolded;
-};
-
 void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
              const unordered_map<handle_t, pair<const StagedSite*, bool>>& entered,
              const unordered_map<nid_t, vector<const StagedSite*>>& edits_on, path_handle_t path,
@@ -1030,9 +1008,6 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
     // and taken in the order of the units at the end, so they do not depend on when it ended.
     vector<vector<SiteProposals>> unit_proposed(to_prepare.size());
     vector<AssemblyCounts> unit_counts(to_prepare.size());
-    // A unit made one site across its run waits for its site to be made, in the order of the
-    // units, once every unit is finished.
-    vector<optional<PendingRun>> unit_pending(to_prepare.size());
     std::mutex guard;
     std::mutex reporting;
     std::condition_variable changed;
@@ -1145,8 +1120,8 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
                 assemble(unit.assemblies[job.assembly], job.threads);
             } else {
                 std::ostringstream report;
-                finish(parts, sites, unit, unit_proposed[job.unit], unit_pending[job.unit],
-                       unit_counts[job.unit], report, run_tasks);
+                finish(parts, sites, unit, unit_proposed[job.unit], build, unit_counts[job.unit],
+                       report, run_tasks);
                 // The unit's windows and contigs are let go once its alleles are made.
                 unit = Unit();
                 // Each unit's report lines are written together, as the unit ends.
@@ -1177,57 +1152,6 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
     }
     for (std::thread& worker : running) {
         worker.join();
-    }
-    // Each unit made one site across its run is made, or not, here, one at a time in the order of
-    // the units, as if the units were finished one after another: making a site changes the
-    // sites. Where a run is not made, its unit's sites are proposed one by one, which changes
-    // nothing shared; giraffe aligns a read the same way on any number of threads, so each of
-    // their runs of giraffe takes all the threads.
-    for (size_t u = 0; u < to_prepare.size(); ++u) {
-        optional<PendingRun>& pending = unit_pending[u];
-        if (!pending) {
-            continue;
-        }
-        build(pending->run);
-        AssemblyCounts& counts = unit_counts[u];
-        if (pending->run.site) {
-            ++counts.merged;
-            counts.run_sites += pending->run.run.members.size();
-            counts.between += pending->run.run.members.size() - pending->members.size();
-            counts.unphased_edits += pending->unphased_edits;
-            if (options.report && pending->unphased_edits > 0) {
-                cerr << "[vg call] assembly unit " << pending->name << " site " << pending->label
-                     << ": " << pending->unphased_edits << " edit sites with an unphased change"
-                     << " called between its snarls, removed with them and written only where an"
-                     << " assembled allele carries the change" << endl;
-            }
-            unit_proposed[u].push_back(std::move(pending->run));
-            pending.reset();
-        } else {
-            // A unit is counted by what it files: the run's strands only where its site is filed.
-            ++counts.apart[(size_t)SpanRefusal::not_made];
-            restore_strands(counts, pending->strands_before);
-            if (options.report) {
-                cerr << "[vg call] assembly unit " << pending->name << " site " << pending->label
-                     << ": not made, so its lines above are not counted and its snarls are"
-                     << " proposed one by one" << endl;
-            }
-        }
-    }
-    auto run_all = [&](vector<RealignTask>& tasks) {
-        for (RealignTask& task : tasks) {
-            task.run((size_t)threads);
-        }
-    };
-    for (size_t u = 0; u < to_prepare.size(); ++u) {
-        if (unit_pending[u]) {
-            std::ostringstream report;
-            omp_set_num_threads(threads);
-            propose_apart(parts, sites, *unit_pending[u], unit_proposed[u], unit_counts[u], report,
-                          run_all);
-            cerr << report.str();
-            unit_pending[u].reset();
-        }
     }
     for (size_t u = 0; u < to_prepare.size(); ++u) {
         counted += unit_counts[u];
@@ -1493,8 +1417,9 @@ static string called_bases(const StepSequences& steps) {
 }
 
 void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
-                              vector<SiteProposals>& proposed, optional<PendingRun>& pending,
-                              AssemblyCounts& counts, ostream& report,
+                              vector<SiteProposals>& proposed,
+                              const function<void(SiteProposals&)>& build, AssemblyCounts& counts,
+                              ostream& report,
                               const function<void(vector<RealignTask>&)>& run_tasks) const {
     const PathPositionHandleGraph& graph = *parts.graph;
     // Each site's strands' alleles, scaffolded from the unit's contigs, and those across the
@@ -1604,9 +1529,8 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
         temp_file::remove(unit.directory);
     }
     if (unit.span) {
-        // The unit as one site across its run: its strands' proposals are made here, and whether
-        // the run is made one site is decided once every unit is finished, in the order of the
-        // units (`propose`), since making a site changes the sites.
+        // The unit as one site across its run: its strands' proposals are made, and the run is
+        // made one site (`build`), here.
         const Span& span = *unit.span;
         const StagedSite& first = *span.sites.front();
         SiteProposals run{.run = span.run, .edits_between = span.edits_between};
@@ -1618,6 +1542,7 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
             parts.sites->get_site_start(first.net),
             parts.sites->get_site_end(span.sites.back()->net), span.windows, across, counts,
             report, run_tasks);
+        SpanRefusal why = SpanRefusal::none_kept;
         if (!run.proposals.empty()) {
             // What each strand is called as across the run: its bases across the window, with
             // the changes called at the edit sites between the sites.
@@ -1637,44 +1562,49 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
                     run.called.push_back(std::move(called));
                 }
             }
-            pending = PendingRun{.run = std::move(run), .name = unit.name, .label = span.label,
-                                 .unphased_edits = span.unphased_edits,
-                                 .strands_before = strands_before,
-                                 .members = std::move(unit.members),
-                                 .top_members = std::move(unit.top_members),
-                                 .windows = std::move(unit.windows),
-                                 .scaffolded = std::move(scaffolded)};
+            build(run);
+            why = SpanRefusal::not_made;
+        }
+        if (run.site) {
+            ++counts.merged;
+            counts.run_sites += span.run.members.size();
+            counts.between += span.run.members.size() - unit.members.size();
+            counts.unphased_edits += span.unphased_edits;
+            if (options.report && span.unphased_edits > 0) {
+                report << "[vg call] assembly unit " << unit.name << " site " << span.label << ": "
+                       << span.unphased_edits << " edit sites with an unphased change called"
+                       << " between its snarls, removed with them and written only where an"
+                       << " assembled allele carries the change" << endl;
+            }
+            proposed.push_back(std::move(run));
             return;
         }
-        ++counts.apart[(size_t)SpanRefusal::none_kept];
+        ++counts.apart[(size_t)why];
         restore_strands(counts, strands_before);
         if (options.report) {
-            report << "[vg call] assembly unit " << unit.name << " site " << span.label
-                   << ": no allele kept, so its lines above are not counted and its snarls are"
-                   << " proposed one by one" << endl;
+            report << "[vg call] assembly unit " << unit.name << " site " << span.label << ": "
+                   << (why == SpanRefusal::none_kept ? "no allele kept" : "not made")
+                   << ", so its lines above are not counted and its snarls are proposed one by one"
+                   << endl;
         }
     }
-    PendingRun apart{.name = unit.name, .members = std::move(unit.members),
-                     .top_members = std::move(unit.top_members),
-                     .windows = std::move(unit.windows), .scaffolded = std::move(scaffolded)};
-    propose_apart(parts, sites, apart, proposed, counts, report, run_tasks);
-}
-
-void AssemblyProposer::propose_apart(const Parts& parts, const vector<StagedSite*>& sites,
-                                     PendingRun& pending, vector<SiteProposals>& proposed,
-                                     AssemblyCounts& counts, ostream& report,
-                                     const function<void(vector<RealignTask>&)>& run_tasks) const {
-    for (size_t k = 0; k < pending.members.size(); ++k) {
-        const StagedSite& site = *sites[pending.members[k]];
+    for (size_t k = 0; k < unit.members.size(); ++k) {
+        const StagedSite& site = *sites[unit.members[k]];
         vector<AlleleProposal> proposals = propose_strands(
-            parts, pending.name, site.id, site.record_key, {&site},
+            parts, unit.name, site.id, site.record_key, {&site},
             parts.sites->get_site_start(site.net), parts.sites->get_site_end(site.net),
-            pending.windows[k], pending.scaffolded[k], counts, report, run_tasks);
+            unit.windows[k], scaffolded[k], counts, report, run_tasks);
         if (!proposals.empty()) {
-            proposed.push_back(SiteProposals{.run = SiteRun{{pending.top_members[k]}, {}},
+            proposed.push_back(SiteProposals{.run = SiteRun{{unit.top_members[k]}, {}},
                                              .proposals = std::move(proposals)});
         }
     }
+    // Each site proposed on its own is made here too, and one that is not made is left out, to
+    // go to read consensus.
+    for (SiteProposals& one : proposed) {
+        build(one);
+    }
+    std::erase_if(proposed, [](const SiteProposals& one) { return !one.site; });
 }
 
 vector<AlleleProposal> AssemblyProposer::propose_strands(

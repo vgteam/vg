@@ -14,17 +14,6 @@ namespace vg::multipass {
 
 using namespace std;
 
-namespace {
-
-/// The most threads that fetch the reads of assembled sites ahead, which is also the most sites
-/// fetched ahead of the one being genotyped.
-constexpr int AHEAD_THREADS = 8;
-/// The most reads held for the sites after the one being genotyped: a long read fetched over a
-/// wide site takes about 200 KB.
-constexpr size_t AHEAD_MAX_READS = 50000;
-
-}
-
 optional<string> bases_between(const string& sequence, size_t before, size_t after) {
     if (sequence.size() < before + after) {
         return std::nullopt;
@@ -382,10 +371,10 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
     // Assembly first, so that the sites that keep no assembled allele go to read consensus.
     vector<SiteProposals> assembled;
     if (assembly.enabled()) {
-        // Each assembled site is made and genotyped from its reads, fetched again, before read
-        // consensus is given the rest, so that a site that is not made goes to read consensus.
-        // A run is made as it is proposed, so that its sites are proposed one by one where it is
-        // not.
+        // Each assembled site is made and genotyped from its reads, fetched again, as its unit is
+        // finished and before read consensus is given the rest, so that a site that is not made
+        // goes to read consensus. A run is made as it is proposed, so that its sites are proposed
+        // one by one where it is not.
         AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
         const StringAlignerParams& aligner = consensus.get_options().consensus.aligner;
         // Once a site is genotyped, each read of its region is held whole for each allele it was
@@ -403,60 +392,17 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
             }
         };
         auto build = [&](SiteProposals& one) {
-            calculator.set_counted_fetches(false);
             build_site(parts, splicer, dispatched.top_level, aligner, one);
-            calculator.set_counted_fetches(true);
             let_go(one);
         };
         Selection selected = select(parts, splicer, consensus, assembly, nullptr, &dispatched);
+        // The units are finished on several threads at once, each making its sites, so the
+        // fetches count nothing for the whole of the proposer's work. The proposer fetches through
+        // the calculator only to make its sites.
+        calculator.set_counted_fetches(false);
         assembled = assembly.propose(parts, dispatched.candidates, std::move(selected.assembly),
                                      build);
-        calculator.set_counted_fetches(false);
-        // The sites left to make, those not made as runs, are made one after another, in this
-        // order, and a site over many megabases takes minutes to fetch. So the next sites' reads
-        // are fetched on other threads while one is genotyped. A site is made from its first
-        // member's start bound to its last member's end bound, and is genotyped with its bounds
-        // on the sides of those nodes.
-        vector<size_t> to_build;
-        for (size_t i = 0; i < assembled.size(); ++i) {
-            if (!assembled[i].site) {
-                to_build.push_back(i);
-            }
-        }
-        vector<pair<handle_t, handle_t>> bounds;
-        bounds.reserve(to_build.size());
-        for (const size_t i : to_build) {
-            const SiteProposals& one = assembled[i];
-            bounds.emplace_back(
-                parts.sites->get_site_start(dispatched.top_level[one.run.members.front()]->net),
-                parts.sites->get_site_end(dispatched.top_level[one.run.members.back()]->net));
-        }
-        const CandidateAlleles no_alleles;
-        const size_t threads = (size_t)std::clamp(omp_get_max_threads() - 1, 1, AHEAD_THREADS);
-        unique_ptr<ReadsAhead> ahead;
-        if (parts.read_source != nullptr && !to_build.empty()) {
-            ahead = make_unique<ReadsAhead>(*parts.read_source, to_build.size(),
-                                            [&](size_t k) {
-                const auto& [start, end] = bounds[k];
-                return calculator.read_ranges(
-                    MaterializedSite{start, parts.graph->get_length(start), end, 0, no_alleles});
-            }, threads, threads, AHEAD_MAX_READS);
-        }
-        calculator.set_reads_ahead(ahead.get());
-        for (size_t k = 0; k < to_build.size(); ++k) {
-            if (ahead) {
-                ahead->start(k);
-            }
-            build_site(parts, splicer, dispatched.top_level, aligner, assembled[to_build[k]]);
-            let_go(assembled[to_build[k]]);
-        }
-        calculator.set_reads_ahead(nullptr);
         calculator.set_counted_fetches(true);
-        if (ahead) {
-            cerr << "[vg call] assembly: " << ahead->answered()
-                 << " fetches answered from reads fetched ahead, for " << to_build.size()
-                 << " sites" << endl;
-        }
         std::erase_if(assembled, [](const SiteProposals& one) { return !one.site; });
     }
     const vector<StagedSite*> sites =

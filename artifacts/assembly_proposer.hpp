@@ -296,9 +296,11 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  * once as the threads allow: a unit is finished as soon as its own assemblies end, while other
  * units are assembled or finished. Each job runs on a share of the threads by the square of the
  * size of its reads, and a finish hands its reads' realignment out as runs of giraffe that free
- * threads take. The assembler makes the same contigs on any number of threads, and giraffe the
- * same alignments, and the proposals are taken in the order of the sites, so what is proposed
- * does not depend on how the jobs ran.
+ * threads take. A finish then makes its sites, with the caller's `build`, while other units run;
+ * read consensus makes its sites on many threads at once in the same way. The assembler makes
+ * the same contigs on any number of threads, and giraffe the same alignments, a site is
+ * genotyped from its own reads whenever it is made, and the proposals are taken in the order of
+ * the sites, so what is proposed does not depend on how the jobs ran.
  */
 class AssemblyProposer {
 public:
@@ -340,11 +342,12 @@ public:
 
     /**
      * Assemble the units of `selection`, made by `select` from `sites`, and propose the alleles
-     * kept. A unit with a run is proposed as one site across it, which `build` makes; where the
-     * run keeps no allele or `build` makes no site, its sites are proposed one by one.
+     * kept. A unit with a run is proposed as one site across it; where the run keeps no allele or
+     * is not made, its sites are proposed one by one. `build` makes each proposal's site, as its
+     * unit is finished, and is called on several threads at once.
      *
      * @return The proposals of each run that keeps any and is made, and of each site that keeps
-     * any, its members as indices in the `top_level` given to `select`.
+     * any and is made, its members as indices in the `top_level` given to `select`.
      */
     vector<SiteProposals> propose(const Parts& parts, const vector<StagedSite*>& sites,
                                   Selection&& selection,
@@ -361,8 +364,6 @@ private:
     struct Assembly;
     /// The run of a unit of several sites, made one site.
     struct Span;
-    /// A unit made one site across its run, waiting for its site to be made (`finish`).
-    struct PendingRun;
 
     /// Give each unit of several sites of `selected`, of `top_level`, its span where it has one,
     /// and count why where it has none.
@@ -388,22 +389,15 @@ private:
 
     /// Build each site strand's allele of `unit` from its assembly, place it, keep it where it
     /// has a large indel, and align the region's reads to the site's kept alleles, with
-    /// `run_tasks` running the runs of giraffe. Add each site's kept proposals to `proposed`,
-    /// what it did to `counts`, and its report lines to `report`. A unit with a run whose
-    /// strands keep an allele is instead left in `pending`, its run's proposals made: whether the
-    /// run is one site is decided once every unit is finished, in the order of the units, as
-    /// making it changes the sites. It changes nothing else, so units can be finished at once.
+    /// `run_tasks` running the runs of giraffe. Make the unit's run one site with `build` where
+    /// its strands keep an allele, and otherwise each site's proposals one site of its own. Add
+    /// those made to `proposed`, what it did to `counts`, and its report lines to `report`.
+    /// Units can be finished at once: `build` may be called on several threads at once, and
+    /// nothing else shared is changed.
     void finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
-                vector<SiteProposals>& proposed, optional<PendingRun>& pending,
+                vector<SiteProposals>& proposed, const function<void(SiteProposals&)>& build,
                 AssemblyCounts& counts, ostream& report,
                 const function<void(vector<RealignTask>&)>& run_tasks) const;
-
-    /// Propose the sites of a unit whose run was not made one by one, from the windows and
-    /// alleles `pending` kept, as `finish` does for a unit that is not one site: add each site's
-    /// kept proposals to `proposed`, what it did to `counts`, and its report lines to `report`.
-    void propose_apart(const Parts& parts, const vector<StagedSite*>& sites, PendingRun& pending,
-                       vector<SiteProposals>& proposed, AssemblyCounts& counts, ostream& report,
-                       const function<void(vector<RealignTask>&)>& run_tasks) const;
 
     /// Place each strand's allele of `built` on its called walk in `both`, from `start` to
     /// `end`, keep those `strands_to_propose` keeps, align the reads scored at `scored` to them
