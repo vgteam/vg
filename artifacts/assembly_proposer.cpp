@@ -1298,13 +1298,9 @@ static string called_bases(const StepSequences& steps) {
 static void add_counters(ScaffoldCounters& into, const ScaffoldCounters& more) {
     into.bridges += more.bridges;
     into.bound_moves += more.bound_moves;
-    into.point_differences += more.point_differences;
     into.far_moves += more.far_moves;
     into.refused_moves += more.refused_moves;
-    into.in_phase += more.in_phase;
-    into.phase_tests += more.phase_tests;
     into.outvoted_bridges += more.outvoted_bridges;
-    into.redundant += more.redundant;
     into.contained += more.contained;
     into.stray_landings += more.stray_landings;
     into.misplaced_flank_landings += more.misplaced_flank_landings;

@@ -446,7 +446,6 @@ private:
     vector<array<optional<string>, 2>> oriented_bases;
     vector<array<optional<Unique>, 2>> oriented_unique;
     map<tuple<size_t, bool, int, int64_t, bool>, vector<Anchor>> cut_chains;
-    map<pair<int, bool>, array<vector<uint64_t>, 2>> flank_specific;
     ScaffoldCounters counted;
 
     const string& oriented(size_t contig, bool reverse);
@@ -460,7 +459,6 @@ private:
                                                         int strand, int64_t at, bool left) const;
     char out_of_line(const Item& item, bool left, int64_t at, int strand);
     Walk walk(int strand, int64_t start, int64_t end, const vector<const Item*>& items, bool first_pass);
-    bool phase_switched(int strand, const string& bases, bool left);
     optional<pair<int64_t, int64_t>> pick_pair(int strand, const Item& item, bool left,
                                                const vector<int64_t>& bounds, optional<size_t> agreeing);
     vector<Request> requests(int strand, const Walk& first_pass);
@@ -1005,28 +1003,11 @@ Walk Scaffolder::walk(int strand, int64_t start, int64_t end, const vector<const
             }
         }
     }
-    vector<pair<int64_t, int64_t>> anchored;
-    for (const Item* item : use) {
-        if (item->flank) {
-            anchored.emplace_back(std::max(item->span_start, start), std::min(item->span_end, end));
-        }
-    }
-    vector<const Item*> unredundant;
-    for (const Item* item : use) {
-        if (!item->flank) {
-            const int64_t low = std::max(item->span_start, start), high = std::min(item->span_end, end);
-            if (std::ranges::any_of(anchored, [&](const auto& a) { return a.first <= low && high <= a.second; })) {
-                ++count.redundant;
-                continue;
-            }
-        }
-        unredundant.push_back(item);
-    }
-    std::stable_sort(unredundant.begin(), unredundant.end(),
+    std::stable_sort(use.begin(), use.end(),
                      [](const Item* a, const Item* b) { return a->span_start < b->span_start; });
     vector<const Item*> kept;
     int64_t furthest = 0;
-    for (const Item* item : unredundant) {
+    for (const Item* item : use) {
         if (!kept.empty() && item->span_end <= furthest) {
             ++count.contained;
             continue;
@@ -1214,22 +1195,6 @@ Walk Scaffolder::walk(int strand, int64_t start, int64_t end, const vector<const
     return out;
 }
 
-bool Scaffolder::phase_switched(int strand, const string& bases, bool left) {
-    if (!guides[1 - strand]) {
-        return false;
-    }
-    auto found = flank_specific.find({strand, left});
-    if (found == flank_specific.end()) {
-        const string& own = left ? guides[strand]->before : guides[strand]->after;
-        const string& other = left ? guides[1 - strand]->before : guides[1 - strand]->after;
-        found = flank_specific.emplace(make_pair(strand, left),
-                                       array<vector<uint64_t>, 2>{kmers_not_in(own, &other), kmers_not_in(other, &own)})
-                    .first;
-    }
-    ++counted.phase_tests;
-    return hits(bases, found->second[1]) > hits(bases, found->second[0]);
-}
-
 optional<pair<int64_t, int64_t>> Scaffolder::pick_pair(int strand, const Item& item, bool left,
                                                        const vector<int64_t>& bounds, optional<size_t> agreeing) {
     const int other = 1 - strand;
@@ -1281,18 +1246,7 @@ vector<Request> Scaffolder::requests(int strand, const Walk& first_pass) {
             }
         }
         const optional<size_t> agreeing = agree_from(anchors, -(start - kmer));
-        if (agreeing && start - kmer + anchors[*agreeing].first < kmer) {
-            ++counted.point_differences;
-            anchors.clear();
-        } else if (!agreeing && first_pass.first_out == 'x'
-                   && !phase_switched(strand, anchors.empty() ? string()
-                                                              : oriented(item.contig, item.reverse)
-                                                                    .substr(-anchors.back().second,
-                                                                            anchors.back().second - anchors.front().second + kmer),
-                                      true)) {
-            ++counted.in_phase;
-            anchors.clear();
-        } else if (!agreeing) {
+        if (!agreeing) {
             ++counted.far_moves;
         }
         if (!anchors.empty()) {
@@ -1322,18 +1276,7 @@ vector<Request> Scaffolder::requests(int strand, const Walk& first_pass) {
             }
         }
         const optional<size_t> agreeing = agree_from(anchors, end);
-        if (agreeing && anchors[*agreeing].first - end < kmer) {
-            ++counted.point_differences;
-            anchors.clear();
-        } else if (!agreeing && first_pass.last_out == 'x'
-                   && !phase_switched(strand, anchors.empty() ? string()
-                                                              : oriented(item.contig, item.reverse)
-                                                                    .substr(anchors.front().second,
-                                                                            anchors.back().second - anchors.front().second + kmer),
-                                      false)) {
-            ++counted.in_phase;
-            anchors.clear();
-        } else if (!agreeing) {
+        if (!agreeing) {
             ++counted.far_moves;
         }
         if (!anchors.empty()) {

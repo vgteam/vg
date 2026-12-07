@@ -88,20 +88,12 @@ struct ScaffoldCounters {
     size_t bridges = 0;
     /// Bounds moved.
     size_t bound_moves = 0;
-    /// Ends out of line with the contig only by a point difference near the bound: not moved.
-    size_t point_differences = 0;
     /// Moves sought from the farthest point, where the contig never agrees with the strand again.
     size_t far_moves = 0;
     /// Moves sought that no candidate pair could take.
     size_t refused_moves = 0;
-    /// Inexact ends left in place, the contig in phase with the strand's flank.
-    size_t in_phase = 0;
-    /// The flank phase tests made.
-    size_t phase_tests = 0;
     /// Bridges left out, or taken by their placement, for contigs inside their span.
     size_t outvoted_bridges = 0;
-    /// Contigs anchored in no flank left out inside one anchored in a flank.
-    size_t redundant = 0;
     /// Contigs left out as contained in those before them.
     size_t contained = 0;
     /// Site landings off a contig's line, left out.
@@ -175,9 +167,8 @@ struct ScaffoldResult {
  * 5. The allele. Contigs that serve the strand and project into the site are taken. A bridge with
  *    more than one contig anchored in no flank wholly inside its span is outvoted: it is taken by
  *    its placement, as a contig anchored in no flank, where that projects into the site, and else
- *    left out. A contig anchored in no flank whose span within the site lies inside that of one
- *    anchored in a flank is left out as redundant; then, in the order of their span starts, one
- *    whose span does not end past those before it is left out as contained. The allele is walked
+ *    left out. Then, in the order of their span starts, a contig whose span does not end past
+ *    those before it is left out as contained. The allele is walked
  *    from the start of the site. A contig's cut at a bound is made by its chain against the
  *    `SCAFFOLD_NEAR_FLANK` guide bases beyond the bound: where the contig equals the guide base
  *    for base from an anchor of that chain to the bound, the nearest such anchor puts the cut
@@ -205,12 +196,9 @@ struct ScaffoldResult {
  *    and the mirror image at the end. Along the flank landing nearest the site, from the bound
  *    out, a run is a stretch of anchors at consecutive positions on one diagonal; the contig
  *    agrees with the strand again at the first run at least as long as its distance from the
- *    bound and at least `SCAFFOLD_KMER + SCAFFOLD_MIN_ANCHORS - 1` bases. Where that run is
- *    within a 31-mer of the bound, the difference is a point and nothing moves. Otherwise the
- *    bound may move to the first candidate pair from the run on outwards; where no run agrees, an
- *    end out of line by structure, or one whose contig bases beyond the bound carry more 31-mers
- *    specific to the other strand's flank than to its own (the flank called out of phase), may
- *    move to the first candidate pair from the farthest anchor of the landing inwards. A
+ *    bound and at least `SCAFFOLD_KMER + SCAFFOLD_MIN_ANCHORS - 1` bases. The bound may move to
+ *    the first candidate pair from that run on outwards; where no run agrees, to the first
+ *    candidate pair from the farthest anchor of the landing inwards. A
  *    candidate taken lies between the bounds the landing's nearest and farthest anchors give,
  *    its other strand's position lies in that strand's flank, and the contig can be cut there
  *    (its chain against the guide beyond it is not empty). At each side, the move that goes

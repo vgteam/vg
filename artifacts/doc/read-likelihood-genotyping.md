@@ -534,9 +534,8 @@ It runs in the same step as read consensus, before it.
    in line, and spans the guide as placed; otherwise (an inversion, or a jump of more than 50 kb,
    as across a large deletion) it is a bridge, spanning its landings, and covers the guide under
    its landings within the snarl. A bridge with more than one contig anchored in neither flank
-   inside its span is taken as placed instead; a contig anchored in neither flank inside the span
-   of one anchored in a flank is dropped; the rest are taken in the order of their spans' starts,
-   and one whose span does not end past those before it is dropped. Walking from the snarl's
+   inside its span is taken as placed instead; the contigs are taken in the order of their spans'
+   starts, and one whose span does not end past those before it is dropped. Walking from the snarl's
    start, each contig joins the allele. Each end of the allele is cut from the flank on that
    side, the 100 kb beyond the bound chained alone against the contig as in placement. Where the
    contig equals the guide base for base from an anchor of that chain to the bound, the nearest
@@ -559,8 +558,8 @@ It runs in the same step as read consensus, before it.
    covers the guide. So no contig gives a base of the flanks. A strand whose allele has no contig
    base gets no allele.
 6. **Bound moves.** Where the first contig at a bound is out of line with the strand there (a
-   landing next to its flank landing reversed or a jump away, or no exact cut), and does not agree
-   with the strand again within a 31-mer of the bound, the bound may move outward, on both
+   landing next to its flank landing reversed or a jump away, or no exact cut), the bound may
+   move outward, on both
    strands, to a candidate: the outer bound node of a top-level snarl of the chain beyond it (the
    end of its start bound node before the snarl, the start of its end bound node after it), for
    each snarl the chain reaches through nodes every walk of the chain takes, up to 300 kb of them

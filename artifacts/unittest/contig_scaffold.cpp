@@ -256,22 +256,24 @@ TEST_CASE("Contigs are bridges between their landings, and bounds move to candid
         REQUIRE(bases == called.substr(0, bases.size()));
         REQUIRE(junction_names(*result.alleles[0]) == vector<string>{"bound", "flank"});
     }
-    SECTION("A point difference near the bound moves nothing, whatever the candidates") {
+    SECTION("A point difference near the bound moves the bound past it, to where the contig agrees again") {
         const string short_called = called.substr(0, 1000);
         const array<optional<ScaffoldGuide>, 2> near{ScaffoldGuide{before, short_called, after}, nullopt};
         vector<ScaffoldBoundPair> everywhere;
         for (size_t at = 0; at <= 5000; ++at) {
             everywhere.push_back({at, at});
         }
+        const string contig_before = changed(before, 1990);
         const ScaffoldResult result = scaffold_alleles(
-            near, {{"c", changed(before, 1990).substr(1000) + short_called + after.substr(0, 1000), nullopt}}, everywhere);
-        REQUIRE(result.counters.point_differences == 1);
-        REQUIRE(!result.moves[0]);
+            near, {{"c", contig_before.substr(1000) + short_called + after.substr(0, 1000), nullopt}}, everywhere);
+        REQUIRE(result.moves[0]);
+        REQUIRE(result.moves[0]->pair == ScaffoldBoundPair{1990, 1990});
         REQUIRE(!result.moves[1]);
-        REQUIRE(result.alleles[0]->bases == short_called);
-        REQUIRE(junction_names(*result.alleles[0]) == vector<string>{"flank", "bound"});
+        REQUIRE(result.alleles[0]->start == 1990);
+        REQUIRE(result.alleles[0]->bases == contig_before.substr(1990) + short_called);
+        REQUIRE(junction_names(*result.alleles[0]) == vector<string>{"bound", "bound"});
     }
-    SECTION("A contig anchored in no flank inside one that is anchored in both is left out") {
+    SECTION("A contig anchored in no flank inside one that is anchored in both is left out as contained") {
         const string short_called = called.substr(0, 3000);
         const array<optional<ScaffoldGuide>, 2> near{ScaffoldGuide{before, short_called, after}, nullopt};
         const ScaffoldResult result = scaffold_alleles(
@@ -279,8 +281,7 @@ TEST_CASE("Contigs are bridges between their landings, and bounds move to candid
                    {"b", substituted(short_called.substr(1000, 1500), 100), nullopt}}, {});
         REQUIRE(result.alleles[0]->bases == short_called);
         REQUIRE(result.alleles[0]->contigs == vector<string>{"a+"});
-        REQUIRE(result.counters.redundant == 1);
-        REQUIRE(result.counters.contained == 0);
+        REQUIRE(result.counters.contained == 1);
     }
     SECTION("A start bound moved over a bridge's flank landing: those bases are its, not filled again") {
         // The bridge differs from the flank at a base in every 60 near the bound, so it agrees

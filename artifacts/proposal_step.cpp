@@ -498,13 +498,9 @@ void ProposalStep::report_assembly(ostream& out, const AssemblyCounts& proposed)
     const string scaffolded = items({
         {scaffolder.bridges, "bridges"},
         {scaffolder.bound_moves, "bound moves"},
-        {scaffolder.point_differences, "point differences not moved"},
         {scaffolder.far_moves, "moves from the farthest point"},
         {scaffolder.refused_moves, "moves no candidate took"},
-        {scaffolder.in_phase, "inexact ends in phase, not moved"},
-        {scaffolder.phase_tests, "phase tests"},
         {scaffolder.outvoted_bridges, "bridges outvoted"},
-        {scaffolder.redundant, "redundant contigs"},
         {scaffolder.contained, "contained contigs"},
         {scaffolder.stray_landings, "stray landings"},
         {scaffolder.misplaced_flank_landings, "flank landings out of order"},
