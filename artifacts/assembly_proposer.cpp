@@ -9,6 +9,7 @@
 #include <iostream>
 #include <cctype>
 #include <map>
+#include <string_view>
 #include <unordered_map>
 
 #include <sys/stat.h>
@@ -1515,6 +1516,8 @@ unique_ptr<AssemblyProposer::Span> AssemblyProposer::grow(
             why = SpanRefusal::walk;
         }
     }
+    // Where a strand's called bases are not the guide's: which strand, and where they differ.
+    string unspelled;
     if (grown) {
         // Each strand's called bases across the grown run are the guide's between the bounds
         // its allele was built for.
@@ -1525,11 +1528,27 @@ unique_ptr<AssemblyProposer::Span> AssemblyProposer::grow(
             }
             const Window& guide = *given[strand];
             const string joined = guide.guide_before + called_bases(guide.steps) + guide.guide_after;
-            if (!grown->windows[strand] || allele->end < allele->start || allele->end > joined.size()
-                || called_bases(grown->windows[strand]->steps)
-                       != joined.substr(allele->start, allele->end - allele->start)) {
+            if (!grown->windows[strand] || allele->end < allele->start
+                || allele->end > joined.size()) {
                 grown.reset();
                 why = SpanRefusal::spelled;
+                unspelled = "strand " + std::to_string(strand)
+                            + " has no window or bounds on the guide";
+                continue;
+            }
+            const string called = called_bases(grown->windows[strand]->steps);
+            const std::string_view between =
+                std::string_view(joined).substr(allele->start, allele->end - allele->start);
+            if (called != between) {
+                const size_t differ =
+                    std::mismatch(called.begin(), called.end(), between.begin(), between.end()).first
+                    - called.begin();
+                grown.reset();
+                why = SpanRefusal::spelled;
+                unspelled = "strand " + std::to_string(strand) + " called "
+                            + std::to_string(called.size()) + " bases, guide " + std::to_string(between.size()) + " from "
+                            + std::to_string(allele->start) + ", first difference at "
+                            + std::to_string(differ);
             }
         }
     }
@@ -1551,7 +1570,8 @@ unique_ptr<AssemblyProposer::Span> AssemblyProposer::grow(
         if (grown) {
             cerr << ", made one site as " << grown->label << endl;
         } else {
-            cerr << ", not made, so scaffolded again with its bounds where they were" << endl;
+            cerr << ", not made" << (unspelled.empty() ? "" : " (" + unspelled + ")")
+                 << ", so scaffolded again with its bounds where they were" << endl;
         }
     }
     if (grown) {
