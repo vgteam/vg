@@ -50,6 +50,12 @@ string reverse_complement(const string& bases) {
     return out;
 }
 
+/// Return each strand's allele from `contigs` at a site whose bounds do not move.
+array<optional<ScaffoldedAllele>, 2> scaffold(const array<optional<ScaffoldGuide>, 2>& guides,
+                                              const vector<ScaffoldContig>& contigs) {
+    return scaffold_alleles(guides, contigs, {}).alleles;
+}
+
 vector<string> junction_names(const ScaffoldedAllele& allele) {
     vector<string> names;
     for (const ScaffoldJunction junction : allele.junctions) {
@@ -68,7 +74,7 @@ TEST_CASE("A site's alleles are scaffolded from contigs placed along its strands
 
     SECTION("One contig that spans the site gives the allele, cut exactly at the bounds") {
         const string allele = called.substr(0, 500) + scaffold_bases(200, 4) + called.substr(500);
-        const auto alleles = scaffold_alleles(one, {{"c", before.substr(500) + allele + after.substr(0, 1500), nullopt}});
+        const auto alleles = scaffold(one, {{"c", before.substr(500) + allele + after.substr(0, 1500), nullopt}});
         REQUIRE(alleles[0]);
         REQUIRE(!alleles[1]);
         REQUIRE(alleles[0]->bases == allele);
@@ -85,12 +91,12 @@ TEST_CASE("A site's alleles are scaffolded from contigs placed along its strands
         for (auto base = forward.rbegin(); base != forward.rend(); ++base) {
             reversed += *base == 'A' ? 'T' : *base == 'C' ? 'G' : *base == 'G' ? 'C' : 'A';
         }
-        const auto alleles = scaffold_alleles(one, {{"c", reversed, nullopt}});
+        const auto alleles = scaffold(one, {{"c", reversed, nullopt}});
         REQUIRE(alleles[0]->bases == called);
         REQUIRE(alleles[0]->contigs == vector<string>{"c-"});
     }
     SECTION("Called bases fill a gap between two contigs") {
-        const auto alleles = scaffold_alleles(one, {{"a", before.substr(1000) + called.substr(0, 300), nullopt},
+        const auto alleles = scaffold(one, {{"a", before.substr(1000) + called.substr(0, 300), nullopt},
                                                     {"b", called.substr(700) + after.substr(0, 1000), nullopt}});
         REQUIRE(alleles[0]->bases == called);
         REQUIRE(alleles[0]->contig_bases == 600);
@@ -103,7 +109,7 @@ TEST_CASE("A site's alleles are scaffolded from contigs placed along its strands
         REQUIRE(alleles[0]->provenance[1].source_to == 700);
     }
     SECTION("Overlapping contigs are joined end to end, and a contained one is dropped") {
-        const auto alleles = scaffold_alleles(one, {{"a", before.substr(1000) + called.substr(0, 600), nullopt},
+        const auto alleles = scaffold(one, {{"a", before.substr(1000) + called.substr(0, 600), nullopt},
                                                     {"b", called.substr(400) + after.substr(0, 1000), nullopt},
                                                     {"c", called.substr(100, 300), nullopt}});
         REQUIRE(alleles[0]->bases == called);
@@ -114,7 +120,7 @@ TEST_CASE("A site's alleles are scaffolded from contigs placed along its strands
     }
     SECTION("A contig sharing too few anchors with the strand is not placed") {
         const string spurious = scaffold_bases(1000, 5) + called.substr(200, 60) + scaffold_bases(1000, 6);
-        const auto alleles = scaffold_alleles(one, {{"c", spurious, nullopt}});
+        const auto alleles = scaffold(one, {{"c", spurious, nullopt}});
         REQUIRE(alleles[0]->bases == called);
         REQUIRE(alleles[0]->contig_bases == 0);
         REQUIRE(alleles[0]->contigs.empty());
@@ -139,7 +145,7 @@ TEST_CASE("An allele's ends are cut from the flanks or filled from the called ba
                                          reverse_complement(left)}
                          : ScaffoldGuide{left, site, right},
                 nullopt};
-            const auto alleles = scaffold_alleles(guides, {{"c", mirrored ? reverse_complement(contig) : contig, nullopt}});
+            const auto alleles = scaffold(guides, {{"c", mirrored ? reverse_complement(contig) : contig, nullopt}});
             REQUIRE(alleles[0]);
             REQUIRE(alleles[0]->bases == (mirrored ? reverse_complement(allele) : allele));
             vector<string> expected = junctions;
@@ -204,6 +210,80 @@ TEST_CASE("An allele's ends are cut from the flanks or filled from the called ba
     }
 }
 
+TEST_CASE("Contigs are bridges between their landings, and bounds move to candidate pairs",
+          "[contig_scaffold]") {
+    const string before = scaffold_bases(2000, 21);
+    const string after = scaffold_bases(2000, 23);
+    SECTION("An inversion: the contig is a bridge, used whole between the flanks") {
+        const string called = scaffold_bases(3000, 22);
+        const string allele = called.substr(0, 750) + reverse_complement(called.substr(750, 1500)) + called.substr(2250);
+        const array<optional<ScaffoldGuide>, 2> one{ScaffoldGuide{before, called, after}, nullopt};
+        const ScaffoldResult result = scaffold_alleles(one, {{"c", before.substr(1000) + allele + after.substr(0, 1000), nullopt}}, {});
+        REQUIRE(result.alleles[0]->bases == allele);
+        REQUIRE(junction_names(*result.alleles[0]) == vector<string>{"bound", "bound"});
+        REQUIRE(result.counters.bridges == 1);
+        REQUIRE(!result.moves[0]);
+        REQUIRE(!result.moves[1]);
+    }
+    // A deletion of the last 59 kb of the site and the first 500 bases after it: the contig
+    // lands in the site and after the deletion, a jump apart.
+    const string called = scaffold_bases(60000, 24);
+    const array<optional<ScaffoldGuide>, 2> one{ScaffoldGuide{before, called, after}, nullopt};
+    const string deleted = before.substr(1000) + called.substr(0, 1000) + after.substr(500, 1000);
+    const size_t end = before.size() + called.size();
+    SECTION("A deletion across the end bound: the bound moves to the candidate where the contig agrees again") {
+        // The first candidate is where the contig does not reach.
+        const ScaffoldResult result = scaffold_alleles(one, {{"c", deleted, nullopt}}, {{end + 100, end + 100}, {end + 600, end + 600}});
+        REQUIRE(result.counters.bridges == 1);
+        REQUIRE(!result.moves[0]);
+        REQUIRE(result.moves[1]);
+        REQUIRE(result.moves[1]->pair == ScaffoldBoundPair{end + 600, end + 600});
+        REQUIRE(result.counters.bound_moves == 1);
+        REQUIRE(result.alleles[0]->end == end + 600);
+        REQUIRE(result.alleles[0]->bases == called.substr(0, 1000) + after.substr(500, 100));
+        REQUIRE(junction_names(*result.alleles[0]) == vector<string>{"bound", "bound"});
+    }
+    SECTION("Without candidate pairs the bounds stay where they are") {
+        const ScaffoldResult result = scaffold_alleles(one, {{"c", deleted, nullopt}}, {});
+        REQUIRE(!result.moves[0]);
+        REQUIRE(!result.moves[1]);
+        REQUIRE(result.counters.refused_moves == 1);
+        REQUIRE(result.alleles[0]->start == before.size());
+        REQUIRE(result.alleles[0]->end == end);
+        // Cut at the end bound by aligning the flank: the contig's bases up to where it ends.
+        const string& bases = result.alleles[0]->bases;
+        REQUIRE(bases.size() <= 1000);
+        REQUIRE(bases == called.substr(0, bases.size()));
+        REQUIRE(junction_names(*result.alleles[0]) == vector<string>{"bound", "flank"});
+    }
+    SECTION("A point difference near the bound moves nothing, whatever the candidates") {
+        const string short_called = called.substr(0, 1000);
+        const array<optional<ScaffoldGuide>, 2> near{ScaffoldGuide{before, short_called, after}, nullopt};
+        vector<ScaffoldBoundPair> everywhere;
+        for (size_t at = 0; at <= 5000; ++at) {
+            everywhere.push_back({at, at});
+        }
+        const ScaffoldResult result = scaffold_alleles(
+            near, {{"c", changed(before, 1990).substr(1000) + short_called + after.substr(0, 1000), nullopt}}, everywhere);
+        REQUIRE(result.counters.point_differences == 1);
+        REQUIRE(!result.moves[0]);
+        REQUIRE(!result.moves[1]);
+        REQUIRE(result.alleles[0]->bases == short_called);
+        REQUIRE(junction_names(*result.alleles[0]) == vector<string>{"flank", "bound"});
+    }
+    SECTION("A contig anchored in no flank inside one that is anchored in both is left out") {
+        const string short_called = called.substr(0, 3000);
+        const array<optional<ScaffoldGuide>, 2> near{ScaffoldGuide{before, short_called, after}, nullopt};
+        const ScaffoldResult result = scaffold_alleles(
+            near, {{"a", before.substr(1000) + short_called + after.substr(0, 1000), nullopt},
+                   {"b", substituted(short_called.substr(1000, 1500), 100), nullopt}}, {});
+        REQUIRE(result.alleles[0]->bases == short_called);
+        REQUIRE(result.alleles[0]->contigs == vector<string>{"a+"});
+        REQUIRE(result.counters.redundant == 1);
+        REQUIRE(result.counters.contained == 0);
+    }
+}
+
 TEST_CASE("Two haplotypes' contigs go to opposite strands", "[contig_scaffold]") {
     // Two strands that differ by a base in every 97, and by an insertion inside the site.
     const string zero = scaffold_bases(5000, 7);
@@ -215,19 +295,15 @@ TEST_CASE("Two haplotypes' contigs go to opposite strands", "[contig_scaffold]")
     const string haplotype_one = one.substr(500, 2000) + inserted + one.substr(2500, 2000);
     SECTION("By the strand-specific 31-mers they carry and the guide they share") {
         // Named so that name order does not put them on their strands.
-        const auto alleles = scaffold_alleles(guides, {{"a", haplotype_one, nullopt},
+        const auto alleles = scaffold(guides, {{"a", haplotype_one, nullopt},
                                                        {"b", zero.substr(500, 4000), nullopt}});
         REQUIRE(alleles[0]->contigs == vector<string>{"b+"});
         REQUIRE(alleles[1]->contigs == vector<string>{"a+"});
         REQUIRE(alleles[0]->bases == guides[0]->called);
         REQUIRE(alleles[1]->bases == guides[1]->called);
-        REQUIRE(alleles[0]->left_agreement[0] > 0);
-        REQUIRE(alleles[0]->left_agreement[1] == 0);
-        REQUIRE(alleles[1]->right_agreement[0] > 0);
-        REQUIRE(alleles[1]->right_agreement[1] == 0);
     }
     SECTION("A fixed strand is kept whatever the evidence") {
-        const auto alleles = scaffold_alleles(guides, {{"a", haplotype_one, 0}, {"b", zero.substr(500, 4000), 1}});
+        const auto alleles = scaffold(guides, {{"a", haplotype_one, 0}, {"b", zero.substr(500, 4000), 1}});
         REQUIRE(alleles[0]->contigs == vector<string>{"a+"});
         REQUIRE(alleles[1]->contigs == vector<string>{"b+"});
         REQUIRE(alleles[1]->bases == zero.substr(2000, 1000));

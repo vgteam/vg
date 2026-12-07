@@ -1163,8 +1163,9 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
                                                        window->after};
                     }
                 }
+                // No candidate bound pairs: the site's bounds stay where they are.
                 return contigs.empty() ? array<optional<ScaffoldedAllele>, 2>()
-                                       : scaffold_alleles(guides, contigs);
+                                       : scaffold_alleles(guides, contigs, {}).alleles;
             };
             for (size_t k = 0; k < unit.members.size(); ++k) {
                 scaffolded[k] = scaffold(unit.windows[k]);
