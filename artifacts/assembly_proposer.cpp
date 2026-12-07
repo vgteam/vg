@@ -31,12 +31,13 @@ using namespace std;
 static constexpr double min_share = 0.1;
 static constexpr size_t signal_window = 1000;
 /// A strand's reads are those with a record that has `min_window_bases` bases or more on the
-/// nodes the strand's walk takes within `flank_bases` bases of the site, on either strand.
+/// nodes the strand's walk takes within `flank_bases` bases of the site, on either strand. The
+/// strand's guide for the scaffolder has as many bases on either side.
 static constexpr size_t flank_bases = 300000;
 static constexpr size_t min_window_bases = 1000;
 /// The region's reads, those with a record on the nodes either strand's walk takes within this
 /// many bases of the site, are aligned to each new allele with this many bases of its strand on
-/// either side, and the anchors of a cut are found in these bases.
+/// either side.
 static constexpr size_t realign_flank = 100000;
 static constexpr size_t flank_max = realign_flank;
 /// The threads the assembler runs on.
@@ -62,6 +63,16 @@ struct AssemblyProposer::Window {
     /// bound node, `flank_max` of each where the walk has them.
     string before;
     string after;
+    /// The strand's bases up to the end of the start bound node, and from the start of the end
+    /// bound node, `flank_bases` of each where its called walk has them: the scaffolder's guide.
+    string guide_before;
+    string guide_after;
+    /// The start bound node of each top-level site before the site, read forwards, that the
+    /// guide spells as the node's own bases, and where it ends on the guide.
+    unordered_map<handle_t, size_t> start_ends;
+    /// The end bound node of each top-level site after the site, likewise, and where it starts,
+    /// counted from the start of `guide_after`.
+    unordered_map<handle_t, size_t> end_starts;
     /// The bases of the start and end bound nodes on the strand.
     size_t start_bound = 0;
     size_t end_bound = 0;
@@ -118,14 +129,14 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
              const unordered_map<handle_t, pair<const StagedSite*, bool>>& entered,
              const unordered_map<nid_t, vector<const StagedSite*>>& edits_on, path_handle_t path,
              handle_t from, int strand, const StagedSite* left,
-             const function<bool(handle_t, const string&)>& visit) {
+             const function<bool(handle_t, const string&)>& visit, bool* off_walk) {
     handle_t at = from;
     while (true) {
         const auto entering = entered.find(at);
         Traversal walk;
         StepSequences steps;
-        if (entering != entered.end() && entering->second.first != left
-            && splicer.strand_walk(*entering->second.first, strand, walk, steps)
+        const bool entered_site = entering != entered.end() && entering->second.first != left;
+        if (entered_site && splicer.strand_walk(*entering->second.first, strand, walk, steps)
             && walk.size() >= 2) {
             // Cross the site along the strand's walk, from its second step to its last.
             const bool backwards = entering->second.second;
@@ -144,6 +155,9 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
             }
             left = entering->second.first;
             continue;
+        }
+        if (entered_site && off_walk != nullptr) {
+            *off_walk = true;
         }
         // Follow the reference path one step.
         optional<step_handle_t> on_path;
@@ -253,21 +267,38 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
     window.after = step_bases(window.walk.size() - 1);
     window.start_bound = window.before.size();
     window.end_bound = window.after.size();
+    window.guide_before = window.before;
+    window.guide_after = window.after;
     if (!graph.has_path(site.reference.path_name)) {
         return window;
     }
     const path_handle_t path = graph.get_path_handle(site.reference.path_name);
     const int64_t flank = flank_bases;
     const int64_t near = realign_flank;
-    // After the end bound: the nodes that start fewer than `flank` bases after it starts.
+    // Whether `node`, as the walk reads it, is a bound node of a top-level site the walk enters
+    // at `entering`, and the guide spells it as the node's own bases.
+    auto bound_spelled = [&](const handle_t& entering, const handle_t& node, const string& bases) {
+        return walks.entered.contains(entering) && bases == graph.get_sequence(node);
+    };
+    // After the end bound: the nodes that start fewer than `flank` bases after it starts. The
+    // guide goes on as far as the strand's called walk does.
+    bool off_walk = false;
     int64_t at = (int64_t)step_length(window.walk.size() - 1);
     walk_on(graph, splicer, walks.entered, walks.edits_on, path, window.walk.back(), strand,
             &site, [&](handle_t node, const string& bases) {
                 if (window.after.size() < flank_max) {
                     window.after += bases;
                 }
+                const bool guiding = !off_walk && window.guide_after.size() < flank_bases;
+                if (guiding) {
+                    if (bound_spelled(graph.flip(node), node, bases)) {
+                        window.end_starts.emplace(node, window.guide_after.size());
+                    }
+                    window.guide_after += bases;
+                }
                 if (at >= flank) {
-                    return window.after.size() < flank_max;
+                    return window.after.size() < flank_max
+                           || (!off_walk && window.guide_after.size() < flank_bases);
                 }
                 window.nodes.push_back(graph.get_id(node));
                 if (at < near) {
@@ -275,18 +306,33 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
                 }
                 at += (int64_t)bases.size();
                 return true;
-            });
+            }, &off_walk);
     // Before the start bound: the nodes that start no more than `flank` bases before it ends.
     // The bases before it are gathered read leftwards, and turned at the end.
+    off_walk = false;
     at = -(int64_t)step_length(0);
     string leftwards;
+    string guide_leftwards;
+    // The start bound nodes on the guide, read forwards, and the guide bases after their ends.
+    vector<pair<handle_t, size_t>> start_ends;
     walk_on(graph, splicer, walks.entered, walks.edits_on, path, graph.flip(window.walk.front()),
             strand, &site, [&](handle_t node, const string& bases) {
                 if (leftwards.size() + window.start_bound < flank_max) {
                     leftwards += bases;
                 }
+                const bool guiding =
+                    !off_walk && guide_leftwards.size() + window.start_bound < flank_bases;
+                if (guiding) {
+                    if (bound_spelled(graph.flip(node), node, bases)) {
+                        start_ends.emplace_back(graph.flip(node),
+                                                guide_leftwards.size() + window.start_bound);
+                    }
+                    guide_leftwards += bases;
+                }
                 if (at - (int64_t)bases.size() < -flank) {
-                    return leftwards.size() + window.start_bound < flank_max;
+                    return leftwards.size() + window.start_bound < flank_max
+                           || (!off_walk
+                               && guide_leftwards.size() + window.start_bound < flank_bases);
                 }
                 window.nodes.push_back(graph.get_id(node));
                 if (at - (int64_t)bases.size() >= -near) {
@@ -294,12 +340,26 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
                 }
                 at -= (int64_t)bases.size();
                 return true;
-            });
+            }, &off_walk);
     window.before = reverse_complement(leftwards) + window.before;
     if (window.before.size() > flank_max) {
         window.before.erase(0, window.before.size() - flank_max);
     }
     window.after.resize(std::min(window.after.size(), flank_max));
+    window.guide_before = reverse_complement(guide_leftwards) + window.guide_before;
+    if (window.guide_before.size() > flank_bases) {
+        window.guide_before.erase(0, window.guide_before.size() - flank_bases);
+    }
+    window.guide_after.resize(std::min(window.guide_after.size(), flank_bases));
+    // Only the bound nodes wholly on the guide are kept.
+    for (const auto& [node, after_end] : start_ends) {
+        if (after_end + graph.get_length(node) <= window.guide_before.size()) {
+            window.start_ends.emplace(node, window.guide_before.size() - after_end);
+        }
+    }
+    std::erase_if(window.end_starts, [&](const auto& found) {
+        return found.second + graph.get_length(found.first) > window.guide_after.size();
+    });
     return window;
 }
 
@@ -498,9 +558,27 @@ double AssemblyProposer::share_at(const Parts& parts, const AlleleSplicer& splic
 }
 
 struct AssemblyProposer::Selected {
+    /// The splicer that gives the strands' walks, which outlives the selection.
+    const AlleleSplicer* splicer = nullptr;
     StrandWalks walks;
     /// The units, by their first site.
     map<size_t, Unit> units;
+    /// The top-level sites with a phase and a call, and their start and end bounds as their
+    /// chain reads them.
+    vector<StagedSite*> top_level;
+    vector<handle_t> starts_of;
+    vector<handle_t> ends_of;
+    /// Each of them by its start bound, and by its end bound read backwards.
+    unordered_map<handle_t, size_t> starts;
+    unordered_map<handle_t, size_t> flipped_ends;
+    /// The start bounds of the top-level sites with no phase or call.
+    unordered_set<handle_t> uncalled;
+    /// The edit sites on each node, with or without a phase.
+    unordered_map<nid_t, vector<const StagedSite*>> edits_on;
+    /// The selected sites, as indices in `top_level`, by the IDs of their bound nodes.
+    unordered_map<nid_t, vector<size_t>> selected_bounds;
+    /// The top-level sites in a site made again with an assembled allele.
+    unordered_set<size_t> claimed;
 };
 
 optional<SiteRun> chain_run(const HandleGraph& graph, const vector<handle_t>& ends,
@@ -595,6 +673,7 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
         return selection;
     }
     selection.held = std::make_unique<Selected>();
+    selection.held->splicer = &splicer;
     const PathPositionHandleGraph& graph = *parts.graph;
     StrandWalks& walks = selection.held->walks;
     for (const StagedSite* site : top_level) {
@@ -663,42 +742,126 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
         unit.windows.push_back(std::move(windows[k]));
     }
     counted.units = units.size();
-    find_spans(parts, splicer, top_level, *selection.held);
+    index_chains(parts, top_level, *selection.held);
+    find_spans(parts, splicer, *selection.held);
     return selection;
 }
 
+void AssemblyProposer::index_chains(const Parts& parts, const vector<StagedSite*>& top_level,
+                                    Selected& selected) const {
+    const PathPositionHandleGraph& graph = *parts.graph;
+    selected.top_level = top_level;
+    for (size_t t = 0; t < top_level.size(); ++t) {
+        selected.starts_of.push_back(parts.sites->get_site_start(top_level[t]->net));
+        selected.ends_of.push_back(parts.sites->get_site_end(top_level[t]->net));
+        selected.starts[selected.starts_of.back()] = t;
+        selected.flipped_ends[graph.flip(selected.ends_of.back())] = t;
+    }
+    parts.staged_sites->for_each([&](StagedSite& site) {
+        if (parts.sites->is_edit(site.net)) {
+            if (!site.dropped && !site.alleles.walks.empty()) {
+                for (const handle_t& node : site.alleles.walks.front()) {
+                    selected.edits_on[graph.get_id(node)].push_back(&site);
+                }
+            }
+        } else if (site.placement.level == 0) {
+            const handle_t start = parts.sites->get_site_start(site.net);
+            if (!selected.starts.contains(start)) {
+                selected.uncalled.insert(start);
+            }
+        }
+    });
+    for (const auto& [first, unit] : selected.units) {
+        for (const size_t t : unit.top_members) {
+            for (const handle_t& bound : {selected.starts_of[t], selected.ends_of[t]}) {
+                selected.selected_bounds[graph.get_id(bound)].push_back(t);
+            }
+        }
+    }
+}
+
+optional<SiteRun> run_of(const HandleGraph& graph, const PhaseTable& phases,
+                         const vector<StagedSite*>& top_level, const vector<handle_t>& ends,
+                         const unordered_map<handle_t, size_t>& starts,
+                         const unordered_set<handle_t>& uncalled, const vector<size_t>& selected,
+                         const unordered_set<nid_t>& window, size_t max_bases,
+                         const unordered_set<size_t>& claimed, SpanRefusal& refusal) {
+    optional<SiteRun> run = chain_run(graph, ends, starts, uncalled, selected, window, max_bases,
+                                      refusal);
+    if (!run) {
+        return std::nullopt;
+    }
+    if (std::ranges::any_of(run->members, [&](size_t t) { return claimed.contains(t); })) {
+        refusal = SpanRefusal::claimed;
+        return std::nullopt;
+    }
+    bool alike = placed_alike(top_level, *run);
+    for (size_t m = 1; alike && m < run->members.size(); ++m) {
+        alike = same_phase(phases, *top_level[run->members[m - 1]], *top_level[run->members[m]]);
+    }
+    if (!alike) {
+        refusal = SpanRefusal::phase;
+        return std::nullopt;
+    }
+    return run;
+}
+
+array<vector<BoundCandidate>, 2> bound_candidates(
+        const HandleGraph& graph, const vector<handle_t>& starts_of, const vector<handle_t>& ends_of,
+        const unordered_map<handle_t, size_t>& starts,
+        const unordered_map<handle_t, size_t>& flipped_ends, size_t head, size_t tail,
+        size_t max_bases, const function<bool(const handle_t&)>& stops,
+        const function<optional<ScaffoldBoundPair>(int, const handle_t&)>& position,
+        size_t& stopped) {
+    array<vector<BoundCandidate>, 2> found;
+    for (int side = 0; side < 2; ++side) {
+        // After the run the chain is read forwards, from end bound to start bound; before it,
+        // backwards, from start bound to end bound.
+        const unordered_map<handle_t, size_t>& next_of = side == 1 ? starts : flipped_ends;
+        size_t at = side == 1 ? tail : head;
+        while (found[side].size() < starts_of.size()) {
+            const handle_t from = side == 1 ? ends_of[at] : graph.flip(starts_of[at]);
+            vector<handle_t> nodes;
+            size_t bases = 0;
+            size_t next = at;
+            const bool reached = walk_to_next_site(
+                graph, from, max_bases,
+                [&](const handle_t& node) {
+                    const auto found_site = next_of.find(node);
+                    if (found_site == next_of.end() || found_site->second == at) {
+                        return false;
+                    }
+                    next = found_site->second;
+                    return true;
+                },
+                nodes, bases);
+            if (!reached) {
+                break;
+            }
+            const handle_t bound = side == 1 ? ends_of[next] : starts_of[next];
+            if (stops(bound)) {
+                ++stopped;
+                break;
+            }
+            const optional<ScaffoldBoundPair> pair = position(side, bound);
+            if (!pair) {
+                break;
+            }
+            found[side].push_back(BoundCandidate{next, *pair});
+            at = next;
+        }
+    }
+    return found;
+}
+
 void AssemblyProposer::find_spans(const Parts& parts, const AlleleSplicer& splicer,
-                                  const vector<StagedSite*>& top_level, Selected& selected) {
+                                  Selected& selected) {
     if (std::ranges::none_of(selected.units, [](const auto& unit) {
             return unit.second.members.size() > 1;
         })) {
         return;
     }
     const PathPositionHandleGraph& graph = *parts.graph;
-    // The top-level sites by their bounds, the start bounds of the top-level sites with no phase
-    // or call, and the edit sites on each node.
-    vector<handle_t> ends;
-    unordered_map<handle_t, size_t> starts;
-    for (size_t t = 0; t < top_level.size(); ++t) {
-        ends.push_back(parts.sites->get_site_end(top_level[t]->net));
-        starts[parts.sites->get_site_start(top_level[t]->net)] = t;
-    }
-    unordered_set<handle_t> uncalled;
-    unordered_map<nid_t, vector<const StagedSite*>> edits_on;
-    parts.staged_sites->for_each([&](StagedSite& site) {
-        if (parts.sites->is_edit(site.net)) {
-            if (!site.dropped && !site.alleles.walks.empty()) {
-                for (const handle_t& node : site.alleles.walks.front()) {
-                    edits_on[graph.get_id(node)].push_back(&site);
-                }
-            }
-        } else if (site.placement.level == 0) {
-            const handle_t start = parts.sites->get_site_start(site.net);
-            if (!starts.contains(start)) {
-                uncalled.insert(start);
-            }
-        }
-    });
     for (auto& [first, unit] : selected.units) {
         if (unit.members.size() < 2) {
             continue;
@@ -714,124 +877,136 @@ void AssemblyProposer::find_spans(const Parts& parts, const AlleleSplicer& splic
             }
         }
         SpanRefusal why = SpanRefusal::chain;
-        const optional<SiteRun> run = chain_run(graph, ends, starts, uncalled, unit.top_members,
-                                                window, flank_bases, why);
+        const optional<SiteRun> run =
+            run_of(graph, *parts.phase_table, selected.top_level, selected.ends_of,
+                   selected.starts, selected.uncalled, unit.top_members, window, flank_bases, {},
+                   why);
         if (!run) {
             refuse(why);
             continue;
         }
-        bool alike = placed_alike(top_level, *run);
-        for (size_t m = 1; alike && m < run->members.size(); ++m) {
-            alike = same_phase(*parts.phase_table, *top_level[run->members[m - 1]],
-                               *top_level[run->members[m]]);
-        }
-        if (!alike) {
-            refuse(SpanRefusal::phase);
-            continue;
-        }
-        auto span = std::make_unique<Span>();
-        span->run = *run;
-        for (const size_t t : run->members) {
-            span->sites.push_back(top_level[t]);
-        }
-        const StagedSite& head = *span->sites.front();
-        const StagedSite& tail = *span->sites.back();
         auto position = [&](size_t t) {
             return (size_t)(std::ranges::find(unit.top_members, t) - unit.top_members.begin());
         };
-        const array<optional<Window>, 2>& head_windows = unit.windows[position(run->members.front())];
-        const array<optional<Window>, 2>& tail_windows = unit.windows[position(run->members.back())];
-        bool walked = graph.has_path(head.reference.path_name);
-        for (int strand = 0; strand < 2 && walked; ++strand) {
-            const size_t crossing = std::ranges::count_if(unit.windows, [&](const auto& both) {
-                return both[strand].has_value();
-            });
-            if (crossing == 0) {
-                continue;
-            }
-            walked = crossing == unit.windows.size();
-            // The strand's walk across the run: its walk across each site, with the junctions.
-            Traversal expected;
-            for (size_t m = 0; walked && m < run->members.size(); ++m) {
-                Traversal walk;
-                StepSequences steps;
-                walked = splicer.strand_walk(*span->sites[m], strand, walk, steps)
-                         && walk.size() >= 2;
-                if (m > 0) {
-                    expected.insert(expected.end(), run->junctions[m - 1].begin() + 1,
-                                    run->junctions[m - 1].end());
-                }
-                expected.insert(expected.end(), walk.begin() + (m > 0 ? 1 : 0), walk.end());
-            }
-            if (!walked) {
-                break;
-            }
-            // The window across the run: the first site's, its walk followed to the last site's
-            // end bound with the strand's bases, and the last site's flank after it.
-            Window across = *head_windows[strand];
-            walked = across.walk.size() <= expected.size()
-                     && std::equal(across.walk.begin(), across.walk.end(), expected.begin());
-            size_t next = across.walk.size();
-            walk_on(graph, splicer, selected.walks.entered, selected.walks.edits_on,
-                    graph.get_path_handle(head.reference.path_name), across.walk.back(), strand,
-                    &head, [&](handle_t node, const string& bases) {
-                        if (!walked || next >= expected.size() || node != expected[next]) {
-                            walked = false;
-                            return false;
-                        }
-                        across.walk.push_back(node);
-                        across.steps.push_back(bases);
-                        return ++next < expected.size();
-                    });
-            walked = walked && next == expected.size();
-            if (!walked) {
-                break;
-            }
-            const Window& last = *tail_windows[strand];
-            across.after = last.after;
-            across.end_bound = last.end_bound;
-            // Its nodes are those of every site's window and of the walk, each once.
-            unordered_set<nid_t> seen;
-            vector<nid_t> nodes;
-            vector<nid_t> near;
-            auto add = [&](vector<nid_t>& into, nid_t id) {
-                if (seen.insert(id).second) {
-                    into.push_back(id);
-                }
-            };
-            for (const array<optional<Window>, 2>& both : unit.windows) {
-                for (const nid_t id : both[strand]->nodes) {
-                    add(nodes, id);
-                }
-            }
-            for (const handle_t& node : across.walk) {
-                add(nodes, graph.get_id(node));
-            }
-            seen.clear();
-            for (const array<optional<Window>, 2>& both : unit.windows) {
-                for (const nid_t id : both[strand]->near) {
-                    add(near, id);
-                }
-            }
-            for (const handle_t& node : across.walk) {
-                add(near, graph.get_id(node));
-            }
-            across.nodes = std::move(nodes);
-            across.near = std::move(near);
-            span->windows[strand] = std::move(across);
+        vector<const array<optional<Window>, 2>*> windows;
+        for (const array<optional<Window>, 2>& both : unit.windows) {
+            windows.push_back(&both);
         }
-        if (!walked || (!span->windows[0] && !span->windows[1])) {
+        unique_ptr<Span> span = make_span(parts, splicer, selected, *run,
+                                          unit.windows[position(run->members.front())],
+                                          unit.windows[position(run->members.back())], windows);
+        if (!span) {
             refuse(SpanRefusal::walk);
             continue;
         }
-        // A change called at an edit site between two sites is in the strands' bases across the
-        // run where the site has a phase, which says which strand carries it. One with no phase
-        // does not keep the sites apart: it is counted, and removed with the run.
-        edits_between(graph, *parts.phase_table, edits_on, span->run, span->edits_between,
-                      &span->unphased_edits);
-        span->label = head.id + ".." + tail.id;
         unit.span = std::move(span);
     }
+}
+
+unique_ptr<AssemblyProposer::Span> AssemblyProposer::make_span(
+        const Parts& parts, const AlleleSplicer& splicer, const Selected& selected,
+        const SiteRun& run, const array<optional<Window>, 2>& head_windows,
+        const array<optional<Window>, 2>& tail_windows,
+        const vector<const array<optional<Window>, 2>*>& windows) const {
+    const PathPositionHandleGraph& graph = *parts.graph;
+    auto span = std::make_unique<Span>();
+    span->run = run;
+    for (const size_t t : run.members) {
+        span->sites.push_back(selected.top_level[t]);
+    }
+    const StagedSite& head = *span->sites.front();
+    const StagedSite& tail = *span->sites.back();
+    bool walked = graph.has_path(head.reference.path_name);
+    for (int strand = 0; strand < 2 && walked; ++strand) {
+        const size_t crossing = std::ranges::count_if(windows, [&](const auto* both) {
+            return (*both)[strand].has_value();
+        });
+        if (crossing == 0) {
+            continue;
+        }
+        walked = crossing == windows.size();
+        // The strand's walk across the run: its walk across each site, with the junctions.
+        Traversal expected;
+        for (size_t m = 0; walked && m < run.members.size(); ++m) {
+            Traversal walk;
+            StepSequences steps;
+            walked = splicer.strand_walk(*span->sites[m], strand, walk, steps)
+                     && walk.size() >= 2;
+            if (m > 0) {
+                expected.insert(expected.end(), run.junctions[m - 1].begin() + 1,
+                                run.junctions[m - 1].end());
+            }
+            expected.insert(expected.end(), walk.begin() + (m > 0 ? 1 : 0), walk.end());
+        }
+        if (!walked) {
+            break;
+        }
+        // The window across the run: the first site's, its walk followed to the last site's
+        // end bound with the strand's bases, and the last site's flank after it.
+        Window across = *head_windows[strand];
+        walked = across.walk.size() <= expected.size()
+                 && std::equal(across.walk.begin(), across.walk.end(), expected.begin());
+        size_t next = across.walk.size();
+        walk_on(graph, splicer, selected.walks.entered, selected.walks.edits_on,
+                graph.get_path_handle(head.reference.path_name), across.walk.back(), strand,
+                &head, [&](handle_t node, const string& bases) {
+                    if (!walked || next >= expected.size() || node != expected[next]) {
+                        walked = false;
+                        return false;
+                    }
+                    across.walk.push_back(node);
+                    across.steps.push_back(bases);
+                    return ++next < expected.size();
+                });
+        walked = walked && next == expected.size();
+        if (!walked) {
+            break;
+        }
+        const Window& last = *tail_windows[strand];
+        across.after = last.after;
+        across.end_bound = last.end_bound;
+        across.guide_after = last.guide_after;
+        across.end_starts = last.end_starts;
+        // Its nodes are those of every site's window and of the walk, each once.
+        unordered_set<nid_t> seen;
+        vector<nid_t> nodes;
+        vector<nid_t> near;
+        auto add = [&](vector<nid_t>& into, nid_t id) {
+            if (seen.insert(id).second) {
+                into.push_back(id);
+            }
+        };
+        for (const array<optional<Window>, 2>* both : windows) {
+            for (const nid_t id : (*both)[strand]->nodes) {
+                add(nodes, id);
+            }
+        }
+        for (const handle_t& node : across.walk) {
+            add(nodes, graph.get_id(node));
+        }
+        seen.clear();
+        for (const array<optional<Window>, 2>* both : windows) {
+            for (const nid_t id : (*both)[strand]->near) {
+                add(near, id);
+            }
+        }
+        for (const handle_t& node : across.walk) {
+            add(near, graph.get_id(node));
+        }
+        across.nodes = std::move(nodes);
+        across.near = std::move(near);
+        span->windows[strand] = std::move(across);
+    }
+    if (!walked || (!span->windows[0] && !span->windows[1])) {
+        return nullptr;
+    }
+    // A change called at an edit site between two sites is in the strands' bases across the
+    // run where the site has a phase, which says which strand carries it. One with no phase
+    // does not keep the sites apart: it is counted, and removed with the run.
+    edits_between(graph, *parts.phase_table, selected.edits_on, span->run, span->edits_between,
+                  &span->unphased_edits);
+    span->label = head.id + ".." + tail.id;
+    return span;
 }
 
 vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
@@ -859,7 +1034,7 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
     }
     // Each unit's windows and contigs are let go once its alleles are made.
     for (auto unit = units.begin(); unit != units.end(); unit = units.erase(unit)) {
-        finish(parts, sites, unit->second, proposed, build);
+        finish(parts, sites, unit->second, *selection.held, proposed, build);
     }
     std::ranges::sort(proposed, {}, [](const SiteProposals& run) { return run.run.members.front(); });
     return proposed;
@@ -1119,186 +1294,445 @@ static string called_bases(const StepSequences& steps) {
     return called;
 }
 
-void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
-                              vector<SiteProposals>& proposed,
-                              const function<void(SiteProposals&)>& build) {
+/// Add the counts of `more` to `into`.
+static void add_counters(ScaffoldCounters& into, const ScaffoldCounters& more) {
+    into.bridges += more.bridges;
+    into.bound_moves += more.bound_moves;
+    into.point_differences += more.point_differences;
+    into.far_moves += more.far_moves;
+    into.refused_moves += more.refused_moves;
+    into.in_phase += more.in_phase;
+    into.phase_tests += more.phase_tests;
+    into.outvoted_bridges += more.outvoted_bridges;
+    into.redundant += more.redundant;
+    into.contained += more.contained;
+    into.stray_landings += more.stray_landings;
+    into.misplaced_flank_landings += more.misplaced_flank_landings;
+    into.other_orientation_flank_landings += more.other_orientation_flank_landings;
+    into.fold_backs += more.fold_backs;
+}
+
+struct AssemblyProposer::Scaffolding {
+    /// The site or run scaffolded: its name in the report and the kept files, its top-level
+    /// sites, and its strands' windows, whose guides the scaffolder is given.
+    string label;
+    vector<size_t> members;
+    const array<optional<Window>, 2>* windows = nullptr;
+    /// The places its bounds may move to, before it and after it, and their pairs, sorted.
+    array<vector<BoundCandidate>, 2> candidates;
+    vector<ScaffoldBoundPair> pairs;
+    /// What the scaffolder made of it, with its bounds where they are where a move could not
+    /// be made.
+    ScaffoldResult result;
+};
+
+AssemblyProposer::Scaffolding AssemblyProposer::scaffold(const Parts& parts,
+                                                         const Selected& selected,
+                                                         const vector<ScaffoldContig>& contigs,
+                                                         const string& label,
+                                                         const vector<size_t>& members,
+                                                         const array<optional<Window>, 2>& windows) {
     const PathPositionHandleGraph& graph = *parts.graph;
-    // Each site's strands' alleles, scaffolded from the unit's contigs, and those across the
-    // unit's run.
-    vector<array<optional<ScaffoldedAllele>, 2>> scaffolded(unit.members.size());
-    array<optional<ScaffoldedAllele>, 2> across;
-    if (!unit.directory.empty()) {
-        // The haplotype contigs of an assembly of all the unit's reads, or the primary contigs
-        // of each strand's, which serve that strand.
-        vector<ScaffoldContig> contigs;
-        bool ran = false;
-        for (const Assembly& assembly : unit.assemblies) {
-            if (!assembly.ran.ok()) {
+    Scaffolding done{.label = label, .members = members, .windows = &windows};
+    array<optional<ScaffoldGuide>, 2> guides;
+    array<size_t, 2> site_ends{0, 0};
+    for (int strand = 0; strand < 2; ++strand) {
+        if (const optional<Window>& window = windows[strand]) {
+            guides[strand] = ScaffoldGuide{window->guide_before, called_bases(window->steps),
+                                           window->guide_after};
+            site_ends[strand] = guides[strand]->before.size() + guides[strand]->called.size();
+        }
+    }
+    if (contigs.empty()) {
+        return done;
+    }
+    // A bound may move to the outer bound node of a top-level site of the chain beyond it, where
+    // each strand's guide has the node, up to the bound of another site or run the proposer
+    // assembles.
+    auto stops = [&](const handle_t& node) {
+        const auto found = selected.selected_bounds.find(graph.get_id(node));
+        return found != selected.selected_bounds.end()
+               && std::ranges::any_of(found->second, [&](size_t t) {
+                      return std::ranges::find(members, t) == members.end();
+                  });
+    };
+    auto position = [&](int side, const handle_t& node) -> optional<ScaffoldBoundPair> {
+        ScaffoldBoundPair pair{0, 0};
+        bool any = false;
+        for (int strand = 0; strand < 2; ++strand) {
+            if (const optional<Window>& window = windows[strand]) {
+                const unordered_map<handle_t, size_t>& on = side == 0 ? window->start_ends
+                                                                      : window->end_starts;
+                const auto found = on.find(node);
+                if (found == on.end()) {
+                    return std::nullopt;
+                }
+                pair[strand] = side == 0 ? found->second : site_ends[strand] + found->second;
+                any = true;
+            }
+        }
+        return any ? optional<ScaffoldBoundPair>(pair) : std::nullopt;
+    };
+    done.candidates = bound_candidates(graph, selected.starts_of, selected.ends_of,
+                                       selected.starts, selected.flipped_ends, members.front(),
+                                       members.back(), flank_bases, stops, position,
+                                       counted.candidates_stopped);
+    for (const vector<BoundCandidate>& side : done.candidates) {
+        for (const BoundCandidate& candidate : side) {
+            done.pairs.push_back(candidate.pair);
+        }
+    }
+    std::ranges::sort(done.pairs);
+    done.result = scaffold_alleles(guides, contigs, done.pairs);
+    add_counters(counted.scaffolder, done.result.counters);
+    return done;
+}
+
+optional<SpanRefusal> AssemblyProposer::file_run(const Parts& parts, const string& unit_name,
+                                                 const Span& span,
+                                                 const array<optional<ScaffoldedAllele>, 2>& built,
+                                                 vector<SiteProposals>& proposed,
+                                                 const function<void(SiteProposals&)>& build) {
+    const PathPositionHandleGraph& graph = *parts.graph;
+    const StagedSite& first = *span.sites.front();
+    SiteProposals run{.run = span.run, .edits_between = span.edits_between};
+    // A run is counted by what it files: its strands only where its site is filed.
+    const array<size_t, 5> strands_before{counted.alleles, counted.kept, counted.dropped,
+                                          counted.refused, counted.realign_failed};
+    run.proposals = propose_strands(
+        parts, unit_name, span.label, first.record_key, span.sites,
+        parts.sites->get_site_start(first.net),
+        parts.sites->get_site_end(span.sites.back()->net), span.windows, built);
+    SpanRefusal why = SpanRefusal::none_kept;
+    if (!run.proposals.empty()) {
+        // What each strand is called as across the run: its bases across the window, with
+        // the changes called at the edit sites between the sites.
+        for (int strand = 0; strand < 2; ++strand) {
+            if (const optional<Window>& window = span.windows[strand]) {
+                AlleleProposal called{.record_key = first.record_key, .strand = strand,
+                                      .allele = called_bases(window->steps),
+                                      .walk = window->walk};
+                for (size_t i = 0; i < window->walk.size(); ++i) {
+                    const string node = graph.get_sequence(window->walk[i]);
+                    if (window->steps[i] != node) {
+                        called.edits.push_back(AlleleEdit{.step = i, .at = 0,
+                                                          .removed = node.size(),
+                                                          .added = window->steps[i]});
+                    }
+                }
+                run.called.push_back(std::move(called));
+            }
+        }
+        build(run);
+        why = SpanRefusal::not_made;
+    }
+    if (run.site) {
+        counted.unphased_edits += span.unphased_edits;
+        if (options.report && span.unphased_edits > 0) {
+            cerr << "[vg call] assembly unit " << unit_name << " site " << span.label << ": "
+                 << span.unphased_edits << " edit sites with an unphased change called between"
+                 << " its snarls, removed with them and written only where an assembled"
+                 << " allele carries the change" << endl;
+        }
+        proposed.push_back(std::move(run));
+        return std::nullopt;
+    }
+    counted.alleles = strands_before[0];
+    counted.kept = strands_before[1];
+    counted.dropped = strands_before[2];
+    counted.refused = strands_before[3];
+    counted.realign_failed = strands_before[4];
+    return why;
+}
+
+unique_ptr<AssemblyProposer::Span> AssemblyProposer::grow(
+        const Parts& parts, Unit& unit, Selected& selected, const vector<ScaffoldContig>& contigs,
+        Scaffolding& done, const array<optional<Window>, 2>& head_windows,
+        const array<optional<Window>, 2>& tail_windows,
+        const vector<const array<optional<Window>, 2>*>& windows,
+        vector<SiteProposals>& proposed, const function<void(SiteProposals&)>& build) {
+    const ScaffoldResult& result = done.result;
+    if (!result.moves[0] && !result.moves[1]) {
+        return nullptr;
+    }
+    const PathPositionHandleGraph& graph = *parts.graph;
+    const array<optional<Window>, 2>& given = *done.windows;
+    // The sites whose outer bounds the moved bounds are at.
+    array<size_t, 2> ends{done.members.front(), done.members.back()};
+    SpanRefusal why = SpanRefusal::chain;
+    bool found = true;
+    for (int side = 0; side < 2; ++side) {
+        if (const optional<ScaffoldBoundMove>& move = result.moves[side]) {
+            const auto at = std::ranges::find_if(done.candidates[side], [&](const auto& candidate) {
+                for (int strand = 0; strand < 2; ++strand) {
+                    if (given[strand] && candidate.pair[strand] != move->pair[strand]) {
+                        return false;
+                    }
+                }
+                return true;
+            });
+            found = found && at != done.candidates[side].end();
+            if (at != done.candidates[side].end()) {
+                ends[side] = at->site;
+            }
+        }
+    }
+    // The windows of the sites the run now starts and ends at, and every window its nodes hold.
+    array<array<optional<Window>, 2>, 2> moved_windows;
+    vector<const array<optional<Window>, 2>*> all = windows;
+    for (int side = 0; side < 2 && found; ++side) {
+        if (result.moves[side]) {
+            for (int strand = 0; strand < 2; ++strand) {
+                moved_windows[side][strand] = window_of(parts, *selected.splicer, selected.walks,
+                                                        *selected.top_level[ends[side]], strand);
+            }
+            all.insert(side == 0 ? all.begin() : all.end(), &moved_windows[side]);
+        }
+    }
+    unique_ptr<Span> grown;
+    if (found) {
+        unordered_set<nid_t> window;
+        for (const array<optional<Window>, 2>* both : all) {
+            for (const optional<Window>& strand : *both) {
+                if (strand) {
+                    window.insert(strand->nodes.begin(), strand->nodes.end());
+                }
+            }
+        }
+        vector<size_t> chosen = done.members;
+        if (result.moves[0]) {
+            chosen.insert(chosen.begin(), ends[0]);
+        }
+        if (result.moves[1]) {
+            chosen.push_back(ends[1]);
+        }
+        const optional<SiteRun> run =
+            run_of(graph, *parts.phase_table, selected.top_level, selected.ends_of,
+                   selected.starts, selected.uncalled, chosen, window, flank_bases,
+                   selected.claimed, why);
+        if (run) {
+            grown = make_span(parts, *selected.splicer, selected, *run,
+                              result.moves[0] ? moved_windows[0] : head_windows,
+                              result.moves[1] ? moved_windows[1] : tail_windows, all);
+            why = SpanRefusal::walk;
+        }
+    }
+    if (grown) {
+        // Each strand's called bases across the grown run are the guide's between the bounds
+        // its allele was built for.
+        for (int strand = 0; strand < 2 && grown; ++strand) {
+            const optional<ScaffoldedAllele>& allele = result.alleles[strand];
+            if (!allele || !given[strand]) {
                 continue;
             }
-            ran = true;
-            if (!assembly.strand) {
-                for (const char* haplotype : {"hap1", "hap2"}) {
-                    read_contigs(assembly.directory + "/asm.bp." + haplotype + ".p_ctg.gfa",
-                                 string(haplotype) + ":", nullopt, contigs);
-                }
-            } else {
-                read_contigs(assembly.directory + "/asm.bp.p_ctg.gfa",
-                             "strand" + std::to_string(*assembly.strand) + ":", assembly.strand,
-                             contigs);
+            const Window& guide = *given[strand];
+            const string joined = guide.guide_before + called_bases(guide.steps) + guide.guide_after;
+            if (!grown->windows[strand] || allele->end < allele->start || allele->end > joined.size()
+                || called_bases(grown->windows[strand]->steps)
+                       != joined.substr(allele->start, allele->end - allele->start)) {
+                grown.reset();
+                why = SpanRefusal::spelled;
             }
         }
-        if (ran) {
-            counted.contigs += contigs.size();
-            counted.unit_lines.push_back(
-                sites[unit.members.front()]->id + " " + std::to_string(unit.members.size())
-                + " sites: " + std::to_string(contigs.size()) + " haplotype contigs; "
-                + (unit.spanned ? "a read spans the unit" : "no read spans the unit")
-                + (unit.unseparated ? "; strands not separable, assembled together" : ""));
-            auto scaffold = [&](const array<optional<Window>, 2>& windows) {
-                array<optional<ScaffoldGuide>, 2> guides;
-                for (int strand = 0; strand < 2; ++strand) {
-                    if (const optional<Window>& window = windows[strand]) {
-                        guides[strand] = ScaffoldGuide{window->before, called_bases(window->steps),
-                                                       window->after};
-                    }
-                }
-                // No candidate bound pairs: the site's bounds stay where they are.
-                return contigs.empty() ? array<optional<ScaffoldedAllele>, 2>()
-                                       : scaffold_alleles(guides, contigs, {}).alleles;
-            };
-            for (size_t k = 0; k < unit.members.size(); ++k) {
-                scaffolded[k] = scaffold(unit.windows[k]);
-            }
-            if (unit.span) {
-                across = scaffold(unit.span->windows);
+    }
+    if (grown) {
+        if (const optional<SpanRefusal> refused = file_run(parts, unit.name, *grown,
+                                                           result.alleles, proposed, build)) {
+            grown.reset();
+            why = *refused;
+        }
+    }
+    if (options.report) {
+        cerr << "[vg call] assembly unit " << unit.name << " site " << done.label << ": bounds moved";
+        for (int side = 0; side < 2; ++side) {
+            if (result.moves[side]) {
+                cerr << (side == 0 ? " start to " : " end to ")
+                     << (found ? selected.top_level[ends[side]]->id : string("?"));
             }
         }
-        if (!options.keep_directory.empty()) {
-            // Keep the assembler's work, with each site strand's bases before, at and after the
-            // site, as the scaffolder sees them, and the allele scaffolded for it, with where
-            // each stretch of the allele comes from.
-            ofstream fasta(unit.directory + "/site_strands.fa");
-            ofstream alleles(unit.directory + "/site_alleles.fa");
-            ofstream provenance(unit.directory + "/site_alleles.prov");
-            // A unit made one site has its run last.
-            const size_t written = unit.members.size() + (unit.span ? 1 : 0);
-            for (size_t k = 0; k < written; ++k) {
-                const bool run = k == unit.members.size();
-                const array<optional<Window>, 2>& windows = run ? unit.span->windows
-                                                                : unit.windows[k];
-                const array<optional<ScaffoldedAllele>, 2>& built = run ? across : scaffolded[k];
-                for (int strand = 0; strand < 2; ++strand) {
-                    const string label = (run ? unit.span->label : sites[unit.members[k]]->id)
-                                         + "_strand" + std::to_string(strand);
-                    if (const optional<Window>& window = windows[strand]) {
-                        fasta << '>' << label << "_before\n" << window->before << '\n'
-                              << '>' << label << "_called\n" << called_bases(window->steps) << '\n'
-                              << '>' << label << "_after\n" << window->after << '\n';
-                    }
-                    if (const optional<ScaffoldedAllele>& allele = built[strand]) {
-                        alleles << '>' << label << '\n' << allele->bases << '\n';
-                        for (const ScaffoldInterval& stretch : allele->provenance) {
-                            provenance << label << '\t' << stretch.from << '\t' << stretch.to << '\t'
-                                       << (stretch.from_contig ? "contig" : "fill") << '\t'
-                                       << stretch.source << '\t' << stretch.source_from << '\t'
-                                       << stretch.source_to << '\n';
-                        }
-                    }
-                }
-            }
-            fasta.close();
-            alleles.close();
-            provenance.close();
-            const string kept = options.keep_directory + "/" + unit.name;
-            std::error_code error;
-            std::filesystem::create_directories(options.keep_directory, error);
-            std::filesystem::copy(unit.directory, kept,
-                                  std::filesystem::copy_options::recursive
-                                      | std::filesystem::copy_options::overwrite_existing,
-                                  error);
-            if (error) {
-                cerr << "[vg call] assembly: cannot keep " << unit.directory << " as " << kept
-                     << ": " << error.message() << endl;
-            }
+        if (grown) {
+            cerr << ", made one site as " << grown->label << endl;
+        } else {
+            cerr << ", not made, so scaffolded again with its bounds where they were" << endl;
         }
-        // The assembler's work is let go once its contigs are read.
-        temp_file::remove(unit.directory);
+    }
+    if (grown) {
+        ++counted.grown;
+        counted.grown_sites += grown->run.members.size();
+        selected.claimed.insert(grown->run.members.begin(), grown->run.members.end());
+        return grown;
+    }
+    ++counted.growth_refused[(size_t)why];
+    // The site or run is scaffolded again with its bounds where they are.
+    array<optional<ScaffoldGuide>, 2> guides;
+    for (int strand = 0; strand < 2; ++strand) {
+        if (given[strand]) {
+            guides[strand] = ScaffoldGuide{given[strand]->guide_before,
+                                           called_bases(given[strand]->steps),
+                                           given[strand]->guide_after};
+        }
+    }
+    done.result = scaffold_alleles(guides, contigs, {});
+    add_counters(counted.scaffolder, done.result.counters);
+    return nullptr;
+}
+
+void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
+                              Selected& selected, vector<SiteProposals>& proposed,
+                              const function<void(SiteProposals&)>& build) {
+    // The haplotype contigs of an assembly of all the unit's reads, or the primary contigs of
+    // each strand's, which serve that strand.
+    vector<ScaffoldContig> contigs;
+    bool ran = false;
+    for (const Assembly& assembly : unit.assemblies) {
+        if (!assembly.ran.ok()) {
+            continue;
+        }
+        ran = true;
+        if (!assembly.strand) {
+            for (const char* haplotype : {"hap1", "hap2"}) {
+                read_contigs(assembly.directory + "/asm.bp." + haplotype + ".p_ctg.gfa",
+                             string(haplotype) + ":", nullopt, contigs);
+            }
+        } else {
+            read_contigs(assembly.directory + "/asm.bp.p_ctg.gfa",
+                         "strand" + std::to_string(*assembly.strand) + ":", assembly.strand,
+                         contigs);
+        }
+    }
+    // Each site's strands' alleles, scaffolded from the unit's contigs, and those across the
+    // unit's run, last.
+    if (ran) {
+        counted.contigs += contigs.size();
+        counted.unit_lines.push_back(
+            sites[unit.members.front()]->id + " " + std::to_string(unit.members.size())
+            + " sites: " + std::to_string(contigs.size()) + " haplotype contigs; "
+            + (unit.spanned ? "a read spans the unit" : "no read spans the unit")
+            + (unit.unseparated ? "; strands not separable, assembled together" : ""));
+    }
+    vector<Scaffolding> done;
+    auto add = [&](const string& label, const vector<size_t>& members,
+                   const array<optional<Window>, 2>& windows) {
+        done.push_back(ran ? scaffold(parts, selected, contigs, label, members, windows)
+                           : Scaffolding{.label = label, .members = members, .windows = &windows});
+    };
+    for (size_t k = 0; k < unit.members.size(); ++k) {
+        add(sites[unit.members[k]]->id, {unit.top_members[k]}, unit.windows[k]);
     }
     if (unit.span) {
+        add(unit.span->label, unit.span->run.members, unit.span->windows);
+    }
+    auto position = [&](size_t t) {
+        return (size_t)(std::ranges::find(unit.top_members, t) - unit.top_members.begin());
+    };
+    bool run_made = false;
+    if (unit.span) {
         // The unit as one site across its run, which is proposed where it keeps an allele and is
-        // made.
+        // made; across the run grown to where the scaffolder moved its bounds, where it can be.
         const Span& span = *unit.span;
-        const StagedSite& first = *span.sites.front();
-        SiteProposals run{.run = span.run, .edits_between = span.edits_between};
-        // A unit is counted by what it files: the run's strands only where its site is filed.
-        const array<size_t, 5> strands_before{counted.alleles, counted.kept, counted.dropped,
-                                              counted.refused, counted.realign_failed};
-        run.proposals = propose_strands(
-            parts, unit.name, span.label, first.record_key, span.sites,
-            parts.sites->get_site_start(first.net),
-            parts.sites->get_site_end(span.sites.back()->net), span.windows, across);
-        SpanRefusal why = SpanRefusal::none_kept;
-        if (!run.proposals.empty()) {
-            // What each strand is called as across the run: its bases across the window, with
-            // the changes called at the edit sites between the sites.
-            for (int strand = 0; strand < 2; ++strand) {
-                if (const optional<Window>& window = span.windows[strand]) {
-                    AlleleProposal called{.record_key = first.record_key, .strand = strand,
-                                          .allele = called_bases(window->steps),
-                                          .walk = window->walk};
-                    for (size_t i = 0; i < window->walk.size(); ++i) {
-                        const string node = graph.get_sequence(window->walk[i]);
-                        if (window->steps[i] != node) {
-                            called.edits.push_back(AlleleEdit{.step = i, .at = 0,
-                                                              .removed = node.size(),
-                                                              .added = window->steps[i]});
-                        }
-                    }
-                    run.called.push_back(std::move(called));
-                }
-            }
-            build(run);
-            why = SpanRefusal::not_made;
+        vector<const array<optional<Window>, 2>*> windows;
+        for (const array<optional<Window>, 2>& both : unit.windows) {
+            windows.push_back(&both);
         }
-        if (run.site) {
+        const unique_ptr<Span> grown =
+            grow(parts, unit, selected, contigs, done.back(),
+                 unit.windows[position(span.run.members.front())],
+                 unit.windows[position(span.run.members.back())], windows, proposed, build);
+        const Span& made = grown ? *grown : span;
+        optional<SpanRefusal> why;
+        if (!grown) {
+            why = file_run(parts, unit.name, span, done.back().result.alleles, proposed, build);
+        }
+        if (!why) {
+            run_made = true;
             ++counted.merged;
-            counted.run_sites += span.run.members.size();
-            counted.between += span.run.members.size() - unit.members.size();
-            counted.unphased_edits += span.unphased_edits;
-            if (options.report && span.unphased_edits > 0) {
+            counted.run_sites += made.run.members.size();
+            counted.between += std::ranges::count_if(made.run.members, [&](size_t t) {
+                return std::ranges::find(unit.top_members, t) == unit.top_members.end();
+            });
+            selected.claimed.insert(made.run.members.begin(), made.run.members.end());
+        } else {
+            ++counted.apart[(size_t)*why];
+            if (options.report) {
                 cerr << "[vg call] assembly unit " << unit.name << " site " << span.label << ": "
-                     << span.unphased_edits << " edit sites with an unphased change called between"
-                     << " its snarls, removed with them and written only where an assembled"
-                     << " allele carries the change" << endl;
+                     << (*why == SpanRefusal::none_kept ? "no allele kept" : "not made")
+                     << ", so its lines above are not counted and its snarls are proposed one by"
+                     << " one" << endl;
             }
-            proposed.push_back(std::move(run));
-            return;
-        }
-        ++counted.apart[(size_t)why];
-        counted.alleles = strands_before[0];
-        counted.kept = strands_before[1];
-        counted.dropped = strands_before[2];
-        counted.refused = strands_before[3];
-        counted.realign_failed = strands_before[4];
-        if (options.report) {
-            cerr << "[vg call] assembly unit " << unit.name << " site " << span.label << ": "
-                 << (why == SpanRefusal::none_kept ? "no allele kept" : "not made")
-                 << ", so its lines above are not counted and its snarls are proposed one by one"
-                 << endl;
         }
     }
-    for (size_t k = 0; k < unit.members.size(); ++k) {
+    for (size_t k = 0; k < unit.members.size() && !run_made; ++k) {
         const StagedSite& site = *sites[unit.members[k]];
+        if (grow(parts, unit, selected, contigs, done[k], unit.windows[k], unit.windows[k],
+                 {&unit.windows[k]}, proposed, build)) {
+            continue;
+        }
         vector<AlleleProposal> proposals = propose_strands(
             parts, unit.name, site.id, site.record_key, {&site},
             parts.sites->get_site_start(site.net), parts.sites->get_site_end(site.net),
-            unit.windows[k], scaffolded[k]);
+            unit.windows[k], done[k].result.alleles);
         if (!proposals.empty()) {
+            selected.claimed.insert(unit.top_members[k]);
             proposed.push_back(SiteProposals{.run = SiteRun{{unit.top_members[k]}, {}},
                                              .proposals = std::move(proposals)});
         }
     }
+    if (unit.directory.empty()) {
+        return;
+    }
+    if (!options.keep_directory.empty()) {
+        // Keep the assembler's work, with each site strand's guide, its bases before, at and
+        // after the site as the scaffolder sees them, the bound pairs offered, and the allele
+        // scaffolded for it, with where each stretch of the allele comes from and the bounds on
+        // the guide it replaces. A unit made one site has its run last.
+        ofstream fasta(unit.directory + "/site_strands.fa");
+        ofstream alleles(unit.directory + "/site_alleles.fa");
+        ofstream provenance(unit.directory + "/site_alleles.prov");
+        ofstream pairs(unit.directory + "/site_pairs.tsv");
+        for (const Scaffolding& one : done) {
+            if (one.windows == nullptr) {
+                continue;
+            }
+            for (const ScaffoldBoundPair& pair : one.pairs) {
+                pairs << pair[0] << '\t' << pair[1] << '\t' << one.label << '\n';
+            }
+            for (int strand = 0; strand < 2; ++strand) {
+                const string label = one.label + "_strand" + std::to_string(strand);
+                if (const optional<Window>& window = (*one.windows)[strand]) {
+                    fasta << '>' << label << "_before\n" << window->guide_before << '\n'
+                          << '>' << label << "_called\n" << called_bases(window->steps) << '\n'
+                          << '>' << label << "_after\n" << window->guide_after << '\n';
+                }
+                if (const optional<ScaffoldedAllele>& allele = one.result.alleles[strand]) {
+                    alleles << '>' << label << '\n' << allele->bases << '\n';
+                    for (const ScaffoldInterval& stretch : allele->provenance) {
+                        provenance << label << '\t' << stretch.from << '\t' << stretch.to << '\t'
+                                   << (stretch.from_contig ? "contig" : "fill") << '\t'
+                                   << stretch.source << '\t' << stretch.source_from << '\t'
+                                   << stretch.source_to << '\t' << allele->start << '\t'
+                                   << allele->end << '\n';
+                    }
+                }
+            }
+        }
+        fasta.close();
+        alleles.close();
+        provenance.close();
+        pairs.close();
+        const string kept = options.keep_directory + "/" + unit.name;
+        std::error_code error;
+        std::filesystem::create_directories(options.keep_directory, error);
+        std::filesystem::copy(unit.directory, kept,
+                              std::filesystem::copy_options::recursive
+                                  | std::filesystem::copy_options::overwrite_existing,
+                              error);
+        if (error) {
+            cerr << "[vg call] assembly: cannot keep " << unit.directory << " as " << kept
+                 << ": " << error.message() << endl;
+        }
+    }
+    // The assembler's work is let go once the unit is proposed.
+    temp_file::remove(unit.directory);
 }
 
 vector<AlleleProposal> AssemblyProposer::propose_strands(

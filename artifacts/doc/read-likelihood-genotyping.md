@@ -497,7 +497,7 @@ It runs in the same step as read consensus, before it.
    the first snarl's start bound to the last one's end bound, with the window before the first
    snarl and after the last, and its called bases are the strand's bases along that walk, a
    phased change called at an edit site between two snarls among them. The unit's reads are also those
-   on the walk across the run. Where the run cannot be formed, keeps no allele (step 6) or cannot
+   on the walk across the run. Where the run cannot be formed, keeps no allele (step 7) or cannot
    be made again, each snarl of the unit is taken on its own, from the same contigs, and the
    unit's site strands are counted by what its snarls give.
 3. **Assembly.** Each read with one record, of at least 1 kb on the unit's window, is taken,
@@ -510,11 +510,13 @@ It runs in the same step as read consensus, before it.
    puts on the strand in the unit's phase set, with every other read, those below the mapping
    quality floor among them, on both; each strand's primary contigs (`asm.bp.p_ctg.gfa`) serve
    that strand. A unit whose snarls do not all share one phase set is assembled together.
-4. **Placement and strands.** A strand's guide is its bases before, at and after the snarl, the
-   snarl being the bases it is called as; for a unit of several snarls, before, across and after
-   its run. Anchors are the 31-mers that occur exactly once in each
-   of the two strings compared. A contig is placed on a guide, in the orientation that gives more
-   anchors, by the longest chain of anchors that goes forward in both. The chain is cut where the
+4. **Placement and strands.** A strand's guide is its bases across its read window: up to 300 kb
+   before and after the snarl, as far as its called walk goes (it stops before a top-level snarl
+   the strand has no walk across), and the snarl, as the bases it is called as; for a unit of
+   several snarls, before, across and after its run. Anchors are the 31-mers that occur exactly
+   once in each of the two strings compared. A contig is placed on the guide cut to 100 kb either
+   side of the snarl, in the orientation that gives more anchors, by the longest chain of anchors
+   that goes forward in both. The chain is cut where the
    bases between consecutive anchors on its two sides differ by more than three times the shorter
    and 50 kb; a piece with fewer than 50 anchors is dropped, and so is one whose one side spans
    more than twice the other and more than 50 kb. The run of consecutive pieces with the most
@@ -556,11 +558,27 @@ It runs in the same step as read consensus, before it.
    and the strand's called bases fill the rest (a fill). Called bases fill only where no bridge
    covers the guide. So no contig gives a base of the flanks. A strand whose allele has no contig
    base gets no allele.
-6. **The test.** The allele is placed on the strand's called walk as changes to its steps. Where
+6. **Bound moves.** Where the first contig at a bound is out of line with the strand there (a
+   landing next to its flank landing reversed or a jump away, or no exact cut), and does not agree
+   with the strand again within a 31-mer of the bound, the bound may move outward, on both
+   strands, to a candidate: the outer bound node of a top-level snarl of the chain beyond it (the
+   end of its start bound node before the snarl, the start of its end bound node after it), for
+   each snarl the chain reaches through nodes every walk of the chain takes, up to 300 kb of them
+   between two snarls, while both strands' guides spell that node, and short of a bound of
+   another assembled snarl or run. The candidate is the first from where the contig agrees with
+   the strand again, outwards, or, where it never does, the first from the contig's farthest
+   anchor inwards; the contig must be cut there. The snarl then grows to that snarl: the snarls
+   from the new first to the new last are a run, formed and checked as a unit's run is (step 2,
+   and no snarl of it already in a site made with an assembled allele), with each strand's called
+   bases across it the guide's between the moved bounds, and each strand's allele, built for the
+   moved bounds, is the run's. Where the run cannot be formed, keeps no allele or is not made, the
+   snarl or run is scaffolded again with its bounds where they were.
+7. **The test.** The allele is placed on the strand's called walk as changes to its steps. Where
    either strand's changes hold an insertion or deletion of 50 bases or more, each strand's allele
    that differs from the bases the strand is called as is kept; otherwise neither is.
-7. **Scoring.** The reads with a record on the snarl's nodes are aligned with giraffe to each kept
-   allele with 100 kb of its strand on either side; a read with more than one record is not
+8. **Scoring.** The reads with a record on the snarl's nodes (on the nodes of the run's snarls and
+   the strands' walks across it, for a run) are aligned with giraffe, each with its records within
+   100 kb, to each kept allele with 100 kb of its strand on either side; a read with more than one record is not
    aligned. Such a read is scored against the new allele by that alignment and against the other
    alleles by its own record, over the same bases of the read, with the lower of the two mapping
    qualities.
@@ -569,11 +587,14 @@ The snarl is then made again with its reference allele, each strand's called all
 alleles, genotyped, and filed in place of the old one, as a [run of one](#a-run-as-one-site); the
 snarls under it are removed. A unit made one site is made from the reference across its run, each
 strand's called bases across it and the kept alleles, and filed in place of the run's first snarl
-as a [run](#a-run-as-one-site): its other snarls, those between them, the snarls under any of
+as a [run](#a-run-as-one-site), and so is a snarl or unit grown to its moved bounds: its other snarls, those between them, the snarls under any of
 them and the edit sites between them are removed, so what was called between the selected snarls
 is in the one site's alleles. Where a unit has several snarls, vg reports on standard error how
 many units were made one site, the top-level snarls their runs hold and how many of those were not
-selected, and how many units were left to their snarls, by reason, and how many edit sites removed with a run had a change called and no phase. Such a
+selected, and how many units were left to their snarls, by reason, and how many edit sites removed with a run had a change called and no phase. It
+also reports, where they are not zero, what the scaffolder counted, the sites grown to their moved
+bounds and the snarls they hold, the moves not made, by reason, and the candidate lists stopped at
+another assembled snarl or run. Such a
 change is in no strand's called bases across the run, so it is written only where an assembled
 allele carries it. A snarl that keeps no allele, or is not made again, is given to read
 consensus as if it had not been selected. Records whose called genotype has an assembled allele
@@ -581,10 +602,12 @@ carry `INFO/AS`.
 
 For debugging, `--assemble-keep DIR` keeps each unit's hifiasm directory as `DIR/UNIT`, named
 after the unit's first snarl (with `--assemble-per-strand`, each strand's under it as `strand0` and
-`strand1`), with the strands' bases before, at and after each snarl and, for a unit of several,
-its run, named `FIRST..LAST` (`site_strands.fa`), each
+`strand1`), with each snarl's strands' guides, before, at and after it, and, for a unit of
+several, its run's, named `FIRST..LAST` (`site_strands.fa`), the candidate bound pairs offered
+(`site_pairs.tsv`: the position on strand 0's guide, that on strand 1's, and the snarl or run), each
 strand's allele (`site_alleles.fa`), where each stretch of it comes from (`site_alleles.prov`:
-the allele, its range, `contig` or `fill`, the contig as placed or `called`, and the range there)
+the allele, its range, `contig` or `fill`, the contig as placed or `called`, the range there, and
+the bounds on the guide the allele replaces)
 and each read's strand, phase set and read sets (`reads.tsv`); with `--progress`, each unit's
 reads are reported, and for each snarl strand the contigs used, their junctions, the allele's
 contig and fill bases, and whether it was placed and kept.

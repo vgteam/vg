@@ -76,7 +76,19 @@ struct AssemblyCounts {
     size_t run_sites = 0;
     size_t between = 0;
     /// Units of two or more selected sites left to their sites, by why (`SpanRefusal`).
-    array<size_t, 6> apart{};
+    array<size_t, 8> apart{};
+    /// Sites or runs whose bounds the scaffolder moved, made one site across the grown run, and
+    /// the top-level sites those runs hold.
+    size_t grown = 0;
+    size_t grown_sites = 0;
+    /// Bound moves that could not be made, by why (`SpanRefusal`): the site or run is scaffolded
+    /// again with its bounds where they were.
+    array<size_t, 8> growth_refused{};
+    /// Sides of a site or run whose candidate bound pairs stop at the bound of another site or run
+    /// the proposer assembles.
+    size_t candidates_stopped = 0;
+    /// What the scaffolder counted, over every site and run it was given.
+    ScaffoldCounters scaffolder;
     /// Edit sites between the sites of the runs made one site that have a change called and no
     /// phase. Each is removed with the run, and its change is in none of the strands' called
     /// bases across the run, so it is written only where an assembled allele carries it.
@@ -96,7 +108,12 @@ enum class SpanRefusal {
     /// The run keeps no allele.
     none_kept,
     /// The run's site could not be made.
-    not_made
+    not_made,
+    /// A strand's called bases across the run are not the guide's bases between the bounds its
+    /// allele was built for.
+    spelled,
+    /// A site of the run is already in a site made with an assembled allele.
+    claimed
 };
 
 /**
@@ -114,6 +131,47 @@ optional<SiteRun> chain_run(const HandleGraph& graph, const vector<handle_t>& en
                             const unordered_set<handle_t>& uncalled,
                             const vector<size_t>& selected, const unordered_set<nid_t>& window,
                             size_t max_bases, SpanRefusal& refusal);
+
+/**
+ * Return the run that `chain_run` finds for `selected`, of `top_level`, where it can be one site:
+ * none of its members is in `claimed`, each is placed as the first is (`placed_alike`) and each
+ * two neighbours share a phase in `phases` (`same_phase`). Otherwise return nothing, with
+ * `refusal` set.
+ */
+optional<SiteRun> run_of(const HandleGraph& graph, const PhaseTable& phases,
+                         const vector<StagedSite*>& top_level, const vector<handle_t>& ends,
+                         const unordered_map<handle_t, size_t>& starts,
+                         const unordered_set<handle_t>& uncalled, const vector<size_t>& selected,
+                         const unordered_set<nid_t>& window, size_t max_bases,
+                         const unordered_set<size_t>& claimed, SpanRefusal& refusal);
+
+/// A place a bound of a run of top-level sites may move to: the site whose outer bound node it
+/// is, and the position of that node's end (before the run) or start (after it) on each strand's
+/// guide.
+struct BoundCandidate {
+    size_t site = 0;
+    ScaffoldBoundPair pair{};
+};
+
+/**
+ * Return the places the start bound (first) and the end bound (second) of the run of top-level
+ * sites from `head` to `tail` may move to, nearest first. Sites are indices, with start bounds
+ * `starts_of` and end bounds `ends_of` as their chain reads them, and are named by their start
+ * bound in `starts` and by their end bound read backwards in `flipped_ends`. From the run's end
+ * bound the chain is followed as `chain_run` follows it (`walk_to_next_site`, at most `max_bases`
+ * bases) to the next site, whose end bound node is the next place, and on; from its start bound,
+ * backwards, each site's start bound node. `position` gives a place's pair from its side (0
+ * before the run, 1 after it) and node, or nothing where a strand's guide does not reach the
+ * node. A side's list stops there, where the chain cannot be followed, and at a node `stops`
+ * holds, which adds one to `stopped`.
+ */
+array<vector<BoundCandidate>, 2> bound_candidates(
+        const HandleGraph& graph, const vector<handle_t>& starts_of, const vector<handle_t>& ends_of,
+        const unordered_map<handle_t, size_t>& starts,
+        const unordered_map<handle_t, size_t>& flipped_ends, size_t head, size_t tail,
+        size_t max_bases, const function<bool(const handle_t&)>& stops,
+        const function<optional<ScaffoldBoundPair>(int, const handle_t&)>& position,
+        size_t& stopped);
 
 /// The visits of one read to the steps of a walk, by step index, and the steps at which it has
 /// a large indel.
@@ -164,12 +222,13 @@ array<bool, 2> strands_to_propose(const array<optional<Placement>, 2>& placed,
 /// on it, and along the strand's walk across each top-level site of `entered` that it enters,
 /// other than `left`. Visit each step's node, read the way the walk reads it, and its bases,
 /// until `visit` returns false or the path ends. The path nodes that edit sites cover give
-/// their bases with the last of them.
+/// their bases with the last of them. A site the strand has no walk across is followed along
+/// the path; where `off_walk` is given, it is set before the first such step.
 void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
              const unordered_map<handle_t, pair<const StagedSite*, bool>>& entered,
              const unordered_map<nid_t, vector<const StagedSite*>>& edits_on, path_handle_t path,
              handle_t from, int strand, const StagedSite* left,
-             const function<bool(handle_t, const string&)>& visit);
+             const function<bool(handle_t, const string&)>& visit, bool* off_walk = nullptr);
 
 /**
  * The proposer that builds a new allele for each strand of a top-level site by assembling the
@@ -218,7 +277,12 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  * `asm.bp.hap1.p_ctg.gfa` and `asm.bp.hap2.p_ctg.gfa` together, are laid along each site's two
  * strands by `scaffold_alleles`, which gives each contig a strand and builds each strand's
  * allele between the site's bounds from the contigs of that strand, with the strand's called
- * bases filling where no contig reaches. Where each strand's reads are assembled apart
+ * bases filling where no contig reaches. Each strand's guide is its bases over the read window,
+ * as far as its called walk goes. The scaffolder may move a bound to one of the places
+ * `bound_candidates` gives, up to the bounds of the other selected sites; the site or run then
+ * grows to the sites the moved bounds are at, and is made one site across the grown run, as a
+ * unit's run is (`grow`). Where that cannot be done, it is scaffolded again with its bounds where
+ * they are. Where each strand's reads are assembled apart
  * (`AssemblyOptions::per_strand`), a strand's reads are those `read_sets_of` puts on it, with
  * the unit's phase set, and the primary contigs of each strand's assembly (`asm.bp.p_ctg.gfa`)
  * serve that strand; a read with no strand in that phase set, which includes every read below
@@ -301,11 +365,56 @@ private:
     struct Assembly;
     /// The run of a unit of several sites, made one site.
     struct Span;
+    /// A site or run given to the scaffolder, and what it made of it.
+    struct Scaffolding;
 
-    /// Give each unit of several sites of `selected`, of `top_level`, its span where it has one,
-    /// and count why where it has none.
-    void find_spans(const Parts& parts, const AlleleSplicer& splicer,
-                    const vector<StagedSite*>& top_level, Selected& selected);
+    /// Keep in `selected` the top-level sites `top_level`, their bounds, the sites with no phase
+    /// or call, the edit sites, and the bounds of the sites of its units.
+    void index_chains(const Parts& parts, const vector<StagedSite*>& top_level,
+                      Selected& selected) const;
+
+    /// Give each unit of several sites of `selected` its span where it has one, and count why
+    /// where it has none.
+    void find_spans(const Parts& parts, const AlleleSplicer& splicer, Selected& selected);
+
+    /// Return the span across `run`, of the top-level sites of `selected`, from the windows of its
+    /// first site `head_windows` and of its last `tail_windows`, holding the nodes of `windows`,
+    /// or nothing where a strand that crosses one of `windows` does not cross them all, or its
+    /// walk across the run is not the walk its sites and the junctions between them make.
+    unique_ptr<Span> make_span(const Parts& parts, const AlleleSplicer& splicer,
+                               const Selected& selected, const SiteRun& run,
+                               const array<optional<Window>, 2>& head_windows,
+                               const array<optional<Window>, 2>& tail_windows,
+                               const vector<const array<optional<Window>, 2>*>& windows) const;
+
+    /// Scaffold `contigs` along the guides of `windows`, those of the site or run `label` of the
+    /// top-level sites `members` of `selected`, with the bound pairs `bound_candidates` gives,
+    /// stopping at the bounds of the other sites selected.
+    Scaffolding scaffold(const Parts& parts, const Selected& selected,
+                         const vector<ScaffoldContig>& contigs, const string& label,
+                         const vector<size_t>& members, const array<optional<Window>, 2>& windows);
+
+    /// Propose `built`, the alleles of `span`, as one site across its run, made by `build`, and
+    /// add its proposals to `proposed`. Return nothing where it is made, and otherwise why it is
+    /// not, its strands left uncounted.
+    optional<SpanRefusal> file_run(const Parts& parts, const string& unit_name, const Span& span,
+                                   const array<optional<ScaffoldedAllele>, 2>& built,
+                                   vector<SiteProposals>& proposed,
+                                   const function<void(SiteProposals&)>& build);
+
+    /// Where the scaffolder moved a bound of `done`, a site or run of `unit` whose first and last
+    /// sites have the windows `head_windows` and `tail_windows` and whose sites have `windows`,
+    /// make one site across the run grown to the sites the moved bounds are at (`run_of`,
+    /// `make_span`, `file_run`), add its proposals to `proposed` and return its span. Where a
+    /// bound moved and that cannot be done, count why and scaffold `done` again with its bounds
+    /// where they are. Return nothing unless the grown site is made.
+    unique_ptr<Span> grow(const Parts& parts, Unit& unit, Selected& selected,
+                          const vector<ScaffoldContig>& contigs, Scaffolding& done,
+                          const array<optional<Window>, 2>& head_windows,
+                          const array<optional<Window>, 2>& tail_windows,
+                          const vector<const array<optional<Window>, 2>*>& windows,
+                          vector<SiteProposals>& proposed,
+                          const function<void(SiteProposals&)>& build);
 
     /// Return the window of strand `strand` at `site`, or nothing where the strand does not
     /// cross the site.
@@ -327,7 +436,8 @@ private:
     /// has a large indel, and align the region's reads to the site's kept alleles. Add each
     /// site's kept proposals to `proposed`.
     void finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
-                vector<SiteProposals>& proposed, const function<void(SiteProposals&)>& build);
+                Selected& selected, vector<SiteProposals>& proposed,
+                const function<void(SiteProposals&)>& build);
 
     /// Place each strand's allele of `built` on its called walk in `both`, from `start` to
     /// `end`, keep those `strands_to_propose` keeps, align the reads scored at `scored` to them,

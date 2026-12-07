@@ -484,6 +484,52 @@ void ProposalStep::report_assembly(ostream& out, const AssemblyCounts& proposed)
             << " edit sites with an unphased change called between snarls made one site, removed"
             << " with them and written only where an assembled allele carries the change" << endl;
     }
+    // The scaffolder's counts and the bound moves, each only where it is not zero.
+    auto items = [](const vector<pair<size_t, const char*>>& counts) {
+        string listed;
+        for (const auto& [count, what] : counts) {
+            if (count > 0) {
+                listed += (listed.empty() ? "" : ", ") + std::to_string(count) + " " + what;
+            }
+        }
+        return listed;
+    };
+    const ScaffoldCounters& scaffolder = proposed.scaffolder;
+    const string scaffolded = items({
+        {scaffolder.bridges, "bridges"},
+        {scaffolder.bound_moves, "bound moves"},
+        {scaffolder.point_differences, "point differences not moved"},
+        {scaffolder.far_moves, "moves from the farthest point"},
+        {scaffolder.refused_moves, "moves no candidate took"},
+        {scaffolder.in_phase, "inexact ends in phase, not moved"},
+        {scaffolder.phase_tests, "phase tests"},
+        {scaffolder.outvoted_bridges, "bridges outvoted"},
+        {scaffolder.redundant, "redundant contigs"},
+        {scaffolder.contained, "contained contigs"},
+        {scaffolder.stray_landings, "stray landings"},
+        {scaffolder.misplaced_flank_landings, "flank landings out of order"},
+        {scaffolder.other_orientation_flank_landings, "flank landings in the other orientation"},
+        {scaffolder.fold_backs, "fold-backs"}});
+    if (!scaffolded.empty()) {
+        out << "[vg call] assembly: scaffolder: " << scaffolded << endl;
+    }
+    auto refused = [&](SpanRefusal why) { return proposed.growth_refused[(size_t)why]; };
+    const string moved = items({
+        {proposed.grown, "sites or runs made one site across the run grown to their moved bounds"},
+        {proposed.grown_sites, "top-level snarls in those runs"},
+        {refused(SpanRefusal::chain), "growths not one chain"},
+        {refused(SpanRefusal::uncalled), "growths over an uncalled snarl"},
+        {refused(SpanRefusal::phase), "growths whose phase set, ploidy or placement differ"},
+        {refused(SpanRefusal::walk), "growths a strand does not cross"},
+        {refused(SpanRefusal::spelled), "growths whose called bases are not the guide's"},
+        {refused(SpanRefusal::claimed), "growths into a site already made"},
+        {refused(SpanRefusal::none_kept), "growths keeping no allele"},
+        {refused(SpanRefusal::not_made), "growths not made"},
+        {proposed.candidates_stopped, "candidate lists stopped at another assembled site"}});
+    if (!moved.empty()) {
+        out << "[vg call] assembly: bound moves: " << moved
+            << " (a growth not made is scaffolded again with its bounds where they were)" << endl;
+    }
     for (const string& line : proposed.unit_lines) {
         out << "[vg call] assembly unit " << line << endl;
     }

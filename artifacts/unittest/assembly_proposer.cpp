@@ -247,6 +247,135 @@ TEST_CASE("The selected sites of a unit make one run along their chain, with the
     }
 }
 
+TEST_CASE("A bound of a site may move to the outer bound of a site of its chain, up to another "
+          "assembled site", "[assembly_proposer]") {
+    // Four sites in a chain, 1-4, 4-7, 7-10 and 10-13, each a choice of two single bases; the
+    // site 4-7 is scaffolded.
+    bdsg::HashGraph graph;
+    const vector<string> sequences{"GATTACA", "A", "T", "CCGGA", "C", "G", "TTGCA", "A", "C",
+                                   "GGCAT", "G", "T", "ACCTA"};
+    for (size_t i = 0; i < sequences.size(); ++i) {
+        graph.create_handle(sequences[i], (nid_t)i + 1);
+    }
+    for (const auto& [from, to] : vector<pair<nid_t, nid_t>>{
+             {1, 2}, {1, 3}, {2, 4}, {3, 4}, {4, 5}, {4, 6}, {5, 7}, {6, 7}, {7, 8}, {7, 9},
+             {8, 10}, {9, 10}, {10, 11}, {10, 12}, {11, 13}, {12, 13}}) {
+        graph.create_edge(graph.get_handle(from), graph.get_handle(to));
+    }
+    auto handle = [&](nid_t id) { return graph.get_handle(id); };
+    const vector<handle_t> starts_of{handle(1), handle(4), handle(7), handle(10)};
+    const vector<handle_t> ends_of{handle(4), handle(7), handle(10), handle(13)};
+    unordered_map<handle_t, size_t> starts;
+    unordered_map<handle_t, size_t> flipped_ends;
+    for (size_t t = 0; t < starts_of.size(); ++t) {
+        starts[starts_of[t]] = t;
+        flipped_ends[graph.flip(ends_of[t])] = t;
+    }
+    // Strand 0's guide spells the reference bases, strand 1's has one more base before each
+    // node: each bound node's end before the site, and its start after it.
+    map<nid_t, ScaffoldBoundPair> before{{1, {7, 8}}};
+    map<nid_t, ScaffoldBoundPair> after{{10, {20, 22}}, {13, {26, 29}}};
+    auto position = [&](int side, const handle_t& node) -> optional<ScaffoldBoundPair> {
+        const map<nid_t, ScaffoldBoundPair>& on = side == 0 ? before : after;
+        const auto found = on.find(graph.get_id(node));
+        return found == on.end() ? std::nullopt : optional<ScaffoldBoundPair>(found->second);
+    };
+    unordered_set<nid_t> assembled;
+    auto stops = [&](const handle_t& node) { return assembled.contains(graph.get_id(node)); };
+    size_t stopped = 0;
+    auto candidates = [&]() {
+        return bound_candidates(graph, starts_of, ends_of, starts, flipped_ends, 1, 1, 1000,
+                                stops, position, stopped);
+    };
+    SECTION("Each site of the chain beyond a bound offers its outer bound, nearest first") {
+        const array<vector<BoundCandidate>, 2> found = candidates();
+        REQUIRE(found[0].size() == 1);
+        REQUIRE(found[0][0].site == 0);
+        REQUIRE(found[0][0].pair == ScaffoldBoundPair{7, 8});
+        REQUIRE(found[1].size() == 2);
+        REQUIRE(found[1][0].site == 2);
+        REQUIRE(found[1][0].pair == ScaffoldBoundPair{20, 22});
+        REQUIRE(found[1][1].site == 3);
+        REQUIRE(stopped == 0);
+    }
+    SECTION("The list stops at the bound of another assembled site, and counts it") {
+        assembled.insert(13);
+        const array<vector<BoundCandidate>, 2> found = candidates();
+        REQUIRE(found[1].size() == 1);
+        REQUIRE(found[1][0].site == 2);
+        REQUIRE(stopped == 1);
+    }
+    SECTION("The list stops where a guide does not reach the bound node") {
+        before.clear();
+        after.erase(10);
+        const array<vector<BoundCandidate>, 2> found = candidates();
+        REQUIRE(found[0].empty());
+        REQUIRE(found[1].empty());
+        REQUIRE(stopped == 0);
+    }
+}
+
+TEST_CASE("A run grows to the sites its moved bounds are at where it can be one site",
+          "[assembly_proposer]") {
+    // Three sites in a chain, 1-4, 4-7 and 7-10, each a choice of two single bases, phased
+    // alike; the site 4-7 has a bound moved to each side.
+    bdsg::HashGraph graph;
+    const vector<string> sequences{"GATTACA", "A", "T", "CCGGA", "C", "G", "TTGCA", "A", "C",
+                                   "GGCAT"};
+    for (size_t i = 0; i < sequences.size(); ++i) {
+        graph.create_handle(sequences[i], (nid_t)i + 1);
+    }
+    for (const auto& [from, to] : vector<pair<nid_t, nid_t>>{
+             {1, 2}, {1, 3}, {2, 4}, {3, 4}, {4, 5}, {4, 6}, {5, 7}, {6, 7}, {7, 8}, {7, 9},
+             {8, 10}, {9, 10}}) {
+        graph.create_edge(graph.get_handle(from), graph.get_handle(to));
+    }
+    auto handle = [&](nid_t id) { return graph.get_handle(id); };
+    const vector<handle_t> ends{handle(4), handle(7), handle(10)};
+    const unordered_map<handle_t, size_t> starts{{handle(1), 0}, {handle(4), 1}, {handle(7), 2}};
+    const unordered_set<handle_t> none;
+    unordered_set<nid_t> window;
+    for (nid_t id = 1; id <= 10; ++id) {
+        window.insert(id);
+    }
+    vector<StagedSite> staged(3);
+    vector<StagedSite*> top_level;
+    PhaseTable phases;
+    for (size_t t = 0; t < staged.size(); ++t) {
+        staged[t].record_key = t + 1;
+        staged[t].reference.path_name = "ref";
+        staged[t].alleles.ref_allele = 0;
+        staged[t].ploidy = 2;
+        top_level.push_back(&staged[t]);
+        PhaseTable::PhaseCall call;
+        call.record_key = t + 1;
+        call.contig = "ref";
+        call.phase_set = t == 2 ? 9 : 5;
+        phases.calls().push_back(call);
+    }
+    phases.freeze_for_render(true);
+    unordered_set<size_t> claimed;
+    SpanRefusal why = SpanRefusal::chain;
+    SECTION("The site and those its moved bounds are at are one run") {
+        const optional<SiteRun> run = run_of(graph, phases, top_level, ends, starts, none,
+                                             {0, 1}, window, 1000, claimed, why);
+        REQUIRE(run);
+        REQUIRE(run->members == vector<size_t>{0, 1});
+        REQUIRE(run->junctions == vector<vector<handle_t>>{{handle(4)}});
+    }
+    SECTION("A site in another phase set refuses the growth") {
+        REQUIRE(!run_of(graph, phases, top_level, ends, starts, none, {0, 1, 2}, window, 1000,
+                        claimed, why));
+        REQUIRE(why == SpanRefusal::phase);
+    }
+    SECTION("A site already in a site made with an assembled allele refuses the growth") {
+        claimed.insert(0);
+        REQUIRE(!run_of(graph, phases, top_level, ends, starts, none, {0, 1}, window, 1000,
+                        claimed, why));
+        REQUIRE(why == SpanRefusal::claimed);
+    }
+}
+
 TEST_CASE("An unphased change between two snarls of a run is counted, and does not keep them apart",
           "[assembly_proposer]") {
     // Two snarls share node 1, the junction between them, which holds three edit sites: one with
