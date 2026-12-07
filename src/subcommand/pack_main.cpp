@@ -20,7 +20,8 @@ void help_pack(char** argv) {
          << "options:" << endl
          << "  -x, --xg FILE          use this basis graph (does not have to be xg format)" << endl
          << "  -o, --packs-out FILE   write compressed coverage packs to this output file" << endl
-         << "  -i, --packs-in FILE    begin by summing coverage packs from each provided FILE" << endl
+         << "  -i, --packs-in FILE    sum coverage from the supplied pack files" << endl
+         << "                         (cannot be combined with -g or -a)" << endl
          << "  -g, --gam FILE         read alignments from this GAM file ('-' for stdin)" << endl
          << "  -a, --gaf FILE         read alignments from this GAF file ('-' for stdin)" << endl
          << "  -d, --as-table         write table on stdout representing packs" << endl
@@ -174,6 +175,10 @@ int main_pack(int argc, char** argv) {
 
     if (!gam_in.empty() && !gaf_in.empty()) {
         logger.error() << "-g cannot be used with -a" << endl;
+    }
+
+    if (!packs_in.empty() && (!gam_in.empty() || !gaf_in.empty())) {
+        logger.error() << "Existing packs (-i) cannot be combined with alignment input (-g or -a)" << endl;
     }
 
     if (packs_out.empty() && write_table == false && write_edge_table == false && write_qual_table == false) {
