@@ -13,6 +13,7 @@
 #include <vg/io/hfile_cppstream.hpp>
 #include <vg/io/stream.hpp>
 #include "crash.hpp"
+#include "gref.hpp"
 
 #include <sstream>
 
@@ -295,7 +296,16 @@ SequenceDictionary get_sequence_dictionary(const string& filename, const vector<
         // We will also track the distinct reference samples and complain if
         // there are several, because people don't usually want that.
         std::unordered_set<std::string> sample_names_in_use;
-        
+
+        // A graph reference cover (vg paths -u) adds paths of its own: a gref_ copy of each
+        // reference path, with the same sequence, and fragments over the sequence off it.  They are
+        // not something to guess as a target.  The copy would compete with the path it was copied
+        // from, so reads would be split between the two, and the fragments are not contigs anyone
+        // asked to align to.  So a guess passes over them, unless they are all there is.  Naming
+        // their sample (--ref-sample gref_...) still selects them, through the check above.
+        bool skip_gref = reference_samples.empty();
+        bool skipped_gref = false;
+
         // When we find a path or subpath we want, we will keep it.
         auto keep_path_or_subpath = [&](const path_handle_t& path) {
             if (!reference_samples.empty()) {
@@ -303,6 +313,9 @@ SequenceDictionary get_sequence_dictionary(const string& filename, const vector<
                     // This is not on any acceptable reference, so skip it.
                     return;
                 }
+            } else if (skip_gref && GrefCover::is_gref_derived(graph.get_path_name(path))) {
+                skipped_gref = true;
+                return;
             }
             sample_names_in_use.insert(graph.get_sample_name(path));
 
@@ -326,6 +339,46 @@ SequenceDictionary get_sequence_dictionary(const string& filename, const vector<
         // First look for reference sense paths and their subpaths
         graph.for_each_path_of_sense(PathSense::REFERENCE, keep_path_or_subpath);
 
+        if (sample_names_in_use.size() < reference_samples.size()) {
+            for (auto& name : reference_samples) {
+                if (!sample_names_in_use.count(name)) {
+                    // TODO: We should learn to promote whole haplotype-sense samples on the fly. For now error out.
+                    cerr << "error:[vg::get_sequence_dictionary] Requested reference assembly " << name << " is not a reference assembly in the graph." << endl;
+                    exit(1);
+                }
+            }
+        }
+
+        auto keep_generic_path = [&](const path_handle_t& path) {
+            if (Paths::is_alt(graph.get_path_name(path))) {
+                // Skip this path because it is a stored allele.
+                return;
+            }
+            // Otherwise, keep it.
+            keep_path_or_subpath(path);
+        };
+        
+        if (input_names.empty()) {
+            // If none of those exist, try generic sense paths and their subpaths
+            graph.for_each_path_of_sense(PathSense::GENERIC, keep_generic_path);
+            if (!input_names.empty()) {
+                #pragma omp critical (cerr)
+                cerr << "warning:[vg::get_sequence_dictionary] No reference-sense paths available in the graph; falling back to generic paths." << endl;
+            }
+        }
+
+        if (input_names.empty() && skipped_gref) {
+            // Nothing but a gref cover is left, so it is the reference: its reference-sense paths,
+            // or failing those its generic ones.  Not before the other generic paths, because a
+            // cover of a generic reference path has reference-sense paths of its own: the fragments
+            // it could not trace back to that path, which are named for the samples they came from.
+            skip_gref = false;
+            graph.for_each_path_of_sense(PathSense::REFERENCE, keep_path_or_subpath);
+            if (input_names.empty()) {
+                graph.for_each_path_of_sense(PathSense::GENERIC, keep_generic_path);
+            }
+        }
+
         if (sample_names_in_use.size() > 1 && reference_samples.empty()) {
             // We auto-detected multiple references. Warn the user that they probably don't want this.
             #pragma omp critical (cerr)
@@ -339,30 +392,6 @@ SequenceDictionary get_sequence_dictionary(const string& filename, const vector<
                 }
                 std::cerr << "). Most tools that read SAM/BAM/CRAM will not support this. Consider providing a reference path list or dictionary, or reference sample name." << std::endl;
             }
-        }
-
-        if (sample_names_in_use.size() < reference_samples.size()) {
-            for (auto& name : reference_samples) {
-                if (!sample_names_in_use.count(name)) {
-                    // TODO: We should learn to promote whole haplotype-sense samples on the fly. For now error out.
-                    cerr << "error:[vg::get_sequence_dictionary] Requested reference assembly " << name << " is not a reference assembly in the graph." << endl;
-                    exit(1);
-                }
-            }
-        }
-        
-        if (input_names.empty()) {
-            // If none of those exist, try generic sense paths and their subpaths
-            #pragma omp critical (cerr)
-            cerr << "warning:[vg::get_sequence_dictionary] No reference-sense paths available in the graph; falling back to generic paths." << endl;
-            graph.for_each_path_of_sense(PathSense::GENERIC, [&](const path_handle_t& path) {
-                if (Paths::is_alt(graph.get_path_name(path))) {
-                    // Skip this path because it is a stored allele.
-                    return;
-                }
-                // Otherwise, keep it.
-                keep_path_or_subpath(path);
-            });
         }
         
         if (input_names.empty()) {
