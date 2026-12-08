@@ -15,8 +15,8 @@
 #include <omp.h>
 
 #include "subcommand.hpp"
-#include "index_registry.hpp"
-#include "utility.hpp"
+#include "../index_registry.hpp"
+#include "../utility.hpp"
 
 using namespace std;
 using namespace vg;
@@ -104,6 +104,7 @@ void help_autoindex(char** argv) {
          << "  -v, --vcf FILE         VCF file with sequence names matching -r (may repeat)" << endl
          << "  -i, --ins-fasta FILE   FASTA file with sequences of INS variants from -v" << endl
          << "  -g, --gfa FILE         GFA file to make a graph from (uncompressed)" << endl
+         << "  -e, --ext-fasta FILE   FASTA file with external sequences for the GFA file" << endl
          << "  -G, --gbz FILE         GBZ file to make indexes from" << endl
          << "  -x, --tx-gff FILE      GTF/GFF file with transcript annotations (may repeat)" << endl
          << "  -H, --hap-tx-gff FILE  GTF/GFF file with transcript annotations " << endl
@@ -169,6 +170,7 @@ int main_autoindex(int argc, char** argv) {
             {"vcf", required_argument, 0, 'v'},
             {"ins-fasta", required_argument, 0, 'i'},
             {"gfa", required_argument, 0, 'g'},
+            {"ext-fasta", required_argument, 0, 'e'},
             {"gbz", required_argument, 0, 'G'},
             {"tx-gff", required_argument, 0, 'x'},
             {"hap-tx-gff", required_argument, 0, 'H'},
@@ -192,7 +194,7 @@ int main_autoindex(int argc, char** argv) {
         };
 
         int option_index = 0;
-        c = getopt_long (argc, argv, "p:w:r:v:i:g:G:x:H:na:P:R:f:M:T:t:dV:h?",
+        c = getopt_long (argc, argv, "p:w:r:v:i:g:e:G:x:H:na:P:R:f:M:T:t:dV:h?",
                          long_options, &option_index);
 
         // Detect the end of the options.
@@ -254,6 +256,13 @@ int main_autoindex(int argc, char** argv) {
                 gfa_name = require_exists(logger, optarg);
                 require_non_gzipped(logger, gfa_name);
                 break;
+            case 'e':
+            {
+                std::string ext_fasta_name = require_exists(logger, optarg);
+                require_non_gzipped(logger, ext_fasta_name);
+                registry.provide("External Sequence FASTA", ext_fasta_name);
+                break;
+            }
             case 'G':
                 gbz_name = require_exists(logger, optarg);
                 break;

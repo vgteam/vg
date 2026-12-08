@@ -608,6 +608,7 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
     registry.register_index("Insertion Sequence FASTA", "insertions.fasta");
     registry.register_index("Reference GFA", "gfa");
     registry.register_index("Reference GFA w/ Haplotypes", "haplo.gfa");
+    registry.register_index("External Sequence FASTA", "ext.fasta");
     registry.register_index("GTF/GFF", "gff");
     registry.register_index("Haplotype GTF/GFF", "haplo.gff");
     
@@ -4156,21 +4157,11 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
     // General GBZ Recipes
     ////////////////////////////////////
 
-    registry.register_recipe({"GBZ"}, {"Reference GFA w/ Haplotypes"},
-                             [](const vector<const IndexFile*>& inputs,
-                                const IndexingPlan* plan,
-                                AliasGraph& alias_graph,
-                                const IndexGroup& constructing) {
-        if (IndexingParameters::verbosity != IndexingParameters::None) {
-            info(context) << "Constructing a GBZ from GFA input." << endl;
-        }
-        
-        assert(inputs.size() == 1);
-        if (inputs[0]->get_filenames().size() != 1) {
-            error(context) << "Graph construction does not support multiple GFAs at this time." << endl;
-        }
-        auto gfa_filename = inputs[0]->get_filenames().front();
-        
+    // Meta-recipe for building a GBZ from a GFA with haplotypes.
+    auto build_gbz_from_gfa = [](
+        const std::string& gfa_filename, const std::string* ext_fasta_filename,
+        const IndexingPlan* plan, const IndexGroup& constructing
+    ) {
         assert(constructing.size() == 1);
         vector<vector<string>> all_outputs(constructing.size());
         auto gbz_output = *constructing.begin();
@@ -4183,10 +4174,14 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
         // but it would be kind of a pain to update it like we do the global param
         params.batch_size = IndexingParameters::gbwt_insert_batch_size;
         params.sample_interval = IndexingParameters::gbwt_sampling_interval;
-        params.max_node_length = IndexingParameters::max_node_size;
+        if (ext_fasta_filename) {
+            // This path assumes that long nodes have already been chopped during deduplication.
+            params.fasta_file = *ext_fasta_filename;
+        } else {
+            params.max_node_length = IndexingParameters::max_node_size;
+        }
         // TODO: Here we assume that the GFA file contains 100 haplotypes. If there are more,
-        // we could safely launch more jobs. Using 600 as the divisor would be a better
-        // estimate of the number of segments, but we chop long segments to 32 bp nodes.
+        // we could safely launch more jobs.
         params.parallel_jobs = guess_parallel_gbwt_jobs(
             std::max(get_file_size(gfa_filename) / 300, std::int64_t(1)),
             100,
@@ -4205,10 +4200,58 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
         
         // convert sequences into GBZ and save
         gbwtgraph::GBZ gbz(gbwt_index, seq_source);
-        save_gbz(gbz, output_name, IndexingParameters::verbosity == IndexingParameters::Debug);
+        if (ext_fasta_filename) {
+            // We need to use a recent enough GBZ version to support deduplicated sequences.
+            std::uint32_t gbz_version = std::max(gbwtgraph::GBZ::Header::DEDUP_SEQUENCES_VERSION, gbwtgraph::GBZ::Header::DEFAULT_VERSION);
+            save_gbz_version(gbz, output_name, gbz_version, IndexingParameters::verbosity == IndexingParameters::Debug);
+        } else {
+            save_gbz(gbz, output_name, IndexingParameters::verbosity == IndexingParameters::Debug);
+        }
         
         output_names.push_back(output_name);
         return all_outputs;
+    };
+
+    // Build a GBZ from a GFA file with deduplicated sequences in an external FASTA file.
+    registry.register_recipe({"GBZ"}, {"External Sequence FASTA", "Reference GFA w/ Haplotypes"},
+                             [&](const vector<const IndexFile*>& inputs,
+                                const IndexingPlan* plan,
+                                AliasGraph&,
+                                const IndexGroup& constructing) {
+        if (IndexingParameters::verbosity != IndexingParameters::None) {
+            info(context) << "Constructing a GBZ from GFA input with external sequences." << endl;
+        }
+
+        assert(inputs.size() == 2);
+        if (inputs[1]->get_filenames().size() != 1) {
+            error(context) << "Graph construction does not support multiple GFAs at this time." << endl;
+        }
+        if (inputs[0]->get_filenames().size() != 1) {
+            error(context) << "Graph construction does not support multiple external FASTA files at this time." << endl;
+        }
+        auto gfa_filename = inputs[1]->get_filenames().front();
+        auto fasta_filename = inputs[0]->get_filenames().front();
+
+        return build_gbz_from_gfa(gfa_filename, &fasta_filename, plan, constructing);
+    });
+
+    // Build a GBZ from a GFA file.
+    registry.register_recipe({"GBZ"}, {"Reference GFA w/ Haplotypes"},
+                             [&](const vector<const IndexFile*>& inputs,
+                                const IndexingPlan* plan,
+                                AliasGraph&,
+                                const IndexGroup& constructing) {
+        if (IndexingParameters::verbosity != IndexingParameters::None) {
+            info(context) << "Constructing a GBZ from GFA input." << endl;
+        }
+
+        assert(inputs.size() == 1);
+        if (inputs[0]->get_filenames().size() != 1) {
+            error(context) << "Graph construction does not support multiple GFAs at this time." << endl;
+        }
+        auto gfa_filename = inputs[0]->get_filenames().front();
+
+        return build_gbz_from_gfa(gfa_filename, nullptr, plan, constructing);
     });
 
     ////////////////////////////////////
