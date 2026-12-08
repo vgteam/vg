@@ -19,6 +19,7 @@
 #include "../utility.hpp"
 #include "../algorithms/simplify_siblings.hpp"
 #include "../algorithms/normalize.hpp"
+#include "../algorithms/collapse_affixes.hpp"
 #include "../algorithms/prune.hpp"
 #include "../io/save_handle_graph.hpp"
 
@@ -38,8 +39,12 @@ void help_mod(char** argv) {
          << "                           to neighbors, edges that do not introduce new paths" << endl
          << "                           are removed, and neighboring nodes are merged)" << endl
          << "  -U, --until-normal N     iterate normalization at most N times" << endl
+         << "      --collapse-affixes   collapse prefixes and suffixes shared by sibling nodes" << endl
+         << "                           without adding or removing walks, as GFAffix does" << endl
+         << "                           (runs before -u, so add -u to unchop afterwards)" << endl
          << "  -z, --nomerge-pre STR    do not let normalize (-n/-U) zip up any pair of nodes" << endl
-         << "                           that both belong to path with prefix STR" << endl
+         << "                           that both belong to path with prefix STR, and do not" << endl
+         << "                           let --collapse-affixes change nodes on such paths" << endl
          << "  -E, --unreverse-edges    flip doubly-reversing edges so that they are" << endl
          << "                           represented on the forward strand of the graph" << endl
          << "  -s, --simplify           remove redundancy from the graph" << endl
@@ -124,6 +129,9 @@ int main_mod(int argc, char** argv) {
     string loci_filename;
     int max_degree = 0;
     string nomerge_prefix;
+    bool collapse_affixes = false;
+
+    constexpr int OPT_COLLAPSE_AFFIXES = 1000;
 
     int c;
     optind = 2; // force optind past command positional argument
@@ -152,6 +160,7 @@ int main_mod(int argc, char** argv) {
             {"normalize", no_argument, 0, 'n'},
             {"until-normal", required_argument, 0, 'U'},
             {"nomerge-pre", required_argument, 0, 'z'},
+            {"collapse-affixes", no_argument, 0, OPT_COLLAPSE_AFFIXES},
             {"remove-non-path", no_argument, 0, 'N'},
             {"remove-path", no_argument, 0, 'A'},
             {"orient-forward", no_argument, 0, 'O'},
@@ -292,6 +301,10 @@ int main_mod(int argc, char** argv) {
 
         case 'z':
             nomerge_prefix = optarg;
+            break;
+
+        case OPT_COLLAPSE_AFFIXES:
+            collapse_affixes = true;
             break;
 
         case 'N':
@@ -617,6 +630,24 @@ int main_mod(int argc, char** argv) {
                 }
             }
         }
+    }
+
+    if (collapse_affixes) {
+        function<bool(const string&)> is_protected_path = nullptr;
+        if (!nomerge_prefix.empty()) {
+            is_protected_path = [&](const string& path_name) {
+                return path_name.compare(0, nomerge_prefix.length(), nomerge_prefix) == 0;
+            };
+        }
+        auto stats = algorithms::collapse_affixes(graph.get(), is_protected_path);
+        auto info = logger.info();
+        info << "collapsed " << stats.collapses << " shared affixes (" << stats.bubbles << " of whole nodes), removing "
+             << stats.bp_removed << " bp, in " << stats.passes << " passes";
+        if (is_protected_path) {
+            info << "; kept " << stats.protected_kept << " that would change one of the " << stats.protected_nodes
+                 << " nodes on paths starting with " << nomerge_prefix;
+        }
+        info << endl;
     }
 
     if (unchop) {
