@@ -448,6 +448,7 @@ vector<TracedScore> chain_items_dp(const VectorView<Anchor>& to_chain,
     }
 
     TracedScore best_prev_score = chain_scores[0];
+    best_prev_score.source = 0;
 
     // We will run this over every transition in a good DP order.
     auto iteratee = [&](const transition_info& transition) {
@@ -475,13 +476,33 @@ vector<TracedScore> chain_items_dp(const VectorView<Anchor>& to_chain,
         // If we use a supplementary edge, we get these points
         // This also has full path conservation (we don't track recombination across supp. edges)
         if (scoring_scheme.supplementary_jump_penalty != numeric_limits<size_t>::max()) {
-            TracedScore from_supp = {item_points + best_prev_score.score - scoring_scheme.supplementary_jump_penalty,
-                                     scoring_scheme.consistency_bonus,
-                                     best_prev_score.source,
-                                     here.anchor_end_paths(),
-                                     true};
-            if (from_supp > chain_scores[transition.to_anchor]) {
-                chain_scores[transition.to_anchor] = from_supp;
+            TracedScore from_supp;
+            bool skip_supp_check = false;
+            if (to_chain[best_prev_score.source].read_end() > to_chain[transition.to_anchor].read_start()) {
+                // Best prev anchor overlaps, so sneak back one
+                if (chain_scores[best_prev_score.source].source != TracedScore::nowhere()) {
+                    from_supp = {item_points + chain_scores[chain_scores[best_prev_score.source].source].score,
+                                 scoring_scheme.consistency_bonus,
+                                 chain_scores[best_prev_score.source].source,
+                                 here.anchor_end_paths(),
+                                 true};
+                } else {
+                    skip_supp_check = true;
+                }
+            } else {
+                // Use best prev directly
+                from_supp = {item_points + best_prev_score.score,
+                             scoring_scheme.consistency_bonus,
+                             best_prev_score.source,
+                             here.anchor_end_paths(),
+                             true};
+            }
+
+            if (!skip_supp_check) {
+                from_supp.score -= scoring_scheme.supplementary_jump_penalty;
+                if (from_supp > chain_scores[transition.to_anchor]) {
+                    chain_scores[transition.to_anchor] = from_supp;
+                }
             }
         }
         
