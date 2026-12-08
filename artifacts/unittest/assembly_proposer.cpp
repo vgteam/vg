@@ -7,6 +7,7 @@
 #include "../off_panel.hpp"
 #include "../phase_table.hpp"
 #include "../proposal_step.hpp"
+#include "../read_phaser.hpp"
 #include "../regenotype.hpp"
 #include "support/staged_nested_sites.hpp"
 
@@ -486,6 +487,63 @@ TEST_CASE("An unphased change between two snarls of a run is counted, and does n
     count = 0;
     edits_between(graph, phases, edits_on, twice, found, &count);
     REQUIRE(count == 1);
+}
+
+TEST_CASE("An assembled allele is put on the strand it was built for", "[assembly_proposer]") {
+    // Site 7 has the reference and two assembled alleles: allele 1 built for strand 1 and allele
+    // 2 for strand 0. No panel haplotype carries either, so the linkage pass wrote the pair
+    // sorted, the reverse of their strands.
+    StagedSiteTable table;
+    table.start(1);
+    StagedSite site;
+    site.record_key = 7;
+    site.alleles.walks.resize(3);
+    site.first_assembled_allele = 1;
+    site.assembled_strands = {1, 0};
+    PhaseTable phases;
+    LinkageCollector::PhaseCall pc;
+    pc.record_key = 7;
+    pc.ploidy = 2;
+    pc.trav_first = 1;
+    pc.trav_second = 2;
+    pc.allele_first = 1;
+    pc.allele_second = 2;
+    pc.order_arbitrary = true;
+
+    SECTION("two assembled alleles go on their own strands") {
+        table.add_top_level(std::move(site));
+        phases.calls().push_back(pc);
+        const AssembledOrder counts = order_by_assembled_strands(table, phases);
+        REQUIRE(counts.ordered == 1);
+        REQUIRE(counts.swapped == 1);
+        REQUIRE(phases.calls()[0].trav_first == 2);
+        REQUIRE(phases.calls()[0].trav_second == 1);
+        REQUIRE(phases.calls()[0].allele_first == 2);
+        REQUIRE(!phases.calls()[0].order_arbitrary);
+    }
+    SECTION("one assembled allele takes its strand, and the other allele the other strand") {
+        table.add_top_level(std::move(site));
+        pc.trav_first = 0;
+        pc.trav_second = 2;
+        phases.calls().push_back(pc);
+        const AssembledOrder counts = order_by_assembled_strands(table, phases);
+        REQUIRE(counts.ordered == 1);
+        REQUIRE(counts.swapped == 1);
+        REQUIRE(phases.calls()[0].trav_first == 2);
+        REQUIRE(phases.calls()[0].trav_second == 0);
+        REQUIRE(!phases.calls()[0].order_arbitrary);
+    }
+    SECTION("an allele both strands proposed orders nothing") {
+        site.assembled_strands = {-1, 0};
+        table.add_top_level(std::move(site));
+        pc.trav_first = 0;
+        pc.trav_second = 1;
+        phases.calls().push_back(pc);
+        const AssembledOrder counts = order_by_assembled_strands(table, phases);
+        REQUIRE(counts.ordered == 0);
+        REQUIRE(phases.calls()[0].trav_first == 0);
+        REQUIRE(phases.calls()[0].order_arbitrary);
+    }
 }
 
 }

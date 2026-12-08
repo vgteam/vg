@@ -196,6 +196,19 @@ struct StagedSite {
         return allele >= 0 && (size_t)allele >= first_assembled_allele
                && (size_t)allele < alleles.walks.size();
     }
+
+    /// The strand each assembled allele was built for, 0 or 1, indexed from
+    /// `first_assembled_allele`: -1 where both strands proposed the allele.
+    vector<int8_t> assembled_strands;
+
+    /// Return the strand assembled allele `allele` was built for, or -1 where it is not an
+    /// assembled allele or both strands proposed it.
+    int assembled_strand(int allele) const {
+        return is_assembled_allele(allele)
+                       && (size_t)allele - first_assembled_allele < assembled_strands.size()
+                   ? assembled_strands[(size_t)allele - first_assembled_allele]
+                   : -1;
+    }
 };
 
 /// The sources the passes read for what a staged site does not hold.

@@ -13,6 +13,24 @@ namespace vg::multipass {
 
 using namespace std;
 
+/// How many sites `order_by_assembled_strands` ordered, and how many of those it swapped.
+struct AssembledOrder {
+    size_t ordered = 0;
+    size_t swapped = 0;
+};
+
+/**
+ * Order each heterozygous site of `phases` whose called alleles were assembled for strands (see
+ * `StagedSite::assembled_strands`) by those strands, since each such allele continues the flanks
+ * of the strand it was built for.
+ *
+ * An assembled allele built for strand s goes on strand s, and the other called allele on the
+ * other strand. A site whose called alleles name no strand, or the same one, is left as it is.
+ * An ordered site is no longer `order_arbitrary`, so read phasing orders it as it does a site the
+ * panel orders. Nested strands follow a swap (see `PhaseTable::swap_strands`).
+ */
+AssembledOrder order_by_assembled_strands(StagedSiteTable& staged, PhaseTable& phases);
+
 /**
  * A phaser that orders the strands at heterozygous sites by the reads that span several sites.
  *

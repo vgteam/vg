@@ -1146,6 +1146,9 @@ void MultiPassCaller::phase_and_regenotype() {
     }
     if (assembly.enabled()) {
         proposal_step.report_assembly(cerr, assembly.counts());
+        cerr << "[vg call] assembly: " << assembled_order.ordered
+             << " sites ordered by their assembled alleles' strands, " << assembled_order.swapped
+             << " of them against the order the linkage pass gave" << endl;
     }
 }
 
@@ -1438,6 +1441,9 @@ void MultiPassCaller::run_linkage_pass() {
     const GenotypeLinker::PassCounts counts = linker.link(staged_sites, phase_table, emit_phasing);
     if (show_progress) {
         report_linkage_pass(counts);
+    }
+    if (assembly.enabled()) {
+        assembled_order = order_by_assembled_strands(staged_sites, phase_table);
     }
 }
 

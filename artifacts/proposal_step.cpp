@@ -237,9 +237,25 @@ void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
                                                       first_proposal);
     if (proposed.site) {
         // The proposals of one site come from one proposer.
-        (proposed.proposals.front().assembled ? proposed.site->first_assembled_allele
-                                              : proposed.site->first_consensus_allele)
-            = first_proposal;
+        (assembled ? proposed.site->first_assembled_allele
+                   : proposed.site->first_consensus_allele) = first_proposal;
+    }
+    if (proposed.site && assembled) {
+        // Each assembled allele continues the flanks of the strand it was built for, so keep that
+        // strand for the phase to follow. An allele both strands proposed names neither. The
+        // alleles are entered in the order of `interiors`.
+        vector<int8_t>& strands = proposed.site->assembled_strands;
+        const int8_t unset = -2;
+        strands.assign(interiors.size() - first_proposal, unset);
+        for (const AlleleProposal& proposal : proposed.proposals) {
+            const auto at = (size_t)(std::ranges::find(interiors, proposal.allele)
+                                     - interiors.begin());
+            if (at >= first_proposal && at < interiors.size()) {
+                int8_t& strand = strands[at - first_proposal];
+                strand = (strand == unset || strand == proposal.strand) ? (int8_t)proposal.strand
+                                                                        : (int8_t)-1;
+            }
+        }
     }
 }
 

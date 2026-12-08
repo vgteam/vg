@@ -124,6 +124,38 @@ static vector<PhaseTable::NestedLink> nested_links(
     return links;
 }
 
+AssembledOrder order_by_assembled_strands(StagedSiteTable& staged, PhaseTable& phases) {
+    AssembledOrder counts;
+    const unordered_map<size_t, StagedSite*> by_key = staged.by_key();
+    const unordered_map<size_t, size_t> phase_index = phases.index();
+    unordered_set<size_t> flips;
+    for (const auto& [key, index] : phase_index) {
+        LinkageCollector::PhaseCall& pc = phases.calls()[index];
+        const auto found = by_key.find(key);
+        if (pc.ploidy != 2 || pc.trav_first < 0 || pc.trav_first == pc.trav_second
+            || found == by_key.end() || found->second->assembled_strands.empty()) {
+            continue;
+        }
+        const int first = found->second->assembled_strand(pc.trav_first);
+        const int second = found->second->assembled_strand(pc.trav_second);
+        if (first == second) {
+            // Neither allele names a strand, or both name the same one.
+            continue;
+        }
+        pc.order_arbitrary = false;
+        ++counts.ordered;
+        // Swap where the allele on strand 0 belongs on strand 1.
+        if (first >= 0 ? first == 1 : second == 0) {
+            flips.insert(key);
+            ++counts.swapped;
+        }
+    }
+    if (!flips.empty()) {
+        phases.swap_strands(flips, nested_links(staged, phase_index));
+    }
+    return counts;
+}
+
 void ReadPhaser::phase(
     StagedSiteTable& staged, PhaseTable& phases, ReadStrandTable& strands,
     const function<size_t(const string& contig, size_t phase_set)>& phase_set_id) {
