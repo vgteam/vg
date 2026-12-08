@@ -291,12 +291,13 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  *
  * ## How the work runs
  *
- * The units' reads are written on threads. Then the units' assemblies, and each unit's finish
- * (its alleles built, placed and kept, and its region's reads realigned), run as jobs, as many at
- * once as the threads allow: a unit is finished as soon as its own assemblies end, while other
- * units are assembled or finished. Each job runs on a share of the threads by the square of the
- * size of its reads, and a finish hands its reads' realignment out as runs of giraffe that free
- * threads take. A finish then makes its sites, with the caller's `build`, while other units run;
+ * Writing each unit's reads, the units' assemblies, and each unit's finish (its alleles built,
+ * placed and kept, and its region's reads realigned) run as jobs, as many at once as the threads
+ * allow: the units' reads are written a few units at once, the biggest window first, a unit is
+ * assembled as soon as its reads are written, and finished as soon as its own assemblies end,
+ * while other units are written, assembled or finished. Each assembly and finish runs on a share
+ * of the threads by the square of the size of its reads, and a finish hands its reads'
+ * realignment out as runs of giraffe that free threads take. A finish then makes its sites, with the caller's `build`, while other units run;
  * read consensus makes its sites on many threads at once in the same way. The assembler makes
  * the same contigs on any number of threads, and giraffe the same alignments, a site is
  * genotyped from its own reads whenever it is made, and the proposals are taken in the order of

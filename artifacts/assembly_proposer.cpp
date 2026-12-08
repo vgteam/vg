@@ -993,90 +993,121 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
         return proposed;
     }
     map<size_t, Unit>& units = selection.held->units;
-    // Write each unit's reads, assemble them, as many units at once as the threads allow, and
-    // then cut, place and align each unit's alleles, in the order of the units.
-    // A unit's reads do not depend on another unit's, so they are written on threads: each
-    // thread holds the reads of one unit's windows while it writes them. The units' report
-    // lines are written once all are, in the order of the units.
+    // Each unit's reads are written, assembled, and then its alleles are cut, placed and aligned,
+    // as many units at once as the threads allow.
     vector<Unit*> to_prepare;
     for (auto& [first, unit] : units) {
         to_prepare.push_back(&unit);
     }
-#pragma omp parallel for schedule(dynamic, 1) num_threads(std::min(omp_get_max_threads(), preparing_threads))
-    for (size_t u = 0; u < to_prepare.size(); ++u) {
-        prepare(parts, sites, *to_prepare[u]);
+    const size_t unit_count = to_prepare.size();
+    const PathPositionHandleGraph& graph = *parts.graph;
+    // The bases of each unit's windows, which its reads cover about evenly, stand for the size of
+    // its reads until they are written. The reads are written the biggest window first, so that
+    // the reads that take longest to write, and the assemblies that take longest, start first.
+    vector<double> window_bases(unit_count, 0.0);
+#pragma omp parallel for schedule(dynamic, 1)
+    for (size_t u = 0; u < unit_count; ++u) {
+        unordered_set<nid_t> nodes;
+        for (const array<optional<Window>, 2>& both : to_prepare[u]->windows) {
+            for (const optional<Window>& strand : both) {
+                if (strand) {
+                    nodes.insert(strand->nodes.begin(), strand->nodes.end());
+                }
+            }
+        }
+        if (to_prepare[u]->span) {
+            for (const optional<Window>& across : to_prepare[u]->span->windows) {
+                if (across) {
+                    nodes.insert(across->nodes.begin(), across->nodes.end());
+                }
+            }
+        }
+        for (const nid_t id : nodes) {
+            window_bases[u] += (double)graph.get_length(graph.get_handle(id));
+        }
     }
-    // The jobs: each assembly, and each unit's finish, which can start once the unit's
-    // assemblies end. A job's weight is the square of the size of its reads: an assembly's time
-    // grows faster than its reads, and a finish aligns its unit's reads.
+    vector<size_t> write_order(unit_count);
+    std::iota(write_order.begin(), write_order.end(), 0);
+    std::ranges::stable_sort(write_order, std::greater<>(),
+                             [&](size_t u) { return window_bases[u]; });
+    // The jobs: writing each unit's reads, on one thread, as many at once as
+    // `preparing_threads`, since each holds its unit's reads in memory; each of the unit's
+    // assemblies, which can start once its reads are written; and the unit's finish, which can
+    // start once its assemblies end. A job's weight is the square of the size of its reads: an
+    // assembly's time grows faster than its reads, and a finish aligns its unit's reads. A unit
+    // whose reads are not written yet weighs what its window bases would at the bytes of reads per
+    // window base of the units written so far.
     struct Job {
         /// The unit, by its index in `to_prepare`.
         size_t unit = 0;
-        /// The unit's assembly it runs, or -1 for the unit's finish.
+        /// The unit's assembly it runs, or -1 for the unit's reads or its finish.
         int assembly = -1;
-        double weight = 0.0;
+        /// Whether it writes the unit's reads.
+        bool writing = false;
         int threads = 0;
     };
-    vector<Job> assemblies;
-    vector<double> finish_weight(to_prepare.size(), 0.0);
-    vector<size_t> assemblies_left(to_prepare.size(), 0);
-    double assembly_weight = 0.0;
-    for (size_t u = 0; u < to_prepare.size(); ++u) {
-        cerr << to_prepare[u]->report;
-        for (size_t a = 0; a < to_prepare[u]->assemblies.size(); ++a) {
-            const string& directory = to_prepare[u]->assemblies[a].directory;
-            double weight = 0.0;
-            std::error_code missing;
-            for (const char* name : {"/reads.fq", "/reads.fa"}) {
-                const uintmax_t size = std::filesystem::file_size(directory + name, missing);
-                if (!missing) {
-                    weight = (double)size * (double)size;
-                    break;
-                }
-            }
-            assemblies.push_back(Job{u, (int)a, weight});
-            finish_weight[u] += weight;
-            assembly_weight += weight;
-            ++assemblies_left[u];
+    vector<char> written(unit_count, 0);
+    vector<char> ended(unit_count, 0);
+    vector<double> unit_weight(unit_count, 0.0);
+    vector<size_t> assemblies_left(unit_count, 0);
+    vector<string> unit_reports(unit_count);
+    double written_bytes = 0.0;
+    double written_window_bases = 0.0;
+    auto weight_of = [&](size_t u) {
+        if (written[u]) {
+            return unit_weight[u];
         }
-    }
-    counted.assemblies += assemblies.size();
+        const double bytes = written_window_bases > 0.0
+                                 ? window_bases[u] * written_bytes / written_window_bases
+                                 : 0.0;
+        return bytes * bytes;
+    };
+    // The weight of every unit, and of the units not yet finished.
+    auto all_weight = [&]() {
+        double total = 0.0;
+        for (size_t u = 0; u < unit_count; ++u) {
+            total += weight_of(u);
+        }
+        return total;
+    };
+    auto unended_weight = [&]() {
+        double total = 0.0;
+        for (size_t u = 0; u < unit_count; ++u) {
+            total += ended[u] ? 0.0 : weight_of(u);
+        }
+        return total;
+    };
     // The assembler makes the same contigs on any number of threads, and giraffe the same
-    // alignments. So each assembly gets a share of the threads in proportion to its weight, no
-    // fewer than `assembler_threads`, and each finish, as it starts, the same share by its weight
-    // among the finishes not yet ended, so that the finishes that end the step get the most.
+    // alignments. So each assembly gets a share of the threads in proportion to its weight among
+    // all units', no fewer than `assembler_threads`, and each finish, as it starts, the same share
+    // by its weight among the units not yet finished, so that the finishes that end the step get
+    // the most.
     const int threads = std::max(omp_get_max_threads(), assembler_threads);
     auto share = [&](double weight, double total) {
         return total > 0.0 ? std::clamp((int)std::lround(threads * weight / total),
                                         assembler_threads, threads)
                            : assembler_threads;
     };
-    for (Job& job : assemblies) {
-        job.threads = share(job.weight, assembly_weight);
-    }
-    std::ranges::stable_sort(assemblies, std::greater<>(), &Job::weight);
-    double unended_finish_weight = assembly_weight;
-    // The finishes ready to start, the largest first.
+    // The assemblies whose reads are written, and the finishes ready to start, the largest first.
+    std::set<std::tuple<double, size_t, int>> ready_assemblies;
     std::set<pair<double, size_t>> ready;
-    for (size_t u = 0; u < to_prepare.size(); ++u) {
-        if (assemblies_left[u] == 0) {
-            ready.emplace(-finish_weight[u], u);
-        }
-    }
-    // The jobs start one at a time: the largest ready finish, and otherwise the largest assembly
-    // left, each once its threads are free. The jobs after it wait for it, so that a job that
-    // needs many threads is not kept waiting by jobs that need few. A finish is the end of its
-    // unit's chain of jobs, so it goes before the assemblies, and the runs of giraffe it hands
-    // out go before any job: it waits for them. Each unit's proposals and counts are kept apart
-    // and taken in the order of the units at the end, so they do not depend on when it ended.
-    vector<vector<SiteProposals>> unit_proposed(to_prepare.size());
-    vector<AssemblyCounts> unit_counts(to_prepare.size());
+    // The jobs start one at a time: the largest ready finish; otherwise the next unit's reads, while
+    // fewer than `preparing_threads` are being written; otherwise the largest assembly whose reads
+    // are written; each once its threads are free. The jobs after it wait for it, so that a job
+    // that needs many threads is not kept waiting by jobs that need few. A finish is the end of its
+    // unit's chain of jobs, so it goes first, and the runs of giraffe it hands out go before any
+    // job: it waits for them. Each unit's proposals and counts are kept apart and taken in the
+    // order of the units at the end, so they do not depend on when it ended, and the units' report
+    // lines on their reads are written once all are, in the order of the units.
+    vector<vector<SiteProposals>> unit_proposed(unit_count);
+    vector<AssemblyCounts> unit_counts(unit_count);
     std::mutex guard;
     std::mutex reporting;
     std::condition_variable changed;
-    size_t next_assembly = 0;
-    size_t to_start = assemblies.size() + to_prepare.size();
-    size_t in_progress = 0;
+    size_t next_write = 0;
+    size_t writing = 0;
+    size_t units_written = 0;
+    size_t units_ended = 0;
     int free_threads = threads;
     // The runs of giraffe handed out, in turn, each with its threads and the count of its
     // finish's runs not yet ended.
@@ -1118,23 +1149,21 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
                 }
                 continue;
             }
-            if (to_start == 0) {
-                if (in_progress == 0) {
-                    break;
-                }
-                // A finish still running can hand out runs of giraffe.
-                changed.wait(lock);
-                continue;
+            if (units_ended == unit_count) {
+                break;
             }
             Job job;
             if (!ready.empty()) {
                 const size_t u = ready.begin()->second;
-                job = Job{u, -1, finish_weight[u],
-                          std::min(finish_threads, share(finish_weight[u], unended_finish_weight))};
-            } else if (next_assembly < assemblies.size()) {
-                job = assemblies[next_assembly];
+                job = Job{u, -1, false,
+                          std::min(finish_threads, share(unit_weight[u], unended_weight()))};
+            } else if (next_write < unit_count && writing < (size_t)preparing_threads) {
+                job = Job{write_order[next_write], -1, true, 1};
+            } else if (!ready_assemblies.empty()) {
+                const auto& [negative, u, a] = *ready_assemblies.begin();
+                job = Job{u, a, false, share(-negative, all_weight())};
             } else {
-                // The finishes left wait for assemblies that are running.
+                // The jobs left wait for reads being written, or for assemblies running.
                 changed.wait(lock);
                 continue;
             }
@@ -1142,13 +1171,14 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
                 changed.wait(lock);
                 continue;
             }
-            if (job.assembly < 0) {
+            if (job.writing) {
+                ++next_write;
+                ++writing;
+            } else if (job.assembly < 0) {
                 ready.erase(ready.begin());
             } else {
-                ++next_assembly;
+                ready_assemblies.erase(ready_assemblies.begin());
             }
-            --to_start;
-            ++in_progress;
             free_threads -= job.threads;
             // The threads the job holds: a finish gives its threads to its runs of giraffe while
             // it waits for them, and helps run them.
@@ -1179,7 +1209,24 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
             // allele, takes the job's threads.
             omp_set_num_threads(job.threads);
             Unit& unit = *to_prepare[job.unit];
-            if (job.assembly >= 0) {
+            // The sizes of the reads of each of the unit's assemblies, once written.
+            vector<double> sizes;
+            if (job.writing) {
+                prepare(parts, sites, unit);
+                for (const Assembly& assembly : unit.assemblies) {
+                    double size = 0.0;
+                    std::error_code missing;
+                    for (const char* name : {"/reads.fq", "/reads.fa"}) {
+                        const uintmax_t bytes = std::filesystem::file_size(assembly.directory + name,
+                                                                           missing);
+                        if (!missing) {
+                            size = (double)bytes;
+                            break;
+                        }
+                    }
+                    sizes.push_back(size);
+                }
+            } else if (job.assembly >= 0) {
                 assemble(unit.assemblies[job.assembly], job.threads);
             } else {
                 std::ostringstream report;
@@ -1190,25 +1237,52 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
                 // Each unit's report lines are written together, as the unit ends.
                 const string lines = report.str();
                 if (!lines.empty()) {
-                    std::scoped_lock writing(reporting);
+                    std::scoped_lock writing_lines(reporting);
                     cerr << lines;
                 }
             }
             lock.lock();
             free_threads += held;
-            --in_progress;
-            if (job.assembly >= 0) {
-                if (--assemblies_left[job.unit] == 0) {
-                    ready.emplace(-finish_weight[job.unit], job.unit);
+            const size_t u = job.unit;
+            if (job.writing) {
+                --writing;
+                double bytes = 0.0;
+                for (size_t a = 0; a < sizes.size(); ++a) {
+                    bytes += sizes[a];
+                    unit_weight[u] += sizes[a] * sizes[a];
+                    ready_assemblies.emplace(-sizes[a] * sizes[a], u, (int)a);
+                }
+                written[u] = 1;
+                written_bytes += bytes;
+                written_window_bases += window_bases[u];
+                assemblies_left[u] = sizes.size();
+                counted.assemblies += sizes.size();
+                unit_reports[u] = std::move(unit.report);
+                if (assemblies_left[u] == 0) {
+                    ready.emplace(-unit_weight[u], u);
+                }
+                if (++units_written == unit_count) {
+                    std::scoped_lock writing_lines(reporting);
+                    for (const string& line : unit_reports) {
+                        cerr << line;
+                    }
+                }
+            } else if (job.assembly >= 0) {
+                if (--assemblies_left[u] == 0) {
+                    ready.emplace(-unit_weight[u], u);
                 }
             } else {
-                unended_finish_weight -= job.weight;
+                ended[u] = 1;
+                ++units_ended;
             }
             changed.notify_all();
         }
     };
-    const size_t workers =
-        std::max<size_t>(1, std::min<size_t>(to_start, (size_t)(threads / assembler_threads)));
+    // A worker runs one job at a time: as many as there are of the largest number of assemblies
+    // and finishes the threads can hold at once, and of the units' reads written at once.
+    const size_t workers = std::max<size_t>(
+        1, std::min<size_t>(3 * unit_count,
+                            (size_t)(threads / assembler_threads + preparing_threads)));
     vector<std::thread> running;
     for (size_t w = 0; w < workers; ++w) {
         running.emplace_back(work);
