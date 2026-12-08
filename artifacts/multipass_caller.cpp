@@ -1153,8 +1153,11 @@ void MultiPassCaller::phase_and_regenotype() {
     }
     if (assembly.enabled()) {
         proposal_step.report_assembly(cerr, assembly.counts());
-        cerr << "[vg call] assembly: " << guide_junctions.set
-             << " junctions of assembled sites set from their guides' phase, "
+        cerr << "[vg call] assembly: " << guide_junctions.left_to_reads
+             << " junctions of assembled sites left to the reads that link across them; "
+             << guide_junctions.set
+             << " junctions of assembled sites set from their guides' phase ("
+             << guide_junctions.from_contig_votes << " of them with contig votes), "
              << guide_junctions.changed << " of them against the phase the passes gave, "
              << guide_junctions.unusable << " with no usable site outside the bound; "
              << guide_junctions.crossed << " crossed by contig evidence, "

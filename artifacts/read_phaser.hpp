@@ -26,10 +26,17 @@ struct GuideJunctions {
     /// Junctions the contigs crossed (see `ScaffoldEndVotes`), and those with no contig votes.
     size_t crossed = 0;
     size_t no_votes = 0;
+    /// Junctions a read links across, left to the passes' phase, not counted above.
+    size_t left_to_reads = 0;
+    /// Junctions set with contig votes, of those set.
+    size_t from_contig_votes = 0;
 };
 
 /**
- * Join each site with assembled alleles to the sites outside its bounds as its guides were.
+ * Join each site with assembled alleles to the sites outside its bounds as its guides were, at
+ * each junction no read links across: where a read of `strands` has evidence both at the site and
+ * at a site of its phase set outside the bound, read phasing joined them, and the passes' phase
+ * stands.
  *
  * Each assembled allele continues, at each end, the flank of the guide strand the contigs vote
  * for there: the strand it was built for, or at an end the contigs cross (see

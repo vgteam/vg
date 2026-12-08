@@ -551,6 +551,26 @@ TEST_CASE("An assembled site is joined to the sites around it as its guides were
         REQUIRE(out[1].trav_second == 1);
         REQUIRE(out[2].trav_second == 0);
     }
+    SECTION("a junction a read links across is left to the reads") {
+        auto evidence = [](size_t key, size_t position) {
+            PhaseSite made;
+            made.record_key = key;
+            made.phase_set = 1;
+            made.position = position;
+            made.read_key = {1};
+            made.q0 = {1.0f};
+            made.c = {1.0f};
+            return made;
+        };
+        strands.sites() = {evidence(7, 200), evidence(9, 300)};
+        const GuideJunctions counts = set_guide_junctions(table, phases, frame, strands);
+        REQUIRE(counts.left_to_reads == 1);
+        REQUIRE(counts.set == 1);
+        REQUIRE(counts.changed == 1);
+        // The left junction swapped the site and all past it, and the right one stands.
+        REQUIRE(phases.calls()[1].trav_first == 2);
+        REQUIRE(phases.calls()[2].trav_first == 0);
+    }
     SECTION("a neighbour that no longer calls the guides' allele passes to the next one out") {
         phases.calls()[0] = call(3, 100, 2, 1);
         frame.pairs[3] = GuideFrame::Pair{0, 2, 5};
@@ -682,5 +702,68 @@ TEST_CASE("The contigs decide which guide strand's flank an assembled allele con
     }
 }
 
+
+TEST_CASE("Read phasing joins both flanks of an assembled site through it", "[assembly_proposer]") {
+    // Site 3 spans far more than a read: its reads at its two ends are decisive, and the many
+    // between them lie where its alleles are equal, so its reliability is below the floor. The
+    // reads at its left end link it to sites 1 and 2, and those at its right end to sites 4 and 5,
+    // which were collected the other way round.
+    auto site = [](size_t key, size_t position, vector<pair<uint64_t, int>> reads) {
+        PhaseSite made;
+        made.record_key = key;
+        made.phase_set = 1;
+        made.position = position;
+        made.reliability = 12.0;
+        for (const auto& [read, which] : reads) {
+            made.read_key.push_back(read);
+            // Half the reads on each strand; `which` says which strand slot 0 names.
+            const float q = read % 20 < 10 ? 0.0f : 1.0f;
+            made.q0.push_back(which == 0 ? q : 1.0f - q);
+            made.c.push_back(0.95f);
+        }
+        return made;
+    };
+    auto reads = [](uint64_t first, int which) {
+        vector<pair<uint64_t, int>> out;
+        for (uint64_t r = first; r < first + 20; ++r) {
+            out.emplace_back(r, which);
+        }
+        return out;
+    };
+    vector<pair<uint64_t, int>> at_site = reads(0, 0);
+    for (const auto& read : reads(100, 0)) {
+        at_site.push_back(read);
+    }
+    PhaseSite rebuilt = site(3, 300, at_site);
+    for (uint64_t r = 1000; r < 1200; ++r) {
+        rebuilt.read_key.push_back(r);
+        rebuilt.q0.push_back(0.5f);
+        rebuilt.c.push_back(0.95f);
+    }
+    rebuilt.reliability = 5.0;
+    auto run = [&](bool assembled) {
+        rebuilt.assembled = assembled;
+        vector<PhaseSite> sites{site(1, 100, reads(0, 0)), site(2, 200, reads(0, 0)), rebuilt,
+                                site(4, 400, reads(100, 1)), site(5, 500, reads(100, 1))};
+        ReadPhasingParams params;
+        ReadPhasingCounters counters;
+        const unordered_set<size_t> flips = read_phase_flips(sites, params, counters);
+        const auto found = std::ranges::find(sites, (size_t)3, &PhaseSite::record_key);
+        return make_pair(flips, found->chain_state);
+    };
+    SECTION("an assembled site joins the chain, and its right flank is turned to its left") {
+        const auto [flips, state] = run(true);
+        REQUIRE(state == PhaseSite::ON_CHAIN);
+        REQUIRE(flips == unordered_set<size_t>{4, 5});
+    }
+    SECTION("any other site that unreliable stays off the chain, and the flanks are not joined") {
+        const auto [flips, state] = run(false);
+        REQUIRE(state == PhaseSite::OFF_CHAIN);
+        REQUIRE(flips.count(4) == 0);
+        REQUIRE(flips.count(5) == 0);
+    }
+}
+
 }
 }
+

@@ -60,6 +60,7 @@ static bool pair_evidence(const StagedSite& rec, const LinkageCollector::PhaseCa
     site.record_key = rec.record_key;
     site.position = pc.position;
     site.panel_ordered = !pc.order_arbitrary;
+    site.assembled = !rec.assembled_strands.empty();
     return true;
 }
 
@@ -221,6 +222,8 @@ GuideJunctions set_guide_junctions(StagedSiteTable& staged, PhaseTable& phases,
         bool start_bound;
         size_t neighbour;
         JunctionReads reads;
+        /// Whether reads link the site across the junction, so the passes' phase stands there.
+        bool to_reads;
     };
     vector<Junction> judged;
     for (StagedSite* site : rebuilt) {
@@ -247,6 +250,17 @@ GuideJunctions set_guide_junctions(StagedSiteTable& staged, PhaseTable& phases,
                 break;
             }
             const LinkageCollector::PhaseCall& own = calls[at->second];
+            // Where any read links the site to the sites outside the bound, read phasing has
+            // joined them, and the passes' phase stands.
+            const auto site_evidence = evidence.find(site->record_key);
+            const JunctionReads reads = junction_reads(
+                strands.sites(), site_evidence == evidence.end() ? nullptr : site_evidence->second,
+                start_bound, passes_flips, inside);
+            if (reads.with + reads.against > 0) {
+                ++counts.left_to_reads;
+                judged.push_back(Junction{site, start_bound, 0, reads, true});
+                continue;
+            }
             // At a crossed end, the allele built for guide strand g continues the flank of g's
             // other strand.
             const ScaffoldEndVotes& votes = site->guide_ends[start_bound ? 0 : 1];
@@ -292,12 +306,8 @@ GuideJunctions set_guide_junctions(StagedSiteTable& staged, PhaseTable& phases,
                 continue;
             }
             ++counts.set;
-            const auto site_evidence = evidence.find(site->record_key);
-            judged.push_back(Junction{
-                site, start_bound, neighbour,
-                junction_reads(strands.sites(),
-                               site_evidence == evidence.end() ? nullptr : site_evidence->second,
-                               start_bound, passes_flips, inside)});
+            counts.from_contig_votes += votes.straight + votes.crossed > 0 ? 1 : 0;
+            judged.push_back(Junction{site, start_bound, neighbour, reads, false});
             if (swap == 0) {
                 continue;
             }
@@ -327,19 +337,29 @@ GuideJunctions set_guide_junctions(StagedSiteTable& staged, PhaseTable& phases,
     }
     for (const Junction& junction : judged) {
         const ScaffoldEndVotes& votes = junction.site->guide_ends[junction.start_bound ? 0 : 1];
-        // The passes' phase stands where this step swapped the site and its neighbour alike.
-        const bool kept = swapped[junction.site->record_key] % 2 == swapped[junction.neighbour] % 2;
         cerr << "[vg call] assembly unit site " << junction.site->id << " "
              << (junction.start_bound ? "left" : "right") << " junction: " << votes.straight
              << " straight, " << votes.crossed << " crossed contig votes, "
              << (votes.is_crossed() ? "crossed" : "straight") << "; reads: ";
-        if (junction.reads.site_has_reads) {
+        if (const auto found = evidence.find(junction.site->record_key); found != evidence.end()) {
+            const PhaseSite& ps = *found->second;
             cerr << junction.reads.with << " with, " << junction.reads.against
-                 << " against the passes' phase";
+                 << " against the passes' phase (site reliability " << ps.reliability
+                 << (ps.gives_strands ? ", gives strands, " : ", gives no strands, ")
+                 << (ps.chain_state == PhaseSite::ON_CHAIN     ? "on the chain"
+                     : ps.chain_state == PhaseSite::INCOHERENT ? "removed from the chain as incoherent"
+                                                               : "off the chain")
+                 << ")";
         } else {
             cerr << "none, the site has no read phasing evidence";
         }
-        cerr << "; the passes' phase " << (kept ? "agreed" : "disagreed")
+        if (junction.to_reads) {
+            cerr << "; left to the reads" << endl;
+            continue;
+        }
+        // The passes' phase stands where this step swapped the site and its neighbour alike.
+        const bool kept = swapped[junction.site->record_key] % 2 == swapped[junction.neighbour] % 2;
+        cerr << "; set from the guides, the passes' phase " << (kept ? "agreed" : "disagreed")
              << " with the decision" << endl;
     }
     return counts;

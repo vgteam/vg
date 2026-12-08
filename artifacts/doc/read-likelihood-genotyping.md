@@ -606,18 +606,24 @@ the reverse. For each strand a whose allele has a contig stretch, the contig of 
 nearest that end, whole, gives a straight vote for each distinct 31-mer of K_a it holds and a
 crossed vote for each of K_(1-a). The end is crossed where the crossed votes outnumber the
 straight ones; there the allele built for strand s continues guide strand 1 - s, and elsewhere,
-a tie or no votes included, guide strand s. After re-genotyping, a heterozygous site with
-assembled alleles is joined at each of its bounds so: the nearest heterozygous site outside the
+a tie or no votes included, guide strand s. Read phasing puts a site with assembled alleles on
+its phase chain whatever its reliability, since that is a mean over all the site's reads, and at a
+site far longer than a read most reads lie where its alleles are equal; so the reads at each of
+its ends join it to the flank there. After re-genotyping, a heterozygous site with assembled
+alleles is joined at each bound that no read links across (no read has read phasing evidence
+both at the site and at a site of its phase set outside the bound) so: the nearest heterozygous site outside the
 bound, in its phase set, that was in the guides' phase set and still calls the allele guide
 strand g carried there, has that allele on the same haplotype as the site's allele that
-continues g. That junction overrides the panel and the reads; the sites past the bound follow
+continues g. That junction overrides the panel; the sites past the bound follow
 it, those before that site included, nested strands follow their parents, and so do the reads' strands that the anchors and the
 written read tags use. It only reorients phased genotypes. A site whose called alleles name no
 strand, or the same one, and a bound with no such site outside it, keep the phase the passes
 gave. vg reports on standard error each end's votes and decision; for each junction set, the
 reads with read phasing evidence at the site and at sites of its phase set outside the bound whose
 strand at the site is, or is not, the one they take at most of those sites in the passes' phase,
-and whether the passes' phase stands; and how many junctions were set
+the site's reliability, whether it gives strands, whether it ended on the phase chain or was
+removed from it as incoherent, and whether the junction was left to the reads or, if set, the
+passes' phase stands; and how many junctions were left to the reads, set
 so, how many of them the passes had the other way round, how many had no usable site, how many
 the contigs crossed and how many had no votes.
 
