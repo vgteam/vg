@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <chrono>
 #include <thread>
+#include <tuple>
 #include <set>
 #include <deque>
 #include <system_error>
@@ -691,19 +693,39 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
             }
         }
     });
-    // Select the sites, and find their windows. A site's share and windows do not depend on
-    // another site's, so they are found on threads, and the selected sites are then taken in
-    // their order.
+    // Select the sites, and find their windows. A site's share and each strand's window do not
+    // depend on another's, so they are found on threads: first each site's share, and then each
+    // strand's window of each site selected, those of the sites whose shares took longest first,
+    // since a site over many megabases takes a minute or more for each strand. The selected sites
+    // are then taken in their order.
+    vector<char> chosen(sites.size(), 0);
+    vector<double> took(sites.size(), 0.0);
+#pragma omp parallel for schedule(dynamic, 1)
+    for (size_t i = 0; i < sites.size(); ++i) {
+        const auto started = std::chrono::steady_clock::now();
+        double shares[2];
+        chosen[i] = share_at(parts, splicer, *sites[i], shares) >= min_share;
+        took[i] = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    }
+    vector<pair<size_t, int>> strands;
+    for (size_t i = 0; i < sites.size(); ++i) {
+        if (chosen[i]) {
+            strands.emplace_back(i, 0);
+            strands.emplace_back(i, 1);
+        }
+    }
+    std::ranges::stable_sort(strands, std::greater<>(),
+                             [&](const pair<size_t, int>& one) { return took[one.first]; });
     vector<array<optional<Window>, 2>> site_windows(sites.size());
+#pragma omp parallel for schedule(dynamic, 1)
+    for (size_t k = 0; k < strands.size(); ++k) {
+        const auto [i, strand] = strands[k];
+        site_windows[i][strand] = window_of(parts, splicer, walks, *sites[i], strand);
+    }
     vector<unordered_set<nid_t>> site_nodes(sites.size());
 #pragma omp parallel for schedule(dynamic, 1)
     for (size_t i = 0; i < sites.size(); ++i) {
-        double shares[2];
-        if (share_at(parts, splicer, *sites[i], shares) < min_share) {
-            continue;
-        }
         for (int strand = 0; strand < 2; ++strand) {
-            site_windows[i][strand] = window_of(parts, splicer, walks, *sites[i], strand);
             if (site_windows[i][strand]) {
                 site_nodes[i].insert(site_windows[i][strand]->nodes.begin(),
                                      site_windows[i][strand]->nodes.end());
@@ -722,20 +744,34 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
         window_nodes.push_back(std::move(site_nodes[i]));
     }
     counted.selected = selected.size();
-    // The units: the selected sites whose windows share a node, in the order of the sites.
+    // The units: the selected sites whose windows share a node, in the order of the sites. Each
+    // unit's root is its first site, whatever order its sites are joined in. A window's nodes are
+    // runs of consecutive ids (`id_ranges`), so two windows share a node where two of their runs
+    // overlap: the runs of every window, sorted by their first ids, are swept once, and a run
+    // that starts at or before the end of the furthest-reaching run so far shares a node with it.
     vector<size_t> unit_of(selected.size());
     std::iota(unit_of.begin(), unit_of.end(), 0);
     std::function<size_t(size_t)> root = [&](size_t x) {
         return unit_of[x] == x ? x : unit_of[x] = root(unit_of[x]);
     };
-    for (size_t a = 0; a < selected.size(); ++a) {
-        for (size_t b = a + 1; b < selected.size(); ++b) {
-            if (root(a) != root(b)
-                && std::ranges::any_of(window_nodes[a], [&](nid_t id) {
-                       return window_nodes[b].contains(id);
-                   })) {
-                unit_of[std::max(root(a), root(b))] = std::min(root(a), root(b));
-            }
+    vector<std::tuple<nid_t, nid_t, size_t>> runs;
+    for (size_t k = 0; k < selected.size(); ++k) {
+        for (const auto& [first, last] : id_ranges(window_nodes[k])) {
+            runs.emplace_back(first, last, k);
+        }
+    }
+    std::ranges::sort(runs);
+    bool reached = false;
+    nid_t reach = 0;
+    size_t reacher = 0;
+    for (const auto& [first, last, k] : runs) {
+        if (reached && first <= reach && root(k) != root(reacher)) {
+            unit_of[std::max(root(k), root(reacher))] = std::min(root(k), root(reacher));
+        }
+        if (!reached || last > reach) {
+            reached = true;
+            reach = last;
+            reacher = k;
         }
     }
     map<size_t, Unit>& units = selection.held->units;
