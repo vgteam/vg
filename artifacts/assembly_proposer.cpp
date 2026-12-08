@@ -126,6 +126,21 @@ struct AssemblyProposer::Span {
     string label;
 };
 
+/// Return the bases strand `strand` calls on `node`, read as `node` reads it, where a walk gives
+/// it `bases`: the node's own bases with the changes the strand carries at the top-level edit
+/// sites on it, or `bases` where they are not the node's own (a site under the walk's site
+/// changes them). Every bases a strand is given on a node come from here, whichever walk reaches
+/// the node and whichever way it is read.
+static string called_on(const HandleGraph& graph, const AlleleSplicer& splicer,
+                        const unordered_map<nid_t, vector<const StagedSite*>>& edits_on,
+                        handle_t node, string bases, int strand) {
+    const auto on_node = edits_on.find(graph.get_id(node));
+    if (on_node == edits_on.end() || bases != graph.get_sequence(node)) {
+        return bases;
+    }
+    return splicer.node_sequence(node, on_node->second, strand);
+}
+
 void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
              const unordered_map<handle_t, pair<const StagedSite*, bool>>& entered,
              const unordered_map<nid_t, vector<const StagedSite*>>& edits_on, path_handle_t path,
@@ -145,7 +160,9 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
             for (size_t k = 1; k < count; ++k) {
                 const size_t i = backwards ? count - 1 - k : k;
                 const handle_t node = backwards ? graph.flip(walk[i]) : walk[i];
-                string bases = steps.empty() ? graph.get_sequence(walk[i]) : steps[i];
+                string bases =
+                    called_on(graph, splicer, edits_on, walk[i],
+                              steps.empty() ? graph.get_sequence(walk[i]) : steps[i], strand);
                 if (backwards) {
                     bases = reverse_complement(bases);
                 }
@@ -177,65 +194,14 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
         if (along ? !graph.has_next_step(*on_path) : !graph.has_previous_step(*on_path)) {
             return;
         }
-        auto step_after = [&](const step_handle_t& step) -> optional<step_handle_t> {
-            if (along ? !graph.has_next_step(step) : !graph.has_previous_step(step)) {
-                return std::nullopt;
-            }
-            return along ? graph.get_next_step(step) : graph.get_previous_step(step);
-        };
-        const step_handle_t next = *step_after(*on_path);
-        // The path nodes from `next` on that the edit sites on them cover, and those sites.
-        vector<step_handle_t> stretch{next};
-        vector<const StagedSite*> edits;
-        unordered_set<nid_t> covered;
-        auto add_edits = [&](const step_handle_t& step) {
-            const auto on_node = edits_on.find(graph.get_id(graph.get_handle_of_step(step)));
-            if (on_node == edits_on.end()) {
-                return;
-            }
-            for (const StagedSite* edit : on_node->second) {
-                if (std::ranges::find(edits, edit) == edits.end()) {
-                    edits.push_back(edit);
-                    for (const handle_t& node : edit->alleles.walks.front()) {
-                        covered.insert(graph.get_id(node));
-                    }
-                }
-            }
-        };
-        add_edits(next);
-        for (optional<step_handle_t> more = step_after(next);
-             !edits.empty() && more
-             && covered.contains(graph.get_id(graph.get_handle_of_step(*more)));
-             more = step_after(*more)) {
-            stretch.push_back(*more);
-            add_edits(*more);
+        const handle_t step_node = graph.get_handle_of_step(
+            along ? graph.get_next_step(*on_path) : graph.get_previous_step(*on_path));
+        const handle_t node = along ? step_node : graph.flip(step_node);
+        if (!visit(node, called_on(graph, splicer, edits_on, node, graph.get_sequence(node),
+                                   strand))) {
+            return;
         }
-        // The strand's bases along the stretch, read the way the path reads it.
-        optional<string> spelled;
-        if (!edits.empty()) {
-            Traversal forward;
-            for (const step_handle_t& step : stretch) {
-                forward.push_back(graph.get_handle_of_step(step));
-            }
-            if (!along) {
-                std::ranges::reverse(forward);
-            }
-            spelled = splicer.sequence_along(forward, edits, strand, false);
-        }
-        for (size_t k = 0; k < stretch.size(); ++k) {
-            const handle_t node = along ? graph.get_handle_of_step(stretch[k])
-                                        : graph.flip(graph.get_handle_of_step(stretch[k]));
-            string bases;
-            if (!spelled) {
-                bases = graph.get_sequence(node);
-            } else if (k + 1 == stretch.size()) {
-                bases = along ? *spelled : reverse_complement(*spelled);
-            }
-            if (!visit(node, bases)) {
-                return;
-            }
-            at = node;
-        }
+        at = node;
         left = nullptr;
     }
 }
@@ -251,19 +217,18 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
     if (!splicer.strand_walk(site, strand, window.walk, steps) || window.walk.size() < 2) {
         return std::nullopt;
     }
-    auto step_length = [&](size_t i) {
-        return steps.empty() ? graph.get_length(window.walk[i]) : steps[i].size();
-    };
-    auto step_bases = [&](size_t i) {
-        return steps.empty() ? graph.get_sequence(window.walk[i]) : steps[i];
-    };
     for (const handle_t& node : window.walk) {
         window.nodes.push_back(graph.get_id(node));
     }
     window.near = window.nodes;
+    // The strand's bases on each step, as `walk_on` gives them on every node it reaches.
     for (size_t k = 0; k < window.walk.size(); ++k) {
-        window.steps.push_back(step_bases(k));
+        window.steps.push_back(called_on(
+            graph, splicer, walks.edits_on, window.walk[k],
+            steps.empty() ? graph.get_sequence(window.walk[k]) : steps[k], strand));
     }
+    auto step_length = [&](size_t i) { return window.steps[i].size(); };
+    auto step_bases = [&](size_t i) { return window.steps[i]; };
     window.before = step_bases(0);
     window.after = step_bases(window.walk.size() - 1);
     window.start_bound = window.before.size();

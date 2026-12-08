@@ -154,6 +154,75 @@ TEST_CASE("A strand walks the reference path and its walk across a site it enter
     }
 }
 
+TEST_CASE("A strand's bases on a node carry its edits whichever way the node is reached",
+          "[assembly_proposer]") {
+    StagedNestedSites fixture;
+    VG& graph = fixture.nested.graph;
+    const path_handle_t ref = graph.create_path_handle("ref");
+    for (const nid_t id : {1, 2, 3, 4, 5, 7, 8}) {
+        graph.append_step(ref, fixture.nested.handle(id));
+    }
+    bdsg::PositionOverlay positioned(&graph);
+    fixture.phase(fixture.top_key, 0, 0);
+    fixture.phase(fixture.middle_key, 0, 1);
+    fixture.phase(fixture.inner_key, 1, -1, 1, 0);
+    // Two top-level edit sites that strand 0 carries: one on node 1, the site's start bound,
+    // and one whose walk starts at node 2 and changes node 3.
+    const size_t bound_key = 5;
+    const size_t across_key = 6;
+    fixture.phase(bound_key, 1, 0);
+    fixture.phase(across_key, 1, 0);
+    fixture.index();
+    StagedSite on_bound;
+    on_bound.record_key = bound_key;
+    on_bound.net = fixture.overlay.add_edit(fixture.nested.handle(1), 1, fixture.nested.handle(1), 2);
+    on_bound.alleles.walks = {{fixture.nested.handle(1)}, {fixture.nested.handle(1)}};
+    on_bound.alleles.ref_allele = 0;
+    on_bound.alleles.edits = {{}, {AlleleEdit{0, 1, 1, "T"}}};
+    StagedSite across;
+    across.record_key = across_key;
+    across.net = fixture.overlay.add_edit(fixture.nested.handle(2), 1, fixture.nested.handle(3), 1);
+    across.alleles.walks = {{fixture.nested.handle(2), fixture.nested.handle(3)},
+                            {fixture.nested.handle(2), fixture.nested.handle(3)}};
+    across.alleles.ref_allele = 0;
+    across.alleles.edits = {{}, {AlleleEdit{1, 0, 1, "A"}}};
+    const StagedSite* top = &fixture.site(fixture.top_key);
+    const handle_t start = fixture.nested.handle(1);
+    const handle_t end = fixture.nested.handle(8);
+    const unordered_map<handle_t, pair<const StagedSite*, bool>> entered{
+        {start, {top, false}}, {graph.flip(end), {top, true}}};
+    const unordered_map<nid_t, vector<const StagedSite*>> edits_on{
+        {1, {&on_bound}}, {2, {&across}}, {3, {&across}}};
+    // The bases given each node visited, read forwards.
+    auto walked = [&](handle_t from, int strand, const StagedSite* left) {
+        map<nid_t, string> bases;
+        walk_on(positioned, fixture.splicer, entered, edits_on, ref, from, strand, left,
+                [&](handle_t node, const string& seq) {
+                    bases[graph.get_id(node)] =
+                        graph.get_is_reverse(node) ? reverse_complement(seq) : seq;
+                    return true;
+                });
+        return bases;
+    };
+    SECTION("An edit on a site's bound node is in the bases of the site's walk and the path's") {
+        REQUIRE(walked(graph.flip(end), 0, nullptr).at(1) == "GTA");
+        REQUIRE(walked(graph.flip(end), 0, top).at(1) == "GTA");
+        REQUIRE(walked(graph.flip(end), 1, top).at(1) == "GCA");
+    }
+    SECTION("An edit whose walk starts at the node just left is in the bases either way") {
+        const map<nid_t, string> rightwards = walked(start, 0, top);
+        const map<nid_t, string> leftwards = walked(graph.flip(end), 0, top);
+        REQUIRE(walked(fixture.nested.handle(2), 0, nullptr).at(3) == "A");
+        REQUIRE(rightwards.at(3) == "A");
+        for (const auto& [id, bases] : rightwards) {
+            if (leftwards.contains(id)) {
+                REQUIRE(leftwards.at(id) == bases);
+            }
+        }
+        REQUIRE(walked(start, 1, top).at(3) == "G");
+    }
+}
+
 TEST_CASE("A read goes to the read set of its strand, or to both", "[assembly_proposer]") {
     const array<bool, 2> diploid{true, true};
     SECTION("A read placed in the unit's phase set goes to its strand's set") {

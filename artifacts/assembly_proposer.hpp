@@ -223,8 +223,9 @@ array<bool, 2> strands_to_propose(const array<optional<Placement>, 2>& placed,
 /// along the reference path `path`, with the strand's allele of each edit site of `edits_on`
 /// on it, and along the strand's walk across each top-level site of `entered` that it enters,
 /// other than `left`. Visit each step's node, read the way the walk reads it, and its bases,
-/// until `visit` returns false or the path ends. The path nodes that edit sites cover give
-/// their bases with the last of them. A site the strand has no walk across is followed along
+/// until `visit` returns false or the path ends. Each node's bases carry the strand's changes at
+/// the edit sites on it, however the node is reached and read. A site the strand has no walk
+/// across is followed along
 /// the path; where `off_walk` is given, it is set before the first such step.
 void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
              const unordered_map<handle_t, pair<const StagedSite*, bool>>& entered,

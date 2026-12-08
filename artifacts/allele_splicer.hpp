@@ -132,6 +132,17 @@ public:
                                     vector<size_t>* step_lengths = nullptr) const;
 
     /**
+     * Return the bases strand `strand` calls on `node`, read as `node` reads it: the node's own
+     * bases with the changes of the edit sites `on_node` that the strand carries on the node.
+     *
+     * A node's called bases do not depend on the walk it is reached by, or on the way it is
+     * read. An edit site whose allele the strand does not carry, or which is not on `node`,
+     * changes nothing.
+     */
+    string node_sequence(handle_t node, const vector<const StagedSite*>& on_node,
+                         int strand) const;
+
+    /**
      * Return the sequence of the reference allele of `site`, with every site staged under it
      * spelled by its own reference allele, recursively.
      *

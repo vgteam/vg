@@ -197,6 +197,47 @@ optional<string> AlleleSplicer::sequence_along(const Traversal& along,
     return sequence;
 }
 
+string AlleleSplicer::node_sequence(handle_t node, const vector<const StagedSite*>& on_node,
+                                   int strand) const {
+    const handle_t forward = graph.forward(node);
+    const size_t length = graph.get_length(forward);
+    // Each site's changes on the node, read forwards: those its allele on the strand makes
+    // along its own walk.
+    vector<StepEdit> made;
+    for (const StagedSite* site : on_node) {
+        if (site->alleles.walks.empty()) {
+            continue;
+        }
+        const Traversal& own = site->alleles.walks.front();
+        unordered_map<nid_t, int> first_visit;
+        for (int i = (int)own.size() - 1; i >= 0; --i) {
+            first_visit[graph.get_id(own[i])] = i;
+        }
+        Replacement rep;
+        if (!chosen_replacement(*site, strand, false, false, own, first_visit, rep)) {
+            continue;
+        }
+        for (StepEdit& change : step_edits_of({rep}, own, nullptr)) {
+            const handle_t step = own[change.step];
+            if (graph.get_id(step) != graph.get_id(forward)) {
+                continue;
+            }
+            if (graph.get_is_reverse(step)) {
+                if (change.at + change.removed > length) {
+                    continue;
+                }
+                change.at = length - change.at - change.removed;
+                change.added = reverse_complement(change.added);
+            }
+            change.step = 0;
+            made.push_back(std::move(change));
+        }
+    }
+    StepSequences bases{graph.get_sequence(forward)};
+    apply_step_edits(std::move(made), bases);
+    return graph.get_is_reverse(node) ? reverse_complement(bases[0]) : bases[0];
+}
+
 optional<string> AlleleSplicer::reference_sequence(const StagedSite& site) const {
     const int trav = site.alleles.ref_allele;
     if (trav < 0 || trav >= (int)site.alleles.walks.size()) {
