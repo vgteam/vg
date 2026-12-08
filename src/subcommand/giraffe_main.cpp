@@ -119,7 +119,7 @@ static std::unique_ptr<GroupedOptionGroup> get_options() {
         "batch-size", 'B',
         &GiraffeMainOptions::batch_size,
         GiraffeMainOptions::default_batch_size,
-        "complain after INT seconds working on a read or read pair"
+        "how many reads to send to a thread at a time"
     );
     main_opts.add_flag(
         "prune-low-cplx", 'P',
