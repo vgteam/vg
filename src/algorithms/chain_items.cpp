@@ -448,7 +448,6 @@ vector<TracedScore> chain_items_dp(const VectorView<Anchor>& to_chain,
     }
 
     TracedScore best_prev_score = chain_scores[0];
-    best_prev_score.source = 0;
 
     // We will run this over every transition in a good DP order.
     auto iteratee = [&](const transition_info& transition) {
@@ -461,12 +460,6 @@ vector<TracedScore> chain_items_dp(const VectorView<Anchor>& to_chain,
         
         crash_unless(chain_scores.size() > transition.to_anchor);
         crash_unless(chain_scores.size() > transition.from_anchor);
-
-        if (transition.to_anchor > 0 && transition.to_anchor - 1 > best_prev_score.source
-            && chain_scores[transition.to_anchor - 1].score > best_prev_score.score) {
-            // We need to update the best previous anchor to be the immediatley previous
-            best_prev_score = chain_scores[transition.to_anchor - 1];
-        }
         
         // For each item
         auto& here = to_chain[transition.to_anchor];
@@ -565,6 +558,11 @@ vector<TracedScore> chain_items_dp(const VectorView<Anchor>& to_chain,
 
         if (from_source_score > chain_scores[transition.to_anchor]) {
             chain_scores[transition.to_anchor] = from_source_score;
+            if (from_source_score > best_prev_score) {
+                // We need to update the best previous anchor
+                best_prev_score.source = transition.to_anchor;
+                best_prev_score.score = from_source_score.score;
+            }
         }
         
         if (diagram) {
