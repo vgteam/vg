@@ -39,8 +39,8 @@ void help_mod(char** argv) {
          << "                           to neighbors, edges that do not introduce new paths" << endl
          << "                           are removed, and neighboring nodes are merged)" << endl
          << "  -U, --until-normal N     iterate normalization at most N times" << endl
-         << "      --collapse-affixes   collapse prefixes and suffixes shared by sibling nodes" << endl
-         << "                           without adding or removing walks, as GFAffix does" << endl
+         << "      --collapse-affixes   collapse prefixes and suffixes that sibling nodes" << endl
+         << "                           share, keeping all walks, as GFAffix does" << endl
          << "                           (runs before -u, so add -u to unchop afterwards)" << endl
          << "  -z, --nomerge-pre STR    do not let normalize (-n/-U) zip up any pair of nodes" << endl
          << "                           that both belong to path with prefix STR, and do not" << endl
