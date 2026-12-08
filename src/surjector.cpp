@@ -651,6 +651,11 @@ using namespace std;
                 }
 #endif
                 for (size_t j = 0; j < clipped_surjected.size(); ++j) {
+                    if (is_supplementary(clipped_surjected[j]) && get<0>(clipped_positions_out[j]).empty()) {
+                        // A supplementary that lands on no target path has nothing to report, and
+                        // surject_paired_in_place requires every supplementary to have a position.
+                        continue;
+                    }
                     surjected.emplace_back(std::move(clipped_surjected[j]));
                     positions_out.emplace_back(std::move(clipped_positions_out[j]));
                 }
