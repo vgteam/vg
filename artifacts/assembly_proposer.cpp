@@ -1352,23 +1352,6 @@ AssemblyProposer::Scaffolding AssemblyProposer::scaffold(const Parts& parts,
     return done;
 }
 
-/// Add to `lines` one line for each end of the site `label` of unit `unit` on its contig votes
-/// (see `guide_end_votes`) and the guide strand each strand's allele is taken to continue there.
-static void note_ends(vector<string>& lines, const string& unit, const string& label,
-                      const array<ScaffoldEndVotes, 2>& ends) {
-    for (int end = 0; end < 2; ++end) {
-        const ScaffoldEndVotes& votes = ends[end];
-        lines.push_back(unit + " site " + label + " " + (end == 0 ? "left" : "right")
-                        + " junction: " + std::to_string(votes.straight) + " straight, "
-                        + std::to_string(votes.crossed) + " crossed contig votes; "
-                        + (votes.is_crossed() ? "crossed: each strand's allele continues the other"
-                                                " guide strand's flank"
-                           : votes.straight + votes.crossed == 0
-                               ? "no votes: each strand's allele continues its own guide strand"
-                               : "straight: each strand's allele continues its own guide strand"));
-    }
-}
-
 optional<SpanRefusal> AssemblyProposer::file_run(const Parts& parts, const string& unit_name,
                                                  const Span& span,
                                                  const ScaffoldResult& built,
@@ -1376,8 +1359,7 @@ optional<SpanRefusal> AssemblyProposer::file_run(const Parts& parts, const strin
                                                  const function<void(SiteProposals&)>& build) {
     const PathPositionHandleGraph& graph = *parts.graph;
     const StagedSite& first = *span.sites.front();
-    SiteProposals run{.run = span.run, .edits_between = span.edits_between,
-                      .guide_ends = built.ends};
+    SiteProposals run{.run = span.run, .edits_between = span.edits_between};
     // A run is counted by what it files: its strands only where its site is filed.
     const array<size_t, 5> strands_before{counted.alleles, counted.kept, counted.dropped,
                                           counted.refused, counted.realign_failed};
@@ -1416,7 +1398,6 @@ optional<SpanRefusal> AssemblyProposer::file_run(const Parts& parts, const strin
                  << " its snarls, removed with them and written only where an assembled"
                  << " allele carries the change" << endl;
         }
-        note_ends(counted.unit_lines, unit_name, span.label, run.guide_ends);
         proposed.push_back(std::move(run));
         return std::nullopt;
     }
@@ -1683,9 +1664,7 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
         if (!proposals.empty()) {
             selected.claimed.insert(unit.top_members[k]);
             proposed.push_back(SiteProposals{.run = SiteRun{{unit.top_members[k]}, {}},
-                                             .proposals = std::move(proposals),
-                                             .guide_ends = done[k].result.ends});
-            note_ends(counted.unit_lines, unit.name, site.id, done[k].result.ends);
+                                             .proposals = std::move(proposals)});
         }
     }
     if (unit.directory.empty()) {

@@ -599,33 +599,16 @@ allele carries it. A snarl that keeps no allele, or is not made again, is given 
 consensus as if it had not been selected. Records whose called genotype has an assembled allele
 carry `INFO/AS`.
 
-The guides were walked in the rendered phase, and the contigs decide which guide strand's flank
-each assembled allele continues at each end of its site. At an end, F0 and F1 are the two guides'
-flanks there; K0 are the canonical 31-mers that occur exactly once in F0 and nowhere in F1, and K1
-the reverse. For each strand a whose allele has a contig stretch, the contig of the stretch
-nearest that end, whole, gives a straight vote for each distinct 31-mer of K_a it holds and a
-crossed vote for each of K_(1-a). The end is crossed where the crossed votes outnumber the
-straight ones; there the allele built for strand s continues guide strand 1 - s, and elsewhere,
-a tie or no votes included, guide strand s. Read phasing puts a site with assembled alleles on
-its phase chain whatever its reliability, since that is a mean over all the site's reads, and at a
-site far longer than a read most reads lie where its alleles are equal; so the reads at each of
-its ends join it to the flank there. After re-genotyping, a heterozygous site with assembled
-alleles is joined at each bound that no read links across (no read has read phasing evidence
-both at the site and at a site of its phase set outside the bound) so: the nearest heterozygous site outside the
-bound, in its phase set, that was in the guides' phase set and still calls the allele guide
-strand g carried there, has that allele on the same haplotype as the site's allele that
-continues g. That junction overrides the panel; the sites past the bound follow
-it, those before that site included, nested strands follow their parents, and so do the reads' strands that the anchors and the
-written read tags use. It only reorients phased genotypes. A site whose called alleles name no
-strand, or the same one, and a bound with no such site outside it, keep the phase the passes
-gave. vg reports on standard error each end's votes and decision; for each junction set, the
-reads with read phasing evidence at the site and at sites of its phase set outside the bound whose
-strand at the site is, or is not, the one they take at most of those sites in the passes' phase,
-the site's reliability, whether it gives strands, whether it ended on the phase chain or was
-removed from it as incoherent, and whether the junction was left to the reads or, if set, the
-passes' phase stands; and how many junctions were left to the reads, set
-so, how many of them the passes had the other way round, how many had no usable site, how many
-the contigs crossed and how many had no votes.
+Read phasing puts a site with assembled alleles on its phase chain whatever its reliability, since
+that is a mean over all the site's reads, and at a site far longer than a read most reads lie where
+its alleles are equal; so the reads at each of its ends join it to the flank there. Once the phase
+is final, vg reports on standard error each junction of a heterozygous site with assembled
+alleles, one per bound: the reads with read phasing evidence at the site and at sites of its phase
+set outside the bound whose strand at the site is, or is not, the one they take at most of those
+sites in the passes' phase, the site's reliability, whether it gives strands, and whether it ended
+on the phase chain or was removed from it as incoherent. A junction no read links across is
+reported as such: the phase across it is not from reads. A summary line counts the junctions, those
+linked by reads and those with no read linking them. The report changes nothing.
 
 For debugging, `--assemble-keep DIR` keeps each unit's hifiasm directory as `DIR/UNIT`, named
 after the unit's first snarl (with `--assemble-per-strand`, each strand's under it as `strand0` and

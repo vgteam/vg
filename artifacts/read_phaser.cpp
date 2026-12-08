@@ -125,26 +125,11 @@ static vector<PhaseTable::NestedLink> nested_links(
     return links;
 }
 
-/// Return the guide strand that strand 0 of `pc` carries, from its alleles' assembled strands, or
-/// -1 where they name no strand or the same one.
-static int guide_strand_of_first(const StagedSite& site, const LinkageCollector::PhaseCall& pc) {
-    if (pc.ploidy != 2 || pc.trav_first < 0 || pc.trav_first == pc.trav_second) {
-        return -1;
-    }
-    const int first = site.assembled_strand(pc.trav_first);
-    const int second = site.assembled_strand(pc.trav_second);
-    if (first == second) {
-        return -1;
-    }
-    return first >= 0 ? first : 1 - second;
-}
-
 /// The reads at one junction whose strand at the site agrees with their strand at the sites
 /// outside it, in the phase the passes gave, and those whose strand does not.
 struct JunctionReads {
     size_t with = 0;
     size_t against = 0;
-    bool site_has_reads = false;
 };
 
 /**
@@ -161,7 +146,6 @@ static JunctionReads junction_reads(const vector<PhaseSite>& sites, const PhaseS
     if (site == nullptr) {
         return counted;
     }
-    counted.site_has_reads = true;
     auto strand = [&](const PhaseSite& at, size_t i) {
         return at.q0[i] == 0.5f ? -1 : ((at.q0[i] > 0.5f ? 0 : 1) ^ (int)flips.contains(at.record_key));
     };
@@ -194,173 +178,75 @@ static JunctionReads junction_reads(const vector<PhaseSite>& sites, const PhaseS
     return counted;
 }
 
-GuideJunctions set_guide_junctions(StagedSiteTable& staged, PhaseTable& phases,
-                                   const GuideFrame& frame, ReadStrandTable& strands) {
-    GuideJunctions counts;
-    if (frame.pairs.empty()) {
-        return counts;
-    }
-    vector<StagedSite*> rebuilt;
+AssembledJunctions report_assembled_junctions(StagedSiteTable& staged, const PhaseTable& phases,
+                                              const ReadStrandTable& strands, ostream& out) {
+    AssembledJunctions counts;
+    vector<const StagedSite*> assembled;
     unordered_map<size_t, size_t> parent_of;
     staged.for_each([&](StagedSite& site) {
         parent_of[site.record_key] = site.placement.parent_record_key;
-        if (!site.dropped && !site.assembled_strands.empty()
-            && site.guide_phase_set != std::numeric_limits<size_t>::max()) {
-            rebuilt.push_back(&site);
+        if (!site.dropped && !site.assembled_strands.empty()) {
+            assembled.push_back(&site);
         }
     });
-    // The read strands as the passes left them, and each site's evidence.
-    const unordered_set<size_t> passes_flips = strands.flips();
+    if (assembled.empty()) {
+        return counts;
+    }
     unordered_map<size_t, const PhaseSite*> evidence;
     for (const PhaseSite& ps : strands.sites()) {
         evidence[ps.record_key] = &ps;
     }
-    // How often this step swapped each site, and each junction for its report, judged at the end.
-    unordered_map<size_t, size_t> swapped;
-    struct Junction {
-        const StagedSite* site;
-        bool start_bound;
-        size_t neighbour;
-        JunctionReads reads;
-        /// Whether reads link the site across the junction, so the passes' phase stands there.
-        bool to_reads;
-    };
-    vector<Junction> judged;
-    for (StagedSite* site : rebuilt) {
+    const unordered_map<size_t, size_t> phase_index = phases.index();
+    for (const StagedSite* site : assembled) {
+        // Only a heterozygous diploid site has a phase to join to its flanks.
+        const auto at = phase_index.find(site->record_key);
+        if (at == phase_index.end()) {
+            continue;
+        }
+        const LinkageCollector::PhaseCall& own = phases.calls()[at->second];
+        if (own.ploidy != 2 || own.trav_first < 0 || own.trav_first == own.trav_second) {
+            continue;
+        }
         // Whether a record is the site or lies inside it.
         auto inside = [&](size_t key) {
-            for (size_t at = key, steps = 0; steps < parent_of.size(); ++steps) {
-                if (at == site->record_key) {
+            for (size_t up_from = key, steps = 0; steps < parent_of.size(); ++steps) {
+                if (up_from == site->record_key) {
                     return true;
                 }
-                const auto up = parent_of.find(at);
-                if (up == parent_of.end() || up->second == at) {
+                const auto up = parent_of.find(up_from);
+                if (up == parent_of.end() || up->second == up_from) {
                     return false;
                 }
-                at = up->second;
+                up_from = up->second;
             }
             return false;
         };
+        const auto found = evidence.find(site->record_key);
+        const PhaseSite* ps = found == evidence.end() ? nullptr : found->second;
         for (const bool start_bound : {true, false}) {
-            const unordered_map<size_t, size_t> phase_index = phases.index();
-            vector<LinkageCollector::PhaseCall>& calls = phases.calls();
-            const auto at = phase_index.find(site->record_key);
-            if (at == phase_index.end()
-                || guide_strand_of_first(*site, calls[at->second]) < 0) {
-                break;
+            const JunctionReads reads =
+                junction_reads(strands.sites(), ps, start_bound, strands.flips(), inside);
+            const bool linked = reads.with + reads.against > 0;
+            ++(linked ? counts.linked : counts.unlinked);
+            out << "[vg call] assembly unit site " << site->id << " "
+                << (start_bound ? "left" : "right") << " junction: reads: ";
+            if (ps != nullptr) {
+                out << reads.with << " with, " << reads.against
+                    << " against the passes' phase (site reliability " << ps->reliability
+                    << (ps->gives_strands ? ", gives strands, " : ", gives no strands, ")
+                    << (ps->chain_state == PhaseSite::ON_CHAIN ? "on the chain"
+                        : ps->chain_state == PhaseSite::INCOHERENT
+                            ? "removed from the chain as incoherent"
+                            : "off the chain")
+                    << ")";
+            } else {
+                out << "none, the site has no read phasing evidence";
             }
-            const LinkageCollector::PhaseCall& own = calls[at->second];
-            // Where any read links the site to the sites outside the bound, read phasing has
-            // joined them, and the passes' phase stands.
-            const auto site_evidence = evidence.find(site->record_key);
-            const JunctionReads reads = junction_reads(
-                strands.sites(), site_evidence == evidence.end() ? nullptr : site_evidence->second,
-                start_bound, passes_flips, inside);
-            if (reads.with + reads.against > 0) {
-                ++counts.left_to_reads;
-                judged.push_back(Junction{site, start_bound, 0, reads, true});
-                continue;
+            if (!linked) {
+                out << "; no read links this junction; the phase across it is not from reads";
             }
-            // At a crossed end, the allele built for guide strand g continues the flank of g's
-            // other strand.
-            const ScaffoldEndVotes& votes = site->guide_ends[start_bound ? 0 : 1];
-            counts.crossed += votes.is_crossed() ? 1 : 0;
-            counts.no_votes += votes.straight + votes.crossed == 0 ? 1 : 0;
-            const int built0 = guide_strand_of_first(*site, own);
-            const int strand0 = votes.is_crossed() ? 1 - built0 : built0;
-            // The site's phase set, in position order, one phase per site.
-            vector<size_t> set;
-            for (const auto& [key, index] : phase_index) {
-                const LinkageCollector::PhaseCall& pc = calls[index];
-                if (pc.contig == own.contig && pc.phase_set == own.phase_set) {
-                    set.push_back(index);
-                }
-            }
-            std::ranges::sort(set, {}, [&](size_t i) {
-                return make_pair(calls[i].position, calls[i].record_key);
-            });
-            // Walk outwards from the bound to the first site that still calls the allele the
-            // guide strand that strand 0 continues carried next to it there.
-            const auto own_at = std::ranges::find(set, at->second) - set.begin();
-            int swap = -1;
-            size_t neighbour = 0;
-            for (ptrdiff_t i = own_at + (start_bound ? -1 : 1);
-                 i >= 0 && i < (ptrdiff_t)set.size() && swap < 0; i += start_bound ? -1 : 1) {
-                const LinkageCollector::PhaseCall& pc = calls[set[i]];
-                const auto guided = frame.pairs.find(pc.record_key);
-                if (pc.position == own.position || inside(pc.record_key) || pc.ploidy != 2 || pc.trav_first == pc.trav_second
-                    || guided == frame.pairs.end()
-                    || guided->second.phase_set != site->guide_phase_set) {
-                    continue;
-                }
-                const int with = strand0 == 0 ? guided->second.first : guided->second.second;
-                if (pc.trav_first == with) {
-                    swap = 0;
-                } else if (pc.trav_second == with) {
-                    swap = 1;
-                }
-                neighbour = pc.record_key;
-            }
-            if (swap < 0) {
-                ++counts.unusable;
-                continue;
-            }
-            ++counts.set;
-            counts.from_contig_votes += votes.straight + votes.crossed > 0 ? 1 : 0;
-            judged.push_back(Junction{site, start_bound, neighbour, reads, false});
-            if (swap == 0) {
-                continue;
-            }
-            ++counts.changed;
-            // Swap the side of the junction away from the start bound's neighbour, cut at the
-            // bound: the site, what is inside it and all past it at its start bound, and all
-            // past the site at its end bound.
-            unordered_set<size_t> flips;
-            for (size_t i = 0; i < set.size(); ++i) {
-                const LinkageCollector::PhaseCall& pc = calls[set[i]];
-                const bool past = start_bound ? (ptrdiff_t)i >= own_at || inside(pc.record_key)
-                                              : (ptrdiff_t)i > own_at && !inside(pc.record_key);
-                if (past && pc.ploidy == 2) {
-                    flips.insert(pc.record_key);
-                }
-            }
-            phases.swap_strands(flips, nested_links(staged, phase_index));
-            // The reads' strands are kept against the phase read phasing collected, so a site
-            // swapped here is one more reversal of it.
-            for (const size_t key : flips) {
-                ++swapped[key];
-                if (!strands.flips().erase(key)) {
-                    strands.flips().insert(key);
-                }
-            }
+            out << endl;
         }
-    }
-    for (const Junction& junction : judged) {
-        const ScaffoldEndVotes& votes = junction.site->guide_ends[junction.start_bound ? 0 : 1];
-        cerr << "[vg call] assembly unit site " << junction.site->id << " "
-             << (junction.start_bound ? "left" : "right") << " junction: " << votes.straight
-             << " straight, " << votes.crossed << " crossed contig votes, "
-             << (votes.is_crossed() ? "crossed" : "straight") << "; reads: ";
-        if (const auto found = evidence.find(junction.site->record_key); found != evidence.end()) {
-            const PhaseSite& ps = *found->second;
-            cerr << junction.reads.with << " with, " << junction.reads.against
-                 << " against the passes' phase (site reliability " << ps.reliability
-                 << (ps.gives_strands ? ", gives strands, " : ", gives no strands, ")
-                 << (ps.chain_state == PhaseSite::ON_CHAIN     ? "on the chain"
-                     : ps.chain_state == PhaseSite::INCOHERENT ? "removed from the chain as incoherent"
-                                                               : "off the chain")
-                 << ")";
-        } else {
-            cerr << "none, the site has no read phasing evidence";
-        }
-        if (junction.to_reads) {
-            cerr << "; left to the reads" << endl;
-            continue;
-        }
-        // The passes' phase stands where this step swapped the site and its neighbour alike.
-        const bool kept = swapped[junction.site->record_key] % 2 == swapped[junction.neighbour] % 2;
-        cerr << "; set from the guides, the passes' phase " << (kept ? "agreed" : "disagreed")
-             << " with the decision" << endl;
     }
     return counts;
 }

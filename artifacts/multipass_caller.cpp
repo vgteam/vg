@@ -1138,12 +1138,10 @@ void MultiPassCaller::phase_and_regenotype() {
         // With one pass, compute and report the correction, and keep nothing.
         rescore();
     }
+    // The junctions of the assembled sites, reported once the phase is final.
+    AssembledJunctions junctions;
     if (assembly.enabled() && linker.enabled()) {
-        // The junctions of the assembled sites are set last, after re-genotyping, which reads
-        // the phase, so they only reorient phased genotypes, and neither the panel nor the reads
-        // reorder them.
-        guide_junctions = set_guide_junctions(staged_sites, phase_table, proposal_step.guide(),
-                                              read_strands);
+        junctions = report_assembled_junctions(staged_sites, phase_table, read_strands, cerr);
     }
     if (read_consensus.enabled() || assembly.enabled()) {
         proposal_step.count_called(read_consensus_parts());
@@ -1153,15 +1151,10 @@ void MultiPassCaller::phase_and_regenotype() {
     }
     if (assembly.enabled()) {
         proposal_step.report_assembly(cerr, assembly.counts());
-        cerr << "[vg call] assembly: " << guide_junctions.left_to_reads
-             << " junctions of assembled sites left to the reads that link across them; "
-             << guide_junctions.set
-             << " junctions of assembled sites set from their guides' phase ("
-             << guide_junctions.from_contig_votes << " of them with contig votes), "
-             << guide_junctions.changed << " of them against the phase the passes gave, "
-             << guide_junctions.unusable << " with no usable site outside the bound; "
-             << guide_junctions.crossed << " crossed by contig evidence, "
-             << guide_junctions.no_votes << " with no contig votes" << endl;
+        cerr << "[vg call] assembly: " << junctions.linked + junctions.unlinked
+             << " junctions of assembled sites: " << junctions.linked << " linked by reads, "
+             << junctions.unlinked << " with no read linking them, whose phase is not from reads"
+             << endl;
     }
 }
 

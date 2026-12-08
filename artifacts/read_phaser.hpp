@@ -2,6 +2,7 @@
 #define VG_READ_PHASER_HPP_INCLUDED
 
 #include <functional>
+#include <ostream>
 #include <string>
 
 #include "read_phasing.hpp"
@@ -13,49 +14,23 @@ namespace vg::multipass {
 
 using namespace std;
 
-/// What `set_guide_junctions` did, counted in junctions: a site with assembled alleles has one at
-/// each of its two bounds.
-struct GuideJunctions {
-    /// Junctions set from the guides.
-    size_t set = 0;
-    /// Of those, the junctions whose pairing the phase had the other way round.
-    size_t changed = 0;
-    /// Junctions with no heterozygous site outside the bound that still calls an allele it had
-    /// in the guides' phase, left as they were.
-    size_t unusable = 0;
-    /// Junctions the contigs crossed (see `ScaffoldEndVotes`), and those with no contig votes.
-    size_t crossed = 0;
-    size_t no_votes = 0;
-    /// Junctions a read links across, left to the passes' phase, not counted above.
-    size_t left_to_reads = 0;
-    /// Junctions set with contig votes, of those set.
-    size_t from_contig_votes = 0;
+/// The junctions of the assembled sites `report_assembled_junctions` reported: a heterozygous
+/// diploid site with assembled alleles has one at each of its two bounds.
+struct AssembledJunctions {
+    /// Junctions a read links across, and those no read links across.
+    size_t linked = 0;
+    size_t unlinked = 0;
 };
 
 /**
- * Join each site with assembled alleles to the sites outside its bounds as its guides were, at
- * each junction no read links across: where a read of `strands` has evidence both at the site and
- * at a site of its phase set outside the bound, read phasing joined them, and the passes' phase
- * stands.
- *
- * Each assembled allele continues, at each end, the flank of the guide strand the contigs vote
- * for there: the strand it was built for, or at an end the contigs cross (see
- * `ScaffoldEndVotes`), the other one; the guides were walked in the rendered phase `frame`. At
- * each bound, the nearest heterozygous site outside it, in the site's phase set, that had a pair
- * in `frame` in the guides' phase set and still calls the allele that guide strand carried there,
- * is put on the same strand as the allele that continues it. Where it is not, every diploid site
- * of the phase set past the bound (with the site and what is inside it, at the start bound) is
- * swapped, so the sites beyond it follow, and nested strands follow their parents (see
- * `PhaseTable::swap_strands`); each swapped site is also toggled in `strands.flips()`, the sites
- * whose pair read phasing reversed, so the reads' strands follow. Each junction set is reported
- * on standard error with its contig votes, the reads of `strands` that link the site to the
- * sites outside the bound, with or against the passes' phase, and whether the passes' phase
- * stands. A site whose called alleles name no strand, or the same one, is left as it is.
- *
- * It only reorients phased genotypes, so it runs after re-genotyping, which reads the phase.
+ * Report, on `out`, each junction of each heterozygous diploid site of `staged` with assembled
+ * alleles: one line per bound, with the reads of `strands` that have evidence at the site and at
+ * the sites of its phase set outside the bound, with or against the phase the passes gave, and
+ * the site's reliability, whether it gives strands and its chain state. A junction no read links
+ * across is reported as such: the phase across it is not from reads. Nothing is changed.
  */
-GuideJunctions set_guide_junctions(StagedSiteTable& staged, PhaseTable& phases,
-                                   const GuideFrame& frame, ReadStrandTable& strands);
+AssembledJunctions report_assembled_junctions(StagedSiteTable& staged, const PhaseTable& phases,
+                                              const ReadStrandTable& strands, ostream& out);
 
 /**
  * A phaser that orders the strands at heterozygous sites by the reads that span several sites.

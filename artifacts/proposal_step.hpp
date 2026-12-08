@@ -162,10 +162,6 @@ public:
     /// Get what the commit did.
     const CommitCounts& counts() const { return counted; }
 
-    /// Get the rendered phase the assembled alleles' guides were walked in, at the sites around
-    /// them (see `set_guide_junctions`).
-    const GuideFrame& guide() const { return guide_frame; }
-
 private:
     /// Make the one site that `proposed.run`, of `sites`, becomes, with what each strand is
     /// called as across the run and each proposal as its alleles, and genotype it, into
@@ -186,12 +182,6 @@ private:
                   vector<SiteProposals>& proposed);
 
     CommitCounts counted;
-    /// The rendered phase the last run's assembled alleles' guides were walked in.
-    GuideFrame guide_frame;
-
-    /// Keep, in `guide_frame`, the rendered phase of each heterozygous site in a phase set an
-    /// assembled site's guides were walked in, other than the sites filed again.
-    void keep_guide_frame(const Parts& parts);
     /// The record keys of the sites filed again with read consensus's proposals, and with
     /// assembly's.
     vector<size_t> changed;

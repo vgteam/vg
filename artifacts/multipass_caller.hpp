@@ -706,8 +706,6 @@ private:
 
     /// Read phasing, if it is on.
     ReadPhaser read_phaser;
-    /// What setting the assembled sites' junctions did after the last read phasing.
-    GuideJunctions guide_junctions;
 
     /// Re-genotyping from the phase, if it is on.
     GenotypeRescorer rescorer;
