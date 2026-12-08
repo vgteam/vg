@@ -822,12 +822,33 @@ void AssemblyProposer::find_spans(const Parts& parts, const AlleleSplicer& splic
             }
         }
     });
+    // Each unit of several sites is walked on its own thread, as nothing it reads changes, the
+    // biggest windows first, since a run over many megabases takes the longest; why each one is
+    // refused is counted afterwards, in the order of the units.
+    vector<Unit*> several;
     for (auto& [first, unit] : selected.units) {
-        if (unit.members.size() < 2) {
-            continue;
+        if (unit.members.size() > 1) {
+            several.push_back(&unit);
         }
-        ++counted.several;
-        auto refuse = [&](SpanRefusal why) { ++counted.apart[(size_t)why]; };
+    }
+    vector<size_t> window_size(several.size(), 0);
+    for (size_t s = 0; s < several.size(); ++s) {
+        for (const array<optional<Window>, 2>& both : several[s]->windows) {
+            for (const optional<Window>& strand : both) {
+                window_size[s] += strand ? strand->nodes.size() : 0;
+            }
+        }
+    }
+    vector<size_t> walk_order(several.size());
+    std::iota(walk_order.begin(), walk_order.end(), 0);
+    std::ranges::stable_sort(walk_order, std::greater<>(),
+                             [&](size_t s) { return window_size[s]; });
+    vector<optional<SpanRefusal>> refused(several.size());
+#pragma omp parallel for schedule(dynamic, 1)
+    for (size_t w = 0; w < walk_order.size(); ++w) {
+        const size_t s = walk_order[w];
+        Unit& unit = *several[s];
+        auto refuse = [&](SpanRefusal why) { refused[s] = why; };
         unordered_set<nid_t> window;
         for (const array<optional<Window>, 2>& both : unit.windows) {
             for (const optional<Window>& strand : both) {
@@ -954,6 +975,12 @@ void AssemblyProposer::find_spans(const Parts& parts, const AlleleSplicer& splic
                       &span->unphased_edits);
         span->label = head.id + ".." + tail.id;
         unit.span = std::move(span);
+    }
+    counted.several += several.size();
+    for (const optional<SpanRefusal>& why : refused) {
+        if (why) {
+            ++counted.apart[(size_t)*why];
+        }
     }
 }
 
