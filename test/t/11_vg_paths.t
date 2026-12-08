@@ -7,7 +7,7 @@ PATH=../bin:$PATH # for vg
 
 export LC_ALL="C" # force a consistent sort order 
 
-plan tests 136
+plan tests 139
 
 vg construct -r small/x.fa -v small/x.vcf.gz -a > x.vg
 vg construct -r small/x.fa -v small/x.vcf.gz > x2.vg
@@ -146,6 +146,16 @@ is $(vg paths -x gref_test.vg -L | grep -c "^gref_x$") 1 "reference path is copi
 
 # Test gref naming convention matches pattern gref_x_{N}_alt
 is $(vg paths -x gref_test.vg -L | grep -E "^gref_x_[0-9]+_alt$" | wc -l) 2 "gref paths follow naming convention gref_{path}_{N}_alt"
+
+# --exclude-sample keeps a sample's paths out of the gref cover's sources, though not out of the graph
+printf "S\t1\tAAAA\nS\t2\tCC\nS\t3\tGG\nS\t4\tTTTT\nS\t5\tGGGG\n" > gref-ex.gfa
+for e in "1 2" "1 3" "1 5" "2 4" "3 4" "5 4"; do set -- $e; printf "L\t$1\t+\t$2\t+\t0M\n"; done >> gref-ex.gfa
+printf "P\tx\t1+,2+,4+\t*\nP\ta#1#ctg\t1+,3+,4+\t*\nP\tmg#0#s1\t1+,5+,4+\t*\n" >> gref-ex.gfa
+vg paths -x gref-ex.gfa -Q x --compute-gref --min-gref-len 1 --exclude-sample mg --gref-segs gref-ex.tsv > gref-ex.vg 2> /dev/null
+is "$(vg paths -x gref-ex.vg -L | grep -c '_alt$')" "1" "--exclude-sample leaves a node only that sample covers out of the gref"
+is "$(vg paths -x gref-ex.vg -L | grep -c '^mg#')" "1" "--exclude-sample leaves the sample's paths in the graph"
+is "$(grep -v '^#' gref-ex.tsv | cut -f 1)" "a#1#ctg" "--exclude-sample takes the gref fragments from the other samples only"
+rm -f gref-ex.gfa gref-ex.vg gref-ex.tsv
 
 # Test with triple_nested.gfa which has more complex structure
 vg paths -x nesting/triple_nested.gfa -Q x --compute-gref --min-gref-len 1 > triple_gref.vg

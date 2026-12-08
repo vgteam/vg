@@ -1,5 +1,6 @@
 #include "clip.hpp"
 #include "traversal_finder.hpp"
+#include "gref.hpp"
 #include <unordered_map>
 #include <IntervalTree.h>
 #include <structures/rank_pairing_heap.hpp>
@@ -13,6 +14,30 @@
 namespace vg {
 
 using namespace std;
+
+// The graph reference (gref) paths that vg paths -u adds are passengers here, unless a reference
+// prefix names them: coordinates laid over the haplotypes rather than sequence of their own, so they
+// are no evidence that a node or edge is supported.  They never count toward its depth, and they are
+// cut wherever a node or edge they use is removed, as every path is (keeping the short pieces -m
+// drops from other paths).  Clipping a graph that carries them then removes exactly what clipping it
+// without them would, which is what lets a gref be carried through the clipping that makes a smaller
+// graph from a bigger one, in the same coordinates.
+static unordered_set<path_handle_t> find_passengers(const PathHandleGraph* graph, const vector<string>& ref_prefixes) {
+    unordered_set<path_handle_t> passengers;
+    graph->for_each_path_handle([&](path_handle_t path_handle) {
+            string path_name = graph->get_path_name(path_handle);
+            if (!GrefCover::is_gref_derived(path_name)) {
+                return;
+            }
+            for (const string& ref_prefix : ref_prefixes) {
+                if (path_name.compare(0, ref_prefix.length(), ref_prefix) == 0) {
+                    return;
+                }
+            }
+            passengers.insert(path_handle);
+        });
+    return passengers;
+}
 
 // find the snarl's spanning interval on every reference path traversal through it
 // as soon as one of these intervals is found that is contained within an interval in the input index
@@ -207,6 +232,10 @@ void delete_nodes_and_chop_paths(MutablePathMutableHandleGraph* graph, const uno
         if (subrange != PathMetadata::NO_SUBRANGE) {
             path_offset = subrange.first;
         }
+        // a gref path keeps every piece, whatever cuts it (vg simplify too) and whether or not a
+        // reference prefix names it: its coordinates are worth having on however short a stretch
+        // (see find_passengers)
+        int64_t path_min_fragment_len = GrefCover::is_gref_derived(path_name) ? 0 : min_fragment_len;
 
         int64_t cur_step_offset = path_offset;
         step_handle_t start_step = graph->path_begin(path_handle);
@@ -226,7 +255,7 @@ void delete_nodes_and_chop_paths(MutablePathMutableHandleGraph* graph, const uno
                 }
                 if (step_deleted || edge_deleted) {
                     // we hit a deleted node (or edge): make a path fragment for eveything to it
-                    if ((step_deleted && keep_short_at_deleted_nodes) || cur_step_offset - start_step_offset >= min_fragment_len) {
+                    if ((step_deleted && keep_short_at_deleted_nodes) || cur_step_offset - start_step_offset >= path_min_fragment_len) {
                         create_path_fragment(graph, path_name, start_step, cur_step, start_step_offset, cur_step_offset);
                         if (fragments_per_path) {
                             ++(*fragments_per_path)[path_name];
@@ -250,7 +279,7 @@ void delete_nodes_and_chop_paths(MutablePathMutableHandleGraph* graph, const uno
 
         if (was_chopped && in_path && cur_step_offset > start_step_offset) {
             // get that last fragment
-            if (cur_step_offset - start_step_offset >= min_fragment_len) {
+            if (cur_step_offset - start_step_offset >= path_min_fragment_len) {
                 create_path_fragment(graph, path_name, start_step, graph->path_end(path_handle), start_step_offset, cur_step_offset);
                 if (fragments_per_path) {
                     ++(*fragments_per_path)[path_name];
@@ -574,10 +603,21 @@ void clip_low_depth_nodes_and_edges_generic(MutablePathMutableHandleGraph* graph
         return false;
     };
 
+    // they add nothing to the depth of a node or an edge
+    unordered_set<path_handle_t> passengers = find_passengers(graph, ref_prefixes);
+    if (verbose && !passengers.empty()) {
+        cerr << "[vg-clip]: Not counting " << passengers.size() << " graph reference paths toward path coverage" << endl;
+    }
+
     function<void(handle_t, const Region*)> visit_handle = [&](handle_t handle, const Region* region) {
         bool on_ref = false;
         size_t depth = 0;
         graph->for_each_step_on_handle(handle, [&](step_handle_t step_handle) {
+                if (!passengers.empty() && passengers.count(graph->get_path_handle_of_step(step_handle))) {
+                    // (a path a region names is no passenger: the region names are the reference
+                    // prefixes here)
+                    return true;
+                }
                 ++depth;
                 if (depth > min_depth || on_ref) {
                     return false;
@@ -616,6 +656,9 @@ void clip_low_depth_nodes_and_edges_generic(MutablePathMutableHandleGraph* graph
     edge_depths.resize(edge_count + 1);
     
     graph->for_each_path_handle([&](path_handle_t path_handle) {
+            if (passengers.count(path_handle)) {
+                return;
+            }
             bool is_ref_path = check_prefixes(graph->get_path_name(path_handle));
             handle_t prev_handle;
             bool first = true;
@@ -1109,12 +1152,17 @@ static tuple<nid_t, bool, nid_t, bool> edge_key(const HandleGraph* graph, const 
                       graph->get_id(edge.second), graph->get_is_reverse(edge.second));
 }
 
-static int64_t edge_depth(PathHandleGraph* graph, edge_t edge, int64_t max_val) {
+// the path steps that cross an edge, not counting passengers (see find_passengers)
+static int64_t edge_depth(PathHandleGraph* graph, edge_t edge, int64_t max_val,
+                          const unordered_set<path_handle_t>& passengers) {
     // make absolutely sure it's canonical
     edge = graph->edge_handle(edge.first, edge.second);
     int64_t depth = 0;
     graph->for_each_step_on_handle(edge.first, [&](step_handle_t step) {
         path_handle_t path_handle = graph->get_path_handle_of_step(step);
+        if (passengers.count(path_handle)) {
+            return true;
+        }
         step_handle_t prev = graph->get_previous_step(step);
         if (prev != graph->path_front_end(path_handle) &&
             graph->edge_handle(graph->get_handle_of_step(prev), graph->get_handle_of_step(step)) == edge) {
@@ -1149,6 +1197,9 @@ void clip_deletion_edges(MutablePathMutableHandleGraph* graph, int64_t max_delet
     sort(ref_paths.begin(), ref_paths.end(), [&](const path_handle_t& a, const path_handle_t& b) {
         return graph->get_path_name(a) < graph->get_path_name(b);
     });
+
+    // which edges are cut is weighed by the paths crossing them, and passengers don't count
+    unordered_set<path_handle_t> passengers = find_passengers(graph, ref_prefixes);
 
     // all deletion edges for all paths
     unordered_set<edge_t> deletion_edges;
@@ -1190,7 +1241,7 @@ void clip_deletion_edges(MutablePathMutableHandleGraph* graph, int64_t max_delet
         vector<tuple<int64_t, int64_t, edge_t>> candidates;
         for (const auto& len_edge : length_to_edge) {
             if (!ref_edges.count(len_edge.second)) {
-                int64_t depth = edge_depth(graph, len_edge.second, numeric_limits<int64_t>::max());
+                int64_t depth = edge_depth(graph, len_edge.second, numeric_limits<int64_t>::max(), passengers);
                 if (min_depth <= 0 || depth < min_depth) {
                     candidates.emplace_back(len_edge.first, depth, len_edge.second);
                 }
@@ -1535,6 +1586,8 @@ void stubbify_ref_paths(MutablePathMutableHandleGraph* graph, const vector<strin
     sort(ref_paths.begin(), ref_paths.end(), [&](const path_handle_t& a, const path_handle_t& b) {
         return graph->get_path_name(a) < graph->get_path_name(b);
     });
+    // -k weighs the ends by the paths crossing their edges, and passengers don't count
+    unordered_set<path_handle_t> passengers = find_passengers(graph, ref_prefixes);
     unordered_set<edge_t> ref_edges;
     for (path_handle_t path_handle : ref_paths) {
         handle_t prev_handle;
@@ -1672,7 +1725,7 @@ void stubbify_ref_paths(MutablePathMutableHandleGraph* graph, const vector<strin
         auto coverage = [&](const edge_t& edge) {
             auto it = coverage_memo.find(edge);
             if (it == coverage_memo.end()) {
-                it = coverage_memo.emplace(edge, edge_depth(graph, edge, numeric_limits<int64_t>::max())).first;
+                it = coverage_memo.emplace(edge, edge_depth(graph, edge, numeric_limits<int64_t>::max(), passengers)).first;
             }
             return it->second;
         };

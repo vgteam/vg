@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 52
+plan tests 56
 
 vg mod -U 10 msgas/hla_v.vg | vg mod -c - > hla_v.vg
 
@@ -268,3 +268,19 @@ is "$(vg stats -E sc-A2d1g.gfa)" "30" "One net edges clipped"
 is "$(vg stats -N sc-A2d1g.gfa)" "22" "No other nodes were clipped with net edge filter"
 
 rm -f sc-A2d1g.gfa
+
+# graph reference (gref) paths ride through clipping: they add no depth, and are cut wherever their
+# nodes and edges go.  a and b share an insertion (5 7) that only a lengthens (6).  the gref covers it
+# with one fragment, 5 6 7, which -d 2 has to cut around 6 rather than keep 6 for
+printf "S\t1\tAAAA\nS\t2\tCC\nS\t3\tGG\nS\t4\tTTTT\nS\t5\tGATTACA\nS\t6\tCCCC\nS\t7\tTTTTTT\nS\t8\tAAAA\n" > gref-clip.gfa
+for e in "1 2" "1 3" "2 4" "3 4" "4 8" "4 5" "5 6" "6 7" "5 7" "7 8"; do set -- $e; printf "L\t$1\t+\t$2\t+\t0M\n"; done >> gref-clip.gfa
+printf "P\tx\t1+,2+,4+,8+\t*\nP\ta\t1+,3+,4+,5+,6+,7+,8+\t*\nP\tb\t1+,3+,4+,5+,7+,8+\t*\n" >> gref-clip.gfa
+vg paths -x gref-clip.gfa -Q x --compute-gref --min-gref-len 1 > gref-clip.vg
+vg clip -d 2 -P x gref-clip.vg > gref-clip.d2.vg
+is "$(vg view gref-clip.d2.vg | awk '$1=="S" && $2==6' | wc -l | tr -d ' ')" "0" "depth clipping removes a node that only a gref path adds depth to"
+is "$(vg paths -E -x gref-clip.d2.vg -Q gref_x_1_alt | sort | tr '\t\n' ': ')" "gref_x_1_alt[0-7]:7 gref_x_1_alt[11-17]:6 " "depth clipping cuts a gref path around the node it removes, in its own coordinates"
+diff <(vg clip -d 2 -P x gref-clip.gfa | vg view - | grep -v ^H | sort) <(vg paths -d -Q gref_x -x gref-clip.d2.vg | vg view - | grep -v ^H | sort) > /dev/null
+is "$?" "0" "depth clipping a graph with gref paths gives the graph clipping it without them does"
+is "$(vg clip -d 2 -P x -m 12 gref-clip.vg | vg paths -E -x - -Q gref_x_1_alt | wc -l | tr -d ' ')" "2" "gref pieces shorter than -m are kept"
+
+rm -f gref-clip.gfa gref-clip.vg gref-clip.d2.vg

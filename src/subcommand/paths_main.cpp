@@ -70,7 +70,8 @@ void help_paths(char** argv) {
          << "  -G, --generic-paths       select generic, non-reference, non-haplotype paths" << endl
          << "  -R, --reference-paths     select reference paths" << endl
          << "  -H, --haplotype-paths     select haplotype paths" << endl
-         << "      --exclude-sample STR  exclude paths belonging to this sample" << endl
+         << "      --exclude-sample STR  exclude paths belonging to this sample (with -u," << endl
+         << "                            also as sources of the cover; they stay in the graph)" << endl
          << "graph reference computation:" << endl
          << "  -u, --compute-gref        compute graph reference path cover, written as" << endl
          << "                            a gref_ copy of each reference path plus the" << endl
@@ -577,6 +578,9 @@ int main_paths(int argc, char** argv) {
         // Compute and apply gref cover
         GrefCover cover;
         cover.set_verbose(progress);
+        if (!exclude_sample.empty()) {
+            cover.set_excluded_samples({exclude_sample});
+        }
         cover.clear(mutable_graph);
         cover.compute(graph, &distance_index, ref_paths, min_gref_length);
 
