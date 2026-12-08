@@ -610,11 +610,14 @@ a tie or no votes included, guide strand s. After re-genotyping, a heterozygous 
 assembled alleles is joined at each of its bounds so: the nearest heterozygous site outside the
 bound, in its phase set, that was in the guides' phase set and still calls the allele guide
 strand g carried there, has that allele on the same haplotype as the site's allele that
-continues g. That junction overrides the panel and the reads; the sites past it follow it,
-nested strands follow their parents, and so do the reads' strands that the anchors and the
+continues g. That junction overrides the panel and the reads; the sites past the bound follow
+it, those before that site included, nested strands follow their parents, and so do the reads' strands that the anchors and the
 written read tags use. It only reorients phased genotypes. A site whose called alleles name no
 strand, or the same one, and a bound with no such site outside it, keep the phase the passes
-gave. vg reports on standard error each end's votes and decision, and how many junctions were set
+gave. vg reports on standard error each end's votes and decision; for each junction set, the
+reads with read phasing evidence at the site and at sites of its phase set outside the bound whose
+strand at the site is, or is not, the one they take at most of those sites in the passes' phase,
+and whether the passes' phase stands; and how many junctions were set
 so, how many of them the passes had the other way round, how many had no usable site, how many
 the contigs crossed and how many had no votes.
 

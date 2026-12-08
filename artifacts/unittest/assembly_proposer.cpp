@@ -530,10 +530,11 @@ TEST_CASE("An assembled site is joined to the sites around it as its guides were
     frame.pairs[3] = GuideFrame::Pair{0, 1, 5};
     frame.pairs[9] = GuideFrame::Pair{0, 1, 5};
 
-    unordered_set<size_t> read_flips;
+    ReadStrandTable strands;
+    unordered_set<size_t>& read_flips = strands.flips();
 
     SECTION("both junctions take the guides' pairing, and the sites past them follow") {
-        const GuideJunctions counts = set_guide_junctions(table, phases, frame, read_flips);
+        const GuideJunctions counts = set_guide_junctions(table, phases, frame, strands);
         REQUIRE(counts.set == 2);
         REQUIRE(counts.changed == 2);
         REQUIRE(counts.unusable == 0);
@@ -554,7 +555,7 @@ TEST_CASE("An assembled site is joined to the sites around it as its guides were
         phases.calls()[0] = call(3, 100, 2, 1);
         frame.pairs[3] = GuideFrame::Pair{0, 2, 5};
         frame.pairs.erase(9);
-        const GuideJunctions counts = set_guide_junctions(table, phases, frame, read_flips);
+        const GuideJunctions counts = set_guide_junctions(table, phases, frame, strands);
         REQUIRE(counts.set == 0);
         REQUIRE(counts.unusable == 2);
         REQUIRE(phases.calls()[1].trav_first == 1);
@@ -613,13 +614,17 @@ TEST_CASE("The contigs decide which guide strand's flank an assembled allele con
     // The phase is the guides' frame: allele 1, built for strand 0, sits with allele 0 at the
     // sites on both sides.
     PhaseTable phases;
-    phases.calls() = {call(3, 100, 0, 1), call(7, 200, 1, 2), call(9, 300, 0, 1),
-                      call(11, 400, 0, 1)};
+    // Site 8, between the end bound and site 9, was not in the guides' phase set, so it cannot
+    // set the junction, but it goes with the flank.
+    phases.calls() = {call(3, 100, 0, 1), call(7, 200, 1, 2), call(8, 250, 0, 1),
+                      call(9, 300, 0, 1), call(11, 400, 0, 1)};
     GuideFrame frame;
     for (const size_t key : {3, 9, 11}) {
         frame.pairs[key] = GuideFrame::Pair{0, 1, 5};
     }
-    unordered_set<size_t> read_flips{11};
+    ReadStrandTable strands;
+    unordered_set<size_t>& read_flips = strands.flips();
+    read_flips = {11};
 
     SECTION("the right junction is crossed, and the sites past it are swapped") {
         const vector<ScaffoldContig> contigs{{"hapA", left_a + site_a + right_a, 0},
@@ -635,9 +640,10 @@ TEST_CASE("The contigs decide which guide strand's flank an assembled allele con
         rebuilt.guide_ends = ends;
         table.add_top_level(site(3));
         table.add_top_level(std::move(rebuilt));
+        table.add_top_level(site(8));
         table.add_top_level(site(9));
         table.add_top_level(site(11));
-        const GuideJunctions counts = set_guide_junctions(table, phases, frame, read_flips);
+        const GuideJunctions counts = set_guide_junctions(table, phases, frame, strands);
         REQUIRE(counts.set == 2);
         REQUIRE(counts.changed == 1);
         REQUIRE(counts.crossed == 1);
@@ -645,10 +651,12 @@ TEST_CASE("The contigs decide which guide strand's flank an assembled allele con
         const vector<LinkageCollector::PhaseCall>& out = phases.calls();
         REQUIRE(out[0].trav_first == 0);
         REQUIRE(out[1].trav_first == 1);
-        // Allele 1 continues guide strand 1's right flank, where allele 1 was.
+        // Allele 1 continues guide strand 1's right flank, where allele 1 was, and the cut is
+        // at the bound.
         REQUIRE(out[2].trav_first == 1);
         REQUIRE(out[3].trav_first == 1);
-        REQUIRE(read_flips == unordered_set<size_t>{9});
+        REQUIRE(out[4].trav_first == 1);
+        REQUIRE(read_flips == unordered_set<size_t>{8, 9});
     }
     SECTION("with no votes, both junctions keep the guides' frame") {
         // The contigs hold the site alone, so no flank 31-mer votes.
@@ -662,13 +670,14 @@ TEST_CASE("The contigs decide which guide strand's flank an assembled allele con
         rebuilt.guide_ends = ends;
         table.add_top_level(site(3));
         table.add_top_level(std::move(rebuilt));
+        table.add_top_level(site(8));
         table.add_top_level(site(9));
         table.add_top_level(site(11));
-        const GuideJunctions counts = set_guide_junctions(table, phases, frame, read_flips);
+        const GuideJunctions counts = set_guide_junctions(table, phases, frame, strands);
         REQUIRE(counts.set == 2);
         REQUIRE(counts.changed == 0);
         REQUIRE(counts.no_votes == 2);
-        REQUIRE(phases.calls()[2].trav_first == 0);
+        REQUIRE(phases.calls()[3].trav_first == 0);
         REQUIRE(read_flips == unordered_set<size_t>{11});
     }
 }

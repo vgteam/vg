@@ -37,15 +37,18 @@ struct GuideJunctions {
  * each bound, the nearest heterozygous site outside it, in the site's phase set, that had a pair
  * in `frame` in the guides' phase set and still calls the allele that guide strand carried there,
  * is put on the same strand as the allele that continues it. Where it is not, every diploid site
- * of the phase set past the junction is swapped, so the sites beyond it follow, and nested
- * strands follow their parents (see `PhaseTable::swap_strands`); each swapped site is also
- * toggled in `read_flips`, the sites whose pair read phasing reversed, so the reads' strands
- * follow. A site whose called alleles name no strand, or the same one, is left as it is.
+ * of the phase set past the bound (with the site and what is inside it, at the start bound) is
+ * swapped, so the sites beyond it follow, and nested strands follow their parents (see
+ * `PhaseTable::swap_strands`); each swapped site is also toggled in `strands.flips()`, the sites
+ * whose pair read phasing reversed, so the reads' strands follow. Each junction set is reported
+ * on standard error with its contig votes, the reads of `strands` that link the site to the
+ * sites outside the bound, with or against the passes' phase, and whether the passes' phase
+ * stands. A site whose called alleles name no strand, or the same one, is left as it is.
  *
  * It only reorients phased genotypes, so it runs after re-genotyping, which reads the phase.
  */
 GuideJunctions set_guide_junctions(StagedSiteTable& staged, PhaseTable& phases,
-                                   const GuideFrame& frame, unordered_set<size_t>& read_flips);
+                                   const GuideFrame& frame, ReadStrandTable& strands);
 
 /**
  * A phaser that orders the strands at heterozygous sites by the reads that span several sites.

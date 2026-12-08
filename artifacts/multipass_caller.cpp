@@ -1143,7 +1143,7 @@ void MultiPassCaller::phase_and_regenotype() {
         // the phase, so they only reorient phased genotypes, and neither the panel nor the reads
         // reorder them.
         guide_junctions = set_guide_junctions(staged_sites, phase_table, proposal_step.guide(),
-                                              read_strands.flips());
+                                              read_strands);
     }
     if (read_consensus.enabled() || assembly.enabled()) {
         proposal_step.count_called(read_consensus_parts());
