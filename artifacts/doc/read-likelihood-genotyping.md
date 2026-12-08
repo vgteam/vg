@@ -622,6 +622,13 @@ and each read's strand, phase set and read sets (`reads.tsv`); with `--progress`
 reads are reported, and for each snarl strand the contigs used, their junctions, the allele's
 contig and fill bases, and whether it was placed and kept.
 
+With the assembly report at the end of the run, for each unit with an assembly that ran, vg logs
+on standard error one line for each of its contigs that none of the unit's alleles offered for proposal (those a contig gives a base) uses:
+its name, its length, and its bases not in either allele, those in a 31-mer that occurs in none of
+those alleles in either orientation. A summary line counts, over those alleles, the pieces joined
+whole (`abut`) and after called bases (`fill`) and the called bases the alleles take, and the
+contigs left out with their bases not in either allele; it is written only where an assembly ran.
+
 Known limit: at a snarl assembled at the start of a contig, where the strand begins inside a
 record's deletion, `artifacts/scripts/mosaic_to_path.py` reports that the strand does not have the
 bases its flat records give. The records, the `--graph-out` paths and the mosaic spell the same

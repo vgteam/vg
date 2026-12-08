@@ -57,6 +57,18 @@ struct AssemblyCounts {
     size_t assemblies = 0;
     /// Haplotype contigs the assemblies gave.
     size_t contigs = 0;
+    /// Units with an assembly that ran.
+    size_t units_assembled = 0;
+    /// Over the strands' alleles scaffolded and offered for proposal (see `count_joins`): the
+    /// pieces joined whole (`abut`), and those after called bases (`fill`), with all the called
+    /// bases the alleles take.
+    size_t abut_joins = 0;
+    size_t fill_joins = 0;
+    size_t fill_bases = 0;
+    /// Contigs of a unit used in none of its alleles offered for proposal, and their bases in a
+    /// 31-mer in none of them (see `note_left_out`).
+    size_t contigs_left_out = 0;
+    size_t left_out_bases = 0;
     /// For each unit, a line on its contigs and whether a read spans the unit.
     vector<string> unit_lines;
     /// Site strands with an allele scaffolded from their assembly and placed on the called walk,
@@ -206,6 +218,21 @@ array<bool, 2> read_sets_of(const optional<pair<int, size_t>>& strand, size_t ph
 /// (`per_strand`): where the unit, with the phase set `phase_set` and the strands `has`, does
 /// not have both strands with no phase set, in which case its reads cannot be told apart.
 bool assembled_apart(bool per_strand, size_t phase_set, const array<bool, 2>& has);
+
+/// Count the junctions of `allele` that join a piece whole (`abut`) and after called bases
+/// (`fill`), and its called bases, in `counts`.
+void count_joins(const ScaffoldedAllele& allele, AssemblyCounts& counts);
+
+/**
+ * Add to `counts.unit_lines` a line for each of `contigs` that none of `alleles`, the alleles of
+ * the unit `unit` offered for proposal, uses: its name, its length, and its bases in a 31-mer in
+ * none of them, in either orientation (see `bases_not_in`). Count each in `counts`.
+ */
+void note_left_out(const string& unit, const vector<ScaffoldContig>& contigs,
+                   const vector<ScaffoldedAllele>& alleles, AssemblyCounts& counts);
+
+/// Return the line that sums up the joins and the contigs left out counted in `counts`.
+string join_summary(const AssemblyCounts& counts);
 
 /// Return whether `placed` changes the walk by an insertion or deletion of
 /// `LARGE_INDEL_MIN_LENGTH` bases or more.
@@ -467,6 +494,8 @@ private:
 
     AssemblyOptions options;
     AssemblyCounts counted;
+    /// The alleles the unit being finished offered for proposal, scaffolded.
+    vector<ScaffoldedAllele> unit_alleles;
 };
 
 }

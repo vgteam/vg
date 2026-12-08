@@ -544,6 +544,9 @@ void ProposalStep::report_assembly(ostream& out, const AssemblyCounts& proposed)
     for (const string& line : proposed.unit_lines) {
         out << "[vg call] assembly unit " << line << endl;
     }
+    if (proposed.units_assembled > 0) {
+        out << join_summary(proposed) << endl;
+    }
 }
 
 void ProposalStep::report(ostream& out, const ReadConsensusCounts& proposed) const {

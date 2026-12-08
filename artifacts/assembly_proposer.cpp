@@ -11,6 +11,7 @@
 #include <map>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <sys/stat.h>
 
@@ -440,6 +441,44 @@ vector<size_t> large_indel_mappings(const Alignment& aln) {
         }
     }
     return found;
+}
+
+void count_joins(const ScaffoldedAllele& allele, AssemblyCounts& counts) {
+    counts.abut_joins += std::ranges::count(allele.junctions, ScaffoldJunction::abut);
+    counts.fill_joins += std::ranges::count(allele.junctions, ScaffoldJunction::fill);
+    counts.fill_bases += allele.fill_bases;
+}
+
+void note_left_out(const string& unit, const vector<ScaffoldContig>& contigs,
+                   const vector<ScaffoldedAllele>& alleles, AssemblyCounts& counts) {
+    // A contig is used under its name with its orientation, `+` or `-`, after it.
+    unordered_set<string> used;
+    vector<string> bases;
+    for (const ScaffoldedAllele& allele : alleles) {
+        for (const string& placed : allele.contigs) {
+            used.insert(placed.substr(0, placed.size() - 1));
+        }
+        bases.push_back(allele.bases);
+    }
+    for (const ScaffoldContig& contig : contigs) {
+        if (used.contains(contig.name)) {
+            continue;
+        }
+        const size_t missing = bases_not_in(contig.bases, bases);
+        ++counts.contigs_left_out;
+        counts.left_out_bases += missing;
+        counts.unit_lines.push_back(unit + " contig " + contig.name + " left out: "
+                                    + std::to_string(contig.bases.size()) + " bases, "
+                                    + std::to_string(missing) + " bases not in either allele");
+    }
+}
+
+string join_summary(const AssemblyCounts& counts) {
+    return "[vg call] assembly: joins: " + std::to_string(counts.abut_joins) + " abut, "
+           + std::to_string(counts.fill_joins) + " fill with " + std::to_string(counts.fill_bases)
+           + " fill bases; " + std::to_string(counts.contigs_left_out)
+           + " contigs left out, with " + std::to_string(counts.left_out_bases)
+           + " bases not in either allele";
 }
 
 bool has_large_change(const Placement& placed) {
@@ -1566,6 +1605,7 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
     // each strand's, which serve that strand.
     vector<ScaffoldContig> contigs;
     bool ran = false;
+    unit_alleles.clear();
     for (const Assembly& assembly : unit.assemblies) {
         if (!assembly.ran.ok()) {
             continue;
@@ -1585,6 +1625,7 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
     // Each site's strands' alleles, scaffolded from the unit's contigs, and those across the
     // unit's run, last.
     if (ran) {
+        ++counted.units_assembled;
         counted.contigs += contigs.size();
         counted.unit_lines.push_back(
             sites[unit.members.front()]->id + " " + std::to_string(unit.members.size())
@@ -1667,6 +1708,9 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
                                              .proposals = std::move(proposals)});
         }
     }
+    if (ran) {
+        note_left_out(unit.name, contigs, unit_alleles, counted);
+    }
     if (unit.directory.empty()) {
         return;
     }
@@ -1748,6 +1792,8 @@ vector<AlleleProposal> AssemblyProposer::propose_strands(
         const bool assembled = built && built->contig_bases > 0;
         optional<Placement> placed;
         if (assembled) {
+            count_joins(*built, counted);
+            unit_alleles.push_back(*built);
             placed = place_on_called_walk(graph, window.walk, start, end, built->bases);
         }
         if (options.report) {

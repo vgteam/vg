@@ -1504,6 +1504,27 @@ const char* junction_name(ScaffoldJunction junction) {
     return "";
 }
 
+size_t bases_not_in(const string& bases, const vector<string>& alleles) {
+    vector<uint64_t> known;
+    for (const string& allele : alleles) {
+        const vector<uint64_t> codes = both_orientations(allele);
+        vector<uint64_t> merged;
+        std::set_union(known.begin(), known.end(), codes.begin(), codes.end(),
+                       std::back_inserter(merged));
+        known = std::move(merged);
+    }
+    // The 31-mers come in order of their starts, so each adds the bases past those counted.
+    size_t counted = 0;
+    size_t covered_to = 0;
+    for_each_kmer(bases, [&](uint64_t code, uint32_t at) {
+        if (!std::binary_search(known.begin(), known.end(), code)) {
+            counted += at + SCAFFOLD_KMER - std::max<size_t>(at, covered_to);
+            covered_to = at + SCAFFOLD_KMER;
+        }
+    });
+    return counted;
+}
+
 ScaffoldResult scaffold_alleles(const array<optional<ScaffoldGuide>, 2>& guides,
                                 const vector<ScaffoldContig>& contigs,
                                 const vector<ScaffoldBoundPair>& candidates) {

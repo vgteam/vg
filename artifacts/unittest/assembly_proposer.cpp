@@ -569,6 +569,39 @@ TEST_CASE("Each junction of an assembled site is reported with the reads that li
     }
 }
 
+TEST_CASE("A contig no allele of its unit uses is logged with its bases not in either allele",
+          "[assembly_proposer]") {
+    // 78 bases in which no 31-mer repeats.
+    const string shared = "ACGTTGCAAGGCTTACCGATGCATTGACCTAGGTCAACGGTATCCGATTGGCAAGTCCATGAGCTTCAGGATCCTAAC";
+    ScaffoldedAllele allele;
+    allele.bases = shared;
+    allele.contigs = {"u:used+"};
+    allele.junctions = {ScaffoldJunction::bound, ScaffoldJunction::abut, ScaffoldJunction::fill};
+    allele.fill_bases = 12;
+    // The left-out contig has the allele's first 50 bases, then 40 of its own: the 31-mers that
+    // reach past base 50 are new, and they cover bases 20 to 89.
+    const string own = "TTTTTTTTTTGGGGGGGGGGTTTTTTTTTTGGGGGGGGGG";
+    const vector<ScaffoldContig> contigs{{"u:used", shared, std::nullopt},
+                                         {"u:spare", shared.substr(0, 50) + own, std::nullopt},
+                                         {"u:copy", reverse_complement(shared), std::nullopt}};
+    AssemblyCounts counts;
+    note_left_out(">1>2", contigs, {allele}, counts);
+    REQUIRE(counts.contigs_left_out == 2);
+    REQUIRE(counts.unit_lines
+            == vector<string>{">1>2 contig u:spare left out: 90 bases, 70 bases not in either allele",
+                              ">1>2 contig u:copy left out: 78 bases, 0 bases not in either allele"});
+    REQUIRE(counts.left_out_bases == 70);
+
+    SECTION("the summary counts the abut and fill joins and the contigs left out") {
+        count_joins(allele, counts);
+        REQUIRE(counts.abut_joins == 1);
+        REQUIRE(counts.fill_joins == 1);
+        REQUIRE(join_summary(counts)
+                == "[vg call] assembly: joins: 1 abut, 1 fill with 12 fill bases; 2 contigs left"
+                   " out, with 70 bases not in either allele");
+    }
+}
+
 TEST_CASE("Read phasing joins both flanks of an assembled site through it", "[assembly_proposer]") {
     // Site 3 spans far more than a read: its reads at its two ends are decisive, and the many
     // between them lie where its alleles are equal, so its reliability is below the floor. The

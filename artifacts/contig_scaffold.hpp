@@ -210,6 +210,12 @@ ScaffoldResult scaffold_alleles(const array<optional<ScaffoldGuide>, 2>& guides,
                                 const vector<ScaffoldContig>& contigs,
                                 const vector<ScaffoldBoundPair>& candidates);
 
+/**
+ * Return how many bases of `bases` lie in a 31-mer of it that is in none of `alleles`, in either
+ * orientation.
+ */
+size_t bases_not_in(const string& bases, const vector<string>& alleles);
+
 /// The length of the anchors.
 static constexpr size_t SCAFFOLD_KMER = 31;
 /// The fewest anchors a kept chain segment has.
