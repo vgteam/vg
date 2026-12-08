@@ -23,22 +23,29 @@ struct GuideJunctions {
     /// Junctions with no heterozygous site outside the bound that still calls an allele it had
     /// in the guides' phase, left as they were.
     size_t unusable = 0;
+    /// Junctions the contigs crossed (see `ScaffoldEndVotes`), and those with no contig votes.
+    size_t crossed = 0;
+    size_t no_votes = 0;
 };
 
 /**
  * Join each site with assembled alleles to the sites outside its bounds as its guides were.
  *
- * Each assembled allele continues the flanks of the strand it was built for, in the rendered
- * phase its guide was walked in (`frame`). At each bound, the nearest heterozygous site outside
- * it, in the site's phase set, that had a pair in `frame` in the guides' phase set and still calls
- * the allele that strand carried there, is put on the same strand as the allele built for that
- * strand. Where it is not, every diploid site of the phase set past the junction is swapped, so
- * the sites beyond it follow, and nested strands follow their parents (see
- * `PhaseTable::swap_strands`). A site whose called alleles name no strand, or the same one, is left
- * as it is.
+ * Each assembled allele continues, at each end, the flank of the guide strand the contigs vote
+ * for there: the strand it was built for, or at an end the contigs cross (see
+ * `ScaffoldEndVotes`), the other one; the guides were walked in the rendered phase `frame`. At
+ * each bound, the nearest heterozygous site outside it, in the site's phase set, that had a pair
+ * in `frame` in the guides' phase set and still calls the allele that guide strand carried there,
+ * is put on the same strand as the allele that continues it. Where it is not, every diploid site
+ * of the phase set past the junction is swapped, so the sites beyond it follow, and nested
+ * strands follow their parents (see `PhaseTable::swap_strands`); each swapped site is also
+ * toggled in `read_flips`, the sites whose pair read phasing reversed, so the reads' strands
+ * follow. A site whose called alleles name no strand, or the same one, is left as it is.
+ *
+ * It only reorients phased genotypes, so it runs after re-genotyping, which reads the phase.
  */
 GuideJunctions set_guide_junctions(StagedSiteTable& staged, PhaseTable& phases,
-                                   const GuideFrame& frame);
+                                   const GuideFrame& frame, unordered_set<size_t>& read_flips);
 
 /**
  * A phaser that orders the strands at heterozygous sites by the reads that span several sites.

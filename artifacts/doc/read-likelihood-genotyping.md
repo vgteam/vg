@@ -599,16 +599,24 @@ allele carries it. A snarl that keeps no allele, or is not made again, is given 
 consensus as if it had not been selected. Records whose called genotype has an assembled allele
 carry `INFO/AS`.
 
-Each assembled allele continues the flanks of the strand it was built for, in the rendered phase
-its guide was walked in. So, after each read phasing, a heterozygous site with assembled alleles
-is joined at each of its bounds as its guides were: the nearest heterozygous site outside the
-bound, in its phase set, that was in the guides' phase set and still calls the allele strand s
-carried there, has that allele on the same haplotype as the site's allele built for strand s.
-That junction overrides the panel and the reads; the sites past it follow it, and nested strands
-follow their parents. A site whose called alleles name no strand, or the same one, and a bound
-with no such site outside it, keep the phase the passes gave. vg reports on standard error how
-many junctions were set so, how many of them the passes had the other way round, and how many
-had no usable site.
+The guides were walked in the rendered phase, and the contigs decide which guide strand's flank
+each assembled allele continues at each end of its site. At an end, F0 and F1 are the two guides'
+flanks there; K0 are the canonical 31-mers that occur exactly once in F0 and nowhere in F1, and K1
+the reverse. For each strand a whose allele has a contig stretch, the contig of the stretch
+nearest that end, whole, gives a straight vote for each distinct 31-mer of K_a it holds and a
+crossed vote for each of K_(1-a). The end is crossed where the crossed votes outnumber the
+straight ones; there the allele built for strand s continues guide strand 1 - s, and elsewhere,
+a tie or no votes included, guide strand s. After re-genotyping, a heterozygous site with
+assembled alleles is joined at each of its bounds so: the nearest heterozygous site outside the
+bound, in its phase set, that was in the guides' phase set and still calls the allele guide
+strand g carried there, has that allele on the same haplotype as the site's allele that
+continues g. That junction overrides the panel and the reads; the sites past it follow it,
+nested strands follow their parents, and so do the reads' strands that the anchors and the
+written read tags use. It only reorients phased genotypes. A site whose called alleles name no
+strand, or the same one, and a bound with no such site outside it, keep the phase the passes
+gave. vg reports on standard error each end's votes and decision, and how many junctions were set
+so, how many of them the passes had the other way round, how many had no usable site, how many
+the contigs crossed and how many had no votes.
 
 For debugging, `--assemble-keep DIR` keeps each unit's hifiasm directory as `DIR/UNIT`, named
 after the unit's first snarl (with `--assemble-per-strand`, each strand's under it as `strand0` and

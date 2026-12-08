@@ -139,7 +139,7 @@ static int guide_strand_of_first(const StagedSite& site, const LinkageCollector:
 }
 
 GuideJunctions set_guide_junctions(StagedSiteTable& staged, PhaseTable& phases,
-                                   const GuideFrame& frame) {
+                                   const GuideFrame& frame, unordered_set<size_t>& read_flips) {
     GuideJunctions counts;
     if (frame.pairs.empty()) {
         return counts;
@@ -161,7 +161,13 @@ GuideJunctions set_guide_junctions(StagedSiteTable& staged, PhaseTable& phases,
                 break;
             }
             const LinkageCollector::PhaseCall& own = calls[at->second];
-            const int strand0 = guide_strand_of_first(*site, own);
+            // At a crossed end, the allele built for guide strand g continues the flank of g's
+            // other strand.
+            const ScaffoldEndVotes& votes = site->guide_ends[start_bound ? 0 : 1];
+            counts.crossed += votes.is_crossed() ? 1 : 0;
+            counts.no_votes += votes.straight + votes.crossed == 0 ? 1 : 0;
+            const int built0 = guide_strand_of_first(*site, own);
+            const int strand0 = votes.is_crossed() ? 1 - built0 : built0;
             // The site's phase set, in position order, one phase per site.
             vector<size_t> set;
             for (const auto& [key, index] : phase_index) {
@@ -174,7 +180,7 @@ GuideJunctions set_guide_junctions(StagedSiteTable& staged, PhaseTable& phases,
                 return make_pair(calls[i].position, calls[i].record_key);
             });
             // Walk outwards from the bound to the first site that still calls the allele the
-            // guides' strand 0 carried next to it there.
+            // guide strand that strand 0 continues carried next to it there.
             const auto own_at = std::ranges::find(set, at->second) - set.begin();
             int swap = -1;
             size_t junction = at->second;
@@ -215,6 +221,13 @@ GuideJunctions set_guide_junctions(StagedSiteTable& staged, PhaseTable& phases,
                 }
             }
             phases.swap_strands(flips, nested_links(staged, phase_index));
+            // The reads' strands are kept against the phase read phasing collected, so a site
+            // swapped here is one more reversal of it.
+            for (const size_t key : flips) {
+                if (!read_flips.erase(key)) {
+                    read_flips.insert(key);
+                }
+            }
         }
     }
     return counts;

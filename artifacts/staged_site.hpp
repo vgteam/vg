@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "block_records.hpp"
+#include "contig_scaffold.hpp"
 #include "descent_policy.hpp"
 #include "linkage_model.hpp"
 #include "panel_lookup.hpp"
@@ -204,6 +205,10 @@ struct StagedSite {
     /// The phase set of the rendered phase the assembled alleles' guides were walked in, or the
     /// largest number where the site has no assembled allele or its run had no phase.
     size_t guide_phase_set = std::numeric_limits<size_t>::max();
+
+    /// The contig votes at the site's start end and end end for which guide strand's flank each
+    /// strand's assembled allele continues (see `guide_end_votes`).
+    array<ScaffoldEndVotes, 2> guide_ends;
 
     /// Return the strand assembled allele `allele` was built for, or -1 where it is not an
     /// assembled allele or both strands proposed it.

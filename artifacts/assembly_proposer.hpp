@@ -397,11 +397,11 @@ private:
                          const vector<ScaffoldContig>& contigs, const string& label,
                          const vector<size_t>& members, const array<optional<Window>, 2>& windows);
 
-    /// Propose `built`, the alleles of `span`, as one site across its run, made by `build`, and
-    /// add its proposals to `proposed`. Return nothing where it is made, and otherwise why it is
-    /// not, its strands left uncounted.
+    /// Propose the alleles `built` scaffolded for `span` as one site across its run, made by
+    /// `build`, and add its proposals to `proposed`. Return nothing where it is made, and
+    /// otherwise why it is not, its strands left uncounted.
     optional<SpanRefusal> file_run(const Parts& parts, const string& unit_name, const Span& span,
-                                   const array<optional<ScaffoldedAllele>, 2>& built,
+                                   const ScaffoldResult& built,
                                    vector<SiteProposals>& proposed,
                                    const function<void(SiteProposals&)>& build);
 

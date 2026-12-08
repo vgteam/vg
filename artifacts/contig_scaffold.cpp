@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numeric>
@@ -122,6 +123,41 @@ vector<uint64_t> kmers_not_in(const string& bases, const string* other) {
     vector<uint64_t> out;
     std::set_difference(own.begin(), own.end(), theirs.begin(), theirs.end(),
                         std::back_inserter(out));
+    return out;
+}
+
+/// Return the canonical 31-mer of each place in `bases`, the lesser code of its two orientations,
+/// in order of code.
+vector<uint64_t> canonical_kmers(const string& bases) {
+    if (bases.size() < SCAFFOLD_KMER) {
+        return {};
+    }
+    const size_t places = bases.size() - SCAFFOLD_KMER + 1;
+    const uint64_t none = std::numeric_limits<uint64_t>::max();
+    vector<uint64_t> forward(places, none);
+    for_each_kmer(bases, [&](uint64_t code, uint32_t at) { forward[at] = code; });
+    vector<uint64_t> codes;
+    codes.reserve(places);
+    for_each_kmer(reverse_complemented(bases), [&](uint64_t code, uint32_t at) {
+        codes.push_back(std::min(forward[places - 1 - at], code));
+    });
+    std::sort(codes.begin(), codes.end());
+    return codes;
+}
+
+/// Return the codes that occur once in `codes` and not in `other`, both in order.
+vector<uint64_t> once_not_in(const vector<uint64_t>& codes, const vector<uint64_t>& other) {
+    vector<uint64_t> out;
+    for (size_t i = 0; i < codes.size();) {
+        size_t j = i + 1;
+        while (j < codes.size() && codes[j] == codes[i]) {
+            ++j;
+        }
+        if (j == i + 1 && !std::binary_search(other.begin(), other.end(), codes[i])) {
+            out.push_back(codes[i]);
+        }
+        i = j;
+    }
     return out;
 }
 
@@ -1506,7 +1542,65 @@ const char* junction_name(ScaffoldJunction junction) {
 ScaffoldResult scaffold_alleles(const array<optional<ScaffoldGuide>, 2>& guides,
                                 const vector<ScaffoldContig>& contigs,
                                 const vector<ScaffoldBoundPair>& candidates) {
-    return Scaffolder(guides, contigs, candidates).run();
+    ScaffoldResult result = Scaffolder(guides, contigs, candidates).run();
+    result.ends = guide_end_votes(guides, contigs, result.alleles);
+    return result;
+}
+
+array<ScaffoldEndVotes, 2> guide_end_votes(const array<optional<ScaffoldGuide>, 2>& guides,
+                                           const vector<ScaffoldContig>& contigs,
+                                           const array<optional<ScaffoldedAllele>, 2>& alleles) {
+    array<ScaffoldEndVotes, 2> ends;
+    if (!guides[0] || !guides[1]) {
+        return ends;
+    }
+    for (int end = 0; end < 2; ++end) {
+        // Each allele's contig nearest the end, whole.
+        array<const string*, 2> source{nullptr, nullptr};
+        for (int strand = 0; strand < 2; ++strand) {
+            if (!alleles[strand]) {
+                continue;
+            }
+            const vector<ScaffoldInterval>& stretches = alleles[strand]->provenance;
+            const ScaffoldInterval* nearest = nullptr;
+            for (size_t i = 0; i < stretches.size(); ++i) {
+                const ScaffoldInterval& stretch = stretches[end == 0 ? i : stretches.size() - 1 - i];
+                if (stretch.from_contig) {
+                    nearest = &stretch;
+                    break;
+                }
+            }
+            if (nearest == nullptr) {
+                continue;
+            }
+            const ScaffoldInterval& stretch = *nearest;
+            const string name = stretch.source.substr(0, stretch.source.size() - 1);
+            for (const ScaffoldContig& contig : contigs) {
+                if (contig.name == name) {
+                    source[strand] = &contig.bases;
+                    break;
+                }
+            }
+        }
+        if (!source[0] && !source[1]) {
+            continue;
+        }
+        array<vector<uint64_t>, 2> flank;
+        for (int strand = 0; strand < 2; ++strand) {
+            flank[strand] = canonical_kmers(end == 0 ? guides[strand]->before
+                                                     : guides[strand]->after);
+        }
+        for (int strand = 0; strand < 2; ++strand) {
+            const vector<uint64_t> own = once_not_in(flank[strand], flank[1 - strand]);
+            for (int allele = 0; allele < 2; ++allele) {
+                if (source[allele]) {
+                    (allele == strand ? ends[end].straight : ends[end].crossed) +=
+                        hits(*source[allele], own);
+                }
+            }
+        }
+    }
+    return ends;
 }
 
 }

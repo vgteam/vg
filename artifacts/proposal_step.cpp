@@ -247,6 +247,7 @@ void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
         if (const PhaseTable::PhaseCall* guide = parts.phase_table->rendered(first.record_key)) {
             proposed.site->guide_phase_set = guide->phase_set;
         }
+        proposed.site->guide_ends = proposed.guide_ends;
         vector<int8_t>& strands = proposed.site->assembled_strands;
         const int8_t unset = -2;
         strands.assign(interiors.size() - first_proposal, unset);

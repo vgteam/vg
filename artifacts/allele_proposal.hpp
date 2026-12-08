@@ -74,6 +74,8 @@ struct SiteProposals {
     vector<AlleleProposal> called;
     /// The site with the proposals as alleles, genotyped, once the commit has made it.
     optional<StagedSite> site;
+    /// The contig votes at the run's two ends, for an assembled run (see `guide_end_votes`).
+    array<ScaffoldEndVotes, 2> guide_ends;
     /// The proposals the site has as a walk with changes, and as bases alone.
     size_t threaded = 0;
     size_t unspelled = 0;

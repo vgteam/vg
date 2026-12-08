@@ -107,9 +107,23 @@ struct ScaffoldCounters {
     size_t fold_backs = 0;
 };
 
+/**
+ * The contig evidence at one end of a site for which guide strand's flank each strand's allele
+ * continues (see `guide_end_votes`).
+ */
+struct ScaffoldEndVotes {
+    /// Distinct 31-mers saying each allele continues its own strand's flank, and the other's.
+    size_t straight = 0;
+    size_t crossed = 0;
+    /// Return whether the allele of strand s continues the flank of guide strand 1 - s.
+    bool is_crossed() const { return crossed > straight; }
+};
+
 /// The alleles of a site's strands, where its bounds moved, and what was counted.
 struct ScaffoldResult {
     array<optional<ScaffoldedAllele>, 2> alleles;
+    /// The votes at the start end and at the end end (see `guide_end_votes`).
+    array<ScaffoldEndVotes, 2> ends;
     /// The move of the start bound and of the end bound, where one was made.
     array<optional<ScaffoldBoundMove>, 2> moves;
     ScaffoldCounters counters;
@@ -209,6 +223,21 @@ struct ScaffoldResult {
 ScaffoldResult scaffold_alleles(const array<optional<ScaffoldGuide>, 2>& guides,
                                 const vector<ScaffoldContig>& contigs,
                                 const vector<ScaffoldBoundPair>& candidates);
+
+/**
+ * Return the votes at each end of a site, the start end first, for which guide strand's flank each
+ * strand's allele continues there.
+ *
+ * At an end, F0 and F1 are the two guides' flanks there (`before` or `after`). K0 are the
+ * canonical 31-mers that occur exactly once in F0 and nowhere in F1, and K1 the reverse. For each
+ * strand a whose allele has a contig stretch, the contig of the stretch nearest that end, whole,
+ * votes straight with each distinct 31-mer of K_a it holds, and crossed with each of K_(1-a). An
+ * end is crossed where its crossed votes outnumber its straight ones. There are no votes without
+ * both guides.
+ */
+array<ScaffoldEndVotes, 2> guide_end_votes(const array<optional<ScaffoldGuide>, 2>& guides,
+                                           const vector<ScaffoldContig>& contigs,
+                                           const array<optional<ScaffoldedAllele>, 2>& alleles);
 
 /// The length of the anchors.
 static constexpr size_t SCAFFOLD_KMER = 31;

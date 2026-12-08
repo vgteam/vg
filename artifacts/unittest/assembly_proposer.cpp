@@ -15,8 +15,10 @@
 #include <bdsg/overlays/path_position_overlays.hpp>
 
 #include <map>
+#include <random>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace vg {
 namespace unittest {
@@ -528,11 +530,19 @@ TEST_CASE("An assembled site is joined to the sites around it as its guides were
     frame.pairs[3] = GuideFrame::Pair{0, 1, 5};
     frame.pairs[9] = GuideFrame::Pair{0, 1, 5};
 
+    unordered_set<size_t> read_flips;
+
     SECTION("both junctions take the guides' pairing, and the sites past them follow") {
-        const GuideJunctions counts = set_guide_junctions(table, phases, frame);
+        const GuideJunctions counts = set_guide_junctions(table, phases, frame, read_flips);
         REQUIRE(counts.set == 2);
         REQUIRE(counts.changed == 2);
         REQUIRE(counts.unusable == 0);
+        // No contig votes, so both junctions keep the guides' frame.
+        REQUIRE(counts.no_votes == 2);
+        REQUIRE(counts.crossed == 0);
+        // Each swap of a site is one more reversal of the phase the reads were collected in:
+        // site 9 was swapped at both junctions.
+        REQUIRE(read_flips == unordered_set<size_t>{7});
         const vector<LinkageCollector::PhaseCall>& out = phases.calls();
         // Strand 1 carries allele 0 at site 3, allele 1 at site 7 and allele 0 at site 9.
         REQUIRE(out[0].trav_first == 1);
@@ -544,10 +554,122 @@ TEST_CASE("An assembled site is joined to the sites around it as its guides were
         phases.calls()[0] = call(3, 100, 2, 1);
         frame.pairs[3] = GuideFrame::Pair{0, 2, 5};
         frame.pairs.erase(9);
-        const GuideJunctions counts = set_guide_junctions(table, phases, frame);
+        const GuideJunctions counts = set_guide_junctions(table, phases, frame, read_flips);
         REQUIRE(counts.set == 0);
         REQUIRE(counts.unusable == 2);
         REQUIRE(phases.calls()[1].trav_first == 1);
+    }
+}
+
+
+TEST_CASE("The contigs decide which guide strand's flank an assembled allele continues",
+          "[assembly_proposer]") {
+    // Haplotypes A and B. The guides were walked with their right flanks exchanged: strand 0's
+    // guide has A's left flank and B's right one. Each strand's allele is built from its
+    // haplotype's contig, which carries that haplotype's flanks on both sides.
+    std::mt19937 random(17);
+    auto bases = [&](size_t length) {
+        string out;
+        for (size_t i = 0; i < length; ++i) {
+            out.push_back("ACGT"[random() % 4]);
+        }
+        return out;
+    };
+    const string left_a = bases(300), left_b = bases(300), right_a = bases(300),
+                 right_b = bases(300), site_a = bases(200), site_b = bases(200);
+    array<optional<ScaffoldGuide>, 2> guides;
+    guides[0] = ScaffoldGuide{left_a, site_a, right_b};
+    guides[1] = ScaffoldGuide{left_b, site_b, right_a};
+    auto built_from = [](const string& contig) {
+        ScaffoldedAllele allele;
+        allele.provenance.push_back(ScaffoldInterval{.from_contig = true, .source = contig + "+"});
+        return allele;
+    };
+    array<optional<ScaffoldedAllele>, 2> alleles{built_from("hapA"), built_from("hapB")};
+
+    StagedSiteTable table;
+    table.start(1);
+    auto site = [](size_t key) {
+        StagedSite made;
+        made.record_key = key;
+        made.alleles.walks.resize(3);
+        return made;
+    };
+    StagedSite rebuilt = site(7);
+    rebuilt.first_assembled_allele = 1;
+    rebuilt.assembled_strands = {0, 1};
+    rebuilt.guide_phase_set = 5;
+    auto call = [](size_t key, size_t position, int first, int second) {
+        LinkageCollector::PhaseCall pc;
+        pc.record_key = key;
+        pc.contig = "chr";
+        pc.position = position;
+        pc.ploidy = 2;
+        pc.phase_set = 1;
+        pc.trav_first = first;
+        pc.trav_second = second;
+        return pc;
+    };
+    // The phase is the guides' frame: allele 1, built for strand 0, sits with allele 0 at the
+    // sites on both sides.
+    PhaseTable phases;
+    phases.calls() = {call(3, 100, 0, 1), call(7, 200, 1, 2), call(9, 300, 0, 1),
+                      call(11, 400, 0, 1)};
+    GuideFrame frame;
+    for (const size_t key : {3, 9, 11}) {
+        frame.pairs[key] = GuideFrame::Pair{0, 1, 5};
+    }
+    unordered_set<size_t> read_flips{11};
+
+    SECTION("the right junction is crossed, and the sites past it are swapped") {
+        const vector<ScaffoldContig> contigs{{"hapA", left_a + site_a + right_a, 0},
+                                             {"hapB", left_b + site_b + right_b, 1}};
+        const array<ScaffoldEndVotes, 2> ends = guide_end_votes(guides, contigs, alleles);
+        REQUIRE(!ends[0].is_crossed());
+        REQUIRE(ends[0].straight == 2 * (300 - 30));
+        REQUIRE(ends[0].crossed == 0);
+        REQUIRE(ends[1].is_crossed());
+        REQUIRE(ends[1].straight == 0);
+        REQUIRE(ends[1].crossed == 2 * (300 - 30));
+
+        rebuilt.guide_ends = ends;
+        table.add_top_level(site(3));
+        table.add_top_level(std::move(rebuilt));
+        table.add_top_level(site(9));
+        table.add_top_level(site(11));
+        const GuideJunctions counts = set_guide_junctions(table, phases, frame, read_flips);
+        REQUIRE(counts.set == 2);
+        REQUIRE(counts.changed == 1);
+        REQUIRE(counts.crossed == 1);
+        REQUIRE(counts.no_votes == 0);
+        const vector<LinkageCollector::PhaseCall>& out = phases.calls();
+        REQUIRE(out[0].trav_first == 0);
+        REQUIRE(out[1].trav_first == 1);
+        // Allele 1 continues guide strand 1's right flank, where allele 1 was.
+        REQUIRE(out[2].trav_first == 1);
+        REQUIRE(out[3].trav_first == 1);
+        REQUIRE(read_flips == unordered_set<size_t>{9});
+    }
+    SECTION("with no votes, both junctions keep the guides' frame") {
+        // The contigs hold the site alone, so no flank 31-mer votes.
+        const vector<ScaffoldContig> contigs{{"hapA", site_a, 0}, {"hapB", site_b, 1}};
+        const array<ScaffoldEndVotes, 2> ends = guide_end_votes(guides, contigs, alleles);
+        for (const ScaffoldEndVotes& votes : ends) {
+            REQUIRE(votes.straight == 0);
+            REQUIRE(votes.crossed == 0);
+            REQUIRE(!votes.is_crossed());
+        }
+        rebuilt.guide_ends = ends;
+        table.add_top_level(site(3));
+        table.add_top_level(std::move(rebuilt));
+        table.add_top_level(site(9));
+        table.add_top_level(site(11));
+        const GuideJunctions counts = set_guide_junctions(table, phases, frame, read_flips);
+        REQUIRE(counts.set == 2);
+        REQUIRE(counts.changed == 0);
+        REQUIRE(counts.no_votes == 2);
+        REQUIRE(phases.calls()[2].trav_first == 0);
+        REQUIRE(read_flips == unordered_set<size_t>{11});
     }
 }
 
