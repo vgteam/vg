@@ -244,6 +244,9 @@ void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
         // Each assembled allele continues the flanks of the strand it was built for, so keep that
         // strand for the phase to follow. An allele both strands proposed names neither. The
         // alleles are entered in the order of `interiors`.
+        if (const PhaseTable::PhaseCall* guide = parts.phase_table->rendered(first.record_key)) {
+            proposed.site->guide_phase_set = guide->phase_set;
+        }
         vector<int8_t>& strands = proposed.site->assembled_strands;
         const int8_t unset = -2;
         strands.assign(interiors.size() - first_proposal, unset);
@@ -444,10 +447,39 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
     proposed.insert(proposed.end(), std::make_move_iterator(assembled.begin()),
                     std::make_move_iterator(assembled.end()));
     const size_t filed = commit(parts, both, proposed);
+    keep_guide_frame(parts);
 
     // The phase is frozen again before the render, once it is final.
     parts.phase_table->freeze_for_render(false);
     return filed;
+}
+
+void ProposalStep::keep_guide_frame(const Parts& parts) {
+    guide_frame = GuideFrame();
+    if (changed_assembled.empty()) {
+        return;
+    }
+    // The phase sets the assembled sites' guides were walked in.
+    const unordered_map<size_t, StagedSite*> by_key = parts.staged_sites->by_key();
+    unordered_set<size_t> guide_sets;
+    for (const size_t key : changed_assembled) {
+        const auto found = by_key.find(key);
+        if (found != by_key.end() && !found->second->assembled_strands.empty()) {
+            guide_sets.insert(found->second->guide_phase_set);
+        }
+    }
+    // A site filed again has new alleles, so its traversals no longer name the ones it had.
+    unordered_set<size_t> refiled(changed.begin(), changed.end());
+    refiled.insert(changed_assembled.begin(), changed_assembled.end());
+    for (const PhaseTable::PhaseCall& pc : parts.phase_table->calls()) {
+        const PhaseTable::PhaseCall* shown = parts.phase_table->rendered(pc.record_key);
+        if (shown != nullptr && shown->ploidy == 2 && shown->trav_first >= 0
+            && shown->trav_second >= 0 && shown->trav_first != shown->trav_second
+            && guide_sets.contains(shown->phase_set) && !refiled.contains(pc.record_key)) {
+            guide_frame.pairs[pc.record_key] =
+                GuideFrame::Pair{shown->trav_first, shown->trav_second, shown->phase_set};
+        }
+    }
 }
 
 void ProposalStep::count_called(const Parts& parts) {

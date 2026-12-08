@@ -13,23 +13,32 @@ namespace vg::multipass {
 
 using namespace std;
 
-/// How many sites `order_by_assembled_strands` ordered, and how many of those it swapped.
-struct AssembledOrder {
-    size_t ordered = 0;
-    size_t swapped = 0;
+/// What `set_guide_junctions` did, counted in junctions: a site with assembled alleles has one at
+/// each of its two bounds.
+struct GuideJunctions {
+    /// Junctions set from the guides.
+    size_t set = 0;
+    /// Of those, the junctions whose pairing the phase had the other way round.
+    size_t changed = 0;
+    /// Junctions with no heterozygous site outside the bound that still calls an allele it had
+    /// in the guides' phase, left as they were.
+    size_t unusable = 0;
 };
 
 /**
- * Order each heterozygous site of `phases` whose called alleles were assembled for strands (see
- * `StagedSite::assembled_strands`) by those strands, since each such allele continues the flanks
- * of the strand it was built for.
+ * Join each site with assembled alleles to the sites outside its bounds as its guides were.
  *
- * An assembled allele built for strand s goes on strand s, and the other called allele on the
- * other strand. A site whose called alleles name no strand, or the same one, is left as it is.
- * An ordered site is no longer `order_arbitrary`, so read phasing orders it as it does a site the
- * panel orders. Nested strands follow a swap (see `PhaseTable::swap_strands`).
+ * Each assembled allele continues the flanks of the strand it was built for, in the rendered
+ * phase its guide was walked in (`frame`). At each bound, the nearest heterozygous site outside
+ * it, in the site's phase set, that had a pair in `frame` in the guides' phase set and still calls
+ * the allele that strand carried there, is put on the same strand as the allele built for that
+ * strand. Where it is not, every diploid site of the phase set past the junction is swapped, so
+ * the sites beyond it follow, and nested strands follow their parents (see
+ * `PhaseTable::swap_strands`). A site whose called alleles name no strand, or the same one, is left
+ * as it is.
  */
-AssembledOrder order_by_assembled_strands(StagedSiteTable& staged, PhaseTable& phases);
+GuideJunctions set_guide_junctions(StagedSiteTable& staged, PhaseTable& phases,
+                                   const GuideFrame& frame);
 
 /**
  * A phaser that orders the strands at heterozygous sites by the reads that span several sites.

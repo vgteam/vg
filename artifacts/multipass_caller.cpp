@@ -1020,6 +1020,11 @@ void MultiPassCaller::phase_reads() {
                           [this](const string& contig, size_t phase_set) {
                               return phase_set_id(contig, phase_set);
                           });
+        if (assembly.enabled()) {
+            // The junctions of the assembled sites are set last, so neither the panel nor the
+            // reads reorder them.
+            guide_junctions = set_guide_junctions(staged_sites, phase_table, proposal_step.guide());
+        }
     }
 }
 
@@ -1146,9 +1151,10 @@ void MultiPassCaller::phase_and_regenotype() {
     }
     if (assembly.enabled()) {
         proposal_step.report_assembly(cerr, assembly.counts());
-        cerr << "[vg call] assembly: " << assembled_order.ordered
-             << " sites ordered by their assembled alleles' strands, " << assembled_order.swapped
-             << " of them against the order the linkage pass gave" << endl;
+        cerr << "[vg call] assembly: " << guide_junctions.set
+             << " junctions of assembled sites set from their guides' phase, "
+             << guide_junctions.changed << " of them against the phase the passes gave, "
+             << guide_junctions.unusable << " with no usable site outside the bound" << endl;
     }
 }
 
@@ -1441,9 +1447,6 @@ void MultiPassCaller::run_linkage_pass() {
     const GenotypeLinker::PassCounts counts = linker.link(staged_sites, phase_table, emit_phasing);
     if (show_progress) {
         report_linkage_pass(counts);
-    }
-    if (assembly.enabled()) {
-        assembled_order = order_by_assembled_strands(staged_sites, phase_table);
     }
 }
 

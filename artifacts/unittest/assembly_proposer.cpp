@@ -489,60 +489,65 @@ TEST_CASE("An unphased change between two snarls of a run is counted, and does n
     REQUIRE(count == 1);
 }
 
-TEST_CASE("An assembled allele is put on the strand it was built for", "[assembly_proposer]") {
-    // Site 7 has the reference and two assembled alleles: allele 1 built for strand 1 and allele
-    // 2 for strand 0. No panel haplotype carries either, so the linkage pass wrote the pair
-    // sorted, the reverse of their strands.
+TEST_CASE("An assembled site is joined to the sites around it as its guides were",
+          "[assembly_proposer]") {
+    // Site 7 has the reference and two assembled alleles: allele 1 built for strand 0 and allele
+    // 2 for strand 1. Its guides were walked in phase set 5, where site 3 before it carried
+    // allele 0 on strand 0 and site 9 after it allele 0 on strand 0. The passes after the commit
+    // reversed both neighbours, and no read links them to site 7, so the phase joins its
+    // alleles to the wrong ones on both sides.
     StagedSiteTable table;
     table.start(1);
-    StagedSite site;
-    site.record_key = 7;
-    site.alleles.walks.resize(3);
-    site.first_assembled_allele = 1;
-    site.assembled_strands = {1, 0};
+    auto site = [](size_t key) {
+        StagedSite made;
+        made.record_key = key;
+        made.alleles.walks.resize(3);
+        return made;
+    };
+    StagedSite rebuilt = site(7);
+    rebuilt.first_assembled_allele = 1;
+    rebuilt.assembled_strands = {0, 1};
+    rebuilt.guide_phase_set = 5;
+    table.add_top_level(site(3));
+    table.add_top_level(std::move(rebuilt));
+    table.add_top_level(site(9));
+    auto call = [](size_t key, size_t position, int first, int second) {
+        LinkageCollector::PhaseCall pc;
+        pc.record_key = key;
+        pc.contig = "chr";
+        pc.position = position;
+        pc.ploidy = 2;
+        pc.phase_set = 1;
+        pc.trav_first = first;
+        pc.trav_second = second;
+        return pc;
+    };
     PhaseTable phases;
-    LinkageCollector::PhaseCall pc;
-    pc.record_key = 7;
-    pc.ploidy = 2;
-    pc.trav_first = 1;
-    pc.trav_second = 2;
-    pc.allele_first = 1;
-    pc.allele_second = 2;
-    pc.order_arbitrary = true;
+    phases.calls() = {call(3, 100, 1, 0), call(7, 200, 1, 2), call(9, 300, 1, 0)};
+    GuideFrame frame;
+    frame.pairs[3] = GuideFrame::Pair{0, 1, 5};
+    frame.pairs[9] = GuideFrame::Pair{0, 1, 5};
 
-    SECTION("two assembled alleles go on their own strands") {
-        table.add_top_level(std::move(site));
-        phases.calls().push_back(pc);
-        const AssembledOrder counts = order_by_assembled_strands(table, phases);
-        REQUIRE(counts.ordered == 1);
-        REQUIRE(counts.swapped == 1);
-        REQUIRE(phases.calls()[0].trav_first == 2);
-        REQUIRE(phases.calls()[0].trav_second == 1);
-        REQUIRE(phases.calls()[0].allele_first == 2);
-        REQUIRE(!phases.calls()[0].order_arbitrary);
+    SECTION("both junctions take the guides' pairing, and the sites past them follow") {
+        const GuideJunctions counts = set_guide_junctions(table, phases, frame);
+        REQUIRE(counts.set == 2);
+        REQUIRE(counts.changed == 2);
+        REQUIRE(counts.unusable == 0);
+        const vector<LinkageCollector::PhaseCall>& out = phases.calls();
+        // Strand 1 carries allele 0 at site 3, allele 1 at site 7 and allele 0 at site 9.
+        REQUIRE(out[0].trav_first == 1);
+        REQUIRE(out[1].trav_first == 2);
+        REQUIRE(out[1].trav_second == 1);
+        REQUIRE(out[2].trav_second == 0);
     }
-    SECTION("one assembled allele takes its strand, and the other allele the other strand") {
-        table.add_top_level(std::move(site));
-        pc.trav_first = 0;
-        pc.trav_second = 2;
-        phases.calls().push_back(pc);
-        const AssembledOrder counts = order_by_assembled_strands(table, phases);
-        REQUIRE(counts.ordered == 1);
-        REQUIRE(counts.swapped == 1);
-        REQUIRE(phases.calls()[0].trav_first == 2);
-        REQUIRE(phases.calls()[0].trav_second == 0);
-        REQUIRE(!phases.calls()[0].order_arbitrary);
-    }
-    SECTION("an allele both strands proposed orders nothing") {
-        site.assembled_strands = {-1, 0};
-        table.add_top_level(std::move(site));
-        pc.trav_first = 0;
-        pc.trav_second = 1;
-        phases.calls().push_back(pc);
-        const AssembledOrder counts = order_by_assembled_strands(table, phases);
-        REQUIRE(counts.ordered == 0);
-        REQUIRE(phases.calls()[0].trav_first == 0);
-        REQUIRE(phases.calls()[0].order_arbitrary);
+    SECTION("a neighbour that no longer calls the guides' allele passes to the next one out") {
+        phases.calls()[0] = call(3, 100, 2, 1);
+        frame.pairs[3] = GuideFrame::Pair{0, 2, 5};
+        frame.pairs.erase(9);
+        const GuideJunctions counts = set_guide_junctions(table, phases, frame);
+        REQUIRE(counts.set == 0);
+        REQUIRE(counts.unusable == 2);
+        REQUIRE(phases.calls()[1].trav_first == 1);
     }
 }
 

@@ -530,8 +530,7 @@ private:
     /// Do nothing in a run without nested descent.
     void report_descent_instrumentation() const;
 
-    /// Run the linkage pass over the staged sites (see `GenotypeLinker::link`), then order the
-    /// sites with assembled alleles by their strands (see `order_by_assembled_strands`).
+    /// Run the linkage pass over the staged sites (see `GenotypeLinker::link`).
     void run_linkage_pass();
 
     /// Report the memory kept for the staged sites, and what the linkage pass did.
@@ -707,8 +706,8 @@ private:
 
     /// Read phasing, if it is on.
     ReadPhaser read_phaser;
-    /// What the last linkage pass's ordering by assembled strands did.
-    AssembledOrder assembled_order;
+    /// What setting the assembled sites' junctions did after the last read phasing.
+    GuideJunctions guide_junctions;
 
     /// Re-genotyping from the phase, if it is on.
     GenotypeRescorer rescorer;

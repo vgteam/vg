@@ -201,6 +201,10 @@ struct StagedSite {
     /// `first_assembled_allele`: -1 where both strands proposed the allele.
     vector<int8_t> assembled_strands;
 
+    /// The phase set of the rendered phase the assembled alleles' guides were walked in, or the
+    /// largest number where the site has no assembled allele or its run had no phase.
+    size_t guide_phase_set = std::numeric_limits<size_t>::max();
+
     /// Return the strand assembled allele `allele` was built for, or -1 where it is not an
     /// assembled allele or both strands proposed it.
     int assembled_strand(int allele) const {

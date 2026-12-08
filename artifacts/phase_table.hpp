@@ -13,6 +13,20 @@ namespace vg::multipass {
 using namespace std;
 
 /**
+ * The rendered phase that assembled alleles' guides were walked in, at the heterozygous sites
+ * around them, by allele: the traversal each strand carried.
+ */
+struct GuideFrame {
+    struct Pair {
+        int first = -1;
+        int second = -1;
+        size_t phase_set = 0;
+    };
+    /// Each site's pair, by record key.
+    unordered_map<size_t, Pair> pairs;
+};
+
+/**
  * A table of the phase of every phased site, saying which chosen allele each strand carries.
  *
  * The linkage model fills it one level at a time, parents before their children. Read phasing

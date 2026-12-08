@@ -124,34 +124,98 @@ static vector<PhaseTable::NestedLink> nested_links(
     return links;
 }
 
-AssembledOrder order_by_assembled_strands(StagedSiteTable& staged, PhaseTable& phases) {
-    AssembledOrder counts;
-    const unordered_map<size_t, StagedSite*> by_key = staged.by_key();
-    const unordered_map<size_t, size_t> phase_index = phases.index();
-    unordered_set<size_t> flips;
-    for (const auto& [key, index] : phase_index) {
-        LinkageCollector::PhaseCall& pc = phases.calls()[index];
-        const auto found = by_key.find(key);
-        if (pc.ploidy != 2 || pc.trav_first < 0 || pc.trav_first == pc.trav_second
-            || found == by_key.end() || found->second->assembled_strands.empty()) {
-            continue;
-        }
-        const int first = found->second->assembled_strand(pc.trav_first);
-        const int second = found->second->assembled_strand(pc.trav_second);
-        if (first == second) {
-            // Neither allele names a strand, or both name the same one.
-            continue;
-        }
-        pc.order_arbitrary = false;
-        ++counts.ordered;
-        // Swap where the allele on strand 0 belongs on strand 1.
-        if (first >= 0 ? first == 1 : second == 0) {
-            flips.insert(key);
-            ++counts.swapped;
-        }
+/// Return the guide strand that strand 0 of `pc` carries, from its alleles' assembled strands, or
+/// -1 where they name no strand or the same one.
+static int guide_strand_of_first(const StagedSite& site, const LinkageCollector::PhaseCall& pc) {
+    if (pc.ploidy != 2 || pc.trav_first < 0 || pc.trav_first == pc.trav_second) {
+        return -1;
     }
-    if (!flips.empty()) {
-        phases.swap_strands(flips, nested_links(staged, phase_index));
+    const int first = site.assembled_strand(pc.trav_first);
+    const int second = site.assembled_strand(pc.trav_second);
+    if (first == second) {
+        return -1;
+    }
+    return first >= 0 ? first : 1 - second;
+}
+
+GuideJunctions set_guide_junctions(StagedSiteTable& staged, PhaseTable& phases,
+                                   const GuideFrame& frame) {
+    GuideJunctions counts;
+    if (frame.pairs.empty()) {
+        return counts;
+    }
+    vector<StagedSite*> rebuilt;
+    staged.for_each([&](StagedSite& site) {
+        if (!site.dropped && !site.assembled_strands.empty()
+            && site.guide_phase_set != std::numeric_limits<size_t>::max()) {
+            rebuilt.push_back(&site);
+        }
+    });
+    for (StagedSite* site : rebuilt) {
+        for (const bool start_bound : {true, false}) {
+            const unordered_map<size_t, size_t> phase_index = phases.index();
+            vector<LinkageCollector::PhaseCall>& calls = phases.calls();
+            const auto at = phase_index.find(site->record_key);
+            if (at == phase_index.end()
+                || guide_strand_of_first(*site, calls[at->second]) < 0) {
+                break;
+            }
+            const LinkageCollector::PhaseCall& own = calls[at->second];
+            const int strand0 = guide_strand_of_first(*site, own);
+            // The site's phase set, in position order, one phase per site.
+            vector<size_t> set;
+            for (const auto& [key, index] : phase_index) {
+                const LinkageCollector::PhaseCall& pc = calls[index];
+                if (pc.contig == own.contig && pc.phase_set == own.phase_set) {
+                    set.push_back(index);
+                }
+            }
+            std::ranges::sort(set, {}, [&](size_t i) {
+                return make_pair(calls[i].position, calls[i].record_key);
+            });
+            // Walk outwards from the bound to the first site that still calls the allele the
+            // guides' strand 0 carried next to it there.
+            const auto own_at = std::ranges::find(set, at->second) - set.begin();
+            int swap = -1;
+            size_t junction = at->second;
+            for (ptrdiff_t i = own_at + (start_bound ? -1 : 1);
+                 i >= 0 && i < (ptrdiff_t)set.size() && swap < 0; i += start_bound ? -1 : 1) {
+                const LinkageCollector::PhaseCall& pc = calls[set[i]];
+                const auto guided = frame.pairs.find(pc.record_key);
+                if (pc.position == own.position || pc.ploidy != 2
+                    || pc.trav_first == pc.trav_second || guided == frame.pairs.end()
+                    || guided->second.phase_set != site->guide_phase_set) {
+                    continue;
+                }
+                const int with = strand0 == 0 ? guided->second.first : guided->second.second;
+                if (pc.trav_first == with) {
+                    swap = 0;
+                } else if (pc.trav_second == with) {
+                    swap = 1;
+                    junction = set[i];
+                }
+            }
+            if (swap < 0) {
+                ++counts.unusable;
+                continue;
+            }
+            ++counts.set;
+            if (swap == 0) {
+                continue;
+            }
+            ++counts.changed;
+            // Swap the side of the junction away from the start bound's neighbour: the site and
+            // all past it at its start bound, and the neighbour and all past it at its end bound.
+            const size_t from = start_bound ? at->second : junction;
+            const auto from_at = std::ranges::find(set, from) - set.begin();
+            unordered_set<size_t> flips;
+            for (size_t i = from_at; i < set.size(); ++i) {
+                if (calls[set[i]].ploidy == 2) {
+                    flips.insert(calls[set[i]].record_key);
+                }
+            }
+            phases.swap_strands(flips, nested_links(staged, phase_index));
+        }
     }
     return counts;
 }
