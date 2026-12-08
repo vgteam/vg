@@ -79,7 +79,8 @@ PKG_CONFIG_HEADER_DEPS :=
 # always be in the right order, so our bundled dependencies replace system
 # ones.
 # DO NOT use CPPFLAGS; use this instead.
-CXXFLAGS := -O3 -Werror=return-type -ggdb -g $(CXXFLAGS) $(CPPFLAGS)
+CXXFLAGS := -O3 -Werror=return-type -Wstrict-aliasing=2 -ggdb -g $(CXXFLAGS) $(CPPFLAGS)
+CFLAGS := -O3 -Werror=return-type -Wstrict-aliasing=2 -ggdb -g $(CFLAGS)
 # Keep dependency generation flags for just our own sources
 DEPGEN_FLAGS := -MMD -MP
 
