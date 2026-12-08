@@ -599,6 +599,14 @@ allele carries it. A snarl that keeps no allele, or is not made again, is given 
 consensus as if it had not been selected. Records whose called genotype has an assembled allele
 carry `INFO/AS`.
 
+Each assembled allele continues the flanks of the strand it was built for, so after each linkage
+pass a heterozygous site is phased by its called alleles' strands: an assembled allele built for
+strand s is on strand s, and the other called allele on the other strand. A site whose called
+alleles name no strand, or the same one (as when both strands assembled the same allele), keeps
+the order the linkage pass gave it; an ordered site counts as panel-ordered for read phasing, and
+vg reports on standard error how many sites were ordered so and how many of them the linkage pass
+had the other way round.
+
 For debugging, `--assemble-keep DIR` keeps each unit's hifiasm directory as `DIR/UNIT`, named
 after the unit's first snarl (with `--assemble-per-strand`, each strand's under it as `strand0` and
 `strand1`), with each snarl's strands' guides, before, at and after it, and, for a unit of
