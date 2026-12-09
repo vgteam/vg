@@ -99,11 +99,14 @@ Private Attributes</h2></td></tr>
 <tr class="separator:a5d2e1ec8c7cf6344c294ff52837ee434"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a653bc8ebb8a9b004dcf91aead076fed9"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1CutCandidateSet.html#a653bc8ebb8a9b004dcf91aead076fed9">max_length</a></td></tr>
 <tr class="separator:a653bc8ebb8a9b004dcf91aead076fed9"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a68c231a63d1d878d9bb70ccf8946b115"><td class="memItemLeft" align="right" valign="top"><a class="el" href="classvg_1_1SubstringFingerprinter.html">SubstringFingerprinter</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1CutCandidateSet.html#a68c231a63d1d878d9bb70ccf8946b115">fingerprinter</a></td></tr>
-<tr class="separator:a68c231a63d1d878d9bb70ccf8946b115"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad4309b95809feb143589807ecf082035"><td class="memItemLeft" align="right" valign="top">std::vector&lt; std::uint64_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1CutCandidateSet.html#ad4309b95809feb143589807ecf082035">prefix_fingerprints</a></td></tr>
+<tr class="separator:ad4309b95809feb143589807ecf082035"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a17a9091ecac518fe2e05fa266745c00f"><td class="memItemLeft" align="right" valign="top">std::vector&lt; std::uint64_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1CutCandidateSet.html#a17a9091ecac518fe2e05fa266745c00f">base_powers</a></td></tr>
+<tr class="separator:a17a9091ecac518fe2e05fa266745c00f"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
-<div class="textblock"><p>A set of candidate positions for chopping. The set consists of candidates returned by <code><a class="el" href="namespacevg.html#a2bb9fbf117f05b812a150763b2fcae15">find_anchors()</a></code>, with filler positions every <code>max_node_length</code> bases if the gap would be longer than that. </p>
+<div class="textblock"><p>A set of candidate positions for chopping. The set consists of candidates returned by <code><a class="el" href="namespacevg.html#a2bb9fbf117f05b812a150763b2fcae15">find_anchors()</a></code>, with filler positions every <code>max_node_length</code> bases if the gap would be longer than that.</p>
+<p>The set also computes the fingerprint of each segment, which equals <code><a class="el" href="namespacevg.html#a537eea1fe401c94adad9b50b0f581ece">sequence_fingerprint()</a></code> of its sequence. A segment is a substring between two candidates at most the maximum segment length apart. </p>
 </div><h2 class="groupheader">Constructor &amp; Destructor Documentation</h2>
 <a id="a76f67ed69a602f5c8029653235656230"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a76f67ed69a602f5c8029653235656230">&#9670;&nbsp;</a></span>CutCandidateSet()</h2>
@@ -223,9 +226,6 @@ template&lt;typename Visitor &gt; </div>
 
 <div class="memitem">
 <div class="memproto">
-<table class="mlabels">
-  <tr>
-  <td class="mlabels-left">
       <table class="memname">
         <tr>
           <td class="memname">std::uint64_t vg::CutCandidateSet::segment_fingerprint </td>
@@ -245,11 +245,6 @@ template&lt;typename Visitor &gt; </div>
           <td></td><td> const</td>
         </tr>
       </table>
-  </td>
-  <td class="mlabels-right">
-<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
-  </tr>
-</table>
 </div><div class="memdoc">
 <p>Returns the fingerprint of the segment between candidates <code>from</code> and <code>to</code>, given as indexes into <code><a class="el" href="classvg_1_1CutCandidateSet.html#a8ba2cbfdcd58eb315debeb8026ff47fa">offsets()</a></code>.</p>
 <dl class="section pre"><dt>Precondition</dt><dd><code>from &lt; to</code>, and the candidates are at most the maximum segment length apart. </dd></dl>
@@ -257,6 +252,29 @@ template&lt;typename Visitor &gt; </div>
 </div>
 </div>
 <h2 class="groupheader">Member Data Documentation</h2>
+<a id="a17a9091ecac518fe2e05fa266745c00f"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a17a9091ecac518fe2e05fa266745c00f">&#9670;&nbsp;</a></span>base_powers</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::vector&lt;std::uint64_t&gt; vg::CutCandidateSet::base_powers</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">private</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p><code>B^i</code> modulo the prime of the fingerprint, for each <code>i</code> up to the maximum segment length. </p>
+
+</div>
+</div>
 <a id="a5d2e1ec8c7cf6344c294ff52837ee434"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a5d2e1ec8c7cf6344c294ff52837ee434">&#9670;&nbsp;</a></span>cut_offsets</h2>
 
@@ -268,28 +286,6 @@ template&lt;typename Visitor &gt; </div>
       <table class="memname">
         <tr>
           <td class="memname">std::vector&lt;size_t&gt; vg::CutCandidateSet::cut_offsets</td>
-        </tr>
-      </table>
-  </td>
-  <td class="mlabels-right">
-<span class="mlabels"><span class="mlabel">private</span></span>  </td>
-  </tr>
-</table>
-</div><div class="memdoc">
-
-</div>
-</div>
-<a id="a68c231a63d1d878d9bb70ccf8946b115"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a68c231a63d1d878d9bb70ccf8946b115">&#9670;&nbsp;</a></span>fingerprinter</h2>
-
-<div class="memitem">
-<div class="memproto">
-<table class="mlabels">
-  <tr>
-  <td class="mlabels-left">
-      <table class="memname">
-        <tr>
-          <td class="memname"><a class="el" href="classvg_1_1SubstringFingerprinter.html">SubstringFingerprinter</a> vg::CutCandidateSet::fingerprinter</td>
         </tr>
       </table>
   </td>
@@ -320,6 +316,29 @@ template&lt;typename Visitor &gt; </div>
   </tr>
 </table>
 </div><div class="memdoc">
+
+</div>
+</div>
+<a id="ad4309b95809feb143589807ecf082035"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ad4309b95809feb143589807ecf082035">&#9670;&nbsp;</a></span>prefix_fingerprints</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::vector&lt;std::uint64_t&gt; vg::CutCandidateSet::prefix_fingerprints</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">private</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The fingerprint of the prefix of the sequence that ends at each candidate. </p>
 
 </div>
 </div>

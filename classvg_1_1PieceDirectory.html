@@ -67,6 +67,7 @@ $(function() {
 </div><!-- top -->
 <div class="header">
   <div class="summary">
+<a href="#nested-classes">Classes</a> &#124;
 <a href="#pub-methods">Public Member Functions</a> &#124;
 <a href="#pri-attribs">Private Attributes</a> &#124;
 <a href="classvg_1_1PieceDirectory-members.html">List of all members</a>  </div>
@@ -77,11 +78,19 @@ $(function() {
 
 <p><code>#include &lt;dedup.hpp&gt;</code></p>
 <table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="nested-classes"></a>
+Classes</h2></td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1PieceDirectory_1_1Entry.html">Entry</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">A node of the chopped graph and the location of its piece.  <a href="structvg_1_1PieceDirectory_1_1Entry.html#details">More...</a><br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="pub-methods"></a>
 Public Member Functions</h2></td></tr>
-<tr class="memitem:abae2a250a2ca1d0b9b87e610e7303348"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1PieceDirectory.html#abae2a250a2ca1d0b9b87e610e7303348">add</a> (<a class="el" href="namespacehandlegraph.html#a93c2889b752934c4b2488b37cbdd278b">handlegraph::nid_t</a> node, const <a class="el" href="structvg_1_1PieceLocation.html">PieceLocation</a> &amp;piece)</td></tr>
-<tr class="memdesc:abae2a250a2ca1d0b9b87e610e7303348"><td class="mdescLeft">&#160;</td><td class="mdescRight">Adds a new node to the map, replacing any earlier location information.  <a href="classvg_1_1PieceDirectory.html#abae2a250a2ca1d0b9b87e610e7303348">More...</a><br /></td></tr>
-<tr class="separator:abae2a250a2ca1d0b9b87e610e7303348"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab6a62902f6f3cb5a572ef542ffc6459b"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1PieceDirectory.html#ab6a62902f6f3cb5a572ef542ffc6459b">PieceDirectory</a> ()=default</td></tr>
+<tr class="memdesc:ab6a62902f6f3cb5a572ef542ffc6459b"><td class="mdescLeft">&#160;</td><td class="mdescRight">Creates an empty directory.  <a href="classvg_1_1PieceDirectory.html#ab6a62902f6f3cb5a572ef542ffc6459b">More...</a><br /></td></tr>
+<tr class="separator:ab6a62902f6f3cb5a572ef542ffc6459b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a03253d5cda69a9f117ad31bf1582f47b"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1PieceDirectory.html#a03253d5cda69a9f117ad31bf1582f47b">PieceDirectory</a> (std::vector&lt; <a class="el" href="structvg_1_1PieceDirectory_1_1Entry.html">Entry</a> &gt; <a class="el" href="classvg_1_1PieceDirectory.html#a576ed8a34b31f2e21d8f8117a0cf0170">entries</a>)</td></tr>
+<tr class="separator:a03253d5cda69a9f117ad31bf1582f47b"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:af49dc01913706369ccd41cb6b1a7575f"><td class="memItemLeft" align="right" valign="top">const <a class="el" href="structvg_1_1PieceLocation.html">PieceLocation</a> *&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1PieceDirectory.html#af49dc01913706369ccd41cb6b1a7575f">find</a> (<a class="el" href="namespacehandlegraph.html#a93c2889b752934c4b2488b37cbdd278b">handlegraph::nid_t</a> node) const</td></tr>
 <tr class="separator:af49dc01913706369ccd41cb6b1a7575f"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:af63a4b8089f0f70af43c8730c3d73c55"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1PieceDirectory.html#af63a4b8089f0f70af43c8730c3d73c55">size</a> () const</td></tr>
@@ -90,42 +99,74 @@ Public Member Functions</h2></td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="pri-attribs"></a>
 Private Attributes</h2></td></tr>
-<tr class="memitem:aaac671e5d178c8be928b25efee816fe7"><td class="memItemLeft" align="right" valign="top">std::unordered_map&lt; <a class="el" href="namespacehandlegraph.html#a93c2889b752934c4b2488b37cbdd278b">handlegraph::nid_t</a>, <a class="el" href="structvg_1_1PieceLocation.html">PieceLocation</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1PieceDirectory.html#aaac671e5d178c8be928b25efee816fe7">pieces</a></td></tr>
-<tr class="separator:aaac671e5d178c8be928b25efee816fe7"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a576ed8a34b31f2e21d8f8117a0cf0170"><td class="memItemLeft" align="right" valign="top">std::vector&lt; <a class="el" href="structvg_1_1PieceDirectory_1_1Entry.html">Entry</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1PieceDirectory.html#a576ed8a34b31f2e21d8f8117a0cf0170">entries</a></td></tr>
+<tr class="memdesc:a576ed8a34b31f2e21d8f8117a0cf0170"><td class="mdescLeft">&#160;</td><td class="mdescRight">One entry for each node, sorted by node.  <a href="classvg_1_1PieceDirectory.html#a576ed8a34b31f2e21d8f8117a0cf0170">More...</a><br /></td></tr>
+<tr class="separator:a576ed8a34b31f2e21d8f8117a0cf0170"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
 <div class="textblock"><p>A map from node IDs in the chopped graph to the locations of the corresponding pieces in the original graph and the stored strings. The map does not include unchopped nodes. </p>
-</div><h2 class="groupheader">Member Function Documentation</h2>
-<a id="abae2a250a2ca1d0b9b87e610e7303348"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#abae2a250a2ca1d0b9b87e610e7303348">&#9670;&nbsp;</a></span>add()</h2>
+</div><h2 class="groupheader">Constructor &amp; Destructor Documentation</h2>
+<a id="ab6a62902f6f3cb5a572ef542ffc6459b"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ab6a62902f6f3cb5a572ef542ffc6459b">&#9670;&nbsp;</a></span>PieceDirectory() <span class="overload">[1/2]</span></h2>
 
 <div class="memitem">
 <div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
       <table class="memname">
         <tr>
-          <td class="memname">void vg::PieceDirectory::add </td>
+          <td class="memname">vg::PieceDirectory::PieceDirectory </td>
           <td>(</td>
-          <td class="paramtype"><a class="el" href="namespacehandlegraph.html#a93c2889b752934c4b2488b37cbdd278b">handlegraph::nid_t</a>&#160;</td>
-          <td class="paramname"><em>node</em>, </td>
-        </tr>
-        <tr>
-          <td class="paramkey"></td>
+          <td class="paramname"></td><td>)</td>
           <td></td>
-          <td class="paramtype">const <a class="el" href="structvg_1_1PieceLocation.html">PieceLocation</a> &amp;&#160;</td>
-          <td class="paramname"><em>piece</em>&#160;</td>
-        </tr>
-        <tr>
-          <td></td>
-          <td>)</td>
-          <td></td><td></td>
         </tr>
       </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">default</span></span>  </td>
+  </tr>
+</table>
 </div><div class="memdoc">
 
-<p>Adds a new node to the map, replacing any earlier location information. </p>
+<p>Creates an empty directory. </p>
 
 </div>
 </div>
+<a id="a03253d5cda69a9f117ad31bf1582f47b"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a03253d5cda69a9f117ad31bf1582f47b">&#9670;&nbsp;</a></span>PieceDirectory() <span class="overload">[2/2]</span></h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">vg::PieceDirectory::PieceDirectory </td>
+          <td>(</td>
+          <td class="paramtype">std::vector&lt; <a class="el" href="structvg_1_1PieceDirectory_1_1Entry.html">Entry</a> &gt;&#160;</td>
+          <td class="paramname"><em>entries</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">explicit</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>Creates a directory of the given nodes, which may be in any order.</p>
+<dl class="exception"><dt>Exceptions</dt><dd>
+  <table class="exception">
+    <tr><td class="paramname">&lt;tt&gt;std::runtime_error&lt;/tt&gt;</td><td>if two entries have the same node. </td></tr>
+  </table>
+  </dd>
+</dl>
+
+</div>
+</div>
+<h2 class="groupheader">Member Function Documentation</h2>
 <a id="af49dc01913706369ccd41cb6b1a7575f"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#af49dc01913706369ccd41cb6b1a7575f">&#9670;&nbsp;</a></span>find()</h2>
 
@@ -165,8 +206,8 @@ Private Attributes</h2></td></tr>
 </div>
 </div>
 <h2 class="groupheader">Member Data Documentation</h2>
-<a id="aaac671e5d178c8be928b25efee816fe7"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#aaac671e5d178c8be928b25efee816fe7">&#9670;&nbsp;</a></span>pieces</h2>
+<a id="a576ed8a34b31f2e21d8f8117a0cf0170"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a576ed8a34b31f2e21d8f8117a0cf0170">&#9670;&nbsp;</a></span>entries</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -175,7 +216,7 @@ Private Attributes</h2></td></tr>
   <td class="mlabels-left">
       <table class="memname">
         <tr>
-          <td class="memname">std::unordered_map&lt;<a class="el" href="namespacehandlegraph.html#a93c2889b752934c4b2488b37cbdd278b">handlegraph::nid_t</a>, <a class="el" href="structvg_1_1PieceLocation.html">PieceLocation</a>&gt; vg::PieceDirectory::pieces</td>
+          <td class="memname">std::vector&lt;<a class="el" href="structvg_1_1PieceDirectory_1_1Entry.html">Entry</a>&gt; vg::PieceDirectory::entries</td>
         </tr>
       </table>
   </td>
@@ -184,6 +225,8 @@ Private Attributes</h2></td></tr>
   </tr>
 </table>
 </div><div class="memdoc">
+
+<p>One entry for each node, sorted by node. </p>
 
 </div>
 </div>

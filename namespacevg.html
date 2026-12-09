@@ -187,7 +187,6 @@ Classes</h2></td></tr>
 <tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">Settings for content-aware node chopping.  <a href="structvg_1_1ContentChopParameters.html#details">More...</a><br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1PieceLocation.html">PieceLocation</a></td></tr>
-<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">Location of a piece (chopped node) in the original node and the stored strings.  <a href="structvg_1_1PieceLocation.html#details">More...</a><br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1ChoppingPlan.html">ChoppingPlan</a></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -196,12 +195,9 @@ Classes</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1KmerAnchor.html">KmerAnchor</a></td></tr>
 <tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">A k-mer with a locally minimal hash. A candidate position for chopping.  <a href="structvg_1_1KmerAnchor.html#details">More...</a><br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1SubstringFingerprinter.html">SubstringFingerprinter</a></td></tr>
-<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1CutCandidateSet.html">CutCandidateSet</a></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1SegmentCountTable.html">SegmentCountTable</a></td></tr>
-<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">A map from segment fingerprints to their occurrence counts.  <a href="classvg_1_1SegmentCountTable.html#details">More...</a><br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1DeletionAligner.html">DeletionAligner</a></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -301,6 +297,8 @@ Classes</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1SimpleTraversalSupportCalculator.html">SimpleTraversalSupportCalculator</a></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1Genotyper.html">Genotyper</a></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1GFAWalk.html">GFAWalk</a></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1GFFRecord.html">GFFRecord</a></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -1596,8 +1594,9 @@ Functions</h2></td></tr>
 <tr class="separator:a529e3aef69e8c01934184726b7937c37"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ab35317ee2bc53165662dd776516f341d"><td class="memItemLeft" align="right" valign="top">gbwtgraph::GFAParsingParameters&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#ab35317ee2bc53165662dd776516f341d">get_best_gbwtgraph_gfa_parsing_parameters</a> ()</td></tr>
 <tr class="separator:ab35317ee2bc53165662dd776516f341d"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:af83417b41cb483c6cad692b718c2bc02"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#af83417b41cb483c6cad692b718c2bc02">load_gbwtgraph</a> (gbwtgraph::GBWTGraph &amp;graph, const std::string &amp;filename, bool show_progress)</td></tr>
-<tr class="separator:af83417b41cb483c6cad692b718c2bc02"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a251548a5f56aa82f354fd77d22139689"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a251548a5f56aa82f354fd77d22139689">load_gbwtgraph</a> (gbwtgraph::GBWTGraph &amp;graph, gbwt::GBWT &amp;index, const std::string &amp;filename, bool show_progress=false)</td></tr>
+<tr class="memdesc:a251548a5f56aa82f354fd77d22139689"><td class="mdescLeft">&#160;</td><td class="mdescRight">Load GBWTGraph from the file and associate it with the given GBWT index.  <a href="namespacevg.html#a251548a5f56aa82f354fd77d22139689">More...</a><br /></td></tr>
+<tr class="separator:a251548a5f56aa82f354fd77d22139689"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a7f775d6f61207052e3c157e5ad6cfcf0"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a7f775d6f61207052e3c157e5ad6cfcf0">load_gbz</a> (gbwtgraph::GBZ &amp;gbz, const std::string &amp;filename, bool show_progress=false)</td></tr>
 <tr class="memdesc:a7f775d6f61207052e3c157e5ad6cfcf0"><td class="mdescLeft">&#160;</td><td class="mdescRight">Load GBZ from the file.  <a href="namespacevg.html#a7f775d6f61207052e3c157e5ad6cfcf0">More...</a><br /></td></tr>
 <tr class="separator:a7f775d6f61207052e3c157e5ad6cfcf0"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -1728,16 +1727,16 @@ Functions</h2></td></tr>
 <tr class="memitem:a234b2ca417edb50a3c738991fcfc269a"><td class="memTemplParams" colspan="2">template&lt;typename T &gt; </td></tr>
 <tr class="memitem:a234b2ca417edb50a3c738991fcfc269a"><td class="memTemplItemLeft" align="right" valign="top">void&#160;</td><td class="memTemplItemRight" valign="bottom"><a class="el" href="namespacevg.html#a234b2ca417edb50a3c738991fcfc269a">set_intersection</a> (const unordered_set&lt; T &gt; &amp;set_1, const unordered_set&lt; T &gt; &amp;set_2, unordered_set&lt; T &gt; *out_intersection)</td></tr>
 <tr class="separator:a234b2ca417edb50a3c738991fcfc269a"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aa08e39c28bc9a21e3e49cea1c1aefc5d"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#aa08e39c28bc9a21e3e49cea1c1aefc5d">graph_to_gfa</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> *graph, ostream &amp;out, const set&lt; string &gt; &amp;rgfa_paths, bool include_rgfa_paths, bool use_w_lines)</td></tr>
-<tr class="separator:aa08e39c28bc9a21e3e49cea1c1aefc5d"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a62b3d960e6b8de51c5e509ae93ec41d4"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a62b3d960e6b8de51c5e509ae93ec41d4">graph_to_gfa</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> *graph, ostream &amp;out, const set&lt; string &gt; &amp;rgfa_paths, bool include_rgfa_paths, bool use_w_lines, size_t threads)</td></tr>
+<tr class="separator:a62b3d960e6b8de51c5e509ae93ec41d4"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a6d1ca4080e154a81d33534876abdf1ca"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a6d1ca4080e154a81d33534876abdf1ca">write_gfa_header</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> *graph, ostream &amp;out, const set&lt; string &gt; &amp;rgfa_paths, bool include_rgfa_paths)</td></tr>
 <tr class="separator:a6d1ca4080e154a81d33534876abdf1ca"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a15814ad96e8f1eff2aef7675eaaf4c40"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a15814ad96e8f1eff2aef7675eaaf4c40">write_gfa_nodes</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> *graph, ostream &amp;out, const set&lt; string &gt; &amp;rgfa_paths)</td></tr>
 <tr class="separator:a15814ad96e8f1eff2aef7675eaaf4c40"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a2705f6e823b933ef3216963dd8d2e517"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a2705f6e823b933ef3216963dd8d2e517">write_gfa_edges</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> *graph, ostream &amp;out)</td></tr>
 <tr class="separator:a2705f6e823b933ef3216963dd8d2e517"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a1376a13ec317c1d8a00a4e53c58259a2"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a1376a13ec317c1d8a00a4e53c58259a2">write_gfa_paths</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> *graph, ostream &amp;out, const set&lt; string &gt; &amp;rgfa_paths, bool include_rgfa_paths, bool use_w_lines)</td></tr>
-<tr class="separator:a1376a13ec317c1d8a00a4e53c58259a2"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:afc3847d865690b41c66b315b915c7c07"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#afc3847d865690b41c66b315b915c7c07">write_gfa_paths</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> *graph, ostream &amp;out, const set&lt; string &gt; &amp;rgfa_paths, bool include_rgfa_paths, bool use_w_lines, size_t threads)</td></tr>
+<tr class="separator:afc3847d865690b41c66b315b915c7c07"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae968813905d72a9d49a1822b390cbe5d"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#ae968813905d72a9d49a1822b390cbe5d">from_handle_graph</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;from, <a class="el" href="structvg_1_1algorithms_1_1Graph.html">Graph</a> &amp;to)</td></tr>
 <tr class="separator:ae968813905d72a9d49a1822b390cbe5d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a0eaa4d69a029a84c1d3028745c84bc4c"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a0eaa4d69a029a84c1d3028745c84bc4c">from_path_handle_graph</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> &amp;from, <a class="el" href="structvg_1_1algorithms_1_1Graph.html">Graph</a> &amp;to)</td></tr>
@@ -3114,6 +3113,8 @@ Variables</h2></td></tr>
 <tr class="separator:abd1798abb6fcee86ab5b0539fb764eb2"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae77436235694e5e661c74799ab326d0b"><td class="memItemLeft" align="right" valign="top">const char *&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#ae77436235694e5e661c74799ab326d0b">ISSUE_URL</a> = &quot;https://github.com/vgteam/vg/issues/new/choose&quot;</td></tr>
 <tr class="separator:ae77436235694e5e661c74799ab326d0b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab48cab2d38ecd85a545f20d5dcfac4f1"><td class="memItemLeft" align="right" valign="top">constexpr size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#ab48cab2d38ecd85a545f20d5dcfac4f1">PATH_STEPS_PER_THREAD_IN_BATCH</a> = 10 * 1000 * 1000</td></tr>
+<tr class="separator:ab48cab2d38ecd85a545f20d5dcfac4f1"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aa9c9573184fc9275ea2b23866e4275b5"><td class="memItemLeft" align="right" valign="top">const string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#aa9c9573184fc9275ea2b23866e4275b5">context</a> = &quot;IndexRegistry&quot;</td></tr>
 <tr class="separator:aa9c9573184fc9275ea2b23866e4275b5"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a466eef41b2208daa1c649e71022cdc44"><td class="memItemLeft" align="right" valign="top">const std::string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a466eef41b2208daa1c649e71022cdc44">whitespace</a> = &quot; \t\n\v\f\r&quot;</td></tr>
@@ -6902,7 +6903,7 @@ template&lt;typename ProbIn &gt; </div>
       </table>
 </div><div class="memdoc">
 <p>Selects chopping positions from <code>candidates</code>, in sorted order. Returned offsets do not include the sentinels at the start and end of the sequence.</p>
-<p>Assumes that <code>counts</code> has a non-zero count for every segment. The cost of a segment is <code>piece_weight + length / occurrences</code>. Since the number of occurrences is based on fingerprints, rare collisions may lead to suboptimal choices.</p>
+<p>The cost of a segment is <code>piece_weight + length / occurrences</code>, where a segment without a count in <code>counts</code> occurs once. Since the number of occurrences is based on fingerprints, rare collisions may lead to suboptimal choices.</p>
 <p>NOTE: Dynamic programming prioritizes the leftmost minimum-cost chopping. In particular, if we have a long node with unique sequence, the first piece may be below max length, while subsequent pieces are max length. Chopping with vg mod &ndash;chop does the opposite. </p>
 
 </div>
@@ -7048,11 +7049,12 @@ concurrency", and container limit information that may be available in /proc. </
 </div><div class="memdoc">
 <p>Chops the graph according to the given plan.</p>
 <p>Chopping may give new IDs to all nodes, and it invalidates handles into the graph.</p>
+<p>Only the chop points and the pieces of the plan are used, so the stored strings may already be freed.</p>
 <dl class="section pre"><dt>Precondition</dt><dd>The plan was made for this graph.</dd></dl>
 <dl class="section return"><dt>Returns</dt><dd>A directory of original locations of chopped nodes.</dd></dl>
 <dl class="exception"><dt>Exceptions</dt><dd>
   <table class="exception">
-    <tr><td class="paramname">&lt;tt&gt;std::runtime_error&lt;/tt&gt;</td><td>if the chopped graph does not have each piece of the plan as a node of the right length. The graph is left chopped. </td></tr>
+    <tr><td class="paramname">&lt;tt&gt;std::runtime_error&lt;/tt&gt;</td><td>if the chopped graph does not have each piece of the plan as a node of the right length, or if the ID of a piece in the chopped graph is not a 32-bit unsigned integer. The graph is left chopped. </td></tr>
   </table>
   </dd>
 </dl>
@@ -14543,8 +14545,8 @@ template&lt;typename AnnotationType &gt; </div>
 
 </div>
 </div>
-<a id="aa08e39c28bc9a21e3e49cea1c1aefc5d"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#aa08e39c28bc9a21e3e49cea1c1aefc5d">&#9670;&nbsp;</a></span>graph_to_gfa()</h2>
+<a id="a62b3d960e6b8de51c5e509ae93ec41d4"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a62b3d960e6b8de51c5e509ae93ec41d4">&#9670;&nbsp;</a></span>graph_to_gfa()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -14577,7 +14579,13 @@ template&lt;typename AnnotationType &gt; </div>
           <td class="paramkey"></td>
           <td></td>
           <td class="paramtype">bool&#160;</td>
-          <td class="paramname"><em>use_w_lines</em> = <code>true</code>&#160;</td>
+          <td class="paramname"><em>use_w_lines</em> = <code>true</code>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">size_t&#160;</td>
+          <td class="paramname"><em>threads</em> = <code>1</code>&#160;</td>
         </tr>
         <tr>
           <td></td>
@@ -14587,7 +14595,7 @@ template&lt;typename AnnotationType &gt; </div>
       </table>
 </div><div class="memdoc">
 <p>Serialize the given graph to the given output in GFA format.</p>
-<p>This effectively calls <a class="el" href="namespacevg.html#a6d1ca4080e154a81d33534876abdf1ca">write_gfa_header()</a>, <a class="el" href="namespacevg.html#a15814ad96e8f1eff2aef7675eaaf4c40">write_gfa_nodes()</a>, <a class="el" href="namespacevg.html#a2705f6e823b933ef3216963dd8d2e517">write_gfa_edges()</a>, and <a class="el" href="namespacevg.html#a1376a13ec317c1d8a00a4e53c58259a2">write_gfa_paths()</a> with the given arguments. See the documentation of those functions for further details. </p>
+<p>This effectively calls <a class="el" href="namespacevg.html#a6d1ca4080e154a81d33534876abdf1ca">write_gfa_header()</a>, <a class="el" href="namespacevg.html#a15814ad96e8f1eff2aef7675eaaf4c40">write_gfa_nodes()</a>, <a class="el" href="namespacevg.html#a2705f6e823b933ef3216963dd8d2e517">write_gfa_edges()</a>, and <a class="el" href="namespacevg.html#afc3847d865690b41c66b315b915c7c07">write_gfa_paths()</a> with the given arguments. See the documentation of those functions for further details. </p>
 
 </div>
 </div>
@@ -16863,8 +16871,8 @@ template&lt;typename T , typename U &gt; </div>
 
 </div>
 </div>
-<a id="af83417b41cb483c6cad692b718c2bc02"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#af83417b41cb483c6cad692b718c2bc02">&#9670;&nbsp;</a></span>load_gbwtgraph()</h2>
+<a id="a251548a5f56aa82f354fd77d22139689"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a251548a5f56aa82f354fd77d22139689">&#9670;&nbsp;</a></span>load_gbwtgraph()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -16878,6 +16886,12 @@ template&lt;typename T , typename U &gt; </div>
         <tr>
           <td class="paramkey"></td>
           <td></td>
+          <td class="paramtype">gbwt::GBWT &amp;&#160;</td>
+          <td class="paramname"><em>index</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
           <td class="paramtype">const std::string &amp;&#160;</td>
           <td class="paramname"><em>filename</em>, </td>
         </tr>
@@ -16885,7 +16899,7 @@ template&lt;typename T , typename U &gt; </div>
           <td class="paramkey"></td>
           <td></td>
           <td class="paramtype">bool&#160;</td>
-          <td class="paramname"><em>show_progress</em> = <code>false</code>&#160;</td>
+          <td class="paramname"><em>show_progress</em>&#160;</td>
         </tr>
         <tr>
           <td></td>
@@ -16894,7 +16908,8 @@ template&lt;typename T , typename U &gt; </div>
         </tr>
       </table>
 </div><div class="memdoc">
-<p>Load GBWTGraph from the file. NOTE: Call <code>graph.set_gbwt()</code> afterwards with the appropriate GBWT index. </p>
+
+<p>Load GBWTGraph from the file and associate it with the given GBWT index. </p>
 
 </div>
 </div>
@@ -23751,6 +23766,7 @@ template&lt;typename Iterator &gt; </div>
 <dl class="exception"><dt>Exceptions</dt><dd>
   <table class="exception">
     <tr><td class="paramname">&lt;tt&gt;std::invalid_argument&lt;/tt&gt;</td><td>if the parameters cannot be used.</td></tr>
+    <tr><td class="paramname">&lt;tt&gt;std::runtime_error&lt;/tt&gt;</td><td>if the ID or the length of a node to be chopped is not a 32-bit unsigned integer, or if there are 2^32 or more pieces.</td></tr>
   </table>
   </dd>
 </dl>
@@ -26425,7 +26441,8 @@ template&lt;class T1 , class T2 &gt; </div>
         </tr>
       </table>
 </div><div class="memdoc">
-<p>Returns the fingerprint of the entire sequence, as computed by <code><a class="el" href="classvg_1_1SubstringFingerprinter.html">SubstringFingerprinter</a></code>. </p>
+<p>Returns the fingerprint of the sequence.</p>
+<p>The fingerprint of a sequence <code>s</code> of length <code>n</code> is the polynomial <code>s[0] * B^(n-1) + ... + s[n-1]</code> modulo the prime <code>2^61 - 1</code>, for a fixed base <code>B</code>. Two different sequences of length at most <code>n</code> have the same fingerprint with probability at most <code>n / 2^61</code>. </p>
 
 </div>
 </div>
@@ -32478,7 +32495,7 @@ template&lt;typename T &gt; </div>
 </div><div class="memdoc">
 <p>Write a GFA header line of a GFA 1.1 file for the given graph.</p>
 <p>Reference samples will be listed in the RS tag. Reference sense paths included in rgfa_paths will not be included, unless include_rgfa_paths is set.</p>
-<dl class="section note"><dt>Note</dt><dd>Pass <a class="el" href="namespacevg.html#a1376a13ec317c1d8a00a4e53c58259a2">write_gfa_paths()</a> the same rgfa_paths and include_rgfa_paths arguments, so that the RS tag matches the paths written. </dd></dl>
+<dl class="section note"><dt>Note</dt><dd>Pass <a class="el" href="namespacevg.html#afc3847d865690b41c66b315b915c7c07">write_gfa_paths()</a> the same rgfa_paths and include_rgfa_paths arguments, so that the RS tag matches the paths written. </dd></dl>
 
 </div>
 </div>
@@ -32524,8 +32541,8 @@ template&lt;typename T &gt; </div>
 
 </div>
 </div>
-<a id="a1376a13ec317c1d8a00a4e53c58259a2"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a1376a13ec317c1d8a00a4e53c58259a2">&#9670;&nbsp;</a></span>write_gfa_paths()</h2>
+<a id="afc3847d865690b41c66b315b915c7c07"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#afc3847d865690b41c66b315b915c7c07">&#9670;&nbsp;</a></span>write_gfa_paths()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -32558,7 +32575,13 @@ template&lt;typename T &gt; </div>
           <td class="paramkey"></td>
           <td></td>
           <td class="paramtype">bool&#160;</td>
-          <td class="paramname"><em>use_w_lines</em> = <code>true</code>&#160;</td>
+          <td class="paramname"><em>use_w_lines</em> = <code>true</code>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">size_t&#160;</td>
+          <td class="paramname"><em>threads</em> = <code>1</code>&#160;</td>
         </tr>
         <tr>
           <td></td>
@@ -32567,9 +32590,10 @@ template&lt;typename T &gt; </div>
         </tr>
       </table>
 </div><div class="memdoc">
-<p>Write the paths of the given graph as GFA lines, sorted by name.</p>
-<p><a class="el" href="classvg_1_1Paths.html">Paths</a> included in rgfa_paths are skipped, unless include_rgfa_paths is set. Each path is written either as a path (P) or a walk (W) line, depending on use_w_lines. Generic paths and paths with a nonzero phase block are always written as P lines.</p>
-<dl class="section note"><dt>Note</dt><dd>Pass <a class="el" href="namespacevg.html#a6d1ca4080e154a81d33534876abdf1ca">write_gfa_header()</a> the same rgfa_paths and rgfa_pline, so that its RS tag matches the paths written. </dd></dl>
+<p>Write the paths of the given graph as GFA lines.</p>
+<p><a class="el" href="classvg_1_1Paths.html">Paths</a> included in rgfa_paths are skipped, unless include_rgfa_paths is set. Each path is written either as a path (P) or a walk (W) line, depending on use_w_lines. Generic paths and paths with a nonzero phase block are always written as P lines. All P lines come before all W lines, and each kind is sorted by name.</p>
+<p>The output is the same for any number of threads. A threads value of 0 or 1 means one thread. With more threads, the graph must allow several threads to read its paths at the same time. Then at most two batches of lines are in memory at once. Each covers up to about 10 million path steps per thread, or a single longer path.</p>
+<dl class="section note"><dt>Note</dt><dd>Pass <a class="el" href="namespacevg.html#a6d1ca4080e154a81d33534876abdf1ca">write_gfa_header()</a> the same rgfa_paths and include_rgfa_paths, so that its RS tag matches the paths written. </dd></dl>
 
 </div>
 </div>
@@ -32665,6 +32689,29 @@ template&lt;class StringLike &gt; </div>
         </tr>
       </table>
 </div><div class="memdoc">
+
+</div>
+</div>
+<a id="ab48cab2d38ecd85a545f20d5dcfac4f1"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ab48cab2d38ecd85a545f20d5dcfac4f1">&#9670;&nbsp;</a></span>PATH_STEPS_PER_THREAD_IN_BATCH</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">constexpr size_t vg::PATH_STEPS_PER_THREAD_IN_BATCH = 10 * 1000 * 1000</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">constexpr</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The batch cost limit per thread for build_and_write_in_order(), in path steps. The lines of 10 million steps take about 100 to 200 MB. </p>
 
 </div>
 </div>

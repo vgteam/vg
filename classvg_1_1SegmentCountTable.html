@@ -76,9 +76,6 @@ $(function() {
 </div><!--header-->
 <div class="contents">
 
-<p>A map from segment fingerprints to their occurrence counts.  
- <a href="classvg_1_1SegmentCountTable.html#details">More...</a></p>
-
 <p><code>#include &lt;dedup_internal.hpp&gt;</code></p>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="nested-classes"></a>
@@ -89,26 +86,25 @@ Classes</h2></td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="pub-methods"></a>
 Public Member Functions</h2></td></tr>
-<tr class="memitem:aefd4b5c5d658e3809c0e5b925c314765"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1SegmentCountTable.html#aefd4b5c5d658e3809c0e5b925c314765">SegmentCountTable</a> (std::vector&lt; std::uint64_t &gt; fingerprints)</td></tr>
-<tr class="separator:aefd4b5c5d658e3809c0e5b925c314765"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a83c933062282a88cd14df0ae5b6d283e"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1SegmentCountTable.html#a83c933062282a88cd14df0ae5b6d283e">SegmentCountTable</a> (std::vector&lt; std::vector&lt; std::uint64_t &gt;&gt; fingerprints)</td></tr>
+<tr class="separator:a83c933062282a88cd14df0ae5b6d283e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ab2651edf3bc899e4979fa8a11901c613"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1SegmentCountTable.html#ab2651edf3bc899e4979fa8a11901c613">count</a> (std::uint64_t fingerprint) const</td></tr>
-<tr class="memdesc:ab2651edf3bc899e4979fa8a11901c613"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns the number of occurrences of the segment with this fingerprint.  <a href="classvg_1_1SegmentCountTable.html#ab2651edf3bc899e4979fa8a11901c613">More...</a><br /></td></tr>
 <tr class="separator:ab2651edf3bc899e4979fa8a11901c613"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a8f1f4b994f0ba5bd6e7504d4e4536933"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1SegmentCountTable.html#a8f1f4b994f0ba5bd6e7504d4e4536933">size</a> () const</td></tr>
-<tr class="memdesc:a8f1f4b994f0ba5bd6e7504d4e4536933"><td class="mdescLeft">&#160;</td><td class="mdescRight">Return the number of distinct fingerprints.  <a href="classvg_1_1SegmentCountTable.html#a8f1f4b994f0ba5bd6e7504d4e4536933">More...</a><br /></td></tr>
+<tr class="memdesc:a8f1f4b994f0ba5bd6e7504d4e4536933"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns the number of fingerprints that occur at least twice.  <a href="classvg_1_1SegmentCountTable.html#a8f1f4b994f0ba5bd6e7504d4e4536933">More...</a><br /></td></tr>
 <tr class="separator:a8f1f4b994f0ba5bd6e7504d4e4536933"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="pri-attribs"></a>
 Private Attributes</h2></td></tr>
 <tr class="memitem:a90d51a4cb99a675b5427876921235d74"><td class="memItemLeft" align="right" valign="top">std::vector&lt; <a class="el" href="structvg_1_1SegmentCountTable_1_1Entry.html">Entry</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1SegmentCountTable.html#a90d51a4cb99a675b5427876921235d74">entries</a></td></tr>
-<tr class="memdesc:a90d51a4cb99a675b5427876921235d74"><td class="mdescLeft">&#160;</td><td class="mdescRight">One entry for each distinct fingerprint, in sorted order.  <a href="classvg_1_1SegmentCountTable.html#a90d51a4cb99a675b5427876921235d74">More...</a><br /></td></tr>
 <tr class="separator:a90d51a4cb99a675b5427876921235d74"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
-<div class="textblock"><p>A map from segment fingerprints to their occurrence counts. </p>
+<div class="textblock"><p>A map from the fingerprints of the segments that occur at least twice to their occurrence counts.</p>
+<p>Most segments occur once, and the table leaves them out to save memory. </p>
 </div><h2 class="groupheader">Constructor &amp; Destructor Documentation</h2>
-<a id="aefd4b5c5d658e3809c0e5b925c314765"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#aefd4b5c5d658e3809c0e5b925c314765">&#9670;&nbsp;</a></span>SegmentCountTable()</h2>
+<a id="a83c933062282a88cd14df0ae5b6d283e"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a83c933062282a88cd14df0ae5b6d283e">&#9670;&nbsp;</a></span>SegmentCountTable()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -119,7 +115,7 @@ Private Attributes</h2></td></tr>
         <tr>
           <td class="memname">vg::SegmentCountTable::SegmentCountTable </td>
           <td>(</td>
-          <td class="paramtype">std::vector&lt; std::uint64_t &gt;&#160;</td>
+          <td class="paramtype">std::vector&lt; std::vector&lt; std::uint64_t &gt;&gt;&#160;</td>
           <td class="paramname"><em>fingerprints</em></td><td>)</td>
           <td></td>
         </tr>
@@ -130,7 +126,7 @@ Private Attributes</h2></td></tr>
   </tr>
 </table>
 </div><div class="memdoc">
-<p>Builds the mapping from an arbitrary list of fingerprints. The list will be sorted using multiple OpenMP threads. </p>
+<p>Builds the table from lists of fingerprints in any order, using OpenMP threads. Each list is sorted by a single thread. </p>
 
 </div>
 </div>
@@ -150,8 +146,7 @@ Private Attributes</h2></td></tr>
         </tr>
       </table>
 </div><div class="memdoc">
-
-<p>Returns the number of occurrences of the segment with this fingerprint. </p>
+<p>Returns the number of occurrences of the segment with this fingerprint, if it occurs at least twice, or 0 otherwise. </p>
 
 </div>
 </div>
@@ -178,7 +173,7 @@ Private Attributes</h2></td></tr>
 </table>
 </div><div class="memdoc">
 
-<p>Return the number of distinct fingerprints. </p>
+<p>Returns the number of fingerprints that occur at least twice. </p>
 
 </div>
 </div>
@@ -202,8 +197,7 @@ Private Attributes</h2></td></tr>
   </tr>
 </table>
 </div><div class="memdoc">
-
-<p>One entry for each distinct fingerprint, in sorted order. </p>
+<p>One entry for each fingerprint that occurs at least twice, in sorted order. </p>
 
 </div>
 </div>

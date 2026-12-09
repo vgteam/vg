@@ -64,7 +64,7 @@ var searchData=
   ['base_5fpath_5flength_502',['base_path_length',['../structvg_1_1SequenceDictionaryEntry.html#a6a8d070c50fe5b104ac156ae845ae8a9',1,'vg::SequenceDictionaryEntry']]],
   ['base_5fpath_5fname_503',['base_path_name',['../structvg_1_1SequenceDictionaryEntry.html#a8cd3809ee933e405a7f2c849a1d55712',1,'vg::SequenceDictionaryEntry']]],
   ['base_5fpileup_504',['base_pileup',['../structvg_1_1NodePileup.html#a7ce88a430f079f1d72f96659edeb02de',1,'vg::NodePileup']]],
-  ['base_5fpowers_505',['base_powers',['../classvg_1_1SubstringFingerprinter.html#aa291dddba6a8350ad867933f861ffbf9',1,'vg::SubstringFingerprinter']]],
+  ['base_5fpowers_505',['base_powers',['../classvg_1_1CutCandidateSet.html#a17a9091ecac518fe2e05fa266745c00f',1,'vg::CutCandidateSet']]],
   ['base_5fseed_5flength_506',['base_seed_length',['../classvg_1_1algorithms_1_1Anchor.html#ad4b06c8a50ada7e74cb7a5fd3bedd186',1,'vg::algorithms::Anchor']]],
   ['basealigner_507',['BaseAligner',['../classvg_1_1BaseAligner.html',1,'vg']]],
   ['baseargspec_508',['BaseArgSpec',['../structvg_1_1subcommand_1_1BaseArgSpec.html#a429ce67ad4ce117a20f5bc7c1ba328c2',1,'vg::subcommand::BaseArgSpec::BaseArgSpec(const std::string &amp;option, const std::string &amp;help)'],['../structvg_1_1subcommand_1_1BaseArgSpec.html#a3f0488ffa39f25e9cb34c99669a5976b',1,'vg::subcommand::BaseArgSpec::BaseArgSpec(const std::string &amp;option, char short_option, const std::string &amp;help)'],['../structvg_1_1subcommand_1_1BaseArgSpec.html',1,'vg::subcommand::BaseArgSpec&lt; Receiver &gt;']]],

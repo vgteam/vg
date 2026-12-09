@@ -5,7 +5,7 @@
 <meta http-equiv="X-UA-Compatible" content="IE=9"/>
 <meta name="generator" content="Doxygen 1.9.1"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>vg: src/io/register_loader_saver_gbwtgraph.cpp File Reference</title>
+<title>vg: vg::PieceDirectory::Entry Struct Reference</title>
 <link href="tabs.css" rel="stylesheet" type="text/css"/>
 <script type="text/javascript" src="jquery.js"></script>
 <script type="text/javascript" src="dynsections.js"></script>
@@ -62,37 +62,65 @@ $(function() {
 
 <div id="nav-path" class="navpath">
   <ul>
-<li class="navelem"><a class="el" href="dir_68267d1309a1af8e8297ef4c3efbcdba.html">src</a></li><li class="navelem"><a class="el" href="dir_c184e51c84f2c3f0345bbc8a0d75d3e1.html">io</a></li>  </ul>
+<li class="navelem"><a class="el" href="namespacevg.html">vg</a></li><li class="navelem"><a class="el" href="classvg_1_1PieceDirectory.html">PieceDirectory</a></li><li class="navelem"><a class="el" href="structvg_1_1PieceDirectory_1_1Entry.html">Entry</a></li>  </ul>
 </div>
 </div><!-- top -->
 <div class="header">
   <div class="summary">
-<a href="#namespaces">Namespaces</a> &#124;
-<a href="#func-members">Functions</a>  </div>
+<a href="#pub-attribs">Public Attributes</a> &#124;
+<a href="structvg_1_1PieceDirectory_1_1Entry-members.html">List of all members</a>  </div>
   <div class="headertitle">
-<div class="title">register_loader_saver_gbwtgraph.cpp File Reference</div>  </div>
+<div class="title">vg::PieceDirectory::Entry Struct Reference</div>  </div>
 </div><!--header-->
 <div class="contents">
-<div class="textblock"><code>#include &lt;<a class="el" href="registry_8hpp.html">vg/io/registry.hpp</a>&gt;</code><br />
-<code>#include &quot;<a class="el" href="register__loader__saver__gbwtgraph_8hpp.html">register_loader_saver_gbwtgraph.hpp</a>&quot;</code><br />
-<code>#include &lt;gbwtgraph/gbwtgraph.h&gt;</code><br />
-<code>#include &lt;arpa/inet.h&gt;</code><br />
-</div><table class="memberdecls">
-<tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="namespaces"></a>
-Namespaces</h2></td></tr>
-<tr class="memitem:namespacevg"><td class="memItemLeft" align="right" valign="top"> &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html">vg</a></td></tr>
-<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:namespacevg_1_1io"><td class="memItemLeft" align="right" valign="top"> &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html">vg::io</a></td></tr>
-<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
-</table><table class="memberdecls">
-<tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="func-members"></a>
-Functions</h2></td></tr>
-<tr class="memitem:a6143362abf3060042589f1ffb22ff498"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1io.html#a6143362abf3060042589f1ffb22ff498">vg::io::register_loader_saver_gbwtgraph</a> ()</td></tr>
-<tr class="separator:a6143362abf3060042589f1ffb22ff498"><td class="memSeparator" colspan="2">&#160;</td></tr>
+
+<p>A node of the chopped graph and the location of its piece.  
+ <a href="structvg_1_1PieceDirectory_1_1Entry.html#details">More...</a></p>
+
+<p><code>#include &lt;dedup.hpp&gt;</code></p>
+<table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="pub-attribs"></a>
+Public Attributes</h2></td></tr>
+<tr class="memitem:af3d2fcf3090baf1a821ca2bc5fbbed8f"><td class="memItemLeft" align="right" valign="top">std::uint32_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1PieceDirectory_1_1Entry.html#af3d2fcf3090baf1a821ca2bc5fbbed8f">node</a></td></tr>
+<tr class="separator:af3d2fcf3090baf1a821ca2bc5fbbed8f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab793023118118813b878d1a01b0c4227"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structvg_1_1PieceLocation.html">PieceLocation</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1PieceDirectory_1_1Entry.html#ab793023118118813b878d1a01b0c4227">piece</a></td></tr>
+<tr class="separator:ab793023118118813b878d1a01b0c4227"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
-<div class="textblock"><p>Defines IO for GBWTGraph from stream files. </p>
-</div></div><!-- contents -->
+<div class="textblock"><p>A node of the chopped graph and the location of its piece. </p>
+</div><h2 class="groupheader">Member Data Documentation</h2>
+<a id="af3d2fcf3090baf1a821ca2bc5fbbed8f"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#af3d2fcf3090baf1a821ca2bc5fbbed8f">&#9670;&nbsp;</a></span>node</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::uint32_t vg::PieceDirectory::Entry::node</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+</div>
+</div>
+<a id="ab793023118118813b878d1a01b0c4227"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ab793023118118813b878d1a01b0c4227">&#9670;&nbsp;</a></span>piece</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname"><a class="el" href="structvg_1_1PieceLocation.html">PieceLocation</a> vg::PieceDirectory::Entry::piece</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+</div>
+</div>
+<hr/>The documentation for this struct was generated from the following file:<ul>
+<li>src/<a class="el" href="dedup_8hpp.html">dedup.hpp</a></li>
+</ul>
+</div><!-- contents -->
 <!-- HTML footer for doxygen 1.8.9.1-->
 <!-- start footer part -->
 <hr class="footer"/><address class="footer"><small>

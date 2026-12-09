@@ -67,8 +67,10 @@ $(function() {
 </div><!-- top -->
 <div class="header">
   <div class="summary">
+<a href="#nested-classes">Classes</a> &#124;
 <a href="#namespaces">Namespaces</a> &#124;
-<a href="#func-members">Functions</a>  </div>
+<a href="#func-members">Functions</a> &#124;
+<a href="#var-members">Variables</a>  </div>
   <div class="headertitle">
 <div class="title">gfa.cpp File Reference</div>  </div>
 </div><!--header-->
@@ -76,9 +78,15 @@ $(function() {
 <div class="textblock"><code>#include &quot;<a class="el" href="gfa_8hpp.html">gfa.hpp</a>&quot;</code><br />
 <code>#include &quot;<a class="el" href="utility_8hpp.html">utility.hpp</a>&quot;</code><br />
 <code>#include &quot;<a class="el" href="path_8hpp.html">path.hpp</a>&quot;</code><br />
+<code>#include &quot;../artifacts/ordered_parallel_output.hpp&quot;</code><br />
 <code>#include &lt;sstream&gt;</code><br />
 <code>#include &lt;gbwtgraph/utils.h&gt;</code><br />
 </div><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="nested-classes"></a>
+Classes</h2></td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1GFAWalk.html">vg::GFAWalk</a></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="namespaces"></a>
 Namespaces</h2></td></tr>
 <tr class="memitem:namespacevg"><td class="memItemLeft" align="right" valign="top"> &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html">vg</a></td></tr>
@@ -86,16 +94,21 @@ Namespaces</h2></td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="func-members"></a>
 Functions</h2></td></tr>
-<tr class="memitem:aa08e39c28bc9a21e3e49cea1c1aefc5d"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#aa08e39c28bc9a21e3e49cea1c1aefc5d">vg::graph_to_gfa</a> (const PathHandleGraph *graph, ostream &amp;out, const set&lt; string &gt; &amp;rgfa_paths, bool include_rgfa_paths, bool use_w_lines)</td></tr>
-<tr class="separator:aa08e39c28bc9a21e3e49cea1c1aefc5d"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a62b3d960e6b8de51c5e509ae93ec41d4"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a62b3d960e6b8de51c5e509ae93ec41d4">vg::graph_to_gfa</a> (const PathHandleGraph *graph, ostream &amp;out, const set&lt; string &gt; &amp;rgfa_paths, bool include_rgfa_paths, bool use_w_lines, size_t threads)</td></tr>
+<tr class="separator:a62b3d960e6b8de51c5e509ae93ec41d4"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a6d1ca4080e154a81d33534876abdf1ca"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a6d1ca4080e154a81d33534876abdf1ca">vg::write_gfa_header</a> (const PathHandleGraph *graph, ostream &amp;out, const set&lt; string &gt; &amp;rgfa_paths, bool include_rgfa_paths)</td></tr>
 <tr class="separator:a6d1ca4080e154a81d33534876abdf1ca"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a15814ad96e8f1eff2aef7675eaaf4c40"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a15814ad96e8f1eff2aef7675eaaf4c40">vg::write_gfa_nodes</a> (const PathHandleGraph *graph, ostream &amp;out, const set&lt; string &gt; &amp;rgfa_paths)</td></tr>
 <tr class="separator:a15814ad96e8f1eff2aef7675eaaf4c40"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a2705f6e823b933ef3216963dd8d2e517"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a2705f6e823b933ef3216963dd8d2e517">vg::write_gfa_edges</a> (const HandleGraph *graph, ostream &amp;out)</td></tr>
 <tr class="separator:a2705f6e823b933ef3216963dd8d2e517"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a1376a13ec317c1d8a00a4e53c58259a2"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a1376a13ec317c1d8a00a4e53c58259a2">vg::write_gfa_paths</a> (const PathHandleGraph *graph, ostream &amp;out, const set&lt; string &gt; &amp;rgfa_paths, bool include_rgfa_paths, bool use_w_lines)</td></tr>
-<tr class="separator:a1376a13ec317c1d8a00a4e53c58259a2"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:afc3847d865690b41c66b315b915c7c07"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#afc3847d865690b41c66b315b915c7c07">vg::write_gfa_paths</a> (const PathHandleGraph *graph, ostream &amp;out, const set&lt; string &gt; &amp;rgfa_paths, bool include_rgfa_paths, bool use_w_lines, size_t threads)</td></tr>
+<tr class="separator:afc3847d865690b41c66b315b915c7c07"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="var-members"></a>
+Variables</h2></td></tr>
+<tr class="memitem:ab48cab2d38ecd85a545f20d5dcfac4f1"><td class="memItemLeft" align="right" valign="top">constexpr size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#ab48cab2d38ecd85a545f20d5dcfac4f1">vg::PATH_STEPS_PER_THREAD_IN_BATCH</a> = 10 * 1000 * 1000</td></tr>
+<tr class="separator:ab48cab2d38ecd85a545f20d5dcfac4f1"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 </div><!-- contents -->
 <!-- HTML footer for doxygen 1.8.9.1-->
