@@ -13,6 +13,8 @@
 #include <stdexcept>
 #include <unordered_set>
 
+#include <omp.h>
+
 namespace vg {
 
 using namespace std;
@@ -277,23 +279,66 @@ const SnarlManager& without_unary_snarls(const SnarlManager& manager) {
 SnarlManagerDecomposition::NodeDirectory::NodeDirectory(const SnarlManager& manager, const HandleGraph& graph) :
     manager(manager) {
     // The shallow contents of a snarl are the chain nodes of its child chains
-    // and its free nodes.
+    // and its free nodes. Finding a snarl's contents, and whether each node
+    // of them is a chain node, reads the manager and the graph only, so the
+    // snarls are searched on threads: each thread lists the nodes in no chain
+    // it finds, with the number of the snarl and the node's place in its
+    // contents. The lists are then gone through in the order of the snarls,
+    // so that a node goes to the first snarl that holds it, as when the
+    // snarls are searched one after another.
+    vector<const Snarl*> all_snarls;
     manager.for_each_snarl_unindexed([&](const Snarl* snarl) {
-        for (const id_t& id : manager.shallow_contents(snarl, graph, false).first) {
-            if (!chain_position(id) && !free_node_snarls.contains(id)) {
-                free_node_snarls[id] = snarl;
-                free_nodes_by_snarl[snarl].push_back(id);
-            }
-        }
+        all_snarls.push_back(snarl);
     });
-    // Each node in no chain and no snarl is a free node of the root.
+    struct Found {
+        size_t snarl;
+        size_t place;
+        id_t id;
+    };
+    vector<vector<Found>> found(max(1, omp_get_max_threads()));
+#pragma omp parallel for schedule(dynamic, 4096)
+    for (size_t i = 0; i < all_snarls.size(); ++i) {
+        vector<Found>& mine = found[omp_get_thread_num()];
+        size_t place = 0;
+        for (const id_t& id : manager.shallow_contents(all_snarls[i], graph, false).first) {
+            if (!chain_position(id)) {
+                mine.push_back(Found{i, place, id});
+            }
+            ++place;
+        }
+    }
+    vector<Found> in_order;
+    for (vector<Found>& mine : found) {
+        in_order.insert(in_order.end(), mine.begin(), mine.end());
+        vector<Found>().swap(mine);
+    }
+    std::ranges::sort(in_order, [](const Found& a, const Found& b) {
+        return a.snarl != b.snarl ? a.snarl < b.snarl : a.place < b.place;
+    });
+    for (const Found& node : in_order) {
+        if (!free_node_snarls.contains(node.id)) {
+            free_node_snarls[node.id] = all_snarls[node.snarl];
+            free_nodes_by_snarl[all_snarls[node.snarl]].push_back(node.id);
+        }
+    }
+    // Each node in no chain and no snarl is a free node of the root. Whether
+    // a node is in a chain is asked on threads; the root's nodes are sorted
+    // below, so the order they are found in does not matter.
+    vector<vector<nid_t>> unchained(max(1, omp_get_max_threads()));
     graph.for_each_handle([&](const handle_t& handle) {
         nid_t id = graph.get_id(handle);
-        if (!chain_position(id) && !free_node_snarls.contains(id)) {
-            free_node_snarls[id] = nullptr;
-            free_nodes_by_snarl[nullptr].push_back(id);
+        if (!chain_position(id)) {
+            unchained[omp_get_thread_num()].push_back(id);
         }
-    });
+    }, true);
+    for (const vector<nid_t>& mine : unchained) {
+        for (const nid_t& id : mine) {
+            if (!free_node_snarls.contains(id)) {
+                free_node_snarls[id] = nullptr;
+                free_nodes_by_snarl[nullptr].push_back(id);
+            }
+        }
+    }
     for (auto& [snarl, nodes] : free_nodes_by_snarl) {
         std::ranges::sort(nodes);
     }
@@ -354,30 +399,73 @@ bool SnarlManagerDecomposition::TraversalSet::contains(endpoint_t start, endpoin
 ////////////////////////////////////////////////////////////////////////////
 
 SnarlManagerDecomposition::TraversalSurvey::TraversalSurvey(const SnarlManager& manager, const HandleGraph& graph,
-                                                            const NodeDirectory& directory) {
+                                                            const NodeDirectory& directory) :
+    manager(&manager), snarls((size_t)manager.num_snarls()) {
     Surveyor surveyor(manager, graph, directory, *this);
 
-    // Survey children before parents. In reverse preorder, every snarl comes
-    // after the snarls inside it, and the child chains of a snarl hold only
-    // snarls inside it. The top-level chains go last.
+    // Survey children before parents: the survey of a chain reads those of
+    // its snarls, and the survey of a snarl those of its child chains. The
+    // snarls are taken by their depth in the snarl tree, the deepest first.
+    // At each depth the child chains of the snarls are surveyed, and then the
+    // snarls, each on threads: a survey reads only the surveys of deeper
+    // snarls and of the chains just done, and none is added while threads
+    // read. The top-level chains go last.
     vector<const Snarl*> preorder;
     manager.for_each_snarl_preorder([&preorder](const Snarl* snarl) {
         preorder.push_back(snarl);
     });
-    for (auto it = preorder.rbegin(); it != preorder.rend(); ++it) {
-        for (const Chain& chain : manager.chains_of(*it)) {
-            chains[&chain] = surveyor.survey_chain(chain);
+    vector<uint32_t> depths(preorder.size(), 0);
+    uint32_t deepest = 0;
+#pragma omp parallel for schedule(dynamic, 4096) reduction(max : deepest)
+    for (size_t i = 0; i < preorder.size(); ++i) {
+        uint32_t depth = 0;
+        for (const Snarl* parent = manager.parent_of(preorder[i]); parent != nullptr;
+             parent = manager.parent_of(parent)) {
+            ++depth;
         }
-        snarls[*it] = surveyor.survey_snarl(*it);
+        depths[i] = depth;
+        deepest = max(deepest, depth);
     }
+    vector<vector<const Snarl*>> by_depth(preorder.empty() ? 0 : (size_t)deepest + 1);
+    for (size_t i = 0; i < preorder.size(); ++i) {
+        by_depth[depths[i]].push_back(preorder[i]);
+    }
+    vector<uint32_t>().swap(depths);
+    auto survey_chains = [&](const vector<const Chain*>& to_survey) {
+        vector<TraversalSet> surveyed(to_survey.size());
+#pragma omp parallel for schedule(dynamic, 1024)
+        for (size_t i = 0; i < to_survey.size(); ++i) {
+            surveyed[i] = surveyor.survey_chain(*to_survey[i]);
+        }
+        for (size_t i = 0; i < to_survey.size(); ++i) {
+            chains[to_survey[i]] = surveyed[i];
+        }
+    };
+    for (size_t depth = by_depth.size(); depth-- > 0;) {
+        const vector<const Snarl*>& level = by_depth[depth];
+        vector<const Chain*> child_chains;
+        for (const Snarl* snarl : level) {
+            for (const Chain& chain : manager.chains_of(snarl)) {
+                child_chains.push_back(&chain);
+            }
+        }
+        survey_chains(child_chains);
+        // Each snarl has an entry of its own, so the threads write them as they go.
+#pragma omp parallel for schedule(dynamic, 4096)
+        for (size_t i = 0; i < level.size(); ++i) {
+            snarls[manager.snarl_number(level[i])] = surveyor.survey_snarl(level[i]);
+        }
+    }
+    vector<const Chain*> top_chains;
     for (const Chain& chain : manager.chains_of(nullptr)) {
-        chains[&chain] = surveyor.survey_chain(chain);
+        top_chains.push_back(&chain);
     }
+    survey_chains(top_chains);
 }
 
 const SnarlManagerDecomposition::TraversalSet&
 SnarlManagerDecomposition::TraversalSurvey::of_snarl(const Snarl* snarl) const {
-    return snarls.at(snarl);
+    return snarls.at(manager->snarl_number(snarl));
 }
 
 const SnarlManagerDecomposition::TraversalSet&

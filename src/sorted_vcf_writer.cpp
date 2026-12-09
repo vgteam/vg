@@ -383,28 +383,6 @@ void for_each_site_in(const SnarlDecomposition& sites, const net_handle_t& top,
     }
 }
 
-/// Call `visit` on every site of `sites`.
-///
-/// With `in_preorder`, call it on this thread, on each site before the sites inside it. Otherwise
-/// call it on several threads, one child of the root at a time, in any order.
-void for_each_site(const SnarlDecomposition& sites,
-                   const function<void(const net_handle_t&)>& visit, bool in_preorder) {
-    vector<net_handle_t> tops;
-    sites.for_each_child(sites.get_root(), [&](const net_handle_t& child) {
-        tops.push_back(child);
-    });
-    if (in_preorder) {
-        for (const net_handle_t& top : tops) {
-            for_each_site_in(sites, top, visit);
-        }
-        return;
-    }
-#pragma omp parallel for schedule(dynamic, 1)
-    for (size_t i = 0; i < tops.size(); ++i) {
-        for_each_site_in(sites, tops[i], visit);
-    }
-}
-
 /// Map each record name in `chrom_of_name` to the site that has it.
 ///
 /// A site's record can be written in either orientation, so each site is looked up by the ID of
@@ -426,30 +404,47 @@ index_sites_by_record_name(const SnarlDecomposition& sites,
             }
         }
     };
-    // Match the sites on several threads, each into a list of its own. The matches depend on the
-    // order of the sites only if two different sites match one name, and then we match again in
-    // preorder.
-    vector<vector<pair<const string*, net_handle_t>>> found(max(1, omp_get_max_threads()));
-    for_each_site(sites, [&](const net_handle_t& site) {
+    // Match the sites on several threads, one child of the root at a time, each thread into a
+    // list of its own. A match is kept with where the preorder visits its site: the number of
+    // the root's child it is under, and its number among the sites under that child, which each
+    // thread visits in preorder. So where two sites have one name, the one the preorder visits
+    // last can be picked without visiting the sites again on one thread.
+    struct Match {
+        const string* name;
+        net_handle_t site;
+        size_t top;
+        size_t rank;
+    };
+    vector<net_handle_t> tops;
+    sites.for_each_child(sites.get_root(), [&](const net_handle_t& child) {
+        tops.push_back(child);
+    });
+    vector<vector<Match>> found(max(1, omp_get_max_threads()));
+#pragma omp parallel for schedule(dynamic, 1)
+    for (size_t i = 0; i < tops.size(); ++i) {
         auto& mine = found[omp_get_thread_num()];
-        for_each_name(site, [&](const string& name) { mine.emplace_back(&name, site); });
-    }, false);
+        size_t rank = 0;
+        for_each_site_in(sites, tops[i], [&](const net_handle_t& site) {
+            for_each_name(site, [&](const string& name) {
+                mine.push_back(Match{&name, site, i, rank});
+            });
+            ++rank;
+        });
+    }
     unordered_map<string, net_handle_t> name_to_snarl;
     name_to_snarl.reserve(chrom_of_name.size());
-    bool ambiguous = false;
+    // Where the preorder visits the site each name has so far.
+    unordered_map<const string*, pair<size_t, size_t>> visited;
+    visited.reserve(chrom_of_name.size());
     for (const auto& thread_found : found) {
-        for (const auto& [name, site] : thread_found) {
-            auto [placed, inserted] = name_to_snarl.try_emplace(*name, site);
-            if (!inserted && placed->second != site) {
-                ambiguous = true;
+        for (const Match& match : thread_found) {
+            const pair<size_t, size_t> at{match.top, match.rank};
+            auto [seen, first] = visited.try_emplace(match.name, at);
+            if (first || seen->second <= at) {
+                seen->second = at;
+                name_to_snarl[*match.name] = match.site;
             }
         }
-    }
-    if (ambiguous) {
-        name_to_snarl.clear();
-        for_each_site(sites, [&](const net_handle_t& site) {
-            for_each_name(site, [&](const string& name) { name_to_snarl[name] = site; });
-        }, true);
     }
     return name_to_snarl;
 }

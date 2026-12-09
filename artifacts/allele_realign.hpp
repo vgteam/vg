@@ -7,6 +7,7 @@
  */
 
 #include <cstddef>
+#include <functional>
 #include <ostream>
 #include <map>
 #include <string>
@@ -18,12 +19,24 @@ namespace vg::multipass {
 
 using namespace std;
 
+/// One run of giraffe that `realign_reads` hands out: it aligns `reads` reads to one allele, on
+/// the threads it is given. The runs do not depend on one another.
+struct RealignTask {
+    size_t reads = 0;
+    function<void(size_t threads)> run;
+};
+
 /// How reads are aligned to new alleles.
 struct RealignParams {
     /// The vg binary that builds the indexes and runs giraffe.
     string vg;
-    /// The threads each program may use.
+    /// The threads each program may use, where `run_tasks` does not say otherwise.
     size_t threads = 4;
+    /// The most reads one run of giraffe aligns, or 0 for all the reads in one run.
+    size_t batch_reads = 0;
+    /// Run every task of the list, at once or not, and return once each has run. Without it,
+    /// each runs in turn on `threads` threads.
+    function<void(vector<RealignTask>& tasks)> run_tasks;
 };
 
 /// The reads of a region aligned to each of several alleles.
@@ -46,8 +59,10 @@ void write_read(ostream& out, const string& name, const string& sequence, const 
  * For each allele, a graph of one node holding the allele, and one path along it, is written,
  * its indexes are built and giraffe aligns the reads to it with the ONT preset, each with
  * `params.vg`, in a directory of its own made under TMPDIR, which is removed afterwards. The reads
- * are written in the order of their names, each under its number in that order, in batches of
- * 1,000, which bounds giraffe's memory; the alignments are given back their names.
+ * are written in the order of their names, each under its number in that order, and aligned in
+ * runs of giraffe of at most `params.batch_reads` reads each, which `params.run_tasks` runs; the
+ * alignments are given back their names. giraffe aligns a read the same way in any run and on any
+ * number of threads, so the alignments do not depend on the runs.
  *
  * A read with more than one record is not aligned. Each alignment's mapping quality is the lower
  * of the record's and giraffe's. Alleles that are the same are aligned to once.

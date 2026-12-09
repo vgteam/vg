@@ -8,6 +8,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace vg {
@@ -25,6 +26,9 @@ struct ExternalProgram {
     /// held. They are relative to `directory`, unless they begin with a slash.
     string stdout_file = "stdout.txt";
     string stderr_file = "stderr.txt";
+    /// Variables set in the program's environment, each in place of any of the same name. The
+    /// program gets the rest of this process's environment as it is.
+    vector<pair<string, string>> environment;
 };
 
 /// How a run of another program ended.

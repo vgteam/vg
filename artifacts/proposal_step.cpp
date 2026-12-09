@@ -1,8 +1,12 @@
 #include <algorithm>
+#include <memory>
 #include <numeric>
 #include <unordered_map>
 #include <unordered_set>
 
+#include <omp.h>
+
+#include "allele_likelihood.hpp"
 #include "proposal_step.hpp"
 #include "site_values.hpp"
 
@@ -366,26 +370,37 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
     // Assembly first, so that the sites that keep no assembled allele go to read consensus.
     vector<SiteProposals> assembled;
     if (assembly.enabled()) {
-        // Each assembled site is made and genotyped from its reads, fetched again, before read
-        // consensus is given the rest, so that a site that is not made goes to read consensus.
-        // A run is made as it is proposed, so that its sites are proposed one by one where it is
-        // not.
+        // Each assembled site is made and genotyped from its reads, fetched again, as its unit is
+        // finished and before read consensus is given the rest, so that a site that is not made
+        // goes to read consensus. A run is made as it is proposed, so that its sites are proposed
+        // one by one where it is not.
         AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
         const StringAlignerParams& aligner = consensus.get_options().consensus.aligner;
+        // Once a site is genotyped, each read of its region is held whole for each allele it was
+        // realigned to: they are let go, unless the GAF of the reads moved onto the rebuilt
+        // alleles is written, which needs them.
+        auto let_go = [&](SiteProposals& one) {
+            if (keep_realigned) {
+                return;
+            }
+            for (AlleleProposal& proposal : one.proposals) {
+                proposal.realigned.reset();
+            }
+            if (one.site) {
+                one.site->alleles.realigned.clear();
+            }
+        };
         auto build = [&](SiteProposals& one) {
-            calculator.set_counted_fetches(false);
             build_site(parts, splicer, dispatched.top_level, aligner, one);
-            calculator.set_counted_fetches(true);
+            let_go(one);
         };
         Selection selected = select(parts, splicer, consensus, assembly, nullptr, &dispatched);
+        // The units are finished on several threads at once, each making its sites, so the
+        // fetches count nothing for the whole of the proposer's work. The proposer fetches through
+        // the calculator only to make its sites.
+        calculator.set_counted_fetches(false);
         assembled = assembly.propose(parts, dispatched.candidates, std::move(selected.assembly),
                                      build);
-        calculator.set_counted_fetches(false);
-        for (SiteProposals& one : assembled) {
-            if (!one.site) {
-                build_site(parts, splicer, dispatched.top_level, aligner, one);
-            }
-        }
         calculator.set_counted_fetches(true);
         std::erase_if(assembled, [](const SiteProposals& one) { return !one.site; });
     }

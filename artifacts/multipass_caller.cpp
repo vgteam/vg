@@ -1111,6 +1111,8 @@ void MultiPassCaller::add_read_consensus_alleles() {
         StrandCalibration{std::max(regenotyping.temper, 0.0),
                           regenotyping.ceiling < 0.0 ? 1.0 : regenotyping.ceiling},
         regenotyping);
+    // The reads realigned to the assembled alleles are written again only with the GAF.
+    proposal_step.set_keep_realigned(!graph_out.gaf_path.empty());
     const size_t changed = proposal_step.run(read_consensus, assembly, read_consensus_parts());
     // The step fetched reads, which no later pass does.
     release_reads();

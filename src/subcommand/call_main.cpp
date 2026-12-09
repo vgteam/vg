@@ -2308,9 +2308,10 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
         logger.error() << "--assemble-alleles needs --read-phasing, which gives each read its strand"
                        << endl;
     }
-    const char* assembler = vg::multipass::AssemblyOptions::assembler;
-    if (opts.assembly.enabled && !vg::find_program(assembler)) {
-        logger.error() << "--assemble-alleles cannot find " << assembler << " on PATH" << endl;
+    if (opts.assembly.enabled) {
+        if (const optional<string> missing = opts.assembly.assembler->missing()) {
+            logger.error() << "--assemble-alleles cannot find " << *missing << endl;
+        }
     }
     if (opts.nested_calling && opts.linkage_weight <= 0.0) {
         turn_off_nested_calling(opts, "the linkage model, which needs haplotype enumeration "

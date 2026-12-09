@@ -4,6 +4,8 @@
 /// snarls, gains the consensus of the reads of a strand that disagree with what is called on
 /// it, and is called with it.
 
+#include <atomic>
+
 #include "../../src/unittest/catch.hpp"
 #include "../../src/alignment_scorer.hpp"
 #include "../allele_likelihood.hpp"
@@ -116,7 +118,8 @@ struct Called {
 Called call_graph(const function<void(bdsg::HashGraph&)>& make,
                   const vector<vector<nid_t>>& panel, const vector<Alignment>& reads,
                   const ReadConsensusOptions& options, bool flatten = false,
-                  bool assemble = false, bool per_strand = false) {
+                  bool assemble = false, bool per_strand = false,
+                  shared_ptr<const ReadAssembler> assembler = nullptr) {
     const vector<vector<nid_t>>& PANEL = panel;
     const bool consensus = options.enabled;
     bdsg::HashGraph graph;
@@ -188,6 +191,9 @@ Called call_graph(const function<void(bdsg::HashGraph&)>& make,
     settings.read_consensus = options;
     settings.assembly.enabled = assemble;
     settings.assembly.per_strand = per_strand;
+    if (assembler != nullptr) {
+        settings.assembly.assembler = assembler;
+    }
     settings.read_source = &source;
     caller.configure(settings);
     caller.add_header_lines();
@@ -736,11 +742,30 @@ TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with 
             reads.push_back(aln);
         }
     }
+    // The same assembly made by an assembler given in the options, in place of hifiasm: the
+    // contig as the one haplotype contig, or as the primary one of a strand's reads.
+    struct OneContigAssembler : ReadAssembler {
+        string contig;
+        mutable std::atomic<size_t> runs{0};
+        optional<string> missing() const override {
+            return std::nullopt;
+        }
+        Contigs assemble(const string&, const string&, int, bool haplotypes) const override {
+            ++runs;
+            Contigs made;
+            (haplotypes ? made.haplotypes[0] : made.primary).emplace_back("ctg1", contig);
+            return made;
+        }
+    };
+    auto given = make_shared<OneContigAssembler>();
+    given->contig = flank0 + "A" + inserted + flank1;
     ReadConsensusOptions options;
+    for (const bool use_given : {false, true})
     for (const bool per_strand : {false, true}) {
         const Called called = call_graph(make_long, {{1, 2, 4}, {1, 3, 4}, {1, 2, 4}, {1, 3, 4}},
-                                         reads, options, false, true, per_strand);
-        CAPTURE(per_strand, called.report);
+                                         reads, options, false, true, per_strand,
+                                         use_given ? given : nullptr);
+        CAPTURE(use_given, per_strand, called.report);
         REQUIRE(called.committed.assembled_filed == 1);
         const string record = record_of(called.records, ">1>4");
         REQUIRE(!record.empty());
@@ -752,6 +777,7 @@ TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with 
         REQUIRE((called.report.find("strands not separable, assembled together") != string::npos)
                 == per_strand);
     }
+    REQUIRE(given->runs > 0);
 }
 
 TEST_CASE("Two snarls the reads assemble to insertions are a unit proposed across its run",

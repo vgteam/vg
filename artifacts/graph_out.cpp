@@ -1,7 +1,9 @@
 #include "graph_out.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <fstream>
+#include <functional>
 #include <streambuf>
 #include <set>
 #include <sstream>
@@ -65,6 +67,8 @@ void write_maybe_compressed(const string& path, bool compress,
     if (file == nullptr) {
         throw std::runtime_error("cannot write " + path);
     }
+    // The blocks are compressed on threads, as the output GAF's are. The file is the same.
+    bgzf_mt(file, std::max(1, omp_get_max_threads()), 256);
     {
         BgzfBuffer buffer(file);
         ostream out(&buffer);
@@ -265,6 +269,75 @@ string OutputGraph::sequence(nid_t id, bool reverse) const {
     return reverse ? reverse_complement(found->second) : found->second;
 }
 
+namespace {
+
+/// Append `value` to `text` in decimal, as an ostream writes it.
+template<typename Number>
+void append_number(string& text, Number value) {
+    char digits[24];
+    const auto written = std::to_chars(digits, digits + sizeof(digits), value);
+    text.append(digits, written.ptr);
+}
+
+/// Write to `out`, in order, the texts `make` gives for 0 to `count` - 1, making the texts of
+/// `batch` of them at a time on threads, so that at most that many are held at once.
+void write_in_order(ostream& out, size_t count, size_t batch,
+                    const function<void(size_t, string&)>& make) {
+    batch = std::max<size_t>(batch, 1);
+    vector<string> texts;
+    for (size_t first = 0; first < count; first += batch) {
+        const size_t last = std::min(count, first + batch);
+        texts.assign(last - first, string());
+#pragma omp parallel for schedule(dynamic, 1)
+        for (size_t k = first; k < last; ++k) {
+            make(k, texts[k - first]);
+        }
+        for (const string& text : texts) {
+            out.write(text.data(), (std::streamsize)text.size());
+        }
+    }
+}
+
+/// Return, for each of `edges`, whether no edge before it is the same edge, read either way.
+vector<char> first_of_each(const vector<pair<gbwt::node_type, gbwt::node_type>>& edges) {
+    // An edge read backwards is the same edge, so each is known by the lesser of its readings.
+    auto key_of = [&](size_t i) {
+        const auto& [from, to] = edges[i];
+        return std::min(make_pair(from, to),
+                        make_pair(gbwt::Node::reverse(to), gbwt::Node::reverse(from)));
+    };
+    // The edges are split by their key into parts, keeping their order, and each part is
+    // sorted by key and order on a thread of its own.
+    constexpr size_t PARTS = 1024;
+    vector<vector<size_t>> parts(PARTS);
+    for (size_t i = 0; i < edges.size(); ++i) {
+        const auto key = key_of(i);
+        parts[(size_t)((key.first * 0x9E3779B97F4A7C15ULL) ^ key.second) % PARTS].push_back(i);
+    }
+    vector<char> first(edges.size(), 1);
+#pragma omp parallel for schedule(dynamic, 1)
+    for (size_t p = 0; p < PARTS; ++p) {
+        vector<pair<pair<gbwt::node_type, gbwt::node_type>, size_t>> keyed;
+        keyed.reserve(parts[p].size());
+        for (size_t i : parts[p]) {
+            keyed.emplace_back(key_of(i), i);
+        }
+        std::sort(keyed.begin(), keyed.end());
+        for (size_t k = 1; k < keyed.size(); ++k) {
+            if (keyed[k].first == keyed[k - 1].first) {
+                first[keyed[k].second] = 0;
+            }
+        }
+        vector<size_t>().swap(parts[p]);
+    }
+    return first;
+}
+
+/// How many nodes, or edges, the text of one task holds.
+constexpr size_t GFA_LINES_PER_TASK = (size_t)1 << 14;
+
+}
+
 void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<CalledPath>& paths,
                             const string& sample) const {
     out << "H\tVN:Z:1.1";
@@ -298,26 +371,30 @@ void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<
         }
     }
     auto is_kept = [&](nid_t id) { return kept[id - first_id]; };
-    for (nid_t id = graph.min_node_id(); id <= graph.max_node_id(); ++id) {
-        if (graph.has_node(id) && is_kept(id) && !pieces_of.contains(id)) {
-            out << "S\t" << id << "\t" << graph.get_sequence(graph.get_handle(id)) << "\n";
+    // The texts of the lines are made on threads, and written in the order they would be
+    // written one by one.
+    const size_t threads = (size_t)std::max(1, omp_get_max_threads());
+    const nid_t last_id = graph.max_node_id();
+    const size_t node_tasks = (size_t)(last_id - first_id) / GFA_LINES_PER_TASK + 1;
+    write_in_order(out, node_tasks, 2 * threads, [&](size_t task, string& text) {
+        const nid_t from = first_id + (nid_t)(task * GFA_LINES_PER_TASK);
+        const nid_t to = std::min(last_id, from + (nid_t)GFA_LINES_PER_TASK - 1);
+        for (nid_t id = from; id <= to; ++id) {
+            if (graph.has_node(id) && is_kept(id) && !pieces_of.contains(id)) {
+                text += "S\t";
+                append_number(text, id);
+                text += '\t';
+                text += graph.get_sequence(graph.get_handle(id));
+                text += '\n';
+            }
         }
-    }
+    });
     for (nid_t id = graph.max_node_id() + 1; added.contains(id); ++id) {
         out << "S\t" << id << "\t" << added.at(id) << "\n";
     }
     // The edges: the input graph's, between the pieces of a cut node, and those the called paths
     // take, each once. A GFA reader finds the graph's components from them.
-    std::set<pair<gbwt::node_type, gbwt::node_type>> written;
-    auto write_edge = [&](gbwt::node_type from, gbwt::node_type to) {
-        // An edge read backwards is the same edge.
-        if (!written.insert(std::min(make_pair(from, to), make_pair(gbwt::Node::reverse(to), gbwt::Node::reverse(from)))).second) {
-            return;
-        }
-        out << "L\t" << gbwt::Node::id(from) << "\t" << (gbwt::Node::is_reverse(from) ? '-' : '+')
-            << "\t" << gbwt::Node::id(to) << "\t" << (gbwt::Node::is_reverse(to) ? '-' : '+')
-            << "\t0M\n";
-    };
+    vector<pair<gbwt::node_type, gbwt::node_type>> edges;
     graph.for_each_edge([&](const edge_t& edge) {
         if (!is_kept(graph.get_id(edge.first))) {
             return;
@@ -326,23 +403,40 @@ void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<
         vector<gbwt::node_type> to;
         translate(gbwt::Node::encode(graph.get_id(edge.first), graph.get_is_reverse(edge.first)), from);
         translate(gbwt::Node::encode(graph.get_id(edge.second), graph.get_is_reverse(edge.second)), to);
-        write_edge(from.back(), to.front());
+        edges.emplace_back(from.back(), to.front());
     });
     for (const auto& [id, pieces] : pieces_of) {
         for (size_t k = 1; k < pieces.size(); ++k) {
-            write_edge(gbwt::Node::encode(pieces[k - 1], false), gbwt::Node::encode(pieces[k], false));
+            edges.emplace_back(gbwt::Node::encode(pieces[k - 1], false), gbwt::Node::encode(pieces[k], false));
         }
     }
     for (const vector<gbwt::node_type>& walk : path_walks) {
         for (size_t k = 1; k < walk.size(); ++k) {
-            const auto edge = std::min(make_pair(walk[k - 1], walk[k]),
-                                       make_pair(gbwt::Node::reverse(walk[k]), gbwt::Node::reverse(walk[k - 1])));
-            write_edge(edge.first, edge.second);
+            edges.push_back(std::min(make_pair(walk[k - 1], walk[k]),
+                                     make_pair(gbwt::Node::reverse(walk[k]), gbwt::Node::reverse(walk[k - 1]))));
         }
     }
-    auto write_walk = [&](const vector<gbwt::node_type>& walk) {
+    const vector<char> first = first_of_each(edges);
+    write_in_order(out, edges.size() / GFA_LINES_PER_TASK + 1, 2 * threads,
+                   [&](size_t task, string& text) {
+        const size_t end = std::min(edges.size(), (task + 1) * GFA_LINES_PER_TASK);
+        for (size_t i = task * GFA_LINES_PER_TASK; i < end; ++i) {
+            if (!first[i]) {
+                continue;
+            }
+            const auto& [from, to] = edges[i];
+            text += "L\t";
+            append_number(text, gbwt::Node::id(from));
+            text += gbwt::Node::is_reverse(from) ? "\t-\t" : "\t+\t";
+            append_number(text, gbwt::Node::id(to));
+            text += gbwt::Node::is_reverse(to) ? "\t-\t0M\n" : "\t+\t0M\n";
+        }
+    });
+    vector<pair<gbwt::node_type, gbwt::node_type>>().swap(edges);
+    auto write_walk = [&](const vector<gbwt::node_type>& walk, string& text) {
         for (gbwt::node_type step : walk) {
-            out << (gbwt::Node::is_reverse(step) ? '<' : '>') << gbwt::Node::id(step);
+            text += gbwt::Node::is_reverse(step) ? '<' : '>';
+            append_number(text, gbwt::Node::id(step));
         }
     };
     auto walk_length = [&](const vector<gbwt::node_type>& walk) {
@@ -356,12 +450,14 @@ void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<
     const bool generic_sample = metadata.hasSampleNames()
                                 && metadata.sample(gbwtgraph::GENERIC_PATH_SAMPLE_NAME)
                                        < metadata.samples();
-    for (gbwt::size_type id = 0; id < metadata.paths(); ++id) {
+    // A path's line can hold hundreds of megabytes, so fewer of them are made at once.
+    const size_t path_batch = std::min<size_t>(threads, 16);
+    write_in_order(out, metadata.paths(), path_batch, [&](size_t id, string& text) {
         const gbwt::PathName& name = metadata.path(id);
         // A path is extracted only where its first node is kept.
-        const gbwt::node_type first = index.start(gbwt::Path::encode(id, false)).first;
-        if (first == gbwt::ENDMARKER || !is_kept(gbwt::Node::id(first))) {
-            continue;
+        const gbwt::node_type first_node = index.start(gbwt::Path::encode(id, false)).first;
+        if (first_node == gbwt::ENDMARKER || !is_kept(gbwt::Node::id(first_node))) {
+            return;
         }
         const gbwt::vector_type steps = index.extract(gbwt::Path::encode(id, false));
         vector<gbwt::node_type> walk;
@@ -370,30 +466,53 @@ void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<
         }
         const string contig = metadata.contig(name.contig);
         if (generic_sample && name.sample == metadata.sample(gbwtgraph::GENERIC_PATH_SAMPLE_NAME)) {
-            out << "P\t" << contig;
+            text += "P\t";
+            text += contig;
             if (name.count != 0) {
-                out << "[" << name.count << "]";
+                text += '[';
+                append_number(text, name.count);
+                text += ']';
             }
-            out << "\t";
+            text += '\t';
             for (size_t k = 0; k < walk.size(); ++k) {
-                out << (k > 0 ? "," : "") << gbwt::Node::id(walk[k])
-                    << (gbwt::Node::is_reverse(walk[k]) ? '-' : '+');
+                if (k > 0) {
+                    text += ',';
+                }
+                append_number(text, gbwt::Node::id(walk[k]));
+                text += gbwt::Node::is_reverse(walk[k]) ? '-' : '+';
             }
-            out << "\t*\n";
+            text += "\t*\n";
         } else {
-            out << "W\t" << metadata.sample(name.sample) << "\t" << name.phase << "\t" << contig
-                << "\t" << name.count << "\t" << name.count + walk_length(walk) << "\t";
-            write_walk(walk);
-            out << "\n";
+            text += "W\t";
+            text += metadata.sample(name.sample);
+            text += '\t';
+            append_number(text, name.phase);
+            text += '\t';
+            text += contig;
+            text += '\t';
+            append_number(text, name.count);
+            text += '\t';
+            append_number(text, name.count + walk_length(walk));
+            text += '\t';
+            write_walk(walk, text);
+            text += '\n';
         }
-    }
-    for (size_t k = 0; k < paths.size(); ++k) {
-        out << "W\t" << sample << "\t" << paths[k].strand + 1 << "\t" << paths[k].contig << "\t"
-            << paths[k].phase_block << "\t" << paths[k].phase_block + walk_length(path_walks[k])
-            << "\t";
-        write_walk(path_walks[k]);
-        out << "\n";
-    }
+    });
+    write_in_order(out, paths.size(), path_batch, [&](size_t k, string& text) {
+        text += "W\t";
+        text += sample;
+        text += '\t';
+        append_number(text, paths[k].strand + 1);
+        text += '\t';
+        text += paths[k].contig;
+        text += '\t';
+        append_number(text, paths[k].phase_block);
+        text += '\t';
+        append_number(text, paths[k].phase_block + walk_length(path_walks[k]));
+        text += '\t';
+        write_walk(path_walks[k], text);
+        text += '\n';
+    });
 }
 
 void OutputGraph::write_translation(ostream& out) const {

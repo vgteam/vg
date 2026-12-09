@@ -4,6 +4,7 @@
 #include <cctype>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <map>
@@ -352,7 +353,11 @@ public:
         }
         const Alignment* use = &aln;
         if (aln.path().mapping_size() > 0 && aln.path().mapping(0).position().is_reverse()) {
-            flipped = reverse_complement_alignment(aln, [&](nid_t id) {
+            // Copied into `flipped` and reversed there. The copy fills the mappings and edits
+            // `flipped` holds from the read before, where a reverse complement made afresh
+            // copies each of them several times over and frees them all again.
+            flipped = aln;
+            reverse_complement_alignment_in_place(&flipped, [&](nid_t id) {
                 return (int64_t)graph.get_length(graph.get_handle(id));
             });
             use = &flipped;
@@ -668,8 +673,14 @@ public:
     /// Record what the loaded `walk`, from `fragment` at mapping quality `mapq`, says about each
     /// indel anchored on a node it reads forward. Only reads whose bases at the anchor and at the
     /// end of the tract have quality at least `min_q` are counted.
+    ///
+    /// `alone` says that the read is its fragment's only one. Then nothing else can say anything
+    /// for the fragment, and what the read says is counted at once (see `settle`) rather than
+    /// kept until every read has been seen: at a depth of thousands, keeping one entry for each
+    /// read and each indel it covers takes gigabytes.
     void observe(const HandleGraph& graph, const ReadWalk& walk, uint64_t fragment, int32_t mapq,
-                 int min_q) {
+                 int min_q, bool alone) {
+        const size_t first = seen.size();
         for (size_t i = 0; i + 1 < walk.node_start().size(); ++i) {
             const handle_t h = walk.handles()[i];
             const nid_t id = graph.get_id(h);
@@ -681,6 +692,9 @@ public:
                 observe_key(graph, walk, i, (size_t)(k - keys.begin()), fragment, mapq, min_q);
             }
         }
+        if (alone) {
+            settle(first);
+        }
     }
 
     /// Return the candidates that pass the floors of `params` and that no other walk of the graph
@@ -688,16 +702,21 @@ public:
     vector<EditCandidate> candidates(const HandleGraph& graph, const EditCountParams& params) {
         vector<EditCandidate> kept;
         std::ranges::sort(seen);
-        for (size_t i = 0; i < seen.size();) {
-            const size_t key = seen[i].key;
+        size_t i = 0;
+        for (size_t key = 0; key < by_key.size(); ++key) {
             size_t end = i;
             while (end < seen.size() && seen[end].key == key) {
                 ++end;
             }
             KeyTally& tally = by_key[key];
             EditCandidate& c = tally.candidate;
+            // The fragments of several reads, and then those of one read, counted as they came.
             count_fragments(seen, i, end, c);
             i = end;
+            c.alt_fragments += tally.settled.alt_fragments;
+            c.ref_fragments += tally.settled.ref_fragments;
+            c.other_fragments += tally.settled.other_fragments;
+            c.discordant_fragments += tally.settled.discordant_fragments;
             if (c.walk.empty() || c.alt_fragments < params.min_fragments
                 || c.fraction() < params.min_fraction || spelled_by_panel(graph, c)) {
                 continue;
@@ -717,7 +736,25 @@ private:
         EditCandidate candidate;
         double mapq_total = 0.0;
         size_t mapq_count = 0;
+        /// The fragments of one read each, counted as their reads were seen: only the counts of
+        /// this candidate are used.
+        EditCandidate settled;
     };
+
+    /// Count the entries of `seen` from `first` on, which one read that is its fragment's only
+    /// one gave, as `count_fragments` would with every other entry, and take them out of `seen`.
+    void settle(size_t first) {
+        std::sort(seen.begin() + (std::ptrdiff_t)first, seen.end());
+        for (size_t i = first; i < seen.size();) {
+            size_t end = i;
+            while (end < seen.size() && seen[end].key == seen[i].key) {
+                ++end;
+            }
+            count_fragments(seen, i, end, by_key[seen[i].key].settled);
+            i = end;
+        }
+        seen.resize(first);
+    }
 
     /// Record what `walk` says about key number `key`, anchored on the node of mapping `i`.
     void observe_key(const HandleGraph& graph, const ReadWalk& walk, size_t i, size_t key,
@@ -805,13 +842,15 @@ vector<EditCandidate> count_indel_edits(const HandleGraph& graph, const ReadSour
     std::hash<string> name_hash;
     ReadWalk walk(graph);
 
-    // Every read's indels, wherever the aligner put them.
+    // Every read's indels, wherever the aligner put them, and how many reads each fragment has.
     vector<IndelObservationRow> rows;
+    unordered_map<uint64_t, uint32_t> fragment_reads;
     for_each_read([&](const Alignment& aln) {
+        const uint64_t fragment = name_hash(aln.name());
+        ++fragment_reads[fragment];
         if (aln.mapping_quality() < params.min_mapq || !has_indel(aln) || !walk.load(aln)) {
             return;
         }
-        const uint64_t fragment = name_hash(aln.name());
         file_read_indels(graph, walk, fragment, owns, params, rows);
     });
     if (rows.empty()) {
@@ -830,8 +869,10 @@ vector<EditCandidate> count_indel_edits(const HandleGraph& graph, const ReadSour
         if (aln.mapping_quality() < params.min_mapq || !tally.near(aln) || !walk.load(aln)) {
             return;
         }
-        tally.observe(graph, walk, name_hash(aln.name()), aln.mapping_quality(),
-                      params.min_base_quality);
+        const uint64_t fragment = name_hash(aln.name());
+        const auto reads = fragment_reads.find(fragment);
+        tally.observe(graph, walk, fragment, aln.mapping_quality(), params.min_base_quality,
+                      reads != fragment_reads.end() && reads->second == 1);
     });
     return tally.candidates(graph, params);
 }

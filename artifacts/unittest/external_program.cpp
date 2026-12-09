@@ -2,6 +2,7 @@
 ///
 /// Unit tests for running another program with its output in files.
 
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
@@ -78,6 +79,33 @@ TEST_CASE("A failing or missing program gives an error that names it", "[externa
         REQUIRE(!result.ok());
         REQUIRE(result.error == "sh: killed by signal 9");
     }
+    temp_file::remove(directory);
+}
+
+
+TEST_CASE("A program gets this process's environment, with the variables it is given",
+          "[external_program]") {
+    const string directory = temp_file::create_directory();
+    setenv("VG_EXTERNAL_PROGRAM_OWN", "own", 1);
+    unsetenv("VG_EXTERNAL_PROGRAM_NEW");
+    ExternalProgram program{
+        .arguments = {"sh", "-c",
+                      "echo \"$VG_EXTERNAL_PROGRAM_OWN $VG_EXTERNAL_PROGRAM_NEW\"; "
+                      "env | grep -c '^VG_EXTERNAL_PROGRAM_OWN='"},
+        .directory = directory, .stdout_file = "out"};
+    SECTION("With none given, as it is") {
+        REQUIRE(run_program(program).ok());
+        REQUIRE(contents(directory + "/out") == "own \n1\n");
+    }
+    SECTION("With one given in place of the process's, and one new") {
+        program.environment = {{"VG_EXTERNAL_PROGRAM_OWN", "given"},
+                               {"VG_EXTERNAL_PROGRAM_NEW", "new"}};
+        REQUIRE(run_program(program).ok());
+        REQUIRE(contents(directory + "/out") == "given new\n1\n");
+        // The process's own is left as it was.
+        REQUIRE(string(std::getenv("VG_EXTERNAL_PROGRAM_OWN")) == "own");
+    }
+    unsetenv("VG_EXTERNAL_PROGRAM_OWN");
     temp_file::remove(directory);
 }
 

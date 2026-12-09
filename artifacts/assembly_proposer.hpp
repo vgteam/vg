@@ -20,6 +20,7 @@
 
 #include "allele_placement.hpp"
 #include "allele_proposal.hpp"
+#include "allele_realign.hpp"
 #include "allele_splicer.hpp"
 #include "contig_scaffold.hpp"
 #include "external_program.hpp"
@@ -28,6 +29,51 @@
 namespace vg::multipass {
 
 using namespace std;
+
+/**
+ * An assembler of a unit's reads, for the assembly proposer.
+ *
+ * It is given a directory holding a file of reads, and assembles them there.
+ */
+class ReadAssembler {
+public:
+    virtual ~ReadAssembler() = default;
+
+    /// What an assembly gives: its contigs, each a name and its bases, in the order the assembler
+    /// gives them, or why it failed.
+    struct Contigs {
+        /// Of an assembly of all of a unit's reads, the contigs of each of its two haplotypes.
+        array<vector<pair<string, string>>, 2> haplotypes;
+        /// Of an assembly of one strand's reads, its primary contigs.
+        vector<pair<string, string>> primary;
+        /// Empty where the assembler ran, and otherwise what went wrong.
+        string error;
+    };
+
+    /// Return what the assembler needs to run and cannot find, or nothing where it has all.
+    virtual optional<string> missing() const = 0;
+
+    /**
+     * Assemble the reads in the file `reads` in `directory`, working there, on `threads` threads.
+     * Give the contigs of the two haplotypes where `haplotypes`, and the primary contigs
+     * otherwise. It is called from several threads at once, each in a directory of its own.
+     */
+    virtual Contigs assemble(const string& directory, const string& reads, int threads,
+                             bool haplotypes) const = 0;
+};
+
+/// The assembler hifiasm, found on PATH, run on ONT reads. Its haplotype contigs are those of
+/// `asm.bp.hap1.p_ctg.gfa` and `asm.bp.hap2.p_ctg.gfa`, and its primary contigs those of
+/// `asm.bp.p_ctg.gfa`.
+class HifiasmAssembler : public ReadAssembler {
+public:
+    static constexpr const char* program = "hifiasm";
+
+    optional<string> missing() const override;
+
+    Contigs assemble(const string& directory, const string& reads, int threads,
+                     bool haplotypes) const override;
+};
 
 /// The settings of the assembly proposer.
 struct AssemblyOptions {
@@ -41,8 +87,8 @@ struct AssemblyOptions {
     /// Whether each strand's reads are assembled apart, instead of all of a unit's reads
     /// together.
     bool per_strand = false;
-    /// The assembler, found on PATH: it is run on ONT reads.
-    static constexpr const char* assembler = "hifiasm";
+    /// The assembler of each unit's reads.
+    shared_ptr<const ReadAssembler> assembler = make_shared<HifiasmAssembler>();
 };
 
 /// What the assembly proposer did, for its report.
@@ -107,6 +153,9 @@ struct AssemblyCounts {
     /// phase. Each is removed with the run, and its change is in none of the strands' called
     /// bases across the run, so it is written only where an assembled allele carries it.
     size_t unphased_edits = 0;
+
+    /// Add `other`'s counts to these, and its unit lines after these'.
+    AssemblyCounts& operator+=(const AssemblyCounts& other);
 };
 
 /// Why the selected sites of a unit are not made one site across their run.
@@ -303,8 +352,9 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  *
  * ## The allele
  *
- * The unit's reads are assembled once with hifiasm. Its haplotype contigs, those of
- * `asm.bp.hap1.p_ctg.gfa` and `asm.bp.hap2.p_ctg.gfa` together, are laid along each site's two
+ * The unit's reads are assembled once, by `AssemblyOptions::assembler`, hifiasm unless the
+ * options give another (`HifiasmAssembler`). Its haplotype contigs, both haplotypes' together,
+ * are laid along each site's two
  * strands by `scaffold_alleles`, which gives each contig a strand and builds each strand's
  * allele between the site's bounds from the contigs of that strand, with the strand's called
  * bases filling where no contig reaches. Each strand's guide is its bases over the read window,
@@ -314,8 +364,7 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  * unit's run is (`grow`). Where that cannot be done, it is scaffolded again with its bounds where
  * they are. Where each strand's reads are assembled apart
  * (`AssemblyOptions::per_strand`), a strand's reads are those `read_sets_of` puts on it, with
- * the unit's phase set, and the primary contigs of each strand's assembly (`asm.bp.p_ctg.gfa`)
- * serve that strand; a read with no strand in that phase set, which includes every read below
+ * the unit's phase set, and the primary contigs of each strand's assembly serve that strand; a read with no strand in that phase set, which includes every read below
  * the mapping quality floor, goes to both strands' assemblies. A unit with both strands whose
  * sites do not all share one phase set cannot have its reads told apart, and is assembled as
  * if they were not asked apart, the scaffolder giving its contigs their strands. A site strand is refused where the assembler fails,
@@ -333,6 +382,20 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  * this program, to each kept allele with that many bases of the strand on either side
  * (`realign_reads`), so that each read can be scored against a new allele by an alignment to it
  * (`AlleleProposal::realigned`). Where that fails, the site keeps no new allele.
+ *
+ * ## How the work runs
+ *
+ * Writing each unit's reads, the units' assemblies, and each unit's finish (its alleles built,
+ * placed and kept, and its region's reads realigned) run as jobs, as many at once as the threads
+ * allow: the units' reads are written a few units at once, the biggest window first, a unit is
+ * assembled as soon as its reads are written, and finished as soon as its own assemblies end,
+ * while other units are written, assembled or finished. Each assembly and finish runs on a share
+ * of the threads by the square of the size of its reads, and a finish hands its reads'
+ * realignment out as runs of giraffe that free threads take. A finish then makes its sites, with the caller's `build`, while other units run;
+ * read consensus makes its sites on many threads at once in the same way. The assembler makes
+ * the same contigs on any number of threads, and giraffe the same alignments, a site is
+ * genotyped from its own reads whenever it is made, and the proposals are taken in the order of
+ * the sites, so what is proposed does not depend on how the jobs ran.
  */
 class AssemblyProposer {
 public:
@@ -374,11 +437,12 @@ public:
 
     /**
      * Assemble the units of `selection`, made by `select` from `sites`, and propose the alleles
-     * kept. A unit with a run is proposed as one site across it, which `build` makes; where the
-     * run keeps no allele or `build` makes no site, its sites are proposed one by one.
+     * kept. A unit with a run is proposed as one site across it; where the run keeps no allele or
+     * is not made, its sites are proposed one by one. `build` makes each proposal's site, as its
+     * unit is finished, and is called on several threads at once.
      *
      * @return The proposals of each run that keeps any and is made, and of each site that keeps
-     * any, its members as indices in the `top_level` given to `select`.
+     * any and is made, its members as indices in the `top_level` given to `select`.
      */
     vector<SiteProposals> propose(const Parts& parts, const vector<StagedSite*>& sites,
                                   Selection&& selection,
@@ -422,29 +486,36 @@ private:
     /// stopping at the bounds of the other sites selected.
     Scaffolding scaffold(const Parts& parts, const Selected& selected,
                          const vector<ScaffoldContig>& contigs, const string& label,
-                         const vector<size_t>& members, const array<optional<Window>, 2>& windows);
+                         const vector<size_t>& members,
+                         const array<optional<Window>, 2>& windows) const;
 
-    /// Propose the alleles `built` scaffolded for `span` as one site across its run, made by
-    /// `build`, and add its proposals to `proposed`. Return nothing where it is made, and
-    /// otherwise why it is not, its strands left uncounted.
-    optional<SpanRefusal> file_run(const Parts& parts, const string& unit_name, const Span& span,
+    /// Propose the alleles `built` scaffolded for `span`, of `unit`, as one site across its run,
+    /// made by `build`, and add its proposals to `proposed`, what it did to `counts` and its
+    /// report lines to `report`. Return nothing where it is made, and otherwise why it is not,
+    /// its strands left uncounted.
+    optional<SpanRefusal> file_run(const Parts& parts, Unit& unit, const Span& span,
                                    const ScaffoldResult& built,
                                    vector<SiteProposals>& proposed,
-                                   const function<void(SiteProposals&)>& build);
+                                   const function<void(SiteProposals&)>& build,
+                                   AssemblyCounts& counts, ostream& report,
+                                   const function<void(vector<RealignTask>&)>& run_tasks) const;
 
     /// Where the scaffolder moved a bound of `done`, a site or run of `unit` whose first and last
     /// sites have the windows `head_windows` and `tail_windows` and whose sites have `windows`,
     /// make one site across the run grown to the sites the moved bounds are at (`run_of`,
     /// `make_span`, `file_run`), add its proposals to `proposed` and return its span. Where a
     /// bound moved and that cannot be done, count why and scaffold `done` again with its bounds
-    /// where they are. Return nothing unless the grown site is made.
-    unique_ptr<Span> grow(const Parts& parts, Unit& unit, Selected& selected,
+    /// where they are. Return nothing unless the grown site is made. What it did goes to
+    /// `counts`, and its report lines to `report`.
+    unique_ptr<Span> grow(const Parts& parts, Unit& unit, const Selected& selected,
                           const vector<ScaffoldContig>& contigs, Scaffolding& done,
                           const array<optional<Window>, 2>& head_windows,
                           const array<optional<Window>, 2>& tail_windows,
                           const vector<const array<optional<Window>, 2>*>& windows,
                           vector<SiteProposals>& proposed,
-                          const function<void(SiteProposals&)>& build);
+                          const function<void(SiteProposals&)>& build, AssemblyCounts& counts,
+                          ostream& report,
+                          const function<void(vector<RealignTask>&)>& run_tasks) const;
 
     /// Return the window of strand `strand` at `site`, or nothing where the strand does not
     /// cross the site.
@@ -456,28 +527,40 @@ private:
     double share_at(const Parts& parts, const AlleleSplicer& splicer, const StagedSite& site,
                     double (&shares)[2]) const;
 
-    /// Write the reads of `unit` to a directory of its own.
-    void prepare(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit);
+    /// Write the reads of `unit` to a directory of its own. It changes nothing but `unit`, so the
+    /// units can be prepared at once.
+    void prepare(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit) const;
 
-    /// Assemble the reads of `assembly`, one of a unit's, in its directory.
-    void assemble(Assembly& assembly) const;
+    /// Assemble the reads of `assembly`, one of a unit's, in its directory, on `threads` threads.
+    void assemble(Assembly& assembly, int threads) const;
 
     /// Build each site strand's allele of `unit` from its assembly, place it, keep it where it
-    /// has a large indel, and align the region's reads to the site's kept alleles. Add each
-    /// site's kept proposals to `proposed`.
+    /// has a large indel, and align the region's reads to the site's kept alleles, with
+    /// `run_tasks` running the runs of giraffe. Make the unit's run one site with `build` where
+    /// its strands keep an allele, and otherwise each site's proposals one site of its own. Add
+    /// those made to `proposed`, what it did to `counts`, and its report lines to `report`.
+    /// Units can be finished at once: `build` may be called on several threads at once, and
+    /// nothing else shared is changed.
     void finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
-                Selected& selected, vector<SiteProposals>& proposed,
-                const function<void(SiteProposals&)>& build);
+                const Selected& selected, vector<SiteProposals>& proposed,
+                const function<void(SiteProposals&)>& build, AssemblyCounts& counts,
+                ostream& report,
+                const function<void(vector<RealignTask>&)>& run_tasks) const;
 
     /// Place each strand's allele of `built` on its called walk in `both`, from `start` to
-    /// `end`, keep those `strands_to_propose` keeps, align the reads scored at `scored` to them,
-    /// and return them as proposals for `record_key`. `label` names the site in the report.
+    /// `end`, keep those `strands_to_propose` keeps, align the reads scored at `scored` to them
+    /// in runs of giraffe that `run_tasks` runs, and return them as proposals for `record_key`.
+    /// `label` names the site in `report`; what it did goes to `counts`, and each allele
+    /// offered for proposal to `offered`.
     vector<AlleleProposal> propose_strands(const Parts& parts, const string& unit_name,
                                            const string& label, size_t record_key,
                                            const vector<const StagedSite*>& scored,
                                            const handle_t& start, const handle_t& end,
                                            const array<optional<Window>, 2>& both,
-                                           const array<optional<ScaffoldedAllele>, 2>& built);
+                                           const array<optional<ScaffoldedAllele>, 2>& built,
+                                           AssemblyCounts& counts,
+                                           vector<ScaffoldedAllele>& offered, ostream& report,
+                                           const function<void(vector<RealignTask>&)>& run_tasks) const;
 
     /// Return the records of the reads that can be scored at the sites `scored`, made one site,
     /// against an allele aligned to with flanks from `windows`: every record on the nodes either
@@ -487,15 +570,15 @@ private:
                                 const array<optional<Window>, 2>& windows) const;
 
     /// Align `region`, the records of the reads of a site's region, to each of its proposals in
-    /// `proposals` with flanks from `windows`, and set their `realigned`. Remove the proposals
-    /// where that fails.
+    /// `proposals` with flanks from `windows`, in runs of giraffe that `run_tasks` runs, and set
+    /// their `realigned`. Remove the proposals where that fails, counting it in `counts`.
     void realign(const Parts& parts, const array<optional<Window>, 2>& windows,
-                 const vector<Alignment>& region, vector<AlleleProposal>& proposals);
+                 const vector<Alignment>& region, vector<AlleleProposal>& proposals,
+                 AssemblyCounts& counts,
+                 const function<void(vector<RealignTask>&)>& run_tasks) const;
 
     AssemblyOptions options;
     AssemblyCounts counted;
-    /// The alleles the unit being finished offered for proposal, scaffolded.
-    vector<ScaffoldedAllele> unit_alleles;
 };
 
 }
