@@ -337,6 +337,27 @@ TEST_CASE("A contig moves only to a strand it is placed on", "[contig_scaffold]"
     REQUIRE(!alleles[1]);
 }
 
+TEST_CASE("Which bridges are outvoted does not depend on the contigs' names", "[contig_scaffold]") {
+    const string before = scaffold_bases(2000, 41);
+    const string called = scaffold_bases(6000, 42);
+    const string after = scaffold_bases(2000, 43);
+    const array<optional<ScaffoldGuide>, 2> one{ScaffoldGuide{before, called, after}, nullopt};
+    // Bridge A, placed by its inversion, holds p and q; bridge B holds q and A's placement,
+    // but not p, so B is outvoted only if A's placement already stands in for A.
+    const string a = before.substr(1000) + called.substr(0, 1000) + reverse_complement(called.substr(1000, 3000));
+    const string b = called.substr(500, 500) + reverse_complement(called.substr(1000, 3500))
+                     + called.substr(4500, 500) + after.substr(0, 1000);
+    const string p = called.substr(100, 800);
+    const string q = called.substr(2000, 1000);
+    for (const bool a_first : {true, false}) {
+        CAPTURE(a_first);
+        const ScaffoldResult result = scaffold_alleles(
+            one, {{a_first ? "a" : "b", a, nullopt}, {a_first ? "b" : "a", b, nullopt},
+                  {"p", p, nullopt}, {"q", q, nullopt}}, {});
+        REQUIRE(result.counters.outvoted_bridges == 1);
+    }
+}
+
 TEST_CASE("Two haplotypes' contigs go to opposite strands", "[contig_scaffold]") {
     // Two strands that differ by a base in every 97, and by an insertion inside the site.
     const string zero = scaffold_bases(5000, 7);

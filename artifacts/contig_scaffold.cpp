@@ -983,25 +983,30 @@ Walk Scaffolder::walk(int strand, int64_t start, int64_t end, const vector<const
         }
     }
     // One contig, one vote: a bridge with more than one contig anchored in no flank inside its
-    // span is outvoted.
+    // span is outvoted. Every bridge is judged against the contigs as they are before any is
+    // outvoted.
     vector<const Item*> bridges;
-    std::copy_if(use.begin(), use.end(), std::back_inserter(bridges),
-                 [](const Item* item) { return item->flank && !item->in_line; });
-    for (const Item* bridge : bridges) {
+    for (const Item* bridge : use) {
+        if (!bridge->flank || bridge->in_line) {
+            continue;
+        }
         size_t inside = 0;
         for (const Item* other : use) {
             inside += other != bridge && !other->flank && bridge->span_start <= other->span_start
                       && other->span_end <= bridge->span_end ? 1 : 0;
         }
         if (inside > 1) {
-            ++count.outvoted_bridges;
-            const auto at = std::find(use.begin(), use.end(), bridge);
-            const Item* plain = bridge->plain.get();
-            if (plain && !(plain->projected_end <= start || plain->projected_start >= end)) {
-                *at = plain;
-            } else {
-                use.erase(at);
-            }
+            bridges.push_back(bridge);
+        }
+    }
+    for (const Item* bridge : bridges) {
+        ++count.outvoted_bridges;
+        const auto at = std::find(use.begin(), use.end(), bridge);
+        const Item* plain = bridge->plain.get();
+        if (plain && !(plain->projected_end <= start || plain->projected_start >= end)) {
+            *at = plain;
+        } else {
+            use.erase(at);
         }
     }
     std::stable_sort(use.begin(), use.end(),
