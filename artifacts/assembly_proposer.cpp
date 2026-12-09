@@ -1646,9 +1646,9 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
     // A site or run is counted where its scaffold is used, once, as first scaffolded (the bound
     // moves a growth tries): a unit's sites only where its run is not made one site.
     vector<Scaffolding> done;
-    auto count_used = [&](const Scaffolding& one) {
-        counted.candidates_stopped += one.candidates_stopped;
-        add_counters(counted.scaffolder, one.result.counters);
+    auto count_used = [&](size_t candidates_stopped, const ScaffoldCounters& scaffolded) {
+        counted.candidates_stopped += candidates_stopped;
+        add_counters(counted.scaffolder, scaffolded);
     };
     auto add = [&](const string& label, const vector<size_t>& members,
                    const array<optional<Window>, 2>& windows) {
@@ -1669,7 +1669,8 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
         // The unit as one site across its run, which is proposed where it keeps an allele and is
         // made; across the run grown to where the scaffolder moved its bounds, where it can be.
         const Span& span = *unit.span;
-        count_used(done.back());
+        // As first scaffolded, before a growth not made scaffolds it again.
+        const ScaffoldCounters scaffolded = done.back().result.counters;
         vector<const array<optional<Window>, 2>*> windows;
         for (const array<optional<Window>, 2>& both : unit.windows) {
             windows.push_back(&both);
@@ -1685,6 +1686,7 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
         }
         if (!why) {
             run_made = true;
+            count_used(done.back().candidates_stopped, scaffolded);
             ++counted.merged;
             counted.run_sites += made.run.members.size();
             counted.between += std::ranges::count_if(span.run.members, [&](size_t t) {
@@ -1703,7 +1705,7 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
     }
     for (size_t k = 0; k < unit.members.size() && !run_made; ++k) {
         const StagedSite& site = *sites[unit.members[k]];
-        count_used(done[k]);
+        count_used(done[k].candidates_stopped, done[k].result.counters);
         if (grow(parts, unit, selected, contigs, done[k], unit.windows[k], unit.windows[k],
                  {&unit.windows[k]}, proposed, build)) {
             continue;
