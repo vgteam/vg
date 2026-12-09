@@ -1401,9 +1401,13 @@ optional<SpanRefusal> AssemblyProposer::file_run(const Parts& parts, const strin
     const PathPositionHandleGraph& graph = *parts.graph;
     const StagedSite& first = *span.sites.front();
     SiteProposals run{.run = span.run, .edits_between = span.edits_between};
-    // A run is counted by what it files: its strands only where its site is filed.
-    const array<size_t, 5> strands_before{counted.alleles, counted.kept, counted.dropped,
-                                          counted.refused, counted.realign_failed};
+    // A run is counted by what it files: its strands, their joins and their alleles only where
+    // its site is filed.
+    const array<size_t, 8> strands_before{counted.alleles, counted.kept, counted.dropped,
+                                          counted.refused, counted.realign_failed,
+                                          counted.abut_joins, counted.fill_joins,
+                                          counted.fill_bases};
+    const size_t alleles_before = unit_alleles.size();
     run.proposals = propose_strands(
         parts, unit_name, span.label, first.record_key, span.sites,
         parts.sites->get_site_start(first.net),
@@ -1447,6 +1451,10 @@ optional<SpanRefusal> AssemblyProposer::file_run(const Parts& parts, const strin
     counted.dropped = strands_before[2];
     counted.refused = strands_before[3];
     counted.realign_failed = strands_before[4];
+    counted.abut_joins = strands_before[5];
+    counted.fill_joins = strands_before[6];
+    counted.fill_bases = strands_before[7];
+    unit_alleles.resize(alleles_before);
     return why;
 }
 
