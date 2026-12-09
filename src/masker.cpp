@@ -198,6 +198,8 @@ void Masker::mask_sequences(const std::vector<std::tuple<std::string, size_t, si
         apply_mask_sequences(step_intervals, apply);
     }
     else if (gbwt_graph) {
+        // We need to linearize the sequence storage to avoid affecting other nodes.
+        gbwt_graph->linearize_sequences();
         // lambda to change sequence of a gbwt graph
         std::function<void(handle_t, const std::string&)> apply = [&](handle_t handle, const std::string& sequence) {
             
@@ -211,9 +213,9 @@ void Masker::mask_sequences(const std::vector<std::tuple<std::string, size_t, si
                 const auto& local_seq = fwd ? sequence : rev_sequence;
                 // FIXME: have to replicate GBWTGraph::node_offset's function because it's private
                 size_t node_offset = gbwt_graph->handle_to_node(local_handle) - gbwt_graph->index->firstNode();
-                size_t seq_offset = gbwt_graph->sequences.index[node_offset];
+                size_t seq_offset = gbwt_graph->sequences.offsets[node_offset];
                 for (size_t i = 0; i < sequence.size(); ++i) {
-                    gbwt_graph->sequences.strings[seq_offset + i] = local_seq[i];
+                    gbwt_graph->sequences.data[seq_offset + i] = local_seq[i];
                 }
             }
             

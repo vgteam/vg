@@ -452,7 +452,7 @@ int main_convert(int argc, char** argv) {
                     }
                 });
             }
-            graph_to_gfa(graph_to_write, std::cout, rgfa_paths, rgfa_pline, wline);
+            graph_to_gfa(graph_to_write, std::cout, rgfa_paths, rgfa_pline, wline, num_threads);
         } else {
             throw std::runtime_error("Unimplemented GFA output algorithm");
         }
