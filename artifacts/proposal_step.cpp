@@ -240,22 +240,6 @@ void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
         (assembled ? proposed.site->first_assembled_allele
                    : proposed.site->first_consensus_allele) = first_proposal;
     }
-    if (proposed.site && assembled) {
-        // Keep the strand each assembled allele was built for. An allele both strands proposed
-        // names neither. The alleles are entered in the order of `interiors`.
-        vector<int8_t>& strands = proposed.site->assembled_strands;
-        const int8_t unset = -2;
-        strands.assign(interiors.size() - first_proposal, unset);
-        for (const AlleleProposal& proposal : proposed.proposals) {
-            const auto at = (size_t)(std::ranges::find(interiors, proposal.allele)
-                                     - interiors.begin());
-            if (at >= first_proposal && at < interiors.size()) {
-                int8_t& strand = strands[at - first_proposal];
-                strand = (strand == unset || strand == proposal.strand) ? (int8_t)proposal.strand
-                                                                        : (int8_t)-1;
-            }
-        }
-    }
 }
 
 void ProposalStep::spell_called(const Parts& parts, const AlleleSplicer& splicer,

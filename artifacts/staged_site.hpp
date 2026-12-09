@@ -197,10 +197,10 @@ struct StagedSite {
                && (size_t)allele < alleles.walks.size();
     }
 
-    /// The strand each assembled allele was built for, 0 or 1, indexed from
-    /// `first_assembled_allele`: -1 where both strands proposed the allele.
-    vector<int8_t> assembled_strands;
-
+    /// Return whether the site has alleles assembled from the reads of a strand.
+    bool has_assembled_alleles() const {
+        return first_assembled_allele != std::numeric_limits<size_t>::max();
+    }
 };
 
 /// The sources the passes read for what a staged site does not hold.

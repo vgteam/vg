@@ -60,7 +60,7 @@ static bool pair_evidence(const StagedSite& rec, const LinkageCollector::PhaseCa
     site.record_key = rec.record_key;
     site.position = pc.position;
     site.panel_ordered = !pc.order_arbitrary;
-    site.assembled = !rec.assembled_strands.empty();
+    site.assembled = rec.has_assembled_alleles();
     return true;
 }
 
@@ -185,7 +185,7 @@ AssembledJunctions report_assembled_junctions(StagedSiteTable& staged, const Pha
     unordered_map<size_t, size_t> parent_of;
     staged.for_each([&](StagedSite& site) {
         parent_of[site.record_key] = site.placement.parent_record_key;
-        if (!site.dropped && !site.assembled_strands.empty()) {
+        if (!site.dropped && site.has_assembled_alleles()) {
             assembled.push_back(&site);
         }
     });

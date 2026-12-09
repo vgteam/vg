@@ -507,7 +507,6 @@ TEST_CASE("Each junction of an assembled site is reported with the reads that li
     };
     StagedSite rebuilt = site(7);
     rebuilt.first_assembled_allele = 1;
-    rebuilt.assembled_strands = {0, 1};
     table.add_top_level(site(3));
     table.add_top_level(std::move(rebuilt));
     table.add_top_level(site(9));
