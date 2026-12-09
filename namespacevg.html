@@ -3010,11 +3010,10 @@ Functions</h2></td></tr>
 <tr class="separator:a39adca1737de5d28d007d95b809deb7f"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae031408254f8c4031ba0b632f5456059"><td class="memTemplParams" colspan="2">template&lt;typename Iterator &gt; </td></tr>
 <tr class="memitem:ae031408254f8c4031ba0b632f5456059"><td class="memTemplItemLeft" align="right" valign="top">std::vector&lt; size_t &gt;&#160;</td><td class="memTemplItemRight" valign="bottom"><a class="el" href="namespacevg.html#ae031408254f8c4031ba0b632f5456059">sort_permutation</a> (const Iterator &amp;begin, const Iterator &amp;end, const std::function&lt; bool(const typename Iterator::value_type &amp;, const typename Iterator::value_type &amp;)&gt; &amp;comparator)</td></tr>
-<tr class="memdesc:ae031408254f8c4031ba0b632f5456059"><td class="mdescLeft">&#160;</td><td class="mdescRight">Get the index permutation that sorts the given items with the given comparator instead of &lt;.  <a href="namespacevg.html#ae031408254f8c4031ba0b632f5456059">More...</a><br /></td></tr>
 <tr class="separator:ae031408254f8c4031ba0b632f5456059"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ab03fad9d3c71a090606afbe1ef22ce71"><td class="memTemplParams" colspan="2">template&lt;typename Iterator &gt; </td></tr>
 <tr class="memitem:ab03fad9d3c71a090606afbe1ef22ce71"><td class="memTemplItemLeft" align="right" valign="top">std::vector&lt; size_t &gt;&#160;</td><td class="memTemplItemRight" valign="bottom"><a class="el" href="namespacevg.html#ab03fad9d3c71a090606afbe1ef22ce71">sort_permutation</a> (const Iterator &amp;begin, const Iterator &amp;end)</td></tr>
-<tr class="memdesc:ab03fad9d3c71a090606afbe1ef22ce71"><td class="mdescLeft">&#160;</td><td class="mdescRight">Get the index permutation that sorts the given items ascending using &lt;.  <a href="namespacevg.html#ab03fad9d3c71a090606afbe1ef22ce71">More...</a><br /></td></tr>
+<tr class="memdesc:ab03fad9d3c71a090606afbe1ef22ce71"><td class="mdescLeft">&#160;</td><td class="mdescRight">Get the index permutation that stably sorts the given items ascending using &lt;.  <a href="namespacevg.html#ab03fad9d3c71a090606afbe1ef22ce71">More...</a><br /></td></tr>
 <tr class="separator:ab03fad9d3c71a090606afbe1ef22ce71"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aa7c32d1e90ec006624a7ee03655f3c35"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#aa7c32d1e90ec006624a7ee03655f3c35">integer_power</a> (size_t x, size_t power)</td></tr>
 <tr class="separator:aa7c32d1e90ec006624a7ee03655f3c35"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -27498,7 +27497,7 @@ template&lt;typename Iterator &gt; </div>
       </table>
 </div><div class="memdoc">
 
-<p>Get the index permutation that sorts the given items ascending using &lt;. </p>
+<p>Get the index permutation that stably sorts the given items ascending using &lt;. </p>
 
 </div>
 </div>
@@ -27535,8 +27534,7 @@ template&lt;typename Iterator &gt; </div>
         </tr>
       </table>
 </div><div class="memdoc">
-
-<p>Get the index permutation that sorts the given items with the given comparator instead of &lt;. </p>
+<p>Get the index permutation that sorts the given items with the given comparator instead of &lt;. The sort is stable: items that compare equal keep their original relative order. </p>
 
 </div>
 </div>
