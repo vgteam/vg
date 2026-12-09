@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 20
+plan tests 21
 
 
 # Normal graph without repeated sequence and maximum node length 2418 bp.
@@ -85,6 +85,10 @@ is $? 0 "autoindex works with GFA and external FASTA"
 cmp autoindex.giraffe.gbz dedup.v4.gbz > /dev/null
 is $? 0 "autoindex GBZ matches manually built GBZ"
 rm -f autoindex.*
+
+# GFA to graph conversion should fail due to missing sequences.
+vg convert -g dedup.gfa > /dev/null 2> /dev/null
+is $? 1 "GFA parsing should fail due to missing sequences"
 
 # Cleanup.
 rm -f base-graph.vg base-graph.gfa

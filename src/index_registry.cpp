@@ -1917,7 +1917,7 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
     });
         
     // meta-recipe for creating a VG and its segment space from a GFA
-    auto construct_from_gfa = [&](const vector<const IndexFile*>& inputs,
+    auto construct_from_gfa = [](const vector<const IndexFile*>& inputs,
                                   const IndexingPlan* plan,
                                   const IndexGroup& constructing) {
         
@@ -2301,7 +2301,7 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
         return construct_with_constructor(inputs, plan, constructing, true, false, true);
     });
     registry.register_recipe({"MaxNodeID", "NamedNodeBackTranslation", "VG"}, {"Reference GFA"},
-                             [&](const vector<const IndexFile*>& inputs,
+                             [=](const vector<const IndexFile*>& inputs,
                                  const IndexingPlan* plan,
                                  AliasGraph& alias_graph,
                                  const IndexGroup& constructing) {
@@ -4214,7 +4214,7 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
 
     // Build a GBZ from a GFA file with deduplicated sequences in an external FASTA file.
     registry.register_recipe({"GBZ"}, {"External Sequence FASTA", "Reference GFA w/ Haplotypes"},
-                             [&](const vector<const IndexFile*>& inputs,
+                             [=](const vector<const IndexFile*>& inputs,
                                 const IndexingPlan* plan,
                                 AliasGraph&,
                                 const IndexGroup& constructing) {
@@ -4237,7 +4237,7 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
 
     // Build a GBZ from a GFA file.
     registry.register_recipe({"GBZ"}, {"Reference GFA w/ Haplotypes"},
-                             [&](const vector<const IndexFile*>& inputs,
+                             [=](const vector<const IndexFile*>& inputs,
                                 const IndexingPlan* plan,
                                 AliasGraph&,
                                 const IndexGroup& constructing) {
@@ -4662,7 +4662,7 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
     // faster than loading it from a network drive.
     registry.register_recipe(
         {"Short Read Minimizers", "Short Read Zipcodes"}, {"Giraffe Distance Index", "Giraffe GBZ"},
-        [&](const vector<const IndexFile*>& inputs, const IndexingPlan* plan, AliasGraph& alias_graph, const IndexGroup& constructing) {
+        [](const vector<const IndexFile*>& inputs, const IndexingPlan* plan, AliasGraph& alias_graph, const IndexGroup& constructing) {
             MinimizerIndexParameters params;
             params.minimizers(IndexingParameters::short_read_minimizer_k, IndexingParameters::short_read_minimizer_w)
                 .weighted(IndexingParameters::short_read_minimizer_W, IndexingParameters::minimizer_downweight_threshold)
@@ -4673,7 +4673,7 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
 
     registry.register_recipe(
         {"Long Read Minimizers", "Long Read Zipcodes"}, {"Giraffe Distance Index", "Giraffe GBZ"},
-        [&](const vector<const IndexFile*>& inputs, const IndexingPlan* plan, AliasGraph& alias_graph, const IndexGroup& constructing) {
+        [](const vector<const IndexFile*>& inputs, const IndexingPlan* plan, AliasGraph& alias_graph, const IndexGroup& constructing) {
             MinimizerIndexParameters params;
             params.minimizers(IndexingParameters::long_read_minimizer_k, IndexingParameters::long_read_minimizer_w)
                 .weighted(IndexingParameters::long_read_minimizer_W, IndexingParameters::minimizer_downweight_threshold)
