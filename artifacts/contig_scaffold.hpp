@@ -142,7 +142,8 @@ struct ScaffoldResult {
  *    Each placed contig serves the strand that maximises the sum of each contig's evidence for
  *    its strand and the conflicts between contigs given different strands. Each starts on the
  *    strand it has more evidence for (strand 0 on a tie); the contig whose move to the other
- *    strand gains most is moved, until no move gains. A contig with a fixed strand serves it.
+ *    strand gains most is moved, until no move gains, a contig moving only to a strand it is
+ *    placed on. A contig with a fixed strand serves it.
  * 3. Landings of a contig on its strand. Candidates, in each orientation: each segment of the best
  *    run of its chain against `before` alone (a start flank landing) and against `after` alone
  *    (an end flank landing), and each segment of its chain against the guide cut to the anchors

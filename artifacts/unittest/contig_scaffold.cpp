@@ -322,6 +322,21 @@ TEST_CASE("Contigs are bridges between their landings, and bounds move to candid
     }
 }
 
+TEST_CASE("A contig moves only to a strand it is placed on", "[contig_scaffold]") {
+    // One strand's guide, and three contigs of it: the middle one shares so many anchors with
+    // the other two that moving it to the other strand would gain, but that strand has no guide.
+    const string before = scaffold_bases(2000, 31);
+    const string called = scaffold_bases(3000, 32);
+    const string after = scaffold_bases(2000, 33);
+    const array<optional<ScaffoldGuide>, 2> one{ScaffoldGuide{before, called, after}, nullopt};
+    const auto alleles = scaffold(one, {{"x", before.substr(1000) + called.substr(0, 2000), nullopt},
+                                        {"y", before.substr(1500) + called + after.substr(0, 1000), nullopt},
+                                        {"z", called.substr(1000) + after.substr(0, 1500), nullopt}});
+    REQUIRE(alleles[0]->contigs == vector<string>{"x+", "y+"});
+    REQUIRE(alleles[0]->bases == called);
+    REQUIRE(!alleles[1]);
+}
+
 TEST_CASE("Two haplotypes' contigs go to opposite strands", "[contig_scaffold]") {
     // Two strands that differ by a base in every 97, and by an insertion inside the site.
     const string zero = scaffold_bases(5000, 7);

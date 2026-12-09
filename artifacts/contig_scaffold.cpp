@@ -1433,7 +1433,8 @@ ScaffoldResult Scaffolder::run() {
             optional<size_t> best;
             int64_t best_gain = 0;
             for (const size_t c : on_guide) {
-                if (contigs[c].strand) {
+                // A contig moves only to a strand it is placed on, which has a guide.
+                if (contigs[c].strand || !placed[c][1 - strand_of[c]]) {
                     continue;
                 }
                 int64_t gain = evidence[c][1 - strand_of[c]] - evidence[c][strand_of[c]];
