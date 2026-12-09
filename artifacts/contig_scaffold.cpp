@@ -1016,184 +1016,220 @@ Walk Scaffolder::walk(int strand, int64_t start, int64_t end, const vector<const
         furthest = kept.empty() ? item->span_end : std::max(furthest, item->span_end);
         kept.push_back(item);
     }
-    // The stretches of the site a kept bridge covers, each landing's, flank landings included.
-    vector<pair<int64_t, int64_t>> covered;
-    for (const Item* item : kept) {
-        if (item->in_line) {
-            continue;
-        }
-        for (const Landing& landing : item->landings) {
+    // The stretches of the site a bridge covers, each landing's, flank landings included.
+    auto stretches_of = [&](const Item& item) {
+        vector<pair<int64_t, int64_t>> out;
+        for (const Landing& landing : item.landings) {
             const int64_t first = landing.reversed ? landing.anchors.back().first : landing.anchors.front().first;
             const int64_t last = landing.reversed ? landing.anchors.front().first : landing.anchors.back().first;
             const int64_t low = std::max(start, first), high = std::min(end, last + kmer);
             if (low < high) {
-                covered.emplace_back(low, high);
+                out.emplace_back(low, high);
             }
         }
-    }
-    std::sort(covered.begin(), covered.end());
-    // Whether a kept contig from each on has an end flank landing.
-    vector<bool> end_flank_from(kept.size() + 1, false);
-    for (size_t k = kept.size(); k-- > 0;) {
-        end_flank_from[k] = end_flank_from[k + 1] || !kept[k]->end_flank.empty();
-    }
-    Walk out;
-    ScaffoldedAllele& allele = out.allele;
-    auto add = [&](const string& bases, int64_t from, int64_t to, bool from_contig, const string& source,
-                   int64_t source_from, int64_t source_to) {
-        const int64_t clipped_from = std::min<int64_t>(std::max<int64_t>(from, 0), bases.size());
-        const int64_t clipped_to = std::min<int64_t>(std::max<int64_t>(to, clipped_from), bases.size());
-        if (clipped_to <= clipped_from) {
-            return;
-        }
-        const size_t at = allele.bases.size();
-        allele.bases.append(bases, clipped_from, clipped_to - clipped_from);
-        allele.provenance.push_back({at, allele.bases.size(), from_contig, source, source_from, source_to});
-        (from_contig ? allele.contig_bases : allele.fill_bases) += clipped_to - clipped_from;
+        std::sort(out.begin(), out.end());
+        return out;
     };
-    // The guide's bases from `from` to `to` that no kept bridge covers.
-    auto fill = [&](int64_t from, int64_t to) {
-        for (const auto& [low, high] : covered) {
-            if (high <= from || low >= to) {
-                continue;
+    // A kept bridge the walk takes no bases from covers nothing: it is left out and the walk is
+    // made again, until every kept bridge gives bases.
+    while (true) {
+        vector<pair<int64_t, int64_t>> covered;
+        for (const Item* item : kept) {
+            if (!item->in_line) {
+                const vector<pair<int64_t, int64_t>> own = stretches_of(*item);
+                covered.insert(covered.end(), own.begin(), own.end());
             }
-            if (low > from) {
-                add(guide, from, low, false, "called", from - given_start, low - given_start);
-            }
-            from = std::max(from, high);
-            if (from >= to) {
+        }
+        std::sort(covered.begin(), covered.end());
+        // The kept contigs the walk takes bases from.
+        std::set<const Item*> gave;
+        // Whether a kept contig from each on has an end flank landing.
+        vector<bool> end_flank_from(kept.size() + 1, false);
+        for (size_t k = kept.size(); k-- > 0;) {
+            end_flank_from[k] = end_flank_from[k + 1] || !kept[k]->end_flank.empty();
+        }
+        Walk out;
+        ScaffoldedAllele& allele = out.allele;
+        auto add = [&](const string& bases, int64_t from, int64_t to, bool from_contig, const string& source,
+                       int64_t source_from, int64_t source_to) {
+            const int64_t clipped_from = std::min<int64_t>(std::max<int64_t>(from, 0), bases.size());
+            const int64_t clipped_to = std::min<int64_t>(std::max<int64_t>(to, clipped_from), bases.size());
+            if (clipped_to <= clipped_from) {
                 return;
             }
-        }
-        if (from < to) {
-            add(guide, from, to, false, "called", from - given_start, to - given_start);
-        }
-    };
-    // The end of the covered stretch a bridge enters at `at`.
-    auto covered_to = [&](int64_t at) {
-        for (const auto& [low, high] : covered) {
-            if ((low <= at && at < high) || low == at) {
-                at = std::max(at, high);
-            }
-        }
-        return at;
-    };
-    int64_t reached = start;
-    bool ended_inside = false;
-    ScaffoldJunction end_junction = ScaffoldJunction::bound;
-    char end_out = 0;
-    // The previous contig used, and where it ends.
-    const Item* previous = nullptr;
-    int64_t previous_end = 0;
-    for (size_t k = 0; k < kept.size(); ++k) {
-        const Item& item = *kept[k];
-        const string& bases = oriented(item.contig, item.reverse);
-        const string name = contigs[item.contig].name + (item.reverse ? "-" : "+");
-        vector<Anchor> inside;
-        std::copy_if(item.anchors.begin(), item.anchors.end(), std::back_inserter(inside), [&](const Anchor& a) {
-            return int64_t(a.first) >= start && int64_t(a.first) + kmer <= end;
-        });
-        const bool first = allele.contigs.empty();
-        int64_t fill_to = reached;
-        int64_t from = 0;
-        ScaffoldJunction junction = ScaffoldJunction::fill;
-        char out_at_start = 0;
-        if (first && first_pass && !item.start_flank.empty() && (out_at_start = out_of_line(item, true, start, strand))) {
-            from = 0;
-        } else if (first) {
-            if (const auto cut = flank_cut(cut_chain(item, strand, start, true), bases, strand, start, true)) {
-                from = cut->first;
-                junction = cut->second;
-            } else if (!inside.empty()) {
-                fill_to = inside.front().first;
-                from = inside.front().second;
-                junction = ScaffoldJunction::fill;
-            } else {
-                continue;
-            }
-        } else if (item.projected_start >= reached) {
-            fill_to = std::min(item.projected_start, end);
-            junction = ScaffoldJunction::fill;
-        } else {
-            const vector<Anchor> overlap = chain(oriented_kmers(previous->contig, previous->reverse),
-                                                 oriented_kmers(item.contig, item.reverse));
-            optional<Anchor> through;
-            for (const auto& [seg_from, seg_to] : segments(overlap)) {
-                const int64_t span = int64_t(overlap[seg_to - 1].first) - overlap[seg_from].first;
-                if (int64_t(overlap[seg_from].second) > span || previous_end - int64_t(overlap[seg_to - 1].first) > span) {
+            const size_t at = allele.bases.size();
+            allele.bases.append(bases, clipped_from, clipped_to - clipped_from);
+            allele.provenance.push_back({at, allele.bases.size(), from_contig, source, source_from, source_to});
+            (from_contig ? allele.contig_bases : allele.fill_bases) += clipped_to - clipped_from;
+        };
+        // The guide's bases from `from` to `to` that no kept bridge covers.
+        auto fill = [&](int64_t from, int64_t to) {
+            for (const auto& [low, high] : covered) {
+                if (high <= from || low >= to) {
                     continue;
                 }
-                for (size_t a = seg_from; a < seg_to; ++a) {
-                    if (int64_t(overlap[a].first) < previous_end) {
-                        through = overlap[a];
-                    }
+                if (low > from) {
+                    add(guide, from, low, false, "called", from - given_start, low - given_start);
+                }
+                from = std::max(from, high);
+                if (from >= to) {
+                    return;
                 }
             }
-            if (through) {
-                from = int64_t(through->second) + (previous_end - int64_t(through->first));
-                junction = ScaffoldJunction::dovetail;
-            } else {
-                junction = ScaffoldJunction::abut;
+            if (from < to) {
+                add(guide, from, to, false, "called", from - given_start, to - given_start);
             }
-        }
-        // The walk ends at a contig landing in the end flank where one is kept.
-        const bool passes = item.projected_end > end && (!item.end_flank.empty() || !end_flank_from[0]);
-        bool cut_inside = false;
-        int64_t to = 0;
-        int64_t next = 0;
-        char out_at_end = 0;
-        if (passes && first_pass && !item.end_flank.empty() && (out_at_end = out_of_line(item, false, end, strand))) {
-            to = bases.size();
-            next = end;
-            end_out = out_at_end;
-        } else if (passes) {
-            if (const auto cut = flank_cut(cut_chain(item, strand, end, false), bases, strand, end, false)) {
-                to = cut->first;
-                next = end;
-                end_junction = cut->second;
-                end_out = 0;
-            } else if (!inside.empty()) {
-                to = int64_t(inside.back().second) + kmer;
-                next = int64_t(inside.back().first) + kmer;
-                cut_inside = true;
+        };
+        // The end of the covered stretch a bridge enters at `at`.
+        auto covered_to = [&](int64_t at) {
+            for (const auto& [low, high] : covered) {
+                if ((low <= at && at < high) || low == at) {
+                    at = std::max(at, high);
+                }
+            }
+            return at;
+        };
+        int64_t reached = start;
+        bool ended_inside = false;
+        ScaffoldJunction end_junction = ScaffoldJunction::bound;
+        char end_out = 0;
+        // The previous contig used, and where it ends.
+        const Item* previous = nullptr;
+        int64_t previous_end = 0;
+        for (size_t k = 0; k < kept.size(); ++k) {
+            const Item& item = *kept[k];
+            const string& bases = oriented(item.contig, item.reverse);
+            const string name = contigs[item.contig].name + (item.reverse ? "-" : "+");
+            vector<Anchor> inside;
+            std::copy_if(item.anchors.begin(), item.anchors.end(), std::back_inserter(inside), [&](const Anchor& a) {
+                return int64_t(a.first) >= start && int64_t(a.first) + kmer <= end;
+            });
+            const bool first = allele.contigs.empty();
+            int64_t fill_to = reached;
+            int64_t from = 0;
+            ScaffoldJunction junction = ScaffoldJunction::fill;
+            char out_at_start = 0;
+            if (first && first_pass && !item.start_flank.empty() && (out_at_start = out_of_line(item, true, start, strand))) {
+                from = 0;
+            } else if (first) {
+                if (const auto cut = flank_cut(cut_chain(item, strand, start, true), bases, strand, start, true)) {
+                    from = cut->first;
+                    junction = cut->second;
+                } else if (!inside.empty()) {
+                    fill_to = inside.front().first;
+                    from = inside.front().second;
+                    junction = ScaffoldJunction::fill;
+                } else {
+                    continue;
+                }
+            } else if (item.projected_start >= reached) {
+                fill_to = std::min(item.projected_start, end);
+                junction = ScaffoldJunction::fill;
             } else {
+                const vector<Anchor> overlap = chain(oriented_kmers(previous->contig, previous->reverse),
+                                                     oriented_kmers(item.contig, item.reverse));
+                optional<Anchor> through;
+                for (const auto& [seg_from, seg_to] : segments(overlap)) {
+                    const int64_t span = int64_t(overlap[seg_to - 1].first) - overlap[seg_from].first;
+                    if (int64_t(overlap[seg_from].second) > span || previous_end - int64_t(overlap[seg_to - 1].first) > span) {
+                        continue;
+                    }
+                    for (size_t a = seg_from; a < seg_to; ++a) {
+                        if (int64_t(overlap[a].first) < previous_end) {
+                            through = overlap[a];
+                        }
+                    }
+                }
+                if (through) {
+                    from = int64_t(through->second) + (previous_end - int64_t(through->first));
+                    junction = ScaffoldJunction::dovetail;
+                } else {
+                    junction = ScaffoldJunction::abut;
+                }
+            }
+            // The walk ends at a contig landing in the end flank where one is kept.
+            const bool passes = item.projected_end > end && (!item.end_flank.empty() || !end_flank_from[0]);
+            bool cut_inside = false;
+            int64_t to = 0;
+            int64_t next = 0;
+            char out_at_end = 0;
+            if (passes && first_pass && !item.end_flank.empty() && (out_at_end = out_of_line(item, false, end, strand))) {
+                to = bases.size();
+                next = end;
+                end_out = out_at_end;
+            } else if (passes) {
+                if (const auto cut = flank_cut(cut_chain(item, strand, end, false), bases, strand, end, false)) {
+                    to = cut->first;
+                    next = end;
+                    end_junction = cut->second;
+                    end_out = 0;
+                } else if (!inside.empty()) {
+                    to = int64_t(inside.back().second) + kmer;
+                    next = int64_t(inside.back().first) + kmer;
+                    cut_inside = true;
+                } else {
+                    continue;
+                }
+            } else {
+                to = bases.size();
+                next = item.in_line ? item.projected_end
+                                    : covered_to(std::max({reached, fill_to, first ? start : item.span_start}));
+            }
+            if (to <= from) {
                 continue;
             }
-        } else {
-            to = bases.size();
-            next = item.in_line ? item.projected_end
-                                : covered_to(std::max({reached, fill_to, first ? start : item.span_start}));
+            fill(reached, fill_to);
+            if (first) {
+                out.first = &item;
+                out.first_out = out_at_start;
+            }
+            allele.junctions.push_back(junction);
+            const size_t had = allele.bases.size();
+            add(bases, from, to, true, name, from, to);
+            if (allele.bases.size() > had) {
+                gave.insert(&item);
+            }
+            allele.contigs.push_back(name);
+            reached = std::max(reached, next);
+            previous = &item;
+            previous_end = to;
+            ended_inside = cut_inside;
+            out.last = &item;
+            out.last_out = passes && !cut_inside ? end_out : 0;
+            if (passes || (reached >= end && !end_flank_from[k + 1])) {
+                break;
+            }
         }
-        if (to <= from) {
-            continue;
+        if (reached < end || ended_inside) {
+            fill(reached, end);
+            allele.junctions.push_back(ScaffoldJunction::fill);
+        } else if (!allele.contigs.empty() && !kept.empty()) {
+            allele.junctions.push_back(end_junction);
         }
-        fill(reached, fill_to);
-        if (first) {
-            out.first = &item;
-            out.first_out = out_at_start;
+        allele.start = start;
+        allele.end = end;
+        vector<const Item*> skipped;
+        for (const Item* item : kept) {
+            if (!item->in_line && !gave.contains(item)) {
+                skipped.push_back(item);
+            }
         }
-        allele.junctions.push_back(junction);
-        add(bases, from, to, true, name, from, to);
-        allele.contigs.push_back(name);
-        reached = std::max(reached, next);
-        previous = &item;
-        previous_end = to;
-        ended_inside = cut_inside;
-        out.last = &item;
-        out.last_out = passes && !cut_inside ? end_out : 0;
-        if (passes || (reached >= end && !end_flank_from[k + 1])) {
-            break;
+        if (skipped.empty()) {
+            return out;
+        }
+        for (const Item* item : skipped) {
+            ++count.skipped_bridges;
+            // The site bases it covered, each once.
+            int64_t reached_to = start;
+            for (const auto& [low, high] : stretches_of(*item)) {
+                if (high > reached_to) {
+                    count.skipped_bridge_bases += high - std::max(low, reached_to);
+                    reached_to = high;
+                }
+            }
+            kept.erase(std::find(kept.begin(), kept.end(), item));
         }
     }
-    if (reached < end || ended_inside) {
-        fill(reached, end);
-        allele.junctions.push_back(ScaffoldJunction::fill);
-    } else if (!allele.contigs.empty() && !kept.empty()) {
-        allele.junctions.push_back(end_junction);
-    }
-    allele.start = start;
-    allele.end = end;
-    return out;
 }
 
 optional<pair<int64_t, int64_t>> Scaffolder::pick_pair(int strand, const Item& item, bool left,

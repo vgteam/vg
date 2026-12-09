@@ -105,6 +105,10 @@ struct ScaffoldCounters {
     size_t other_orientation_flank_landings = 0;
     /// Contigs whose bases land in a flank in both orientations.
     size_t fold_backs = 0;
+    /// Bridges the walk took no bases from, left out with the walk made again, and the site bases
+    /// they covered.
+    size_t skipped_bridges = 0;
+    size_t skipped_bridge_bases = 0;
 };
 
 /// The alleles of a site's strands, where its bounds moved, and what was counted.
@@ -189,7 +193,9 @@ struct ScaffoldResult {
  *    the rest (`fill`); a contig with neither is not used. After an in-line contig the walk
  *    resumes at its projected end; after a bridge, at the end of the covered stretch it entered.
  *    The walk ends where it reaches the end of the site and no later contig has an end flank
- *    landing. Called bases fill what remains, only where no bridge taken covers the guide.
+ *    landing. Called bases fill what remains, only where no bridge taken covers the guide. A
+ *    bridge the walk takes no bases from is left out, and the walk is made again, until every
+ *    bridge taken gives bases.
  * 6. Bound moves. A first pass of the walk finds each strand's first contig, where it has a start
  *    flank landing, out of line at the start of the site when its landing next to that flank
  *    landing is reversed or a jump away (by structure), or else when it has no exact cut there;

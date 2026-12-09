@@ -1311,6 +1311,8 @@ static void add_counters(ScaffoldCounters& into, const ScaffoldCounters& more) {
     into.misplaced_flank_landings += more.misplaced_flank_landings;
     into.other_orientation_flank_landings += more.other_orientation_flank_landings;
     into.fold_backs += more.fold_backs;
+    into.skipped_bridges += more.skipped_bridges;
+    into.skipped_bridge_bases += more.skipped_bridge_bases;
 }
 
 struct AssemblyProposer::Scaffolding {

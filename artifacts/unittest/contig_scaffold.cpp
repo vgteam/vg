@@ -225,6 +225,21 @@ TEST_CASE("Contigs are bridges between their landings, and bounds move to candid
         REQUIRE(!result.moves[0]);
         REQUIRE(!result.moves[1]);
     }
+    SECTION("A bridge the walk takes no bases from covers nothing: the guide under it is filled") {
+        // An inversion and the end flank, with no start flank landing and no landing in line
+        // inside the site, so the walk can neither cut nor enter it.
+        const string called = scaffold_bases(3000, 22);
+        const array<optional<ScaffoldGuide>, 2> one{ScaffoldGuide{before, called, after}, nullopt};
+        const ScaffoldResult result = scaffold_alleles(
+            one, {{"c", reverse_complement(called.substr(750, 1500)) + after.substr(0, 1000), nullopt}}, {});
+        REQUIRE(result.counters.bridges == 1);
+        REQUIRE(result.counters.skipped_bridges == 1);
+        // The inverted 1500 bases, and any base its junction with the flank happens to share.
+        REQUIRE(result.counters.skipped_bridge_bases >= 1500);
+        REQUIRE(result.counters.skipped_bridge_bases < 1500 + SCAFFOLD_KMER);
+        REQUIRE(result.alleles[0]->bases == called);
+        REQUIRE(result.alleles[0]->contig_bases == 0);
+    }
     // A deletion of the last 59 kb of the site and the first 500 bases after it: the contig
     // lands in the site and after the deletion, a jump apart.
     const string called = scaffold_bases(60000, 24);
