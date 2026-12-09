@@ -168,7 +168,9 @@ struct ScaffoldResult {
  *    first not more than `SCAFFOLD_NEAR_FLANK` before the site; it projects from its first
  *    landing's first anchor where that landing is a start flank landing, or is not reversed and
  *    starts the span, and else from the span's start, and the mirror image at the end. A bridge
- *    covers the guide under each of its landings, flank landings included, within the site.
+ *    covers the guide under each of its landings, flank landings included, within the site. An
+ *    in-line contig whose placement is in the other orientation spans and projects as a bridge
+ *    does, and is walked as in line.
  * 5. The allele. Contigs that serve the strand and project into the site are taken. A bridge with
  *    more than one contig anchored in no flank wholly inside its span is outvoted: it is taken by
  *    its placement, as a contig anchored in no flank, where that projects into the site, and else

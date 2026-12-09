@@ -816,7 +816,9 @@ optional<Item> Scaffolder::make_item(size_t contig, int strand) {
         item.projected_end = tail.kind == 'R' || (!tail.reversed && int64_t(tail.anchors.back().first) == item.span_end)
                                  ? int64_t(tail.anchors.back().first) + n - tail.anchors.back().second
                                  : item.span_end;
-        ++counted.bridges;
+        if (!item.in_line) {
+            ++counted.bridges;
+        }
     }
     item.flank = !item.start_flank.empty() || !item.end_flank.empty();
     if (where) {

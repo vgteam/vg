@@ -358,6 +358,21 @@ TEST_CASE("Which bridges are outvoted does not depend on the contigs' names", "[
     }
 }
 
+TEST_CASE("An in-line contig placed in the other orientation is not counted as a bridge",
+          "[contig_scaffold]") {
+    // The contig lands far out in the start flank forwards, and is placed, on the guide near the
+    // site, by bases it holds reverse complemented, a flank landing of the orientation not taken.
+    const string before = scaffold_bases(150000, 51);
+    const string called = scaffold_bases(1000, 52);
+    const string after = scaffold_bases(2000, 53);
+    const array<optional<ScaffoldGuide>, 2> one{ScaffoldGuide{before, called, after}, nullopt};
+    const ScaffoldResult result = scaffold_alleles(
+        one, {{"c", before.substr(0, 3000) + reverse_complement(before.substr(148000, 1000)), nullopt}}, {});
+    REQUIRE(result.counters.other_orientation_flank_landings == 1);
+    REQUIRE(result.counters.bridges == 0);
+    REQUIRE(result.alleles[0]->bases == called);
+}
+
 TEST_CASE("Two haplotypes' contigs go to opposite strands", "[contig_scaffold]") {
     // Two strands that differ by a base in every 97, and by an insertion inside the site.
     const string zero = scaffold_bases(5000, 7);
