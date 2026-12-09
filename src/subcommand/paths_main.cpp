@@ -71,7 +71,7 @@ void help_paths(char** argv) {
          << "  -R, --reference-paths     select reference paths" << endl
          << "  -H, --haplotype-paths     select haplotype paths" << endl
          << "      --exclude-sample STR  exclude paths belonging to this sample (with -u," << endl
-         << "                            also as sources of the cover; they stay in the graph)" << endl
+         << "                            also as cover sources; they stay in the graph)" << endl
          << "graph reference computation:" << endl
          << "  -u, --compute-gref        compute graph reference path cover, written as" << endl
          << "                            a gref_ copy of each reference path plus the" << endl
