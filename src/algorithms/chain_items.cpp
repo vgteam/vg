@@ -447,8 +447,11 @@ vector<TracedScore> chain_items_dp(const VectorView<Anchor>& to_chain,
                            to_chain[i].anchor_end_paths()};
     }
 
-    TracedScore best_prev_score = chain_scores[0];
-    best_prev_score.source = 0;
+    // This will track where we can jump back to with a supp edge
+    // We may need to store multiple if it may overlap later anchors
+    // First is always the best chain end so far
+    // Possible second item is best which doesn't overlap the next anchor
+    vector<TracedScore> best_prev_scores;
 
     // We will run this over every transition in a good DP order.
     auto iteratee = [&](const transition_info& transition) {
@@ -464,6 +467,12 @@ vector<TracedScore> chain_items_dp(const VectorView<Anchor>& to_chain,
         
         // For each item
         auto& here = to_chain[transition.to_anchor];
+
+        if (best_prev_scores.size() > 1 && here.read_start() >= to_chain[best_prev_scores.front().source].read_end()) {
+            // We don't need to store two items any more,
+            // since we no longer overlap the best chain end
+            best_prev_scores.pop_back();
+        }
         
         // How many points is it worth to collect?
         int item_points = here.score() + scoring_scheme.item_bonus;
@@ -475,15 +484,15 @@ vector<TracedScore> chain_items_dp(const VectorView<Anchor>& to_chain,
 
         // If we use a supplementary edge, we get these points
         // This also has full path conservation (we don't track recombination across supp. edges)
-        if (scoring_scheme.supplementary_jump_penalty != numeric_limits<size_t>::max()) {
+        if (scoring_scheme.supplementary_jump_penalty != numeric_limits<size_t>::max() && !best_prev_scores.empty()) {
             TracedScore from_supp;
             bool skip_supp_check = false;
-            if (to_chain[best_prev_score.source].read_end() > to_chain[transition.to_anchor].read_start()) {
+            if (to_chain[best_prev_scores.front().source].read_end() > to_chain[transition.to_anchor].read_start()) {
                 // Best prev anchor overlaps, so sneak back one
-                if (chain_scores[best_prev_score.source].source != TracedScore::nowhere()) {
-                    from_supp = {item_points + chain_scores[chain_scores[best_prev_score.source].source].score,
+                if (best_prev_scores.size() > 1) {
+                    from_supp = {item_points + best_prev_scores[1].score,
                                  scoring_scheme.consistency_bonus,
-                                 chain_scores[best_prev_score.source].source,
+                                 best_prev_scores[1].source,
                                  here.anchor_end_paths(),
                                  true};
                 } else {
@@ -491,9 +500,9 @@ vector<TracedScore> chain_items_dp(const VectorView<Anchor>& to_chain,
                 }
             } else {
                 // Use best prev directly
-                from_supp = {item_points + best_prev_score.score,
+                from_supp = {item_points + best_prev_scores.front().score,
                              scoring_scheme.consistency_bonus,
-                             best_prev_score.source,
+                             best_prev_scores.front().source,
                              here.anchor_end_paths(),
                              true};
             }
@@ -579,10 +588,18 @@ vector<TracedScore> chain_items_dp(const VectorView<Anchor>& to_chain,
 
         if (from_source_score > chain_scores[transition.to_anchor]) {
             chain_scores[transition.to_anchor] = from_source_score;
-            if (from_source_score > best_prev_score) {
-                // We need to update the best previous anchor
-                best_prev_score.source = transition.to_anchor;
-                best_prev_score.score = from_source_score.score;
+            if (best_prev_scores.empty() || from_source_score > best_prev_scores.front()) {
+                // We need to update the best previous anchors
+                if (best_prev_scores.size() < 2) {
+                    // This'll auto-overlap any transitions with same to_anchor
+                    // Add to front (best so far) and keep old best as best non-overlap
+                    best_prev_scores.insert(best_prev_scores.begin(), chain_scores[transition.to_anchor]);
+                    best_prev_scores.front().source = transition.to_anchor;
+                } else {
+                    // Swap front (best so far) and keep prev best non-overlap
+                    best_prev_scores.front().source = transition.to_anchor;
+                    best_prev_scores.front().score = from_source_score.score;
+                }
             }
         }
         
