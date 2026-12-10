@@ -17,6 +17,9 @@ enum class Limit : size_t {
     seq_alignments,
     seq_span_bases,
     pairing_band,
+    consensus_cap,
+    consensus_allele_guess,
+    consensus_read_bases,
     count
 };
 

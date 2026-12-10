@@ -33,6 +33,11 @@ struct ReadConsensusStep::RunFinding {
     /// Whether a called sequence or a consensus has more bases between the bounds than the
     /// scorer aligns of a read, or the reads and alleles need more alignments than it makes.
     bool over_cap = false;
+    /// Spanning reads left out of a strand's consensus for having more bases between the bounds
+    /// than the scorer aligns, and, at a run of one site, a pre-check that its three alleles
+    /// passed but the site's own alleles would not.
+    LimitCount long_reads;
+    LimitCount allele_guess;
 
     /// Return whether any strand has a consensus that the run is treated for.
     bool treats() const { return strands[0].consensus || strands[1].consensus; }
@@ -331,7 +336,11 @@ void ReadConsensusStep::test_strand(const Parts& parts,
     // The strand's reads. Each gains one read's say at most.
     vector<string> bases;
     for (size_t r = 0; r < reads.size(); ++r) {
-        if (strand_of[r] != strand || reads[r].length > max_bases) {
+        if (strand_of[r] != strand) {
+            continue;
+        }
+        if (reads[r].length > max_bases) {
+            found.long_reads.note(0, reads[r].length, max_bases);
             continue;
         }
         bases.push_back(reads[r].bases);
@@ -449,6 +458,12 @@ ReadConsensusStep::RunFinding ReadConsensusStep::examine_run(const Parts& parts,
     if (added > 0 && reads.size() * (alleles + added) > max_alignments) {
         found.over_cap = true;
         leave_alone();
+    } else if (added > 0 && run.members.size() == 1) {
+        // The scorer aligns each spanning read to every allele the site has, not to three.
+        const size_t own = snarls[run.members.front()]->alleles.walks.size();
+        if (reads.size() * (own + added) > max_alignments) {
+            found.allele_guess.note(reads.size(), reads.size() * (own + added), max_alignments);
+        }
     }
     return found;
 }
@@ -569,6 +584,8 @@ vector<SiteProposals> ReadConsensusStep::treat_all(const Parts& parts,
     // site in none of those that has a consensus of its own, as a run of one.
     vector<SiteProposals> proposed;
     for (size_t r = 0; r < tested.size(); ++r) {
+        counted.long_reads += found_run[r].long_reads;
+        counted.allele_guess += found_run[r].allele_guess;
         if (found_run[r].treats()) {
             proposed.push_back(std::move(*proposed_run[r]));
         }
@@ -577,6 +594,8 @@ vector<SiteProposals> ReadConsensusStep::treat_all(const Parts& parts,
         const RunFinding& found = found_alone[i];
         counted.tested += found.fetched ? 1 : 0;
         counted.over_cap += found.over_cap ? 1 : 0;
+        counted.long_reads += found.long_reads;
+        counted.allele_guess += found.allele_guess;
         counted.candidate_strands += (found.strands[0].candidate ? 1 : 0)
                                      + (found.strands[1].candidate ? 1 : 0);
         if (found.treats()) {

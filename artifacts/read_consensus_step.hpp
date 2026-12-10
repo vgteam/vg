@@ -20,6 +20,7 @@
 #include "proposal_parts.hpp"
 #include "allele_splicer.hpp"
 #include "genotype_linker.hpp"
+#include "limit_counts.hpp"
 #include "phase_table.hpp"
 #include "read_consensus.hpp"
 #include "read_likelihood_caller.hpp"
@@ -68,6 +69,11 @@ struct ReadConsensusCounts {
     /// scorer aligns of a read, and tested snarls where a consensus has, or where the reads and
     /// alleles need more alignments than the scorer makes.
     size_t over_cap = 0;
+    /// Spanning reads left out of a strand's consensus for having more bases between the bounds
+    /// than the scorer aligns, and sites of one snarl whose check of the alignment budget, made
+    /// for three alleles, passed where the site's own alleles would not.
+    LimitCount long_reads;
+    LimitCount allele_guess;
 };
 
 /**

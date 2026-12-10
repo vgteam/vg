@@ -25,6 +25,9 @@ constexpr std::array<LimitSpec, (size_t)Limit::count> specs{{
     {"seq-alignments", "site scorings", "spanning reads"},
     {"seq-span-bases", "read scorings", nullptr},
     {"pairing-band", "banded grids", "with the best cell at the band's edge"},
+    {"consensus-cap", "sites left alone", nullptr, false, true},
+    {"consensus-allele-guess", "sites", "spanning reads"},
+    {"consensus-read-bases", "reads left out of a consensus", nullptr},
 }};
 
 /// The run's counts, kept in atomics so that a limit firing on many threads at once waits for

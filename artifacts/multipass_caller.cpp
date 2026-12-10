@@ -1149,7 +1149,13 @@ void MultiPassCaller::phase_and_regenotype() {
         proposal_step.count_called(read_consensus_parts());
     }
     if (read_consensus.enabled()) {
-        proposal_step.report(cerr, read_consensus.counts());
+        const ReadConsensusCounts& consensus = read_consensus.counts();
+        proposal_step.report(cerr, consensus);
+        LimitCount left_alone;
+        left_alone.times = consensus.over_cap;
+        add_limit_count(Limit::consensus_cap, left_alone);
+        add_limit_count(Limit::consensus_allele_guess, consensus.allele_guess);
+        add_limit_count(Limit::consensus_read_bases, consensus.long_reads);
     }
     if (assembly.enabled()) {
         proposal_step.report_assembly(cerr, assembly.counts());

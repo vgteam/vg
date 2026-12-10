@@ -113,6 +113,9 @@ struct Called {
     string report;
 };
 
+/// Where not 0, the most bases between the bounds that the scorer aligns, in place of its own.
+size_t scoring_max_bases = 0;
+
 /// Call the chain that `make` builds, whose panel is `panel`, from `reads` with the linkage
 /// model, read phasing and the read-consensus step, which has the settings `options`.
 Called call_graph(const function<void(bdsg::HashGraph&)>& make,
@@ -162,6 +165,9 @@ Called call_graph(const function<void(bdsg::HashGraph&)>& make,
     MatrixAlignmentScorer plain_scorer;
     AlleleLikelihoodParams scoring;
     scoring.collect_read_phasing = true;
+    if (scoring_max_bases > 0) {
+        scoring.sequence_allele_max_bases = scoring_max_bases;
+    }
     if (consensus) {
         scoring.span_rank = options.reads_needed(-std::log(scoring.min_mismap_prob));
         scoring.span_loss_cap = -std::log(scoring.min_mismap_prob);
@@ -320,6 +326,25 @@ TEST_CASE("A snarl whose reads on one strand carry 60 bases no walk spells gains
         REQUIRE((";" + field(record, 7) + ";").find(";CR;") != string::npos);
         REQUIRE((";" + field(record, 7) + ";").find(";FL;") != string::npos);
     }
+}
+
+TEST_CASE("Reads with more bases between the bounds than the scorer aligns are counted as left "
+          "out of a consensus",
+          "[read_consensus_step][limits]") {
+    const vector<Alignment> reads = sample_reads(NOVEL);
+    clear_limit_counts();
+    scoring_max_bases = 30;
+    const Called called = call_chain(reads, true);
+    scoring_max_bases = 0;
+    // The twelve reads of the strand with the 60 bases have more than 30 between the bounds.
+    const LimitCount left_out = limit_count(Limit::consensus_read_bases);
+    REQUIRE(left_out.times == 12);
+    REQUIRE(left_out.largest == NOVEL.size());
+    REQUIRE(left_out.limit == 30);
+    REQUIRE(called.counts.long_reads.times == 12);
+    // The sites left alone are reported as the step's own report counts them.
+    REQUIRE(limit_count(Limit::consensus_cap).times == called.counts.over_cap);
+    REQUIRE(called.committed.sites_changed == 0);
 }
 
 TEST_CASE("A snarl whose reads agree with what is called gains no allele",
