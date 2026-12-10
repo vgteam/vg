@@ -2473,13 +2473,6 @@ Alignment MinimizerMapper::compose_supplementaries(const vector<Alignment>& aln_
                 aln_pieces[piece_i], "right_tail_length"))));
     }
 
-    for (const auto& cur_aln : aln_pieces) {
-        vector<pair<int, char>> cur_cigar;
-        for (const auto& mapping : cur_aln.path().mapping()) {
-            mapping_cigar(mapping, cur_cigar, 'X');
-        }
-    }
-
     // Sort the pieces to get the top-scorer first
     std::sort(trimmed_pieces.begin(), trimmed_pieces.end(), 
         [&](const Alignment& a, const Alignment& b) {
