@@ -54,6 +54,7 @@ void help_depth(char** argv) {
          << "  -P, --paths-by STR     select the paths with the given name prefix" << endl        
          << "  -b, --bin-size N       bin size (in bases) [" << DEFAULT_BIN_SIZE << "]" << endl
          << "                         2 extra columns printed when N>1: bin-end-pos & stddev" << endl
+         << "                         (bin start and end are 1-based and inclusive)" << endl
          << "  -m, --min-coverage N   ignore nodes with less than N coverage depth "
                                   << "[" << DEFAULT_MIN_COVERAGE << "]" << endl
          << "  -t, --threads N        number of threads to use [all available]" << endl
@@ -320,7 +321,10 @@ int main_depth(int argc, char** argv) {
                 for (auto& bin_cov : binned_depth) {
                     // bins can be nan if min_coverage filters everything out.  just skip
                     if (!isnan(get<3>(bin_cov))) {
-                        buf << base_path << "\t" << (get<0>(bin_cov) + 1 + subpath_offset)<< "\t" << (get<1>(bin_cov) + 1 + subpath_offset) << "\t" << get<2>(bin_cov)
+                        // A bin covers 0-based offsets [start, end) on ref_path. Print them as 1-based
+                        // positions start + 1 to end, inclusive, on the base path, which ref_path
+                        // starts subpath_offset bases into.
+                        buf << base_path << "\t" << (get<0>(bin_cov) + 1 + subpath_offset)<< "\t" << (get<1>(bin_cov) + subpath_offset) << "\t" << get<2>(bin_cov)
                             << "\t" << sqrt(get<3>(bin_cov)) << "\n";
                     }
                 }

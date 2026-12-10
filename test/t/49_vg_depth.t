@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 12
+plan tests 13
 
 vg construct -m 10 -r tiny/tiny.fa >flat.vg
 vg view flat.vg| sed 's/CAAATAAGGCTTGGAAATTTTCTGGAGTTCTATTATATTCCAACTCTCTG/CAAATAAGGCTTGGAAATTTTCTGGAGATCTATTATACTCCAACTCTCTG/' | vg view -Fv - >2snp.vg
@@ -17,6 +17,7 @@ vg pack -x flat.xg -o 2snp.gam.cx -g 2snp.gam
 is $(vg depth flat.vg -g 2snp.gam | awk '{print $1}') 18 "vg depth gets correct depth from gam"
 is $(vg depth flat.xg -k 2snp.gam.cx -b 100000 | awk '{print int($4)}') 18 "vg depth gets correct depth from pack"
 is $(vg depth flat.xg -k 2snp.gam.cx -b 10 | wc -l) 5 "vg depth gets correct number of bins"
+is "$(vg depth flat.xg -k 2snp.gam.cx -b 10 | cut -f 2,3 | tr '\t\n' '- ')" "1-10 11-20 21-30 31-40 41-50 " "vg depth bins of the pack are 1-based and inclusive, and end at the end of the path"
 is "$(vg depth flat.xg -k 2snp.gam.cx -d 2>&1 >/dev/null | grep -c 'requires a --bin-size')" "1" "vg depth refuses to count deletions without bins"
 vg convert flat.vg -G 2snp.gam | gzip > 2snp.gaf.gz
 is $(vg depth flat.vg -a 2snp.gaf.gz | awk '{print $1}') 18 "vg depth gets correct depth from gaf"
