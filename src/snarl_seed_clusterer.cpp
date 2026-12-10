@@ -1874,10 +1874,11 @@ void SnarlDistanceIndexClusterer::cluster_one_chain(ClusteringProblem& clusterin
     //Cluster by walking along the seeds in order when the difference of two
     //seeds' prefix sums is the distance between them. Prefix sums restart at
     //0 in each chain component, so all the seeds must be in one component.
-    //The children are sorted by component, so they are when the first and
-    //last child share one. A chain that needs distances to its ends must
-    //also have one component and not loop, because the walk finds those
-    //distances from prefix sums too. A trivial chain is a single node.
+    //The children are sorted by component, so all the seeds are in one
+    //component when the first and last child share one. A chain that needs
+    //distances to its ends must also have one component and not loop,
+    //because the walk finds those distances from prefix sums too. A trivial
+    //chain is a single node, so its seeds can always be walked.
     bool can_walk_seeds = only_seeds && (skip_distances_to_ends
             ? chain_problem->children.front().chain_component == chain_problem->children.back().chain_component
             : chain_problem->is_trivial_chain
