@@ -263,7 +263,7 @@ class SnarlDistanceIndexClusterer {
             size_t node_length = std::numeric_limits<size_t>::max();             
             size_t prefix_sum_value = std::numeric_limits<size_t>::max(); //of node or first node in snarl
             size_t chain_component_start = 0; //of node or start of snarl
-            size_t chain_component_end = 0; //of node or end of snarl
+            size_t chain_component_end = 0; //of node or end of snarl, or the last component of a chain
 
             size_t loop_left = std::numeric_limits<size_t>::max();
             size_t loop_right = std::numeric_limits<size_t>::max();
@@ -306,7 +306,13 @@ class SnarlDistanceIndexClusterer {
                     read_cluster_heads.reserve(seed_count);
             }
 
-            //Set the values needed to cluster a chain
+            //Set is_looping_chain, node_length, chain_component_end and
+            //is_reversed_in_parent, which are needed to find distances to
+            //the chain's ends. A chain that skips distances to its ends does
+            //not call this. It cannot loop, so is_looping_chain keeps its
+            //correct value of false, and the other three fields are unset
+            //and must not be read. A trivial chain gets its values from its
+            //constructor.
             void set_chain_values(const SnarlDistanceIndex& distance_index) {
                 ZipCode::chain_code_t chain_code = seed->seed->zipcode.unpack_chain_code(zipcode_depth);
                 is_looping_chain = chain_code.get_is_looping_chain();
@@ -481,8 +487,11 @@ class SnarlDistanceIndexClusterer {
         //Cluster the seeds in a chain
         //The children are unsorted, they get sorted before clustering
         //If the children of the chain are only seeds on nodes, then cluster as if it is a node
+        //If skip_distances_to_ends is true, the distances from the chain's
+        //clusters to its ends are not found. The chain must then be a
+        //top-level chain that does not loop and is not externally connected.
         void cluster_one_chain(ClusteringProblem& clustering_problem, SnarlTreeNodeProblem* chain_problem,
-            bool is_top_level_chain) const;
+            bool skip_distances_to_ends) const;
 
         //Helper function for adding the next seed to the chain clusters
         void add_seed_to_chain_problem(ClusteringProblem& clustering_problem, SnarlTreeNodeProblem* chain_problem,
@@ -508,6 +517,8 @@ class SnarlDistanceIndexClusterer {
         //Cluster a list of seeds (SeedIndexes) that are on a single linear structure (node or chain)
         //Requires that the list of seeds are sorted relative to their position on the structure
         //This can be called on a chain if there are no nested seeds on the chain
+        //and all the seeds are in one chain component, since it measures the
+        //distance between seeds as the difference of their prefix sums
         //left offset is the distance from the left side of the structure
         //if include_prefix_sum, then this is being called on a chain and the prefix sum must be added to the
         //distance_left of the seeds

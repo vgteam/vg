@@ -740,16 +740,18 @@ void SnarlDistanceIndexClusterer::cluster_chain_level(ClusteringProblem& cluster
         bool is_root = parent_type == ZipCode::EMPTY || parent_type == ZipCode::ROOT_SNARL;
         bool is_root_snarl = parent_type == ZipCode::ROOT_SNARL;
 
-        //This is used to determine if we need to remember the distances to the ends of the chain, since
-        //for a top level chain it doesn't matter
-        bool is_top_level_chain = (depth == 1) && !is_root_snarl &&
+        //Distances from the chain's clusters to its ends are needed unless
+        //the chain is a top-level chain that does not loop and is not
+        //externally connected. A looping top-level chain, as on a circular
+        //chromosome, needs them to join clusters around the loop.
+        bool skip_distances_to_ends = (depth == 1) && !is_root_snarl &&
                          !chain_problem->seed->seed->zipcode.is_externally_start_start_connected(0) &&
                          !chain_problem->seed->seed->zipcode.is_externally_start_end_connected(0) &&
                          !chain_problem->seed->seed->zipcode.is_externally_end_end_connected(0) &&
                          !chain_problem->seed->seed->zipcode.get_is_looping_chain(0);
 
         // Compute the clusters for the chain
-        cluster_one_chain(clustering_problem, chain_problem, is_top_level_chain);
+        cluster_one_chain(clustering_problem, chain_problem, skip_distances_to_ends);
 
         //Add the chain to its parent
         if (is_root) {
@@ -763,12 +765,12 @@ void SnarlDistanceIndexClusterer::cluster_chain_level(ClusteringProblem& cluster
                                      chain_problem->seed, chain_problem->zipcode_depth-1);
                 }
                 clustering_problem.root_children.emplace_back(parent, chain_handle);
-            } else if (!is_top_level_chain) {
+            } else if (!skip_distances_to_ends) {
                 //Otherwise, cluster it with itself using external connectivity only
-                //is_top_level_chain also includes external connectivity, so if it's true we don't need to check this
+                //skip_distances_to_ends also includes external connectivity, so if it's true we don't need to check this
                  compare_and_combine_cluster_on_one_child(clustering_problem, chain_problem);
             }
-        } else if (!is_top_level_chain) {
+        } else if (!skip_distances_to_ends) {
             //If the parent is just a snarl
 
             //Remember the distances to the ends of the parent 
@@ -1795,7 +1797,7 @@ void SnarlDistanceIndexClusterer::cluster_one_snarl(ClusteringProblem& clusterin
 
 
 void SnarlDistanceIndexClusterer::cluster_one_chain(ClusteringProblem& clustering_problem, 
-        SnarlTreeNodeProblem* chain_problem, bool is_top_level_chain) const {
+        SnarlTreeNodeProblem* chain_problem, bool skip_distances_to_ends) const {
 #ifdef DEBUG_CLUSTERS
     assert(distance_index.is_chain(chain_problem->containing_net_handle));
     //if (only_seeds) {
@@ -1862,23 +1864,34 @@ void SnarlDistanceIndexClusterer::cluster_one_chain(ClusteringProblem& clusterin
     net_handle_t& chain_handle = chain_problem->containing_net_handle;
 
 
-    if (!chain_problem->is_trivial_chain && ! is_top_level_chain) {
-        //If we need it, get the values from the distance index:
-        //is_looping_chain, node_length, the end boundary node, and the end component
-        //THese only get used if we need the distances to the ends of the chain
+    if (!chain_problem->is_trivial_chain && ! skip_distances_to_ends) {
+        //Get is_looping_chain, node_length, chain_component_end and
+        //is_reversed_in_parent. They are needed only to find distances to
+        //the chain's ends.
         chain_problem->set_chain_values(distance_index);
     }
 
+    //Cluster by walking along the seeds in order when the difference of two
+    //seeds' prefix sums is the distance between them. Prefix sums restart at
+    //0 in each chain component, so all the seeds must be in one component.
+    //The children are sorted by component, so they are when the first and
+    //last child share one. A chain that needs distances to its ends must
+    //also have one component and not loop, because the walk finds those
+    //distances from prefix sums too. A trivial chain is a single node.
+    bool can_walk_seeds = only_seeds && (skip_distances_to_ends
+            ? chain_problem->children.front().chain_component == chain_problem->children.back().chain_component
+            : chain_problem->is_trivial_chain
+              || (!chain_problem->is_looping_chain && chain_problem->chain_component_end == 0));
 
-    if (only_seeds && !chain_problem->is_looping_chain && 
-        (chain_problem->chain_component_end == 0 
-           || chain_problem->chain_component_end == std::numeric_limits<size_t>::max())) {
-        //If there are only seeds in the chain (and the chain doesn't loop and isn't a multicomponent chain), 
-        //then cluster by walking through the seeds
+    if (can_walk_seeds) {
         //This also does the work of clustering a trivial chain (which is just a node), which should be the same amount of work as using cluster_one_node
 
-        cluster_seeds_on_linear_structure(clustering_problem, chain_problem, chain_problem->node_length, 
-                !chain_problem->is_trivial_chain, is_top_level_chain);
+        //The chain's length is not known if distances to its ends are not
+        //needed. The maximum keeps the walk from treating the chain as
+        //shorter than the distance limit.
+        size_t chain_length = skip_distances_to_ends ? std::numeric_limits<size_t>::max() : chain_problem->node_length;
+        cluster_seeds_on_linear_structure(clustering_problem, chain_problem, chain_length,
+                !chain_problem->is_trivial_chain, skip_distances_to_ends);
 
 #ifdef DEBUG_CLUSTER
     cerr << "\tFound clusters on " << distance_index.net_handle_as_string(chain_handle) << endl;
@@ -2002,12 +2015,12 @@ void SnarlDistanceIndexClusterer::cluster_one_chain(ClusteringProblem& clusterin
             //If this is a snarl, then cluster the children here
             add_snarl_to_chain_problem(clustering_problem, chain_problem, last_child, last_prefix_sum, last_length,
                                        last_chain_component_end, cluster_heads_to_add_again, found_first_node, found_first_node_by_read,
-                                       child, child_i == 0, child_i == chain_problem->children.size() - 1, is_top_level_chain);
+                                       child, child_i == 0, child_i == chain_problem->children.size() - 1, skip_distances_to_ends);
         } else {
 
             add_seed_to_chain_problem(clustering_problem, chain_problem, last_child,  last_prefix_sum, last_length,
                                        last_chain_component_end, cluster_heads_to_add_again, found_first_node, found_first_node_by_read,
-                                       child, child_i == 0, child_i == chain_problem->children.size() - 1, is_top_level_chain);
+                                       child, child_i == 0, child_i == chain_problem->children.size() - 1, skip_distances_to_ends);
         }
 
 #ifdef DEBUG_CLUSTER
@@ -3295,6 +3308,8 @@ void SnarlDistanceIndexClusterer::cluster_seeds_on_linear_structure(ClusteringPr
             (read_num == 0 ? node_problem->read_best_left.first : node_problem->read_best_left.second) = offset;
         }
 
+        //The seeds are sorted by offset, so offset is at least last_offset
+        //and fragment_last_offset.
         if (last_offset != std::numeric_limits<size_t>::max() &&
             offset - last_offset <= clustering_problem.read_distance_limit) {
             //If this seed is in the same read cluster as the previous one,
