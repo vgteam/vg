@@ -20,6 +20,11 @@ enum class Limit : size_t {
     consensus_cap,
     consensus_allele_guess,
     consensus_read_bases,
+    offpanel_mapq,
+    offpanel_base_quality,
+    offpanel_fragments,
+    offpanel_share,
+    offpanel_indel_length,
     count
 };
 

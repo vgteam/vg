@@ -19,6 +19,8 @@ struct LimitSpec {
     /// value is, where the limit has none to compare.
     bool smallest = false;
     bool no_value = false;
+    /// What the value and the limit are in, where it is not plain.
+    const char* unit = "";
 };
 
 constexpr std::array<LimitSpec, (size_t)Limit::count> specs{{
@@ -28,6 +30,11 @@ constexpr std::array<LimitSpec, (size_t)Limit::count> specs{{
     {"consensus-cap", "sites left alone", nullptr, false, true},
     {"consensus-allele-guess", "sites", "spanning reads"},
     {"consensus-read-bases", "reads left out of a consensus", nullptr},
+    {"offpanel-mapq", "reads left out of off-panel counts", nullptr},
+    {"offpanel-base-q", "reads", "bases below the quality floor", false, true},
+    {"offpanel-fragments", "candidates", nullptr},
+    {"offpanel-share", "candidates", nullptr, false, false, " per mille"},
+    {"offpanel-indel-length", "read indels", nullptr},
 }};
 
 /// The run's counts, kept in atomics so that a limit firing on many threads at once waits for
@@ -121,7 +128,7 @@ void report_limits(std::ostream& out) {
         }
         if (!spec.no_value) {
             out << "; " << (spec.smallest ? "smallest " : "largest ")
-                << (spec.smallest ? c.smallest : c.largest) << " against " << c.limit;
+                << (spec.smallest ? c.smallest : c.largest) << " against " << c.limit << spec.unit;
         }
         out << std::endl;
     }
