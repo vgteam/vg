@@ -2422,6 +2422,19 @@ size_t MinimizerMapper::find_optimal_overlap_trim(
         }
     }
 
+    if (show_work) {
+        cerr << "For adjacent alignment pieces with CIGARS:" << endl;
+        for (const auto& cigar_piece : left_cigar) {
+            cerr << cigar_piece.first << cigar_piece.second;
+        }
+        cerr << endl;
+        for (const auto& cigar_piece : right_cigar) {
+            cerr << cigar_piece.first << cigar_piece.second;
+        }
+        cerr << endl;
+        cerr << "Trim " << best << " from the left-hand one" << endl;
+    }
+
     return best;
 }
 
