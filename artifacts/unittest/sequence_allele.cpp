@@ -13,6 +13,7 @@
 #include "../allele_likelihood.hpp"
 #include "../../src/alignment_scorer.hpp"
 #include "../child_crossing_finder.hpp"
+#include "../limit_counts.hpp"
 #include "../linkage_model.hpp"
 #include "../../src/unittest/catch.hpp"
 #include "../site_read_source.hpp"
@@ -345,7 +346,14 @@ TEST_CASE("Reads that span a snarl with a sequence allele are scored by aligning
             AlleleLikelihoodParams few_alignments = params;
             // Eight reads span the snarl, and each is aligned to three alleles.
             few_alignments.sequence_allele_max_alignments = 23;
+            clear_limit_counts();
             const AlleleReadLikelihoods capped = score(site, alleles, reads, few_alignments);
+            // The limit is counted: one site, its eight spanning reads, 24 alignments against 23.
+            const LimitCount refused = limit_count(Limit::seq_alignments);
+            REQUIRE(refused.times == 1);
+            REQUIRE(refused.amount == 8);
+            REQUIRE(refused.largest == 24);
+            REQUIRE(refused.limit == 23);
             REQUIRE(capped.num_reads() == reads.size());
             for (size_t r = 0; r < reads.size(); ++r) {
                 REQUIRE(capped.rel(r, 2) == 0.0);
@@ -355,13 +363,21 @@ TEST_CASE("Reads that span a snarl with a sequence allele are scored by aligning
                         == Approx(walks_only.best_ln_likelihood(r)));
             }
             few_alignments.sequence_allele_max_alignments = 24;
+            clear_limit_counts();
             const AlleleReadLikelihoods within = score(site, alleles, reads, few_alignments);
+            REQUIRE(limit_count(Limit::seq_alignments).times == 0);
             REQUIRE(within.rel(inserted, 2) == Approx(1.0));
             REQUIRE(within.rel(inserted, 0) < 1e-6);
             // A read with more bases between the bounds than the limit is scored as one that
             // does not span.
             few_bases.sequence_allele_max_bases = 80;
+            clear_limit_counts();
             const AlleleReadLikelihoods mixed = score(site, alleles, reads, few_bases);
+            // Each read with more than 80 bases between the bounds is counted as it is scored.
+            const LimitCount too_long = limit_count(Limit::seq_span_bases);
+            REQUIRE(too_long.times >= 1);
+            REQUIRE(too_long.largest > 80);
+            REQUIRE(too_long.limit == 80);
             REQUIRE(mixed.rel(first, 2) < 1e-6);
             REQUIRE(mixed.rel(inserted, 2) == Approx(1.0));
             REQUIRE(mixed.rel(inserted, 0) < 1e-6);

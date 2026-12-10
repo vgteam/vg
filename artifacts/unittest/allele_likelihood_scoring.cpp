@@ -18,6 +18,7 @@
 #include <bdsg/overlays/path_position_overlays.hpp>
 
 #include "../allele_likelihood.hpp"
+#include "../limit_counts.hpp"
 #include "../../src/alignment_scorer.hpp"
 #include "../../src/unittest/catch.hpp"
 #include "support/snarl_fixtures.hpp"
@@ -612,7 +613,13 @@ TEST_CASE("Banded optimal pairing keeps a long deletion's flanking pairs",
         vector<Alignment> reads{make_matching_alignment(site.graph, "skipping", skipping),
                                 make_matching_alignment(site.graph, "passing", passing)};
         AlleleReadLikelihoods greedy = score_site(site, reads, 2, false);
+        clear_limit_counts();
         AlleleReadLikelihoods optimal = score_site(site, reads, 2, true);
+        // Each banded grid is counted, with its cells against the threshold of 20,000.
+        const LimitCount banded = limit_count(Limit::pairing_band);
+        REQUIRE(banded.times >= 1);
+        REQUIRE(banded.largest > 20000);
+        REQUIRE(banded.limit == 20000);
         REQUIRE(greedy.num_reads() == 2);
         REQUIRE(optimal.num_reads() == 2);
         REQUIRE(greedy.rel(0, 1) > 0.0);

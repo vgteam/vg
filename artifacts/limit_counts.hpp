@@ -1,0 +1,62 @@
+#ifndef VG_LIMIT_COUNTS_HPP_INCLUDED
+#define VG_LIMIT_COUNTS_HPP_INCLUDED
+
+#include <cstddef>
+#include <limits>
+#include <ostream>
+
+namespace vg {
+
+/**
+ * The hard-coded limits of vg call whose firing is counted and reported at the end of the run,
+ * in the order they are reported. Each counts the times it fired, often with a second amount,
+ * and the largest (or, where `LimitSpec` says so, the smallest) value it compared against its
+ * limit.
+ */
+enum class Limit : size_t {
+    seq_alignments,
+    seq_span_bases,
+    pairing_band,
+    count
+};
+
+/// What one limit has counted. Counts add; the largest and smallest values are kept.
+struct LimitCount {
+    /// Times the limit fired: sites, reads or contigs, as the limit says.
+    size_t times = 0;
+    /// A second amount, such as the reads or bases those held, where the limit has one.
+    size_t amount = 0;
+    /// The largest and smallest values compared against the limit when it fired.
+    size_t largest = 0;
+    size_t smallest = std::numeric_limits<size_t>::max();
+    /// The limit those values were compared against.
+    size_t limit = 0;
+
+    /// Count one firing that touched `amount`, at `value` against `limit`.
+    void note(size_t amount, size_t value, size_t limit);
+    LimitCount& operator+=(const LimitCount& other);
+};
+
+/// Count one firing of `limit` that touched `amount`, at `value` against `bound`. Safe to call
+/// from any thread: the counts are sums and extremes, so they do not depend on the order.
+void count_limit(Limit limit, size_t amount, size_t value, size_t bound);
+
+/// Add `counted`, kept apart per unit of work and summed in a fixed order, to the run's count of
+/// `limit`.
+void add_limit_count(Limit limit, const LimitCount& counted);
+
+/// Return the run's count of `limit`.
+LimitCount limit_count(Limit limit);
+
+/// Forget every count, as a unit test does before it forces a limit to fire.
+void clear_limit_counts();
+
+/**
+ * Write one line for each limit that fired, in the order of `Limit`, and nothing if none did:
+ * `[vg call] limits: <name>: <counts>; largest <value> against <limit>`.
+ */
+void report_limits(std::ostream& out);
+
+}
+
+#endif

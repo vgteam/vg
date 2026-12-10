@@ -18,6 +18,7 @@
 #include "../flow_caller.hpp"
 #include "../legacy_caller.hpp"
 #include "../../artifacts/external_program.hpp"
+#include "../../artifacts/limit_counts.hpp"
 #include "../../artifacts/multipass_caller.hpp"
 #include "../snarl_manager_decomposition.hpp"
 #include "../nested_flow_caller.hpp"
@@ -3273,6 +3274,8 @@ int main_call(int argc, char** argv) {
     // The GAF emitter (-G) holds its last batch of records until it is destroyed.
     alignment_emitter.reset();
     cout.flush();
+    // The hard-coded limits that fired, if any did.
+    report_limits(cerr);
     cerr.flush();
     exit(EXIT_SUCCESS);
 }

@@ -1,0 +1,127 @@
+#include <algorithm>
+#include <array>
+#include <atomic>
+
+#include "limit_counts.hpp"
+
+namespace vg {
+
+namespace {
+
+/// How a limit's line reads.
+struct LimitSpec {
+    /// The name, short and stable, since it is searched for.
+    const char* name;
+    /// What `LimitCount::times` and `LimitCount::amount` count; no amount where null.
+    const char* times;
+    const char* amount;
+    /// Whether the smallest value fired at is reported rather than the largest; and whether no
+    /// value is, where the limit has none to compare.
+    bool smallest = false;
+    bool no_value = false;
+};
+
+constexpr std::array<LimitSpec, (size_t)Limit::count> specs{{
+    {"seq-alignments", "site scorings", "spanning reads"},
+    {"seq-span-bases", "read scorings", nullptr},
+    {"pairing-band", "banded grids", "with the best cell at the band's edge"},
+}};
+
+/// The run's counts, kept in atomics so that a limit firing on many threads at once waits for
+/// no lock.
+struct Tally {
+    std::atomic<size_t> times{0};
+    std::atomic<size_t> amount{0};
+    std::atomic<size_t> largest{0};
+    std::atomic<size_t> smallest{std::numeric_limits<size_t>::max()};
+    std::atomic<size_t> limit{0};
+};
+std::array<Tally, (size_t)Limit::count> tallies;
+
+/// Raise `to` to `value` where `value` is larger, or lower it where `lower` and it is smaller.
+void extreme(std::atomic<size_t>& to, size_t value, bool lower) {
+    size_t seen = to.load(std::memory_order_relaxed);
+    while ((lower ? value < seen : value > seen)
+           && !to.compare_exchange_weak(seen, value, std::memory_order_relaxed)) {
+        // `seen` now holds the current value; try again.
+    }
+}
+
+}
+
+void LimitCount::note(size_t more, size_t value, size_t bound) {
+    ++times;
+    amount += more;
+    largest = std::max(largest, value);
+    smallest = std::min(smallest, value);
+    limit = bound;
+}
+
+LimitCount& LimitCount::operator+=(const LimitCount& other) {
+    times += other.times;
+    amount += other.amount;
+    largest = std::max(largest, other.largest);
+    smallest = std::min(smallest, other.smallest);
+    limit = std::max(limit, other.limit);
+    return *this;
+}
+
+void count_limit(Limit limit, size_t amount, size_t value, size_t bound) {
+    LimitCount one;
+    one.note(amount, value, bound);
+    add_limit_count(limit, one);
+}
+
+void add_limit_count(Limit limit, const LimitCount& counted) {
+    if (counted.times == 0) {
+        return;
+    }
+    Tally& tally = tallies[(size_t)limit];
+    tally.times.fetch_add(counted.times, std::memory_order_relaxed);
+    tally.amount.fetch_add(counted.amount, std::memory_order_relaxed);
+    extreme(tally.largest, counted.largest, false);
+    extreme(tally.smallest, counted.smallest, true);
+    extreme(tally.limit, counted.limit, false);
+}
+
+LimitCount limit_count(Limit limit) {
+    const Tally& tally = tallies[(size_t)limit];
+    LimitCount out;
+    out.times = tally.times.load();
+    out.amount = tally.amount.load();
+    out.largest = tally.largest.load();
+    out.smallest = tally.smallest.load();
+    out.limit = tally.limit.load();
+    return out;
+}
+
+void clear_limit_counts() {
+    for (Tally& tally : tallies) {
+        tally.times = 0;
+        tally.amount = 0;
+        tally.largest = 0;
+        tally.smallest = std::numeric_limits<size_t>::max();
+        tally.limit = 0;
+    }
+}
+
+void report_limits(std::ostream& out) {
+    for (size_t i = 0; i < specs.size(); ++i) {
+        const LimitCount c = limit_count((Limit)i);
+        const LimitSpec& spec = specs[i];
+        if (c.times == 0) {
+            continue;
+        }
+        out << "[vg call] limits: " << spec.name << ": " << c.times << " " << spec.times;
+        if (spec.amount != nullptr) {
+            out << ", " << c.amount << " " << spec.amount;
+        }
+        if (!spec.no_value) {
+            out << "; " << (spec.smallest ? "smallest " : "largest ")
+                << (spec.smallest ? c.smallest : c.largest) << " against " << c.limit;
+        }
+        out << std::endl;
+    }
+}
+
+}

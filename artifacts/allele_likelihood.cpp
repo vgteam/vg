@@ -1,4 +1,5 @@
 #include "allele_likelihood.hpp"
+#include "limit_counts.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -1197,6 +1198,16 @@ int32_t GraphAlignedAlleleLikelihoodCalculator::PairingGrid::best_score(double& 
         best = better(best, better(previous.P[j], better(previous.M[j], previous.I[j])));
     }
     assert(best.score != NEG);
+    if (banded) {
+        // Whether a best cell of the last row lies on an edge of its band that cuts the grid.
+        auto best_at = [&](size_t j) {
+            return std::max({previous.P[j].score, previous.M[j].score, previous.I[j].score})
+                   == best.score;
+        };
+        const bool at_edge = (band_from[m] > 1 && best_at(band_from[m]))
+                             || (band_to[m] < n && best_at(band_to[m]));
+        count_limit(Limit::pairing_band, at_edge ? 1 : 0, m * n, BAND_THRESHOLD);
+    }
     nat_adjust += best.nats;
     return best.score;
 }
@@ -2333,8 +2344,11 @@ GraphAlignedAlleleLikelihoodCalculator::spanned_bases(
         score -= read_scorer.score_gap(bases);
         nats -= params.insertion_gap_nats;
     });
-    if (to < from || to > aln.sequence().size()
-        || to - from > params.sequence_allele_max_bases) {
+    if (to < from || to > aln.sequence().size()) {
+        return std::nullopt;
+    }
+    if (to - from > params.sequence_allele_max_bases) {
+        count_limit(Limit::seq_span_bases, 0, to - from, params.sequence_allele_max_bases);
         return std::nullopt;
     }
     SpannedBases spanned{aln.sequence().substr(from, to - from),
@@ -2922,6 +2936,10 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
             }
         });
         sequences.aligned = spanning * traversals.size() <= params.sequence_allele_max_alignments;
+        if (!sequences.aligned) {
+            count_limit(Limit::seq_alignments, spanning, spanning * traversals.size(),
+                        params.sequence_allele_max_alignments);
+        }
     }
 
     if (params.length_weighted_mixture) {
