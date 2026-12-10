@@ -223,6 +223,7 @@ TEST_CASE("Seeds in different components of a top-level chain are not clustered"
 TEST_CASE("Clusters on random top-level chains with several components match minimum distances",
           "[cluster][chain_component]") {
     std::mt19937 generator(5150);
+    size_t tested_graphs = 0;
     for (size_t graph_number = 0; graph_number < 100; graph_number++) {
         // Build a chain of backbone nodes. Between consecutive backbone nodes
         // put an edge, a bubble of two nodes, or a dead-end node that splits
@@ -265,6 +266,17 @@ TEST_CASE("Clusters on random top-level chains with several components match min
         fill_in_distance_index(&distance_index, &graph, &snarl_finder);
         SnarlDistanceIndexClusterer clusterer(distance_index, &graph);
 
+        // Test only graphs whose backbone is one top-level chain that does
+        // not loop. The snarl finder sometimes makes a bubble's two alleles
+        // into a looping top-level chain instead.
+        net_handle_t chain = distance_index.get_parent(distance_index.get_node_net_handle(graph.get_id(backbone.front())));
+        if (!distance_index.is_chain(chain) || !distance_index.is_root(distance_index.get_parent(chain))
+            || distance_index.is_looping_chain(chain)
+            || distance_index.get_parent(distance_index.get_node_net_handle(graph.get_id(backbone.back()))) != chain) {
+            continue;
+        }
+        tested_graphs++;
+
         for (size_t seed_set = 0; seed_set < 10; seed_set++) {
             // Put most seeds on the backbone, so that many chains hold only
             // seeds on their own nodes.
@@ -290,6 +302,7 @@ TEST_CASE("Clusters on random top-level chains with several components match min
             check_paired_clusters(clusterer, distance_index, graph, positions, read_limit, fragment_limit);
         }
     }
+    REQUIRE(tested_graphs >= 50);
 }
 
 }
