@@ -27,8 +27,6 @@ enum class Limit : size_t {
     offpanel_indel_length,
     linkage_alleles,
     linkage_vcf_allele,
-    linkage_traversal_id,
-    linkage_offset,
     nesting_level,
     fill_pin_depth,
     asm_read_window,

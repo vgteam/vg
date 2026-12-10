@@ -388,6 +388,18 @@ struct CompactSite {
 };
 
 /**
+ * Return the message that stops the run when a site's data does not fit an entry's narrow fields,
+ * or an empty string when it fits. An arena offset past 32 bits would point into another site's
+ * slices, and a traversal past 16 bits would be stored as, and compared equal to, another
+ * traversal, so either would give wrong output.
+ *
+ * @param site The site, as CONTIG:POSITION.
+ * @param offset The largest arena offset the site needs.
+ * @param trav A traversal of the site, or -1 for none.
+ */
+string narrow_field_error(const string& site, size_t offset, int trav);
+
+/**
  * The packed store of the linkage collector's site entries, found by record key or by level.
  *
  * Each site is one fixed-size `Entry`. Its variable-length data, which is its likelihoods, the
@@ -575,6 +587,9 @@ private:
     /// point the entry's offsets and allele count at them.
     void append_site_data(Entry& e, const CompactSite& cs, const vector<int>& haplotype_traversal,
                           const vector<int>& traversal_to_allele);
+    /// Stop the run where `offset` or `trav` does not fit an entry's narrow fields (see
+    /// `narrow_field_error`), and count an `allele` past what the 8-bit allele arena names.
+    void check_narrow(const Entry& e, size_t offset, int trav, int allele) const;
 
     size_t n_haplotypes;
 

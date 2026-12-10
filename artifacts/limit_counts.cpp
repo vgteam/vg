@@ -37,8 +37,6 @@ constexpr std::array<LimitSpec, (size_t)Limit::count> specs{{
     {"offpanel-indel-length", "read indels", nullptr},
     {"linkage-alleles", "sites left out of the linkage model", nullptr},
     {"linkage-vcf-allele", "allele entries stored as none", nullptr},
-    {"linkage-traversal-id", "traversal entries wrapped", nullptr},
-    {"linkage-offset", "sites past a 32-bit offset", nullptr},
     {"nesting-level", "sites with their level capped", nullptr},
     {"fill-pin-depth", "fill points with outer sites unrecorded", nullptr},
     {"asm-read-window", "read records left out of a unit's reads", nullptr},
