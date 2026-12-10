@@ -36,8 +36,8 @@ void help_depth(char** argv) {
          << "options:" << endl
          << "packed coverage depth (print 1-based positional depths along path):" << endl
          << "  -k, --pack FILE        supports created from vg pack for given input graph" << endl
-         << "  -d, --count-dels       count deletion edges within the bin" << endl
-         << "                         as covering reference positions" << endl
+         << "  -d, --count-dels       count deletion edges within each bin as covering" << endl
+         << "                         reference positions (needs -b N>1)" << endl
          << "GAM/GAF coverage depth (print <mean> <stddev> for depth):" << endl
          << "  -g, --gam FILE         read alignments from this GAM file ('-' for stdin)" << endl
          << "  -a, --gaf FILE         read alignments from this GAF file ('-' for stdin)" << endl
@@ -181,6 +181,10 @@ int main_depth(int argc, char** argv) {
     }
     if (pack_filename.empty() && count_dels) {
         logger.error() << "--count-dels requires a pack file" << endl;
+    }
+    if (count_dels && bin_size <= 1) {
+        // Deletion edges are only counted when depth is averaged over bins.
+        logger.error() << "--count-dels requires a --bin-size greater than 1" << endl;
     }
     if (gam_filename.empty() && gaf_filename.empty()) {
         if (max_nodes != DEFAULT_MAX_NODES || random_seed != initial_random_seed
