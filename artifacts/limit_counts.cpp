@@ -56,6 +56,7 @@ constexpr std::array<LimitSpec, (size_t)Limit::count> specs{{
     {"ploidy-name", "reference paths the ploidy regions name only with or without chr", nullptr,
      false, true},
     {"vcf-line", "records too long to write", nullptr},
+    {"unexamined-reference", "reference stretches whose reads were never examined", "bases"},
 }};
 
 /// The run's counts, kept in atomics so that a limit firing on many threads at once waits for

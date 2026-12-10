@@ -15,6 +15,8 @@
 #include <utility>
 #include <vector>
 
+#include "limit_counts.hpp"
+#include "site_read_source.hpp"
 #include "../src/handle.hpp"
 #include "../src/snarls.hpp"
 #include "../src/traversal_finder.hpp"
@@ -80,6 +82,14 @@ using namespace std;
  * writes its records through a `SortedVCFWriter`, to which it adds its own header lines and
  * record steps.
  */
+/**
+ * Return the stretches of `path` whose nodes `examined` rejects, as a limit's count: the
+ * stretches, their bases, and the longest stretch's bases. A stretch is a maximal run of steps,
+ * the path's ends included.
+ */
+LimitCount unexamined_stretches(const PathHandleGraph& graph, const path_handle_t& path,
+                                const function<bool(nid_t)>& examined);
+
 class MultiPassCaller {
 public:
     /**

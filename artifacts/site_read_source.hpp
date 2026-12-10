@@ -366,6 +366,9 @@ public:
                                  const function<void(const EditCandidate&)>& iteratee) const final;
     /// Return whether the two nodes lie in one window.
     bool fetched_together(nid_t a, nid_t b) const final;
+    /// Return whether the reads on the node have been examined: its window's read starts are
+    /// tallied, or a wide site's fetch counted it. Fetches that count nothing do not examine.
+    bool examined(nid_t id) const;
     vector<EditCandidate> counted_edit_candidates() const final;
     void hold_reads(const EditCallBar& bar) const final;
     void release_reads() const final;

@@ -121,6 +121,24 @@ static vector<string> records_of(const string& text) {
     return records;
 }
 
+TEST_CASE("Stretches of a reference path whose reads were never examined are counted",
+          "[multipass_caller][limits]") {
+    bdsg::HashGraph graph;
+    const path_handle_t path = graph.create_path_handle("ref");
+    for (nid_t id = 1; id <= 6; ++id) {
+        graph.append_step(path, graph.create_handle(string((size_t)id, 'A'), id));
+    }
+    // Nodes 2 and 3 form one stretch, and node 6 one at the path's end.
+    const LimitCount found = multipass::unexamined_stretches(
+        graph, path, [](nid_t id) { return id == 1 || id == 4 || id == 5; });
+    REQUIRE(found.times == 2);
+    REQUIRE(found.amount == 2 + 3 + 6);
+    REQUIRE(found.largest == 6);
+    const LimitCount none =
+        multipass::unexamined_stretches(graph, path, [](nid_t) { return true; });
+    REQUIRE(none.times == 0);
+}
+
 TEST_CASE("MultiPassCaller writes the same records on both implementations",
           "[multi_pass_caller]") {
     // Three nested sites, 1-8 holding 2-7 holding 3-5, where the alternative path deletes node

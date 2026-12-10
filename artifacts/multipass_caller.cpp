@@ -97,6 +97,17 @@ void MultiPassCaller::call(GraphCaller::RecurseType recurse_type,
         // fetched holds no site, and is not fetched for its candidates alone.
         tree_genotyper.genotype_top_level_edits(off_panel.source()->counted_edit_candidates());
     }
+    if (const auto* windowed = dynamic_cast<const WindowedSiteReadSource*>(read_source)) {
+        // The stretches of the reference whose reads no site's fetch examined.
+        graph.for_each_path_handle([&](const path_handle_t& path) {
+            if (ref_paths.contains(graph.get_path_name(path))) {
+                add_limit_count(Limit::unexamined_reference,
+                                unexamined_stretches(graph, path, [&](nid_t id) {
+                                    return windowed->examined(id);
+                                }));
+            }
+        });
+    }
     if (show_progress) {
         report_descent_instrumentation();
     }
@@ -136,6 +147,31 @@ void MultiPassCaller::call(GraphCaller::RecurseType recurse_type,
              << quality_declined.load() << " quality rewrites refused" << endl;
     }
     block_records.report();
+}
+
+LimitCount unexamined_stretches(const PathHandleGraph& graph, const path_handle_t& path,
+                                const function<bool(nid_t)>& examined) {
+    LimitCount found;
+    size_t open = 0;
+    bool in_stretch = false;
+    auto close = [&]() {
+        if (in_stretch) {
+            found.note(open, open, 0);
+        }
+        in_stretch = false;
+        open = 0;
+    };
+    graph.for_each_step_in_path(path, [&](const step_handle_t& step) {
+        const handle_t handle = graph.get_handle_of_step(step);
+        if (examined(graph.get_id(handle))) {
+            close();
+        } else {
+            in_stretch = true;
+            open += graph.get_length(handle);
+        }
+    });
+    close();
+    return found;
 }
 
 string MultiPassCaller::record_id_of_site(const net_handle_t& site) const {

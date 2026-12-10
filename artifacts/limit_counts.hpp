@@ -45,6 +45,7 @@ enum class Limit : size_t {
     edit_free_steps,
     ploidy_name,
     vcf_line,
+    unexamined_reference,
     count
 };
 

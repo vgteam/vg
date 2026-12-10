@@ -956,6 +956,11 @@ WindowedSiteReadSource::load_claimed_window(size_t window) const {
     }
 }
 
+bool WindowedSiteReadSource::examined(nid_t id) const {
+    std::scoped_lock guard(cache_mutex);
+    return starts.contains(window_of(id)) || in_ranges(id, span_counted);
+}
+
 bool WindowedSiteReadSource::summarized(size_t window) const {
     return starts.contains(window) && (edit_graph == nullptr || edits.contains(window));
 }
