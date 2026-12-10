@@ -7,7 +7,7 @@ PATH=../bin:$PATH # for vg
 
 export LC_ALL="C" # force a consistent sort order
 
-plan tests 58
+plan tests 60
 
 # A triallelic SNP with the haplotypes stored as W lines at offset 1000 of contig c,
 # as Minigraph-Cactus stores haplotype fragments
@@ -109,6 +109,8 @@ is "$(awk '$4 == "fromA" && $1 == "x" { print $2, $3, $6 }' lift.paths.lift.bed)
 vg lift -m 0.9 -b -a lift.paths.blocks.bed lift.gbz lift.paths.bed > /dev/null
 is "$(awk '$4 == "span" && $1 == "s#1#c" { print $7, $8, $10, $11, $12 }' lift.paths.blocks.bed)" "1080 1120 2 20,19, 0,21," "blocks leave out the SNP base"
 
+is "$(for options in '-Q s' '-m 0.9' '-b'; do vg lift $options lift.gbz lift.paths.bed 2>&1 | grep -c 'need -a'; done | tr '\n' ' ')" "1 1 1 " "-Q, -m and -b each need -a"
+
 printf 's#1#c\t10\t20\tbefore\n' > lift.outside.bed
 vg lift lift.gbz lift.outside.bed 2>&1 > /dev/null | grep -q "1 features on paths are not within one fragment"
 is $? 0 "a feature outside the fragments of its path is skipped with a warning"
@@ -184,6 +186,9 @@ is "$(grep '^gref' lift.gq.lifted.vcf | cut -f 8 | tr ';' '\n' | grep '^PS=') $(
 
 vg lift --gref-segs lift.vcf.segs.tsv lift.vcf.gbz lift.bed 2>&1 | grep -q "needs a VCF"
 is $? 0 "--gref-segs needs a VCF"
+
+vg lift -u lift.tigs.gaf lift.vcf.gbz lift.gq.vcf 2>&1 | grep -q "needs BED features"
+is $? 0 "-u needs BED features"
 
 # The haplotypes differ at the first base of the insertion instead of the last.
 printf 'H\tVN:Z:1.0\nS\t1\tGGATCACAGT\nS\t2\tAGTCCGAGGA\nS\t3\tA\nS\t4\tG\n' > lift.head.gfa

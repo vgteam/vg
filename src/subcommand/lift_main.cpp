@@ -103,6 +103,9 @@ private:
 
 LiftConfig::LiftConfig(int argc, char** argv, const Logger& logger) {
     read_options(argc, argv, logger);
+    if (assemblies_file.empty() && (!path_prefixes.empty() || min_match > 0 || blocks)) {
+        logger.error() << "-Q, -m and -b need -a" << endl;
+    }
     if (optind + 2 != argc) {
         logger.error() << "expected a GBZ file and a BED or VCF file" << endl;
     }
@@ -111,6 +114,9 @@ LiftConfig::LiftConfig(int argc, char** argv, const Logger& logger) {
     vcf_input = input_file != "-" && is_variant_file(input_file);
     if (!vcf_input && !gref_segs_file.empty()) {
         logger.error() << "--gref-segs needs a VCF" << endl;
+    }
+    if (vcf_input && !tigs_file.empty()) {
+        logger.error() << "-u needs BED features, and " << input_file << " is a VCF" << endl;
     }
 }
 
