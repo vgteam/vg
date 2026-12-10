@@ -221,7 +221,8 @@ static unordered_map<nid_t, size_t> sample_nodes(const HandleGraph& graph, size_
     double cutoff = std::min((double)1.0, (double)max_nodes / (double)graph.get_node_count());
     unordered_map<nid_t, size_t> sampled_nodes;
     graph.for_each_handle([&](handle_t handle) {
-        if (cutoff == 1. || cutoff <= distribution(generator)) {
+        // Keep each node with probability cutoff, so that about max_nodes are kept, or all of them in a smaller graph.
+        if (cutoff == 1. || distribution(generator) < cutoff) {
             sampled_nodes[graph.get_id(handle)] = 0;
         }
       });

@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 9
+plan tests 10
 
 vg construct -m 10 -r tiny/tiny.fa >flat.vg
 vg view flat.vg| sed 's/CAAATAAGGCTTGGAAATTTTCTGGAGTTCTATTATATTCCAACTCTCTG/CAAATAAGGCTTGGAAATTTTCTGGAGATCTATTATACTCCAACTCTCTG/' | vg view -Fv - >2snp.vg
@@ -23,6 +23,18 @@ vg augment flat.vg 2snp.gam -i > flat-aug.vg
 is $(vg depth flat-aug.vg | awk '{print $1}' | uniq | wc -l) $(vg paths -Lv flat-aug.vg | wc -l) "vg depth of paths reports all paths"
 is $(vg depth flat-aug.vg -P x | awk '{print $1}' | uniq | wc -l) 1 "vg depth of paths reports just path with selected prefix"
 rm -f flat.vg flat.gcsa flat.xg 2snp.vg 2snp.sim 2snp.gam 2snp.gam.cx 2snp.gaf.gz flat-aug.vg
+
+# A graph of five 10 bp nodes and three reads. Two reads cover all of node 1 (depth 2).
+# One read covers half of node 2 (depth 0.5).
+vg construct -m 10 -r tiny/tiny.fa > known.vg
+vg view -JaG - > known.gam <<'EOF'
+{"name": "r1", "sequence": "CAAATAAGGC", "mapping_quality": 60, "path": {"mapping": [{"position": {"node_id": "1"}, "edit": [{"from_length": 10, "to_length": 10}]}]}}
+{"name": "r2", "sequence": "CAAATAAGGC", "mapping_quality": 60, "path": {"mapping": [{"position": {"node_id": "1"}, "edit": [{"from_length": 10, "to_length": 10}]}]}}
+{"name": "r3", "sequence": "TTGGA", "mapping_quality": 60, "path": {"mapping": [{"position": {"node_id": "2"}, "edit": [{"from_length": 5, "to_length": 5}]}]}}
+EOF
+# With no nodes to average, the mean and standard deviation print as nan.
+is "$(vg depth known.vg -g known.gam -n 0 | grep -c -i nan)" "1" "vg depth of a GAM considers no nodes when asked for none"
+rm -f known.vg known.gam
 
 # Build a GBZ with a generic reference 'x' and two haplotype paths from x.vcf samples
 vg autoindex -r small/x.fa -v small/x.vcf.gz -w giraffe -p depth_x 2>/dev/null
