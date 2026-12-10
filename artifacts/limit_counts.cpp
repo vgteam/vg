@@ -21,6 +21,8 @@ struct LimitSpec {
     bool no_value = false;
     /// What the value and the limit are in, where it is not plain.
     const char* unit = "";
+    /// Whether this is a read filter that fires on every run by design, reported apart.
+    bool filter = false;
 };
 
 constexpr std::array<LimitSpec, (size_t)Limit::count> specs{{
@@ -30,12 +32,12 @@ constexpr std::array<LimitSpec, (size_t)Limit::count> specs{{
     {"consensus-cap", "sites left alone", nullptr, false, true},
     {"consensus-allele-guess", "sites", "spanning reads"},
     {"consensus-read-bases", "reads left out of a consensus", nullptr},
-    {"offpanel-mapq", "reads left out of off-panel counts", nullptr},
-    {"offpanel-base-q", "reads", "bases below the quality floor", false, true},
+    {"offpanel-mapq", "reads left out of off-panel counts", nullptr, false, false, "", true},
+    {"offpanel-base-q", "reads", "bases below the quality floor", false, true, "", true},
     {"offpanel-no-base-q", "reads with no base qualities to test against the quality floor",
-     nullptr, false, true},
-    {"offpanel-fragments", "candidates", nullptr},
-    {"offpanel-share", "candidates", nullptr, false, false, " per mille"},
+     nullptr, false, true, "", true},
+    {"offpanel-fragments", "candidates", nullptr, false, false, "", true},
+    {"offpanel-share", "candidates", nullptr, false, false, " per mille", true},
     {"offpanel-indel-length", "read indels", nullptr},
     {"linkage-alleles", "sites left out of the linkage model", nullptr},
     {"linkage-vcf-allele", "allele entries stored as none", nullptr},
@@ -144,13 +146,15 @@ void clear_limit_counts() {
 }
 
 void report_limits(std::ostream& out) {
-    for (size_t i = 0; i < specs.size(); ++i) {
+    // The limits first, then the read filters.
+    for (size_t k = 0; k < 2 * specs.size(); ++k) {
+        const size_t i = k % specs.size();
         const LimitCount c = limit_count((Limit)i);
         const LimitSpec& spec = specs[i];
-        if (c.times == 0) {
+        if (c.times == 0 || spec.filter != (k >= specs.size())) {
             continue;
         }
-        out << "[vg call] limits: " << spec.name << ": " << c.times << " " << spec.times;
+        out << (spec.filter ? "[vg call] filters: " : "[vg call] limits: ") << spec.name << ": " << c.times << " " << spec.times;
         if (spec.amount != nullptr) {
             out << ", " << c.amount << " " << spec.amount;
         }

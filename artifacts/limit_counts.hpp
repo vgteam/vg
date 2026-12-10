@@ -89,7 +89,8 @@ void clear_limit_counts();
 
 /**
  * Write one line for each limit that fired, in the order of `Limit`, and nothing if none did:
- * `[vg call] limits: <name>: <counts>; largest <value> against <limit>`.
+ * `[vg call] limits: <name>: <counts>; largest <value> against <limit>`. The read filters that
+ * fire on every run by design follow, as `[vg call] filters: ` lines.
  */
 void report_limits(std::ostream& out);
 
