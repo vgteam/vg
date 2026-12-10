@@ -257,6 +257,11 @@ int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGra
                     text << line;
                     count_limit(Limit::vcf_line, 0, text.str().size(),
                                 (size_t)SortedVCFWriter::max_vcf_line_length);
+                    cerr << "Warning [vg call]: Skipping variant at " << line.sequenceName << ":"
+                         << line.position << " with ID=" << line.id
+                         << " because its line length of " << text.str().length()
+                         << " exceeds vg's limit of " << SortedVCFWriter::max_vcf_line_length
+                         << endl;
                 }
                 return added;
             });
