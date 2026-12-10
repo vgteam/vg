@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 13
+plan tests 14
 
 vg construct -m 10 -r tiny/tiny.fa >flat.vg
 vg view flat.vg| sed 's/CAAATAAGGCTTGGAAATTTTCTGGAGTTCTATTATATTCCAACTCTCTG/CAAATAAGGCTTGGAAATTTTCTGGAGATCTATTATACTCCAACTCTCTG/' | vg view -Fv - >2snp.vg
@@ -39,6 +39,21 @@ is "$(vg depth known.vg -g known.gam -n 0 | grep -c -i nan)" "1" "vg depth of a 
 # The default node limit keeps all five nodes, so no node is sampled out.
 is "$(vg depth known.vg -g known.gam -m 1 | tr '\t' ' ')" "2 0" "vg depth of a GAM leaves out nodes below the minimum depth, here half-covered node 2"
 rm -f known.vg known.gam
+
+# A full path x and a subrange x[0-4] of it start at the same place, and each gets its own rows,
+# at positions 1 to 8 and 1 to 4. They share a base name, so they count as one path toward
+# depth, and y gives every position depth 1.
+cat > same_start.gfa <<'EOF'
+H	VN:Z:1.0
+S	1	AAAA
+S	2	CCCC
+L	1	+	2	+	0M
+P	x	1+,2+	*
+P	x[0-4]	1+	*
+P	y	1+,2+	*
+EOF
+is "$(vg depth same_start.gfa -p x | cut -f 2 | tr '\n' ' ')" "1 2 3 4 5 6 7 8 1 2 3 4 " "vg depth reports a full path and a subrange of it with the same start"
+rm -f same_start.gfa
 
 # Build a GBZ with a generic reference 'x' and two haplotype paths from x.vcf samples
 vg autoindex -r small/x.fa -v small/x.vcf.gz -w giraffe -p depth_x 2>/dev/null

@@ -224,8 +224,10 @@ int main_depth(int argc, char** argv) {
             packer->load_from_file(pack_filename);
         }
 
-        // we want our paths sorted by the subpath parse so the output is sorted
-        map<pair<string, int64_t>, string> ref_paths;
+        // The selected paths, as (base name, subrange start or 0 for a full path, full name).
+        // The set sorts the output by base name, then by start. The full name tells apart
+        // paths with the same base name and start, such as x and x[0-8], so each is reported.
+        set<tuple<string, size_t, string>> ref_paths;
         unordered_set<string> base_path_set;
         
         auto select_path = [&](const path_handle_t& path_handle) {
@@ -248,9 +250,7 @@ int main_depth(int argc, char** argv) {
                     }
                 }
                 if (use_it) {
-                    auto coord = make_pair(base_name, subrange == PathMetadata::NO_SUBRANGE ? 0 : subrange.first);
-                    assert(!ref_paths.count(coord));
-                    ref_paths[coord] = path_name;
+                    ref_paths.emplace(base_name, subrange == PathMetadata::NO_SUBRANGE ? 0 : subrange.first, path_name);
                 }
         };
 
@@ -274,15 +274,12 @@ int main_depth(int argc, char** argv) {
             }
         }
 
-        // Flatten ref_paths into a vector so we can OpenMP over indices.  The
-        // map already orders entries by (base_name, subpath_offset); preserve
-        // that ordering for deterministic output.
+        // Flatten ref_paths into a vector so OpenMP can loop over indices.
+        // Keep the set's order, so the output is sorted by base name and start.
         vector<tuple<string, string, size_t>> ordered_paths;
         ordered_paths.reserve(ref_paths.size());
-        for (const auto& ref_coord_path : ref_paths) {
-            ordered_paths.emplace_back(ref_coord_path.first.first,
-                                       ref_coord_path.second,
-                                       ref_coord_path.first.second);
+        for (const auto& [base_name, subpath_offset, path_name] : ref_paths) {
+            ordered_paths.emplace_back(base_name, path_name, subpath_offset);
         }
 
         // Outer parallelism is across paths.  The binned depth helpers have
