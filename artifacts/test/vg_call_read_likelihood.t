@@ -135,15 +135,20 @@ printf '%s\t0\t1000000000\t0\n' "${PB_CONTIG}" > zero_whole.bed
 vg call HGSVC_rl.xg -k HGSVC_rl.pack --read-likelihood --ploidy-bed zero_whole.bed --gam call/HGSVC_chr22_17119590_17880307.gam -t 1 > zero_whole.vcf 2>/dev/null
 is "$?" "0" "a read-likelihood run on a contig of ploidy 0 succeeds"
 is $(grep -vc "^#" zero_whole.vcf) "0" "a read-likelihood run on a contig of ploidy 0 writes no records"
-# A BED some or all of whose contigs are not reference paths of the graph gets one warning line
-# naming them. The run goes on, since a whole-genome table on a one-contig graph does nothing.
+# A BED contig absent from the graph is silent, since a whole-genome table on a one-contig graph
+# does nothing there. A contig that matches a reference path only with "chr" added or taken off
+# gets one warning line naming it.
 printf 'nosuchcontig\t0\t100\t1\n' > other_ploidy.bed
 vg call HGSVC_rl.xg -k HGSVC_rl.pack --read-likelihood --ploidy-bed other_ploidy.bed --gam call/HGSVC_chr22_17119590_17880307.gam -t 1 > /dev/null 2> other_ploidy.err
 is "$?" "0" "a --ploidy-bed naming no reference path still runs"
-is $(grep -c "^warning \[vg call\]: 0 of the 1 contigs --ploidy-bed other_ploidy.bed names are reference paths of the graph; not nosuchcontig$" other_ploidy.err) "1" "a --ploidy-bed naming no reference path warns"
-printf 'nosuchcontig\t0\t100\t1\n%s\t0\t%s\t1\n' "${PB_CONTIG}" "${PB_CUT}" > other_ploidy.bed
+is $(grep -c "^warning \[vg call\]" other_ploidy.err) "0" "a --ploidy-bed naming a contig absent from the graph does not warn"
+case "${PB_CONTIG}" in
+    chr*) PB_OTHER="${PB_CONTIG#chr}" ;;
+    *) PB_OTHER="chr${PB_CONTIG}" ;;
+esac
+printf 'nosuchcontig\t0\t100\t1\n%s\t0\t%s\t1\n' "${PB_OTHER}" "${PB_CUT}" > other_ploidy.bed
 vg call HGSVC_rl.xg -k HGSVC_rl.pack --read-likelihood --ploidy-bed other_ploidy.bed --gam call/HGSVC_chr22_17119590_17880307.gam -t 1 > /dev/null 2> other_ploidy.err
-is $(grep -c "^warning \[vg call\]: 1 of the 2 contigs --ploidy-bed other_ploidy.bed names are reference paths of the graph; not nosuchcontig$" other_ploidy.err) "1" "a --ploidy-bed naming some contigs that are not reference paths warns"
+is $(grep -c "^warning \[vg call\]: 1 of the 2 contigs --ploidy-bed other_ploidy.bed names match a reference path of the graph only with \"chr\" added or taken off, so they take the fallback ploidy: ${PB_OTHER}$" other_ploidy.err) "1" "a --ploidy-bed naming a contig only with chr added or taken off warns"
 rm -f dip_gts.txt win_gts.txt window_ploidy.bed whole_ploidy.bed hap_d.txt hap_bed.txt zero_window.bed zero_pos.txt zero_whole.bed zero_whole.vcf other_ploidy.bed other_ploidy.err
 
 # --read-likelihood without reads must fail loudly rather than genotype with none.

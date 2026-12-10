@@ -30,22 +30,23 @@ TEST_CASE("The contigs a ploidy BED names are checked against the reference path
     SECTION("every contig matches, through a PanSN locus") {
         ostringstream out;
         REQUIRE(table.check_contigs({"CHM13#0#chrX", "chrY", "chrM[0-5]", "chr1"}, "BED", out)
-                == 3);
+                == 0);
         REQUIRE(out.str().empty());
     }
-    SECTION("some contigs match") {
+    SECTION("contigs absent from the graph are not warned of") {
         ostringstream out;
-        REQUIRE(table.check_contigs({"chrX", "chr1"}, "--ploidy-bed b.bed", out) == 1);
-        REQUIRE(out.str()
-                == "warning [vg call]: 1 of the 3 contigs --ploidy-bed b.bed names are reference "
-                   "paths of the graph; not chrM, chrY\n");
+        REQUIRE(table.check_contigs({"chrX", "chr1"}, "--ploidy-bed b.bed", out) == 0);
+        REQUIRE(out.str().empty());
+        REQUIRE(table.check_contigs({"chr20"}, "--ploidy-bed b.bed", out) == 0);
+        REQUIRE(out.str().empty());
     }
-    SECTION("no contig matches") {
+    SECTION("contigs named only with or without chr are warned of") {
         ostringstream out;
-        REQUIRE(table.check_contigs({"X", "chr1"}, "BED", out) == 0);
+        REQUIRE(table.check_contigs({"X", "GRCh38#0#Y", "chr1"}, "BED", out) == 2);
         REQUIRE(out.str()
-                == "warning [vg call]: 0 of the 3 contigs BED names are reference paths of the "
-                   "graph; not chrM, chrX, chrY\n");
+                == "warning [vg call]: 2 of the 3 contigs BED names match a reference path of the "
+                   "graph only with \"chr\" added or taken off, so they take the fallback ploidy: "
+                   "chrX, chrY\n");
     }
 }
 

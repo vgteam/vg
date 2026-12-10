@@ -60,12 +60,13 @@ public:
     void count_misnamed(const vector<string>& ref_path_names) const;
 
     /**
-     * Return how many of the contigs the intervals name are the contig of one of
-     * `ref_path_names`. Where not all are, write one warning line to `out` that names `source`,
-     * how many are, and up to five of the contigs that are not.
+     * Return how many of the contigs the intervals name match the contig of none of
+     * `ref_path_names` but would match one with "chr" added or taken off: a naming mismatch, under
+     * which those contigs silently take the fallback ploidy. Where any do, write one warning line
+     * to `out` that names `source`, how many, and up to five of them.
      *
-     * A table where none are gives every site the fallback ploidy. That is only warned of, since
-     * a whole-genome table passed to a run on a graph of one autosome is expected to do nothing.
+     * A contig absent from the graph in every form is not warned of, since a whole-genome table
+     * passed to a run on a graph of one contig is expected to do nothing there.
      */
     size_t check_contigs(const vector<string>& ref_path_names, const string& source,
                          ostream& out) const;

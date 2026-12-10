@@ -276,23 +276,31 @@ size_t PloidyRegions::check_contigs(const vector<string>& ref_path_names, const 
         }
         ref_contigs.insert(contig);
     }
-    vector<string> missing;
+    // A contig absent from the graph is expected, as where a whole-genome table serves a run on
+    // one contig. Only a contig that a reference path names with "chr" added or taken off is a
+    // naming mismatch.
+    vector<string> misnamed;
     for (const auto& [contig, regions] : by_contig) {
-        if (!ref_contigs.contains(contig)) {
-            missing.push_back(contig);
+        if (ref_contigs.contains(contig)) {
+            continue;
+        }
+        const bool prefixed = contig.rfind("chr", 0) == 0;
+        if (ref_contigs.contains(prefixed ? contig.substr(3) : "chr" + contig)) {
+            misnamed.push_back(contig);
         }
     }
-    const size_t matched = by_contig.size() - missing.size();
-    if (!missing.empty()) {
-        std::ranges::sort(missing);
-        out << "warning [vg call]: " << matched << " of the " << by_contig.size()
-            << " contigs " << source << " names are reference paths of the graph; not";
-        for (size_t i = 0; i < missing.size() && i < 5; ++i) {
-            out << (i == 0 ? " " : ", ") << missing[i];
+    if (!misnamed.empty()) {
+        std::ranges::sort(misnamed);
+        out << "warning [vg call]: " << misnamed.size() << " of the " << by_contig.size()
+            << " contigs " << source
+            << " names match a reference path of the graph only with \"chr\" added or taken off,"
+            << " so they take the fallback ploidy:";
+        for (size_t i = 0; i < misnamed.size() && i < 5; ++i) {
+            out << (i == 0 ? " " : ", ") << misnamed[i];
         }
-        out << (missing.size() > 5 ? ", ..." : "") << endl;
+        out << (misnamed.size() > 5 ? ", ..." : "") << endl;
     }
-    return matched;
+    return misnamed.size();
 }
 
 int PloidyRegions::region_ploidy(const string& ref_path_name, size_t position,
