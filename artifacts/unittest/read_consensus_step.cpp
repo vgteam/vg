@@ -115,6 +115,8 @@ struct Called {
 
 /// Where not 0, the most bases between the bounds that the scorer aligns, in place of its own.
 size_t scoring_max_bases = 0;
+/// Where not 0, the most read-allele alignments the scorer makes at a site, in place of its own.
+size_t scoring_max_alignments = 0;
 
 /// Call the chain that `make` builds, whose panel is `panel`, from `reads` with the linkage
 /// model, read phasing and the read-consensus step, which has the settings `options`.
@@ -167,6 +169,9 @@ Called call_graph(const function<void(bdsg::HashGraph&)>& make,
     scoring.collect_read_phasing = true;
     if (scoring_max_bases > 0) {
         scoring.sequence_allele_max_bases = scoring_max_bases;
+    }
+    if (scoring_max_alignments > 0) {
+        scoring.sequence_allele_max_alignments = scoring_max_alignments;
     }
     if (consensus) {
         scoring.span_rank = options.reads_needed(-std::log(scoring.min_mismap_prob));
@@ -345,6 +350,22 @@ TEST_CASE("Reads with more bases between the bounds than the scorer aligns are c
     // The sites left alone are reported as the step's own report counts them.
     REQUIRE(limit_count(Limit::consensus_cap).times == called.counts.over_cap);
     REQUIRE(called.committed.sites_changed == 0);
+}
+
+TEST_CASE("The alignment budget of a consensus is checked against the alleles the site will have",
+          "[read_consensus_step][limits]") {
+    // At the snarl 4-7, strand 0 is called as the reference, so the site the consensus makes has
+    // at most three alleles: the reference, what strand 1 is called as, and the consensus. Its
+    // 24 spanning reads need at most 72 alignments, within 80, though four alleles would need 96.
+    const vector<Alignment> reads = sample_reads(NOVEL);
+    clear_limit_counts();
+    scoring_max_alignments = 80;
+    const Called called = call_chain(reads, true);
+    scoring_max_alignments = 0;
+    REQUIRE(called.counts.over_cap == 0);
+    REQUIRE(limit_count(Limit::consensus_cap).times == 0);
+    REQUIRE(called.committed.sites_changed == 1);
+    REQUIRE(record_of(called.records, ">4>7").find(NOVEL) != string::npos);
 }
 
 TEST_CASE("A snarl whose reads agree with what is called gains no allele",

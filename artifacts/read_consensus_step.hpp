@@ -70,10 +70,8 @@ struct ReadConsensusCounts {
     /// alleles need more alignments than the scorer makes.
     size_t over_cap = 0;
     /// Spanning reads left out of a strand's consensus for having more bases between the bounds
-    /// than the scorer aligns, and sites of one snarl whose check of the alignment budget, made
-    /// for three alleles, passed where the site's own alleles would not.
+    /// than the scorer aligns.
     LimitCount long_reads;
-    LimitCount allele_guess;
 };
 
 /**
@@ -320,6 +318,13 @@ private:
     /// members. It cannot where a change is called at one of them.
     bool can_merge(const Parts& parts, const vector<StagedSite*>& snarls, const Run& run,
                    RunFinding& found) const;
+
+    /// Return how many alleles the site `run` becomes has, each of which the scorer aligns every
+    /// spanning read to: the reference, what each strand that crosses it is called as
+    /// (`called`), and each consensus in `found`, each spelled once.
+    static size_t scored_alleles(const Parts& parts, const vector<StagedSite*>& snarls,
+                                 const Run& run, const string called[2], const bool crosses[2],
+                                 const RunFinding& found);
 
     /// Return what the span summary of `site` says of it: whether its reads can gain
     /// `min_gain` nats by an allele, and its signal in a run.

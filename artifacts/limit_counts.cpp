@@ -30,7 +30,6 @@ constexpr std::array<LimitSpec, (size_t)Limit::count> specs{{
     {"seq-span-bases", "read scorings", nullptr},
     {"pairing-band", "banded grids", "with the best cell at the band's edge"},
     {"consensus-cap", "sites left alone", nullptr, false, true},
-    {"consensus-allele-guess", "sites", "spanning reads"},
     {"consensus-read-bases", "reads left out of a consensus", nullptr},
     {"offpanel-mapq", "reads left out of off-panel counts", nullptr, false, false, "", true},
     {"offpanel-base-q", "reads", "bases below the quality floor", false, true, "", true},

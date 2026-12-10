@@ -1204,7 +1204,6 @@ void MultiPassCaller::phase_and_regenotype() {
         LimitCount left_alone;
         left_alone.times = consensus.over_cap;
         add_limit_count(Limit::consensus_cap, left_alone);
-        add_limit_count(Limit::consensus_allele_guess, consensus.allele_guess);
         add_limit_count(Limit::consensus_read_bases, consensus.long_reads);
     }
     if (assembly.enabled()) {

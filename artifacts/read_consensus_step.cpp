@@ -34,10 +34,8 @@ struct ReadConsensusStep::RunFinding {
     /// scorer aligns of a read, or the reads and alleles need more alignments than it makes.
     bool over_cap = false;
     /// Spanning reads left out of a strand's consensus for having more bases between the bounds
-    /// than the scorer aligns, and, at a run of one site, a pre-check that its three alleles
-    /// passed but the site's own alleles would not.
+    /// than the scorer aligns.
     LimitCount long_reads;
-    LimitCount allele_guess;
 
     /// Return whether any strand has a consensus that the run is treated for.
     bool treats() const { return strands[0].consensus || strands[1].consensus; }
@@ -443,8 +441,6 @@ ReadConsensusStep::RunFinding ReadConsensusStep::examine_run(const Parts& parts,
         leave_alone();
         return found;
     }
-    // The alleles the scorer aligns the spanning reads to, besides the consensuses.
-    const size_t alleles = 3;
     for (RunFinding::Strand& on : found.strands) {
         if (on.consensus && on.consensus->size() > max_bases) {
             on.consensus.reset();
@@ -455,17 +451,51 @@ ReadConsensusStep::RunFinding ReadConsensusStep::examine_run(const Parts& parts,
     const size_t added = (strands[0].consensus ? 1 : 0)
                          + (strands[1].consensus && strands[1].consensus != strands[0].consensus
                                 ? 1 : 0);
-    if (added > 0 && reads.size() * (alleles + added) > max_alignments) {
+    if (added > 0 && reads.size() * scored_alleles(parts, snarls, run, called, crosses, found)
+                         > max_alignments) {
         found.over_cap = true;
         leave_alone();
-    } else if (added > 0 && run.members.size() == 1) {
-        // The scorer aligns each spanning read to every allele the site has, not to three.
-        const size_t own = snarls[run.members.front()]->alleles.walks.size();
-        if (reads.size() * (own + added) > max_alignments) {
-            found.allele_guess.note(reads.size(), reads.size() * (own + added), max_alignments);
-        }
     }
     return found;
+}
+
+size_t ReadConsensusStep::scored_alleles(const Parts& parts, const vector<StagedSite*>& snarls,
+                                         const Run& run, const string called[2],
+                                         const bool crosses[2], const RunFinding& found) {
+    // The site `ProposalStep::build_site` makes of the run has the reference, what each strand
+    // is called as, and each consensus, each spelled once, and the scorer aligns each spanning
+    // read to every one of them.
+    const HandleGraph& graph = *parts.graph;
+    vector<string> spelled;
+    auto add = [&](const string& bases) {
+        if (std::ranges::find(spelled, bases) == spelled.end()) {
+            spelled.push_back(bases);
+        }
+    };
+    const optional<Traversal> base = join_walks(snarls, run, [](const StagedSite& member) {
+        return optional<int>(std::max(member.alleles.ref_allele, 0));
+    });
+    if (base && !base->empty()) {
+        string bases;
+        for (const handle_t& node : *base) {
+            bases += graph.get_sequence(node);
+        }
+        if (const optional<string> interior = bases_between(bases, graph.get_length(base->front()),
+                                                            graph.get_length(base->back()))) {
+            add(*interior);
+        }
+    }
+    for (int strand = 0; strand < 2; ++strand) {
+        if (crosses[strand]) {
+            add(called[strand]);
+        }
+    }
+    for (const RunFinding::Strand& on : found.strands) {
+        if (on.consensus) {
+            add(*on.consensus);
+        }
+    }
+    return spelled.size();
 }
 
 bool ReadConsensusStep::can_merge(const Parts& parts, const vector<StagedSite*>& snarls,
@@ -585,7 +615,6 @@ vector<SiteProposals> ReadConsensusStep::treat_all(const Parts& parts,
     vector<SiteProposals> proposed;
     for (size_t r = 0; r < tested.size(); ++r) {
         counted.long_reads += found_run[r].long_reads;
-        counted.allele_guess += found_run[r].allele_guess;
         if (found_run[r].treats()) {
             proposed.push_back(std::move(*proposed_run[r]));
         }
@@ -595,7 +624,6 @@ vector<SiteProposals> ReadConsensusStep::treat_all(const Parts& parts,
         counted.tested += found.fetched ? 1 : 0;
         counted.over_cap += found.over_cap ? 1 : 0;
         counted.long_reads += found.long_reads;
-        counted.allele_guess += found.allele_guess;
         counted.candidate_strands += (found.strands[0].candidate ? 1 : 0)
                                      + (found.strands[1].candidate ? 1 : 0);
         if (found.treats()) {
