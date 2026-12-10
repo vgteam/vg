@@ -182,6 +182,7 @@ vector<Observation> collect_substitutions(const HandleGraph& graph, const ReadSo
     vector<Observation> alts;
     LimitCount below_mapq;
     LimitCount below_quality;
+    LimitCount no_quality;
     for_each_read([&](const Alignment& aln) {
         if (aln.mapping_quality() < params.min_mapq) {
             below_mapq.note(0, (size_t)std::max(0, aln.mapping_quality()), (size_t)params.min_mapq);
@@ -189,6 +190,9 @@ vector<Observation> collect_substitutions(const HandleGraph& graph, const ReadSo
         }
         if (const size_t low = low_quality_bases(graph, aln, params.min_base_quality, owns)) {
             below_quality.note(low, low, (size_t)params.min_base_quality);
+        } else if (aln.quality().empty() && params.min_base_quality > 0) {
+            // Every base of such a read passes the floor untested.
+            no_quality.note(0, 0, (size_t)params.min_base_quality);
         }
         const uint64_t fragment = name_hash(aln.name());
         for_each_aligned_base(graph, aln, params.min_base_quality, owns,
@@ -201,6 +205,7 @@ vector<Observation> collect_substitutions(const HandleGraph& graph, const ReadSo
     });
     add_limit_count(Limit::offpanel_mapq, below_mapq);
     add_limit_count(Limit::offpanel_base_quality, below_quality);
+    add_limit_count(Limit::offpanel_no_base_quality, no_quality);
     std::ranges::sort(alts);
     return alts;
 }

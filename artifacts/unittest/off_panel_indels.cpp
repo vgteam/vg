@@ -270,6 +270,8 @@ TEST_CASE("The floors of off-panel counting are counted where they set evidence 
         REQUIRE(low.times == 1);
         REQUIRE(low.amount == with_quality[3].sequence().size());
         REQUIRE(limit_count(Limit::offpanel_mapq).times == 0);
+        // The other four carry no qualities, so the floor cannot test them.
+        REQUIRE(limit_count(Limit::offpanel_no_base_quality).times == reads.size() - 1);
     }
     SECTION("an indel longer than the longest counted") {
         params.max_indel_length = 1;

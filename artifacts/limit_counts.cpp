@@ -32,6 +32,8 @@ constexpr std::array<LimitSpec, (size_t)Limit::count> specs{{
     {"consensus-read-bases", "reads left out of a consensus", nullptr},
     {"offpanel-mapq", "reads left out of off-panel counts", nullptr},
     {"offpanel-base-q", "reads", "bases below the quality floor", false, true},
+    {"offpanel-no-base-q", "reads with no base qualities to test against the quality floor",
+     nullptr, false, true},
     {"offpanel-fragments", "candidates", nullptr},
     {"offpanel-share", "candidates", nullptr, false, false, " per mille"},
     {"offpanel-indel-length", "read indels", nullptr},
