@@ -1206,6 +1206,47 @@ unique_ptr<AssemblyProposer::Span> AssemblyProposer::make_span(
     return span;
 }
 
+/// Run `work` on `count` threads at once, and return once each has returned. The threads are
+/// made once and kept until the process ends. A thread that runs OpenMP code is an OpenMP root,
+/// and when it ends libomp frees the memory of the tasks it made, though threads of its teams
+/// that ran those tasks still list that memory as theirs to give back, and give it back on a
+/// later task: so a thread of the scheduler must not end.
+static void run_on_kept_threads(size_t count, const function<void()>& work) {
+    struct Kept {
+        std::mutex guard;
+        std::condition_variable changed;
+        const function<void()>* work = nullptr;
+        size_t to_start = 0;
+        size_t running = 0;
+        size_t made = 0;
+    };
+    // Never destroyed, since its threads wait on it until the process ends.
+    static Kept* const kept = new Kept();
+    static std::mutex one_call;
+    std::scoped_lock one_at_a_time(one_call);
+    std::unique_lock<std::mutex> lock(kept->guard);
+    for (; kept->made < count; ++kept->made) {
+        std::thread([]() {
+            std::unique_lock<std::mutex> waiting(kept->guard);
+            while (true) {
+                kept->changed.wait(waiting, []() { return kept->to_start > 0; });
+                --kept->to_start;
+                const function<void()>& given = *kept->work;
+                waiting.unlock();
+                given();
+                waiting.lock();
+                --kept->running;
+                kept->changed.notify_all();
+            }
+        }).detach();
+    }
+    kept->work = &work;
+    kept->to_start = count;
+    kept->running = count;
+    kept->changed.notify_all();
+    kept->changed.wait(lock, []() { return kept->running == 0; });
+}
+
 vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
                                                 const vector<StagedSite*>& sites,
                                                 Selection&& selection,
@@ -1507,13 +1548,7 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
     const size_t workers = std::max<size_t>(
         1, std::min<size_t>(3 * unit_count,
                             (size_t)(threads / assembler_threads + preparing_threads)));
-    vector<std::thread> running;
-    for (size_t w = 0; w < workers; ++w) {
-        running.emplace_back(work);
-    }
-    for (std::thread& worker : running) {
-        worker.join();
-    }
+    run_on_kept_threads(workers, work);
     for (size_t u = 0; u < to_prepare.size(); ++u) {
         counted += unit_counts[u];
         std::ranges::move(unit_proposed[u], std::back_inserter(proposed));
