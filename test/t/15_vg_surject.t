@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 105
+plan tests 114
 
 vg construct -r small/x.fa >j.vg
 vg index -x j.xg j.vg
@@ -414,3 +414,40 @@ is "$(cut -f1 paired-learning.sam | sort)" \
     "Learning emits every buffered and later read pair once"
 
 rm paired-selection.bam paired-selection.sam paired-gaf.sam paired-parallel.bam paired-parallel.sam paired-parallel.names paired-fallback.sam paired-learning.bam paired-learning.sam paired-learning.log
+
+# Secondary rescue: node 2 is off the reference path, so a primary there fails to surject
+printf 'S\t1\tACGTACGTACGGATC\nS\t2\tGGGGTTTTCCAAAATT\nP\tref\t1+\t*\n' >rescue.gfa
+vg convert -g rescue.gfa -x >rescue.xg 2>/dev/null
+echo '{"name":"r","sequence":"ACGTACGTACGGATC","path":{"mapping":[{"position":{"node_id":"2"},"edit":[{"from_length":15,"to_length":15}]}]},"mapping_quality":60,"score":15}
+{"name":"r","sequence":"ACGTACGTACGGATC","path":{"mapping":[{"position":{"node_id":"1"},"edit":[{"from_length":15,"to_length":15}]}]},"is_secondary":true,"score":15}' | vg view -JGa - >rescue.gam
+
+vg surject -x rescue.xg -p ref -s rescue.gam >rescue-none.sam
+is "$(grep -v '^@' rescue-none.sam | grep -c 'YF:i:1')" "0" "secondaries are not tagged unless requested"
+
+vg surject -x rescue.xg -p ref -s --tag-secondary-with-unmapped-primary rescue.gam >rescue-tag.sam
+is "$(grep -v '^@' rescue-tag.sam | grep 'YF:i:1' | cut -f2)" "256" "tagging marks the secondary with YF:i:1 and keeps it secondary"
+is "$(grep -v '^@' rescue-tag.sam | cut -f2 | sort | tr '\n' ' ')" "256 4 " "tagging leaves the unmapped primary in place"
+
+vg surject -x rescue.xg -p ref -s --promote-secondary-with-unmapped-primary rescue.gam >rescue-promote.sam
+is "$(grep -v '^@' rescue-promote.sam | grep 'YF:i:1' | cut -f2)" "0" "promoting marks the secondary with YF:i:1 and clears its secondary flag"
+
+vg surject -x rescue.xg -p ref -b --promote-secondary-with-unmapped-primary rescue.gam | samtools view - | grep -c 'YF:i:1' >rescue-bam.count
+is "$(cat rescue-bam.count)" "1" "YF:i:1 is written to BAM"
+
+vg surject -x rescue.xg -p ref -s --tag-secondary-with-unmapped-primary --promote-secondary-with-unmapped-primary rescue.gam 2>rescue-both.err >/dev/null
+is "$?" "1" "tagging and promoting are mutually exclusive"
+is "$(grep -c 'mutually exclusive' rescue-both.err)" "1" "using both rescue options explains that they are mutually exclusive"
+
+# Paired-end: the primary pair is off the path and the secondary pair is on it
+echo '{"name":"p/1","sequence":"ACGTACGTAC","path":{"mapping":[{"position":{"node_id":"2"},"edit":[{"from_length":10,"to_length":10}]}]},"mapping_quality":60,"score":10,"fragment_next":{"name":"p/2"}}
+{"name":"p/2","sequence":"GGATC","path":{"mapping":[{"position":{"node_id":"2","is_reverse":true},"edit":[{"from_length":5,"to_length":5}]}]},"mapping_quality":60,"score":5,"fragment_prev":{"name":"p/1"}}
+{"name":"p/1","sequence":"ACGTACGTAC","path":{"mapping":[{"position":{"node_id":"1"},"edit":[{"from_length":10,"to_length":10}]}]},"is_secondary":true,"score":10,"fragment_next":{"name":"p/2"}}
+{"name":"p/2","sequence":"GATCC","path":{"mapping":[{"position":{"node_id":"1","offset":10,"is_reverse":true},"edit":[{"from_length":5,"to_length":5}]}]},"is_secondary":true,"score":5,"fragment_prev":{"name":"p/1"}}' | vg view -JGa - >rescue-pair.gam
+
+vg surject -x rescue.xg -p ref -s -i -f 1000 --tag-secondary-with-unmapped-primary rescue-pair.gam >rescue-pair-tag.sam
+is "$(grep -v '^@' rescue-pair-tag.sam | grep 'YF:i:1' | cut -f2 | sort | tr '\n' ' ')" "355 403 " "tagging a paired secondary tags both mates and keeps them secondary"
+
+vg surject -x rescue.xg -p ref -s -i -f 1000 --promote-secondary-with-unmapped-primary rescue-pair.gam >rescue-pair-promote.sam
+is "$(grep -v '^@' rescue-pair-promote.sam | grep 'YF:i:1' | cut -f2 | sort | tr '\n' ' ')" "147 99 " "promoting a paired secondary clears the secondary flag of both mates"
+
+rm -f rescue.gfa rescue.xg rescue.gam rescue-none.sam rescue-tag.sam rescue-promote.sam rescue-bam.count rescue-both.err rescue-pair.gam rescue-pair-tag.sam rescue-pair-promote.sam

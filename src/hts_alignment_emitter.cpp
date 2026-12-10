@@ -57,13 +57,16 @@ unique_ptr<AlignmentEmitter> get_alignment_emitter(const string& filename, const
             for (const auto& path_info : paths) {
                 target_paths.insert(path_info.path_handle);
             }
+            
             // Interpose a surjecting AlignmentEmitter
             emitter = make_unique<SurjectingAlignmentEmitter>(path_graph, target_paths, std::move(emitter),
                 flags & ALIGNMENT_EMITTER_FLAG_HTS_PRUNE_SUSPICIOUS_ANCHORS,
                 flags & ALIGNMENT_EMITTER_FLAG_HTS_ADD_GRAPH_ALIGNMENT_TAG,
                 flags & ALIGNMENT_EMITTER_FLAG_HTS_SUPPLEMENTARY,
                 flags & ALIGNMENT_EMITTER_FLAG_HTS_OFF_REF_POSITION,
-                flags & ALIGNMENT_EMITTER_FLAG_HTS_LEFT_ALIGN);
+                flags & ALIGNMENT_EMITTER_FLAG_HTS_LEFT_ALIGN,
+                flags & ALIGNMENT_EMITTER_FLAG_HTS_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY,
+                flags & ALIGNMENT_EMITTER_FLAG_HTS_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY);
         }
     
     } else {

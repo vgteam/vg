@@ -6090,6 +6090,171 @@ using namespace std;
         return *((bool*) annotation.second);
     }
 
+    template<>
+    bool Surjector::get_is_mapped(const Alignment& aln) {
+        return is_mapped(aln);
+    }
+
+    template<>
+    bool Surjector::get_is_mapped(const multipath_alignment_t& aln) {
+        for (size_t i = 0; i < aln.subpath_size(); ++i) {
+            if (aln.subpath(i).path().mapping_size() != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    template<>
+    string Surjector::get_read_name(const Alignment& aln) {
+        return aln.name();
+    }
+
+    template<>
+    string Surjector::get_read_name(const multipath_alignment_t& aln) {
+        // multipath_alignment_t doesn't have a read name.
+        return "";
+    }
+
+    template<class AlnType>
+    bool Surjector::rescue_secondary_if_primary_unmapped(vector<AlnType>& surjected_group) const {
+
+        if (!tag_secondary_with_unmapped_primary && !promote_secondary_with_unmapped_primary) {
+            return false;
+        }
+
+        // Find the primary: the first member that is neither secondary nor supplementary.
+        int64_t primary_idx = -1;
+        for (size_t i = 0; i < surjected_group.size() && primary_idx < 0; ++i) {
+            if (!get_is_secondary(surjected_group[i]) && !is_supplementary(surjected_group[i])) {
+                primary_idx = i;
+            }
+        }
+        if (primary_idx < 0 || get_is_mapped(surjected_group[primary_idx])) {
+            // There is no primary, or it surjected successfully; nothing to do.
+            return false;
+        }
+
+        // Look for the best-scoring mapped secondary. Supplementary alignments can't stand in for a primary.
+        // Break ties toward higher mapping quality for determinism.
+        int64_t best_idx = -1;
+        pair<int32_t, int32_t> best_rank;
+        for (size_t i = 0; i < surjected_group.size(); ++i) {
+            const AlnType& candidate = surjected_group[i];
+            if ((int64_t) i == primary_idx || !get_is_mapped(candidate) || is_supplementary(candidate)) {
+                continue;
+            }
+            pair<int32_t, int32_t> rank(get_score(candidate), candidate.mapping_quality());
+            if (best_idx < 0 || rank > best_rank) {
+                best_idx = i;
+                best_rank = rank;
+            }
+        }
+        if (best_idx < 0) {
+            // Warn once so the user knows why an expected rescue didn't happen.
+            if (!warned_about_no_rescuable_secondary.test_and_set()) {
+                #pragma omp critical (cerr)
+                {
+                    cerr << "warning:[Surjector] cannot find a surjectable secondary alignment to rescue for "
+                         << "read \"" << get_read_name(surjected_group[primary_idx]) << "\" with an unmapped primary alignment.";
+                    if (warn_about_input_collation) {
+                        cerr << " Ensure the input is collated by read name so that secondary "
+                             << "alignments are grouped with their primary alignment.";
+                    }
+                    cerr << " Suppressing further warnings." << endl;
+                }
+            }
+            return false;
+        }
+
+        set_annotation<bool>(surjected_group[best_idx], "rescued_secondary", true);
+        if (promote_secondary_with_unmapped_primary) {
+            set_is_secondary(surjected_group[best_idx], false);
+        }
+        return true;
+    }
+
+    template<class AlnType>
+    bool Surjector::rescue_secondary_pair_if_primary_unmapped(vector<AlnType>& surjected1,
+                                                              vector<AlnType>& surjected2) const {
+
+        if (!tag_secondary_with_unmapped_primary && !promote_secondary_with_unmapped_primary) {
+            return false;
+        }
+
+        // The two mate vectors must be index-aligned (mate 1 and mate 2 of the
+        // same alignment pair share an index). If they somehow aren't, do
+        // nothing rather than risk mispairing mates.
+        if (surjected1.size() != surjected2.size()) {
+            return false;
+        }
+
+        // Find the primary pair: the first one that is not secondary.
+        int64_t primary_idx = -1;
+        for (size_t k = 0; k < surjected1.size() && primary_idx < 0; ++k) {
+            if (!get_is_secondary(surjected1[k])) {
+                primary_idx = k;
+            }
+        }
+
+        // Only act when BOTH mates of the primary pair failed to surject. A
+        // half-mapped primary pair is a valid SAM state and is left alone.
+        if (primary_idx < 0 || get_is_mapped(surjected1[primary_idx]) || get_is_mapped(surjected2[primary_idx])) {
+            return false;
+        }
+
+        // Find the best secondary pair to rescue. A candidate is eligible if at
+        // least one of its mates surjected. Rank by summed mapped-mate score;
+        // break ties toward fully-mapped pairs, then toward higher summed
+        // mapping quality, for determinism.
+        int64_t best_idx = -1;
+        tuple<int32_t, bool, int32_t> best_rank;
+        for (size_t k = 0; k < surjected1.size(); ++k) {
+            bool mapped1 = get_is_mapped(surjected1[k]);
+            bool mapped2 = get_is_mapped(surjected2[k]);
+            if ((int64_t) k == primary_idx || (!mapped1 && !mapped2)) {
+                continue;
+            }
+            tuple<int32_t, bool, int32_t> rank(
+                (mapped1 ? get_score(surjected1[k]) : 0) + (mapped2 ? get_score(surjected2[k]) : 0),
+                mapped1 && mapped2,
+                (mapped1 ? surjected1[k].mapping_quality() : 0) + (mapped2 ? surjected2[k].mapping_quality() : 0));
+            if (best_idx < 0 || rank > best_rank) {
+                best_idx = k;
+                best_rank = rank;
+            }
+        }
+        if (best_idx < 0) {
+            // Warn once so the user knows why an expected rescue didn't happen.
+            if (!warned_about_no_rescuable_secondary.test_and_set()) {
+                #pragma omp critical (cerr)
+                {
+                    cerr << "warning:[Surjector] cannot find a surjectable secondary alignment to rescue for "
+                         << "read pair \"" << get_read_name(surjected1[primary_idx]) << "\" with an unmapped primary alignment.";
+                    if (warn_about_input_collation) {
+                        cerr << " Ensure the input is collated by read name so that secondary "
+                             << "alignments are grouped with their primary alignment.";
+                    }
+                    cerr << " Suppressing further warnings." << endl;
+                }
+            }
+            return false;
+        }
+
+        set_annotation<bool>(surjected1[best_idx], "rescued_secondary", true);
+        set_annotation<bool>(surjected2[best_idx], "rescued_secondary", true);
+        if (promote_secondary_with_unmapped_primary) {
+            set_is_secondary(surjected1[best_idx], false);
+            set_is_secondary(surjected2[best_idx], false);
+        }
+        return true;
+    }
+
+    template bool Surjector::rescue_secondary_if_primary_unmapped(vector<Alignment>&) const;
+    template bool Surjector::rescue_secondary_if_primary_unmapped(vector<multipath_alignment_t>&) const;
+    template bool Surjector::rescue_secondary_pair_if_primary_unmapped(vector<Alignment>&, vector<Alignment>&) const;
+    template bool Surjector::rescue_secondary_pair_if_primary_unmapped(vector<multipath_alignment_t>&, vector<multipath_alignment_t>&) const;
+
     vector<tuple<Alignment, size_t, size_t>> Surjector::generate_hard_clipped_alignments(const Alignment& source) const {
         
 #ifdef debug_anchored_surject

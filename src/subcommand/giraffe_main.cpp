@@ -1087,6 +1087,13 @@ void help_giraffe(char** argv, const BaseOptionGroup& parser, const std::map<std
              << "                                in the GR tag as a cs-style difference string" << endl
              << "      --off-ref-position        annotate off-reference mappings in HTSLib output" << endl
              << "                                with the nearest reference position in NR tag" << endl
+             << "      --tag-secondary-with-unmapped-primary" << endl
+             << "                                in HTSlib output, tag the best surjectable secondary" << endl
+             << "                                alignment with YF:i:1 when the primary alignment" << endl
+             << "                                is unmapped (needs --max-multimaps > 1)" << endl
+             << "      --promote-secondary-with-unmapped-primary" << endl
+             << "                                like above, and also clear the secondary flag of" << endl
+             << "                                the tagged alignment (exclusive with the above)" << endl
              << "  -n, --discard                 discard all output alignments (for profiling)" << endl
              << "      --report-name FILE        write a TSV of output files and mapping speed" << endl
              << "      --show-work               log how the mapper comes to its conclusions" << endl
@@ -1150,6 +1157,8 @@ int main_giraffe(int argc, char** argv) {
     constexpr int OPT_OFF_REF_POSITION = 1014;
     constexpr int OPT_LEFT_ALIGN = 1015;
     constexpr int OPT_NO_REC_MODE = 1016;
+    constexpr int OPT_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY = 1017;
+    constexpr int OPT_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY = 1018;
     constexpr int OPT_HAPLOTYPE_NAME = 1100;
 
     constexpr int OPT_KFF_NAME = 1101;
@@ -1262,6 +1271,10 @@ int main_giraffe(int argc, char** argv) {
     // When surjecting, should we annotate the off-reference reads with the nearest reference position?
     bool annotate_off_ref_position = false;
 
+    // When surjecting, if a read's primary fails to surject, should we tag, or tag and promote, its best surjectable secondary?
+    bool tag_secondary_with_unmapped_primary = false;
+    bool promote_secondary_with_unmapped_primary = false;
+
     // For GAM format, should we report in named-segment space instead of node ID space?
     bool named_coordinates = false;
 
@@ -1320,6 +1333,8 @@ int main_giraffe(int argc, char** argv) {
         {"ref-name", required_argument, 0, OPT_REF_NAME},
         {"add-graph-aln", no_argument, 0, OPT_ADD_GRAPH_ALIGNMENT},
         {"off-ref-position", no_argument, 0, OPT_OFF_REF_POSITION},
+        {"tag-secondary-with-unmapped-primary", no_argument, 0, OPT_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY},
+        {"promote-secondary-with-unmapped-primary", no_argument, 0, OPT_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY},
         {"left-align", no_argument, 0, OPT_LEFT_ALIGN},
         {"named-coordinates", no_argument, 0, OPT_NAMED_COORDINATES},
         {"output-file", required_argument, 0, 'O'},
@@ -1512,6 +1527,14 @@ int main_giraffe(int argc, char** argv) {
                 annotate_off_ref_position = true;
                 break;
                 
+            case OPT_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY:
+                tag_secondary_with_unmapped_primary = true;
+                break;
+
+            case OPT_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY:
+                promote_secondary_with_unmapped_primary = true;
+                break;
+
             case OPT_LEFT_ALIGN:
                 left_align = true;
                 break;
@@ -1729,6 +1752,15 @@ int main_giraffe(int argc, char** argv) {
     if (!reference_assembly_names.empty() && !hts_output) {
         logger.warn() << "Reference assembly names (--ref-name) are only used "
                       << "when writing SAM, BAM, or CRAM." << std::endl;
+    }
+    
+    if (tag_secondary_with_unmapped_primary && promote_secondary_with_unmapped_primary) {
+        logger.error() << "--tag-secondary-with-unmapped-primary and "
+                       << "--promote-secondary-with-unmapped-primary are mutually exclusive." << std::endl;
+    }
+    if ((tag_secondary_with_unmapped_primary || promote_secondary_with_unmapped_primary) && !hts_output) {
+        logger.warn() << "Tagging or promoting secondary alignments with unmapped primaries "
+                      << "only has an effect when writing SAM, BAM, or CRAM." << std::endl;
     }
     
     if (interleaved && !fastq_filename_2.empty()) {
@@ -2239,6 +2271,8 @@ int main_giraffe(int argc, char** argv) {
         report_flag("interleaved", interleaved);
         report_flag("add-graph-aln", add_graph_alignment);
         report_flag("off-ref-position", annotate_off_ref_position);
+        report_flag("tag-secondary-with-unmapped-primary", tag_secondary_with_unmapped_primary);
+        report_flag("promote-secondary-with-unmapped-primary", promote_secondary_with_unmapped_primary);
         report_flag("left-align", left_align);
         report_flag("set-refpos", set_refpos);
         minimizer_mapper.set_refpos = set_refpos;
@@ -2353,6 +2387,14 @@ int main_giraffe(int argc, char** argv) {
                 alignment_emitter = make_unique<NullAlignmentEmitter>();
             } else {
                 // We actually want to emit alignments.
+                if ((tag_secondary_with_unmapped_primary || promote_secondary_with_unmapped_primary) && minimizer_mapper.max_multimaps < 2) {
+                    logger.warn() << "Tagging or promoting secondary alignments requires --max-multimaps > 1; "
+                                  << "with the current setting only one alignment is produced per read, "
+                                  << "so there are no secondary alignments to rescue when the primary "
+                                  << "alignment is unmapped. Ignoring." << std::endl;
+                    tag_secondary_with_unmapped_primary = false;
+                    promote_secondary_with_unmapped_primary = false;
+                }
                 // Encode flags describing what we want to happen.
                 int flags = ALIGNMENT_EMITTER_FLAG_NONE;
                 if (main_options.prune_low_cplx) {
@@ -2378,6 +2420,14 @@ int main_giraffe(int argc, char** argv) {
                 if (left_align) {
                     // When surjecting, attempt to left align
                     flags |= ALIGNMENT_EMITTER_FLAG_HTS_LEFT_ALIGN;
+                }
+                if (tag_secondary_with_unmapped_primary) {
+                    // When surjecting, tag a secondary if the primary fails to surject
+                    flags |= ALIGNMENT_EMITTER_FLAG_HTS_TAG_SECONDARY_WITH_UNMAPPED_PRIMARY;
+                }
+                if (promote_secondary_with_unmapped_primary) {
+                    // When surjecting, tag and promote a secondary if the primary fails to surject
+                    flags |= ALIGNMENT_EMITTER_FLAG_HTS_PROMOTE_SECONDARY_WITH_UNMAPPED_PRIMARY;
                 }
                 
                 std::vector<unique_ptr<AlignmentEmitter>> output_emitters;
