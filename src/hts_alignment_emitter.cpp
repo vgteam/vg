@@ -317,7 +317,13 @@ SequenceDictionary get_sequence_dictionary(const string& filename, const vector<
                 skipped_gref = true;
                 return;
             }
-            sample_names_in_use.insert(graph.get_sample_name(path));
+            // Count the path's sample as a reference assembly in use.  A gref cover's assemblies are
+            // those of its copies of reference paths.  Its fragments are left out unless
+            // reference_samples names their sample, since one the cover could not trace back to a
+            // reference path is named for the haplotype it came from.
+            if (!reference_samples.empty() || !GrefCover::is_gref_fragment(graph.get_path_name(path))) {
+                sample_names_in_use.insert(graph.get_sample_name(path));
+            }
 
             string base_name = get_path_base_name(graph, path);
             if (!base_names.count(base_name)) {
@@ -368,15 +374,13 @@ SequenceDictionary get_sequence_dictionary(const string& filename, const vector<
         }
 
         if (input_names.empty() && skipped_gref) {
-            // Nothing but a gref cover is left, so it is the reference: its reference-sense paths,
-            // or failing those its generic ones.  Not before the other generic paths, because a
-            // cover of a generic reference path has reference-sense paths of its own: the fragments
-            // it could not trace back to that path, which are named for the samples they came from.
+            // Nothing but a gref cover is left, so take all its reference-sense and generic paths.
+            // A cover of a generic path is generic, except for the fragments it could not trace back
+            // to that path.  Those take PanSN names from the haplotypes they came from, so they are
+            // reference-sense.
             skip_gref = false;
             graph.for_each_path_of_sense(PathSense::REFERENCE, keep_path_or_subpath);
-            if (input_names.empty()) {
-                graph.for_each_path_of_sense(PathSense::GENERIC, keep_generic_path);
-            }
+            graph.for_each_path_of_sense(PathSense::GENERIC, keep_generic_path);
         }
 
         if (sample_names_in_use.size() > 1 && reference_samples.empty()) {

@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 112
+plan tests 114
 
 vg construct -r small/x.fa >j.vg
 vg index -x j.xg j.vg
@@ -451,6 +451,12 @@ vg paths -x gref-generic.gfa -u -Q x --min-gref-len 1 > gref-generic.vg
 vg sim -x gref-generic.vg -n 20 -l 50 -a --random-seed 1 > gref-generic.gam
 is "$(vg paths -x gref-generic.vg -L -R)" "gref_a#1#ctg2_1_alt" "a gref cover of a generic reference has a reference-sense fragment it could not trace back"
 is "$(vg surject -x gref-generic.vg -s gref-generic.gam 2> /dev/null | grep '^@SQ' | cut -f2)" "SN:x" "surject targets a generic reference over the reference-sense paths of its gref cover"
+# Drop the generic reference, leaving its gref cover.
+vg paths -x gref-generic.vg -d -Q x > gref-generic-nox.vg
+vg surject -x gref-generic-nox.vg -s gref-generic.gam > gref-generic-nox.sam 2> gref-generic-nox.err
+is "$(grep '^@SQ' gref-generic-nox.sam | cut -f2 | sort | tr '\n' ' ')" \
+    "SN:gref_a#1#ctg2_1_alt SN:gref_x SN:gref_x_1_alt " "surject targets the generic and reference-sense paths of a gref cover whose generic reference is gone"
+is "$(grep -c 'multiple target reference assemblies' gref-generic-nox.err)" "0" "and takes that cover for one reference assembly"
 
 rm -f gref-surject.gfa gref-surject.vg gref-surject.gam gref-surject.sam gref-surject.err gref-only.vg
-rm -f gref-generic.gfa gref-generic.vg gref-generic.gam
+rm -f gref-generic.gfa gref-generic.vg gref-generic.gam gref-generic-nox.vg gref-generic-nox.sam gref-generic-nox.err
