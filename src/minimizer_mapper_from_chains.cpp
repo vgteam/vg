@@ -1817,17 +1817,19 @@ void MinimizerMapper::add_supplementary_chains(std::vector<algorithms::SparseAnc
         std::vector<Candidate> candidates = dp[i - 1];
 
         // Option 2: append this chain to each compatible solution.
-        for (const Candidate& previous : dp[predecessor[i - 1]]) {
-            Candidate next = previous;
+        if (chains[chain_idx].chain_score > this->supplementary_transition_penalty) {
+            for (const Candidate& previous : dp[predecessor[i - 1]]) {
+                Candidate next = previous;
 
-            if (!next.indices.empty()) {
-                next.score -= this->supplementary_transition_penalty;
+                if (!next.indices.empty()) {
+                    next.score -= this->supplementary_transition_penalty;
+                }
+
+                next.score += chains[chain_idx].chain_score;
+                next.indices.push_back(chain_idx);
+
+                candidates.push_back(std::move(next));
             }
-
-            next.score += chains[chain_idx].chain_score;
-            next.indices.push_back(chain_idx);
-
-            candidates.push_back(std::move(next));
         }
 
         // Keep only the top K candidates.
