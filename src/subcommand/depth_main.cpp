@@ -77,8 +77,8 @@ int main_depth(int argc, char** argv) {
     string gam_filename;
     string gaf_filename;
     size_t max_nodes = DEFAULT_MAX_NODES;
-    int random_seed = time(NULL);
-    const int initial_random_seed = random_seed;
+    size_t random_seed = time(NULL);
+    const size_t initial_random_seed = random_seed;
     size_t min_mapq = 0;
     bool count_cycles = false;
 
