@@ -520,7 +520,7 @@ class MinimizerMapper : public AlignerClient {
     double min_supplementary_read_coverage = default_min_supplementary_read_coverage;
 
     /// For long read chaining mode only, what penalty is applied to supplementary anchor connections?
-    static constexpr size_t default_supplementary_transition_penalty = 300;
+    static constexpr size_t default_supplementary_transition_penalty = 250;
     size_t supplementary_transition_penalty = default_supplementary_transition_penalty;
 
     /// Apply this sample name
