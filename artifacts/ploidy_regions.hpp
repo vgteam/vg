@@ -59,6 +59,19 @@ public:
     /// which the contig silently takes the fallback ploidy.
     void count_misnamed(const vector<string>& ref_path_names) const;
 
+    /**
+     * Return how many of the contigs the intervals name are the contig of one of
+     * `ref_path_names`. Where some but not all are, write one warning line to `out` that names
+     * `source` and up to five of the contigs that are not.
+     *
+     * A table where none are gives every site the fallback ploidy, so the caller stops the run.
+     */
+    size_t check_contigs(const vector<string>& ref_path_names, const string& source,
+                         ostream& out) const;
+
+    /// Return how many contigs the intervals name.
+    size_t num_contigs() const { return by_contig.size(); }
+
     /// Return the ploidy at a position on a reference path, or `fallback` where no interval covers
     /// it.
     ///

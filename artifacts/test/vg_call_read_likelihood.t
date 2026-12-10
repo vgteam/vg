@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 332
+plan tests 335
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -135,7 +135,16 @@ printf '%s\t0\t1000000000\t0\n' "${PB_CONTIG}" > zero_whole.bed
 vg call HGSVC_rl.xg -k HGSVC_rl.pack --read-likelihood --ploidy-bed zero_whole.bed --gam call/HGSVC_chr22_17119590_17880307.gam -t 1 > zero_whole.vcf 2>/dev/null
 is "$?" "0" "a read-likelihood run on a contig of ploidy 0 succeeds"
 is $(grep -vc "^#" zero_whole.vcf) "0" "a read-likelihood run on a contig of ploidy 0 writes no records"
-rm -f dip_gts.txt win_gts.txt window_ploidy.bed whole_ploidy.bed hap_d.txt hap_bed.txt zero_window.bed zero_pos.txt zero_whole.bed zero_whole.vcf
+# A BED none of whose contigs is a reference path would give every site the fallback ploidy, so it
+# stops the run; one some of whose contigs are not gets a warning naming them.
+printf 'nosuchcontig\t0\t100\t1\n' > other_ploidy.bed
+vg call HGSVC_rl.xg -k HGSVC_rl.pack --read-likelihood --ploidy-bed other_ploidy.bed --gam call/HGSVC_chr22_17119590_17880307.gam -t 1 > /dev/null 2> other_ploidy.err
+is "$?" "1" "a --ploidy-bed naming no reference path stops the run"
+is $(grep -c "none of the 1 contigs --ploidy-bed other_ploidy.bed names is a reference path" other_ploidy.err) "1" "the stop says no contig matched"
+printf 'nosuchcontig\t0\t100\t1\n%s\t0\t%s\t1\n' "${PB_CONTIG}" "${PB_CUT}" > other_ploidy.bed
+vg call HGSVC_rl.xg -k HGSVC_rl.pack --read-likelihood --ploidy-bed other_ploidy.bed --gam call/HGSVC_chr22_17119590_17880307.gam -t 1 > /dev/null 2> other_ploidy.err
+is $(grep -c "^warning \[vg call\]: 1 of the 2 contigs --ploidy-bed other_ploidy.bed names are reference paths of the graph; not nosuchcontig$" other_ploidy.err) "1" "a --ploidy-bed naming some contigs that are not reference paths warns"
+rm -f dip_gts.txt win_gts.txt window_ploidy.bed whole_ploidy.bed hap_d.txt hap_bed.txt zero_window.bed zero_pos.txt zero_whole.bed zero_whole.vcf other_ploidy.bed other_ploidy.err
 
 # --read-likelihood without reads must fail loudly rather than genotype with none.
 vg call HGSVC_rl.xg -k HGSVC_rl.pack --read-likelihood -t 1 > /dev/null 2> rl_err.txt

@@ -3063,6 +3063,21 @@ int main_call(int argc, char** argv) {
     // Give the per-region ploidy, if any, to the caller.
     if (ploidy_regions.has_value()) {
         ploidy_regions->count_misnamed(opts.ref_paths);
+        // Match against every reference path of the graph, not only those called, so that a
+        // whole-genome table serves a run on one contig.
+        vector<string> graph_ref_paths = opts.ref_paths;
+        loaded.graph->for_each_path_of_sense({PathSense::REFERENCE, PathSense::GENERIC},
+                                             [&](const path_handle_t& path) {
+            graph_ref_paths.push_back(loaded.graph->get_path_name(path));
+        });
+        const string source = opts.ploidy_preset.has_value()
+                                  ? "--ploidy-preset " + *opts.ploidy_preset
+                                  : "--ploidy-bed " + opts.ploidy_bed_filename;
+        if (ploidy_regions->num_contigs() > 0
+            && ploidy_regions->check_contigs(graph_ref_paths, source, cerr) == 0) {
+            logger.error() << "none of the " << ploidy_regions->num_contigs() << " contigs "
+                           << source << " names is a reference path of the graph" << endl;
+        }
         if (multipass_caller != nullptr) {
             multipass_settings.ploidy_regions = std::move(*ploidy_regions);
         } else {

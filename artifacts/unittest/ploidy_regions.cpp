@@ -23,6 +23,30 @@ TEST_CASE("A reference path the ploidy regions name only with or without chr is 
     REQUIRE(limit_count(Limit::ploidy_name).times == 2);
 }
 
+TEST_CASE("The contigs a ploidy BED names are checked against the reference paths",
+          "[ploidy_regions][limits]") {
+    istringstream bed("chrX\t10\t20\t1\nchrY\t0\t50\t1\nchrM\t0\t5\t1\n");
+    PloidyRegions table(bed, "test BED");
+    SECTION("every contig matches, through a PanSN locus") {
+        ostringstream out;
+        REQUIRE(table.check_contigs({"CHM13#0#chrX", "chrY", "chrM[0-5]", "chr1"}, "BED", out)
+                == 3);
+        REQUIRE(out.str().empty());
+    }
+    SECTION("some contigs match") {
+        ostringstream out;
+        REQUIRE(table.check_contigs({"chrX", "chr1"}, "--ploidy-bed b.bed", out) == 1);
+        REQUIRE(out.str()
+                == "warning [vg call]: 1 of the 3 contigs --ploidy-bed b.bed names are reference "
+                   "paths of the graph; not chrM, chrY\n");
+    }
+    SECTION("no contig matches") {
+        ostringstream out;
+        REQUIRE(table.check_contigs({"X", "chr1"}, "BED", out) == 0);
+        REQUIRE(out.str().empty());
+    }
+}
+
 TEST_CASE("A ploidy BED read from a stream gives each region its ploidy", "[ploidy_regions]") {
     istringstream bed("# a comment\nx\t10\t20\t1\nx\t30\t40\t0\n");
     PloidyRegions table(bed, "test BED");

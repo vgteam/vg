@@ -3,6 +3,7 @@
 #include <iostream>
 #include <map>
 #include <sstream>
+#include <unordered_set>
 
 #include "ploidy_regions.hpp"
 #include "limit_counts.hpp"
@@ -262,6 +263,36 @@ void PloidyRegions::count_misnamed(const vector<string>& ref_path_names) const {
             count_limit(Limit::ploidy_name, 0, 0, 0);
         }
     }
+}
+
+size_t PloidyRegions::check_contigs(const vector<string>& ref_path_names, const string& source,
+                                    ostream& out) const {
+    unordered_set<string> ref_contigs;
+    for (const string& name : ref_path_names) {
+        string contig = Paths::strip_subrange(name);
+        if (string locus = PathMetadata::parse_locus_name(contig);
+            locus != PathMetadata::NO_LOCUS_NAME) {
+            contig = locus;
+        }
+        ref_contigs.insert(contig);
+    }
+    vector<string> missing;
+    for (const auto& [contig, regions] : by_contig) {
+        if (!ref_contigs.contains(contig)) {
+            missing.push_back(contig);
+        }
+    }
+    const size_t matched = by_contig.size() - missing.size();
+    if (matched > 0 && !missing.empty()) {
+        std::ranges::sort(missing);
+        out << "warning [vg call]: " << matched << " of the " << by_contig.size()
+            << " contigs " << source << " names are reference paths of the graph; not";
+        for (size_t i = 0; i < missing.size() && i < 5; ++i) {
+            out << (i == 0 ? " " : ", ") << missing[i];
+        }
+        out << (missing.size() > 5 ? ", ..." : "") << endl;
+    }
+    return matched;
 }
 
 int PloidyRegions::region_ploidy(const string& ref_path_name, size_t position,
