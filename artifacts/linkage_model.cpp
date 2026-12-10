@@ -1,4 +1,5 @@
 #include "linkage_model.hpp"
+#include "limit_counts.hpp"
 
 #include <map>
 #include <set>
@@ -1467,9 +1468,28 @@ void EntryTable::add(Entry e, const CompactSite& cs, const vector<int>& haplotyp
     entries.push_back(e);
 }
 
+/// Count an offset past what an entry's 32-bit field holds, a traversal past what a 16-bit arena
+/// holds, and a VCF allele past what an 8-bit arena names, which are stored wrapped or as none.
+static void count_narrow(size_t offset, int trav, int allele) {
+    if (offset > numeric_limits<uint32_t>::max()) {
+        count_limit(Limit::linkage_offset, 0, offset, numeric_limits<uint32_t>::max());
+    }
+    if (trav > numeric_limits<uint16_t>::max()) {
+        count_limit(Limit::linkage_traversal_id, 0, (size_t)trav, numeric_limits<uint16_t>::max());
+    }
+    if (allele >= 127) {
+        count_limit(Limit::linkage_vcf_allele, 0, (size_t)allele, 126);
+    }
+}
+
 void EntryTable::append_site_data(Entry& e, const CompactSite& cs,
                                   const vector<int>& haplotype_traversal,
                                   const vector<int>& traversal_to_allele) {
+    count_narrow(std::max({gl_arena.size() + cs.gls.size(),
+                           hap_arena.size() + n_haplotypes,
+                           trav_arena.size() + cs.space.size(),
+                           allele_arena.size() + cs.space.size()}),
+                 -1, -1);
     e.gl_offset = (uint32_t)gl_arena.size();
     for (float v : cs.gls) {
         gl_arena.push_back(v);
@@ -1486,6 +1506,7 @@ void EntryTable::append_site_data(Entry& e, const CompactSite& cs,
         trav_arena.push_back((uint16_t)trav);
         const int allele =
             (size_t)trav < traversal_to_allele.size() ? traversal_to_allele[trav] : -1;
+        count_narrow(0, trav, allele);
         allele_arena.push_back(allele >= 0 && allele < 127 ? (int8_t)allele : (int8_t)-1);
     }
     e.num_alleles = (uint16_t)cs.space.size();
@@ -1614,6 +1635,9 @@ CompactSite LinkageCollector::compact_site(
         int called_trav_i, int called_trav_j, size_t ploidy) const {
     CompactSite cs;
     cs.space = compact_allele_space(haplotype_traversal, called_trav_i, called_trav_j);
+    if (cs.space.size() > 127) {
+        count_limit(Limit::linkage_alleles, 0, cs.space.size(), 127);
+    }
     if (cs.space.empty() || cs.space.size() > 127) {
         return cs;
     }

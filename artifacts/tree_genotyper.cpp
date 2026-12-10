@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <limits>
 
+#include "limit_counts.hpp"
 #include "tree_genotyper.hpp"
 #include "../src/graph_caller.hpp"
 #include "site_values.hpp"
@@ -211,6 +212,9 @@ bool TreeGenotyper::genotype_tree(const net_handle_t& view, const string& parent
 static void place_in_tree(StagedSite& staged, const NestingPlacement& placement) {
     staged.placement = placement;
     staged.placement.level = min(placement.level, (size_t)255);
+    if (placement.level > 255) {
+        count_limit(Limit::nesting_level, 0, placement.level, 255);
+    }
 }
 
 bool TreeGenotyper::genotype_nested_chain(SiteCall& call) {

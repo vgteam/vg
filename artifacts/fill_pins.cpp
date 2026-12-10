@@ -1,4 +1,5 @@
 #include "fill_pins.hpp"
+#include "limit_counts.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -317,6 +318,15 @@ void FillAnchors::place(const SnarlDecomposition& decomposition) {
         while (!decomposition.is_root(site) && held_in[i].size() < 255) {
             held_in[i].push_back(decomposition.canonical(site));
             site = enclosing_site(decomposition, site);
+        }
+        if (!decomposition.is_root(site)) {
+            // The sites around the 255th are not recorded for this point.
+            size_t depth = held_in[i].size();
+            for (net_handle_t up = site; !decomposition.is_root(up);
+                 up = enclosing_site(decomposition, up)) {
+                ++depth;
+            }
+            count_limit(Limit::fill_pin_depth, 0, depth, 255);
         }
     }
     holding_sites.clear();
