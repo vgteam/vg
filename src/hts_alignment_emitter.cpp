@@ -297,12 +297,12 @@ SequenceDictionary get_sequence_dictionary(const string& filename, const vector<
         // there are several, because people don't usually want that.
         std::unordered_set<std::string> sample_names_in_use;
 
-        // A graph reference cover (vg paths -u) adds paths of its own: a gref_ copy of each
+        // A graph reference cover (GrefCover) adds paths of its own: a gref_ copy of each
         // reference path, with the same sequence, and fragments over the sequence off it.  They are
         // not something to guess as a target.  The copy would compete with the path it was copied
         // from, so reads would be split between the two, and the fragments are not contigs anyone
-        // asked to align to.  So a guess passes over them, unless they are all there is.  Naming
-        // their sample (--ref-sample gref_...) still selects them, through the check above.
+        // asked to align to.  So a guess passes over them, unless they are all there is.  A gref_
+        // sample named in reference_samples is selected like any other.
         bool skip_gref = reference_samples.empty();
         bool skipped_gref = false;
 

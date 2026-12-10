@@ -15,13 +15,14 @@ namespace vg {
 
 using namespace std;
 
-// The graph reference (gref) paths that vg paths -u adds are passengers here, unless a reference
+// The graph reference (gref) paths that a GrefCover adds are passengers here, unless a reference
 // prefix names them: coordinates laid over the haplotypes rather than sequence of their own, so they
 // are no evidence that a node or edge is supported.  They never count toward its depth, and they are
-// cut wherever a node or edge they use is removed, as every path is (keeping the short pieces -m
-// drops from other paths).  Clipping a graph that carries them then removes exactly what clipping it
-// without them would, which is what lets a gref be carried through the clipping that makes a smaller
-// graph from a bigger one, in the same coordinates.
+// cut wherever a node or edge they use is removed, as every path is.  Clipping a graph that carries
+// them then removes exactly what clipping it without them would, which is what lets a gref be
+// carried through the clipping that makes a smaller graph from a bigger one, in the same coordinates.
+// Every gref path, passenger or not, keeps its pieces shorter than min_fragment_len, where other
+// paths drop them.
 static unordered_set<path_handle_t> find_passengers(const PathHandleGraph* graph, const vector<string>& ref_prefixes) {
     unordered_set<path_handle_t> passengers;
     graph->for_each_path_handle([&](path_handle_t path_handle) {
@@ -232,9 +233,8 @@ void delete_nodes_and_chop_paths(MutablePathMutableHandleGraph* graph, const uno
         if (subrange != PathMetadata::NO_SUBRANGE) {
             path_offset = subrange.first;
         }
-        // a gref path keeps every piece, whatever cuts it (vg simplify too) and whether or not a
-        // reference prefix names it: its coordinates are worth having on however short a stretch
-        // (see find_passengers)
+        // a gref path keeps every piece, whether or not a reference prefix names it: its coordinates
+        // are worth having on however short a stretch (see find_passengers)
         int64_t path_min_fragment_len = GrefCover::is_gref_derived(path_name) ? 0 : min_fragment_len;
 
         int64_t cur_step_offset = path_offset;
@@ -1586,7 +1586,8 @@ void stubbify_ref_paths(MutablePathMutableHandleGraph* graph, const vector<strin
     sort(ref_paths.begin(), ref_paths.end(), [&](const path_handle_t& a, const path_handle_t& b) {
         return graph->get_path_name(a) < graph->get_path_name(b);
     });
-    // -k weighs the ends by the paths crossing their edges, and passengers don't count
+    // with keep_connected, we weigh each end by the paths crossing its outer edges, not counting
+    // passengers
     unordered_set<path_handle_t> passengers = find_passengers(graph, ref_prefixes);
     unordered_set<edge_t> ref_edges;
     for (path_handle_t path_handle : ref_paths) {
