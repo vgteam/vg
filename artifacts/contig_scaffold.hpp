@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+#include "limit_counts.hpp"
+
 namespace vg::multipass {
 
 using namespace std;
@@ -109,6 +111,19 @@ struct ScaffoldCounters {
     /// they covered.
     size_t skipped_bridges = 0;
     size_t skipped_bridge_bases = 0;
+    /// The limits of the scaffolder that fired (see `limit_counts.hpp`): contigs with no 31-mer
+    /// anchor on any guide they may serve, and their bases; chain pieces and landing pieces set
+    /// aside for fewer than `SCAFFOLD_MIN_ANCHORS` anchors, and the contig bases they span; chains
+    /// cut by a jump, the jumps, and the smallest excess of a jump over three times the shorter
+    /// gap; placements, chains and bridge spans that reach the end of a flank cut at
+    /// `SCAFFOLD_NEAR_FLANK`; and cuts aligned, the alignments, and the widest band. Chains are
+    /// counted each time one is made; cuts, and the chains between contigs that the walk makes,
+    /// as the other counts of the walk are, in its last pass only.
+    LimitCount no_anchor;
+    LimitCount min_anchors;
+    LimitCount jump;
+    LimitCount flank_edge;
+    LimitCount band;
 };
 
 /// The alleles of a site's strands, where its bounds moved, and what was counted.

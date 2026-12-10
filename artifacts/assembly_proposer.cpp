@@ -123,6 +123,9 @@ struct AssemblyProposer::Unit {
     bool spanned = false;
     /// Whether each strand's reads were asked to be assembled apart but could not be told apart.
     bool unseparated = false;
+    /// The records left out of the unit's reads for having fewer than `min_window_bases` bases
+    /// on its window.
+    LimitCount short_reads;
     /// The unit's name for its report and kept directory: its first site's id, made safe for a
     /// file name.
     string name;
@@ -457,6 +460,11 @@ static void add_counters(ScaffoldCounters& into, const ScaffoldCounters& more) {
     into.fold_backs += more.fold_backs;
     into.skipped_bridges += more.skipped_bridges;
     into.skipped_bridge_bases += more.skipped_bridge_bases;
+    into.no_anchor += more.no_anchor;
+    into.min_anchors += more.min_anchors;
+    into.jump += more.jump;
+    into.flank_edge += more.flank_edge;
+    into.band += more.band;
 }
 
 AssemblyCounts& AssemblyCounts::operator+=(const AssemblyCounts& other) {
@@ -491,6 +499,7 @@ AssemblyCounts& AssemblyCounts::operator+=(const AssemblyCounts& other) {
     }
     candidates_stopped += other.candidates_stopped;
     add_counters(scaffolder, other.scaffolder);
+    short_reads += other.short_reads;
     unphased_edits += other.unphased_edits;
     return *this;
 }
@@ -1426,6 +1435,8 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
             vector<double> sizes;
             if (job.writing) {
                 prepare(parts, sites, unit);
+                // The unit's jobs run one after another, so its counts are this job's alone.
+                unit_counts[job.unit].short_reads += unit.short_reads;
                 for (const Assembly& assembly : unit.assemblies) {
                     double size = 0.0;
                     std::error_code missing;
@@ -1590,6 +1601,7 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
             return nodes.contains(id);
         }));
         if (on_window < min_window_bases) {
+            unit.short_reads.note(0, on_window, min_window_bases);
             return;
         }
         const auto [kept, first] = into.try_emplace(aln.name());

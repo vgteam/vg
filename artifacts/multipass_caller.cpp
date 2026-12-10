@@ -1158,7 +1158,14 @@ void MultiPassCaller::phase_and_regenotype() {
         add_limit_count(Limit::consensus_read_bases, consensus.long_reads);
     }
     if (assembly.enabled()) {
-        proposal_step.report_assembly(cerr, assembly.counts());
+        const AssemblyCounts& assembled = assembly.counts();
+        proposal_step.report_assembly(cerr, assembled);
+        add_limit_count(Limit::asm_read_window, assembled.short_reads);
+        add_limit_count(Limit::scaffold_no_anchor, assembled.scaffolder.no_anchor);
+        add_limit_count(Limit::scaffold_min_anchors, assembled.scaffolder.min_anchors);
+        add_limit_count(Limit::scaffold_jump, assembled.scaffolder.jump);
+        add_limit_count(Limit::scaffold_flank_edge, assembled.scaffolder.flank_edge);
+        add_limit_count(Limit::scaffold_band, assembled.scaffolder.band);
         cerr << "[vg call] assembly: " << junctions.linked + junctions.unlinked
              << " junctions of assembled sites: " << junctions.linked << " linked by reads, "
              << junctions.unlinked << " with no read linking them, whose phase is not from reads"

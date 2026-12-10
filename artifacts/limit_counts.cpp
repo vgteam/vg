@@ -41,6 +41,12 @@ constexpr std::array<LimitSpec, (size_t)Limit::count> specs{{
     {"linkage-offset", "sites past a 32-bit offset", nullptr},
     {"nesting-level", "sites with their level capped", nullptr},
     {"fill-pin-depth", "fill points with outer sites unrecorded", nullptr},
+    {"asm-read-window", "read records left out of a unit's reads", nullptr},
+    {"scaffold-no-anchor", "contigs", "bases", false, true},
+    {"scaffold-min-anchors", "pieces set aside", "contig bases"},
+    {"scaffold-jump", "chains cut", "jumps", true},
+    {"scaffold-flank-edge", "placements, chains or spans at a cut flank", nullptr},
+    {"scaffold-band", "cuts aligned", "alignments"},
 }};
 
 /// The run's counts, kept in atomics so that a limit firing on many threads at once waits for

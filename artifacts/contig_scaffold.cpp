@@ -198,19 +198,31 @@ bool collapsed(int64_t a, int64_t b) {
     return most > int64_t(SCAFFOLD_JUMP) && most > 2 * std::max<int64_t>(1, std::min(a, b));
 }
 
-/// Return the kept segments of `anchors`, a chain, as ranges of it.
-vector<pair<size_t, size_t>> segments(const vector<Anchor>& anchors) {
+/// Return the kept segments of `anchors`, a chain, as ranges of it. Count, in `count` where it is
+/// given, the jumps that cut the chain and the pieces with too few anchors to keep.
+vector<pair<size_t, size_t>> segments(const vector<Anchor>& anchors,
+                                      ScaffoldCounters* count = nullptr) {
     vector<pair<size_t, size_t>> kept;
     const int64_t jump = SCAFFOLD_JUMP;
+    size_t breaks = 0;
+    int64_t smallest_jump = 0;
     for (size_t from = 0; from < anchors.size();) {
         size_t to = from + 1;
         while (to < anchors.size()) {
             const int64_t a = int64_t(anchors[to].first) - anchors[to - 1].first;
             const int64_t b = int64_t(anchors[to].second) - anchors[to - 1].second;
             if (a > 3 * b + jump || b > 3 * a + jump) {
+                // How far the jump goes past three times the shorter gap.
+                const int64_t over = std::max(a - 3 * b, b - 3 * a);
+                smallest_jump = breaks == 0 ? over : std::min(smallest_jump, over);
+                ++breaks;
                 break;
             }
             ++to;
+        }
+        if (count != nullptr && to - from < SCAFFOLD_MIN_ANCHORS) {
+            count->min_anchors.note(anchors[to - 1].second - anchors[from].second + SCAFFOLD_KMER,
+                                    to - from, SCAFFOLD_MIN_ANCHORS);
         }
         if (to - from >= SCAFFOLD_MIN_ANCHORS
             && !collapsed(int64_t(anchors[to - 1].first) - anchors[from].first,
@@ -219,13 +231,16 @@ vector<pair<size_t, size_t>> segments(const vector<Anchor>& anchors) {
         }
         from = to;
     }
+    if (count != nullptr && breaks > 0) {
+        count->jump.note(breaks, (size_t)smallest_jump, SCAFFOLD_JUMP);
+    }
     return kept;
 }
 
 /// Return the anchors of the run of consecutive kept segments of `anchors` with the most anchors
-/// that is not collapsed as a whole.
-vector<Anchor> best_run(const vector<Anchor>& anchors) {
-    const vector<pair<size_t, size_t>> kept = segments(anchors);
+/// that is not collapsed as a whole, counting what `segments` counts in `count`.
+vector<Anchor> best_run(const vector<Anchor>& anchors, ScaffoldCounters* count = nullptr) {
+    const vector<pair<size_t, size_t>> kept = segments(anchors, count);
     size_t best = 0, best_from = 0, best_to = 0;
     for (size_t i = 0; i < kept.size(); ++i) {
         size_t count = 0;
@@ -301,10 +316,12 @@ optional<pair<int64_t, int64_t>> prefix_edits(const string& x, const string& y, 
     return make_pair(edits, length);
 }
 
-/// Return the kept segments of `anchors`, a chain, each as its anchors.
-vector<vector<Anchor>> segment_anchors(const vector<Anchor>& anchors) {
+/// Return the kept segments of `anchors`, a chain, each as its anchors, counting what `segments`
+/// counts in `count`.
+vector<vector<Anchor>> segment_anchors(const vector<Anchor>& anchors,
+                                       ScaffoldCounters* count = nullptr) {
     vector<vector<Anchor>> out;
-    for (const auto& [from, to] : segments(anchors)) {
+    for (const auto& [from, to] : segments(anchors, count)) {
         out.emplace_back(anchors.begin() + from, anchors.begin() + to);
     }
     return out;
@@ -457,7 +474,8 @@ private:
     optional<int64_t> exact_cut(const vector<Anchor>& anchors, const string& bases, int strand, int64_t at,
                                 bool left) const;
     optional<pair<int64_t, ScaffoldJunction>> flank_cut(const vector<Anchor>& anchors, const string& bases,
-                                                        int strand, int64_t at, bool left) const;
+                                                        int strand, int64_t at, bool left,
+                                                        ScaffoldCounters& count) const;
     char out_of_line(const Item& item, bool left, int64_t at, int strand);
     Walk walk(int strand, int64_t start, int64_t end, const vector<const Item*>& items, bool first_pass);
     optional<pair<int64_t, int64_t>> pick_pair(int strand, const Item& item, bool left,
@@ -507,18 +525,19 @@ optional<pair<bool, vector<Landing>>> Scaffolder::landings(size_t contig, int st
     vector<Landing> candidates_found;
     for (const bool reverse : {false, true}) {
         const Unique& contig_kmers = oriented_kmers(contig, reverse);
-        const vector<Anchor> left = best_run(chain(before_kmers[strand], contig_kmers));
-        vector<Anchor> right = best_run(chain(after_kmers[strand], contig_kmers));
+        const vector<Anchor> left = best_run(chain(before_kmers[strand], contig_kmers), &counted);
+        vector<Anchor> right = best_run(chain(after_kmers[strand], contig_kmers), &counted);
         for (Anchor& anchor : right) {
             anchor.first += end;
         }
-        for (vector<Anchor>& segment : segment_anchors(left)) {
+        for (vector<Anchor>& segment : segment_anchors(left, &counted)) {
             candidates_found.push_back(Landing{'L', reverse, std::move(segment), {}});
         }
-        for (vector<Anchor>& segment : segment_anchors(right)) {
+        for (vector<Anchor>& segment : segment_anchors(right, &counted)) {
             candidates_found.push_back(Landing{'R', reverse, std::move(segment), {}});
         }
-        for (const vector<Anchor>& segment : segment_anchors(chain(guide_kmers[strand], contig_kmers))) {
+        for (const vector<Anchor>& segment :
+             segment_anchors(chain(guide_kmers[strand], contig_kmers), &counted)) {
             vector<Anchor> inside;
             for (const Anchor& anchor : segment) {
                 if (int64_t(anchor.first) >= start && int64_t(anchor.first) < end) {
@@ -588,6 +607,12 @@ optional<pair<bool, vector<Landing>>> Scaffolder::landings(size_t contig, int st
                                && std::max(landing.at[e - 1], landing.at[e]) > high;
             if (e < m && !dropped && !split) {
                 continue;
+            }
+            if (e > from && e < from + SCAFFOLD_MIN_ANCHORS) {
+                counted.min_anchors.note(std::max(landing.at[from], landing.at[e - 1])
+                                             - std::min(landing.at[from], landing.at[e - 1])
+                                             + SCAFFOLD_KMER,
+                                         e - from, SCAFFOLD_MIN_ANCHORS);
             }
             if (e >= from + SCAFFOLD_MIN_ANCHORS) {
                 out.push_back(Landing{landing.kind, landing.reverse,
@@ -806,6 +831,10 @@ optional<Item> Scaffolder::make_item(size_t contig, int strand) {
         if (!first) {
             return nullopt;
         }
+        if (first_near != first) {
+            // Anchors more than the near flank before the site are left out of the span.
+            counted.flank_edge.note(0, size_t(start - *first), SCAFFOLD_NEAR_FLANK);
+        }
         item.span_start = first_near ? *first_near : *first;
         item.span_end = *last;
         const Landing& head = landed.front();
@@ -843,7 +872,16 @@ const vector<Anchor>& Scaffolder::cut_chain(const Item& item, int strand, int64_
         const int64_t from = left ? std::max<int64_t>(0, at - int64_t(SCAFFOLD_NEAR_FLANK)) : at;
         const int64_t to = left ? at : std::min<int64_t>(guide.size(), at + int64_t(SCAFFOLD_NEAR_FLANK));
         vector<Anchor> anchors = best_run(chain(unique_kmers(guide.substr(from, to - from)),
-                                                oriented_kmers(item.contig, item.reverse)));
+                                                oriented_kmers(item.contig, item.reverse)),
+                                          &counted);
+        // A chain that reaches the end of a guide window cut at the near flank.
+        const int64_t kmer = SCAFFOLD_KMER;
+        if (!anchors.empty()
+            && (left ? from > 0 && int64_t(anchors.front().first) < kmer
+                     : to < int64_t(guide.size())
+                           && int64_t(anchors.back().first) + 2 * kmer > to - from)) {
+            counted.flank_edge.note(0, SCAFFOLD_NEAR_FLANK, SCAFFOLD_NEAR_FLANK);
+        }
         for (Anchor& anchor : anchors) {
             anchor.first += from;
         }
@@ -883,7 +921,8 @@ optional<int64_t> Scaffolder::exact_cut(const vector<Anchor>& anchors, const str
 }
 
 optional<pair<int64_t, ScaffoldJunction>> Scaffolder::flank_cut(const vector<Anchor>& anchors, const string& bases,
-                                                                int strand, int64_t at, bool left) const {
+                                                                int strand, int64_t at, bool left,
+                                                                ScaffoldCounters& counts) const {
     if (anchors.empty()) {
         return nullopt;
     }
@@ -908,6 +947,8 @@ optional<pair<int64_t, ScaffoldJunction>> Scaffolder::flank_cut(const vector<Anc
     std::set<int64_t> seen;
     // The best edits, guide bases and cut so far.
     optional<array<int64_t, 3>> best;
+    // The alignments made for the cut, and the widest band.
+    LimitCount aligned_cuts;
     for (size_t i = 0; i < anchors.size(); ++i) {
         const Anchor& anchor = anchors[left ? anchors.size() - 1 - i : i];
         const int64_t p = anchor.first, q = anchor.second;
@@ -926,6 +967,9 @@ optional<pair<int64_t, ScaffoldJunction>> Scaffolder::flank_cut(const vector<Anc
         }
         const int64_t n = flank.size();
         const int64_t band = best ? ((*best)[0] * n + (*best)[1] - 1) / (*best)[1] - 1 : n;
+        if (band >= 0) {
+            aligned_cuts.note(1, (size_t)band, SCAFFOLD_NEAR_FLANK);
+        }
         const auto aligned = band >= 0 ? prefix_edits(flank, contig, band) : nullopt;
         if (aligned && (!best || aligned->first * (*best)[1] < (*best)[0] * n)) {
             best = array<int64_t, 3>{aligned->first, n, left ? q + aligned->second : q + kmer - aligned->second};
@@ -933,6 +977,9 @@ optional<pair<int64_t, ScaffoldJunction>> Scaffolder::flank_cut(const vector<Anc
         if (diagonal == main) {
             break;
         }
+    }
+    if (aligned_cuts.times > 0) {
+        counts.band.note(aligned_cuts.times, aligned_cuts.largest, SCAFFOLD_NEAR_FLANK);
     }
     if (!best) {
         return nullopt;
@@ -1119,7 +1166,8 @@ Walk Scaffolder::walk(int strand, int64_t start, int64_t end, const vector<const
             if (first && first_pass && !item.start_flank.empty() && (out_at_start = out_of_line(item, true, start, strand))) {
                 from = 0;
             } else if (first) {
-                if (const auto cut = flank_cut(cut_chain(item, strand, start, true), bases, strand, start, true)) {
+                if (const auto cut = flank_cut(cut_chain(item, strand, start, true), bases, strand, start, true,
+                                                  count)) {
                     from = cut->first;
                     junction = cut->second;
                 } else if (!inside.empty()) {
@@ -1136,7 +1184,7 @@ Walk Scaffolder::walk(int strand, int64_t start, int64_t end, const vector<const
                 const vector<Anchor> overlap = chain(oriented_kmers(previous->contig, previous->reverse),
                                                      oriented_kmers(item.contig, item.reverse));
                 optional<Anchor> through;
-                for (const auto& [seg_from, seg_to] : segments(overlap)) {
+                for (const auto& [seg_from, seg_to] : segments(overlap, &count)) {
                     const int64_t span = int64_t(overlap[seg_to - 1].first) - overlap[seg_from].first;
                     if (int64_t(overlap[seg_from].second) > span || previous_end - int64_t(overlap[seg_to - 1].first) > span) {
                         continue;
@@ -1165,7 +1213,8 @@ Walk Scaffolder::walk(int strand, int64_t start, int64_t end, const vector<const
                 next = end;
                 end_out = out_at_end;
             } else if (passes) {
-                if (const auto cut = flank_cut(cut_chain(item, strand, end, false), bases, strand, end, false)) {
+                if (const auto cut = flank_cut(cut_chain(item, strand, end, false), bases, strand, end, false,
+                                                  count)) {
                     to = cut->first;
                     next = end;
                     end_junction = cut->second;
@@ -1365,12 +1414,25 @@ ScaffoldResult Scaffolder::run() {
             }
         }
         for (const size_t c : order) {
+            // Whether the contig shares an anchor with a guide it may serve.
+            bool anchored = false;
             for (int strand = 0; strand < 2; ++strand) {
                 if (!guides[strand] || (contigs[c].strand && *contigs[c].strand != strand)) {
                     continue;
                 }
                 for (const bool reverse : {false, true}) {
-                    vector<Anchor> anchors = best_run(chain(near_kmers[strand], oriented_kmers(c, reverse)));
+                    const vector<Anchor> chained = chain(near_kmers[strand], oriented_kmers(c, reverse));
+                    anchored = anchored || !chained.empty();
+                    vector<Anchor> anchors = best_run(chained, &counted);
+                    const int64_t kmer = SCAFFOLD_KMER;
+                    if (!anchors.empty()
+                        && ((near_offset[strand] > 0 && int64_t(anchors.front().first) < kmer)
+                            || (guides[strand]->after.size() > SCAFFOLD_NEAR_FLANK
+                                && int64_t(anchors.back().first) + 2 * kmer
+                                       > int64_t(near[strand].size())))) {
+                        // The placement reaches the end of a flank cut at the near flank.
+                        counted.flank_edge.note(0, SCAFFOLD_NEAR_FLANK, SCAFFOLD_NEAR_FLANK);
+                    }
                     for (Anchor& anchor : anchors) {
                         anchor.first += near_offset[strand];
                     }
@@ -1378,6 +1440,9 @@ ScaffoldResult Scaffolder::run() {
                         placed[c][strand] = Placed{reverse, std::move(anchors)};
                     }
                 }
+            }
+            if (!anchored) {
+                counted.no_anchor.note(contigs[c].bases.size(), 0, 1);
             }
         }
     }

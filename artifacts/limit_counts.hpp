@@ -31,6 +31,12 @@ enum class Limit : size_t {
     linkage_offset,
     nesting_level,
     fill_pin_depth,
+    asm_read_window,
+    scaffold_no_anchor,
+    scaffold_min_anchors,
+    scaffold_jump,
+    scaffold_flank_edge,
+    scaffold_band,
     count
 };
 

@@ -153,6 +153,8 @@ struct AssemblyCounts {
     /// phase. Each is removed with the run, and its change is in none of the strands' called
     /// bases across the run, so it is written only where an assembled allele carries it.
     size_t unphased_edits = 0;
+    /// Read records left out of a unit's reads for having too few bases on its window.
+    LimitCount short_reads;
 
     /// Add `other`'s counts to these, and its unit lines after these'.
     AssemblyCounts& operator+=(const AssemblyCounts& other);

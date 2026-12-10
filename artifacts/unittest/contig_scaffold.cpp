@@ -210,6 +210,70 @@ TEST_CASE("An allele's ends are cut from the flanks or filled from the called ba
     }
 }
 
+TEST_CASE("The scaffolder counts its limits where they fire", "[contig_scaffold][limits]") {
+    const string before = scaffold_bases(2000, 41);
+    const string called = scaffold_bases(1000, 42);
+    const string after = scaffold_bases(2000, 43);
+    const array<optional<ScaffoldGuide>, 2> one{ScaffoldGuide{before, called, after}, nullopt};
+    const string spanning = before.substr(1000) + called + after.substr(0, 1000);
+
+    SECTION("a contig with no anchor on the guide") {
+        const ScaffoldCounters counted =
+            scaffold_alleles(one, {{"a", spanning, nullopt}, {"b", scaffold_bases(3000, 44), nullopt}}, {})
+                .counters;
+        REQUIRE(counted.no_anchor.times == 1);
+        REQUIRE(counted.no_anchor.amount == 3000);
+    }
+    SECTION("a piece with fewer than 50 anchors") {
+        // 70 bases of the site hold 40 anchors, or one more where a random base beside them
+        // happens to match.
+        const string piece = scaffold_bases(1000, 45) + called.substr(200, 70) + scaffold_bases(1000, 46);
+        const ScaffoldCounters counted = scaffold_alleles(one, {{"a", piece, nullopt}}, {}).counters;
+        REQUIRE(counted.no_anchor.times == 0);
+        REQUIRE(counted.min_anchors.times >= 1);
+        REQUIRE(counted.min_anchors.largest >= 40);
+        REQUIRE(counted.min_anchors.largest < SCAFFOLD_MIN_ANCHORS);
+        REQUIRE(counted.min_anchors.limit == SCAFFOLD_MIN_ANCHORS);
+    }
+    SECTION("a chain cut by a jump") {
+        // The contig deletes the 60,000 called bases, more than the jump.
+        const string long_called = scaffold_bases(60000, 47);
+        const array<optional<ScaffoldGuide>, 2> wide{ScaffoldGuide{before, long_called, after}, nullopt};
+        const ScaffoldCounters counted =
+            scaffold_alleles(wide, {{"a", before.substr(1000) + after.substr(0, 1000), nullopt}}, {})
+                .counters;
+        REQUIRE(counted.jump.times >= 1);
+        REQUIRE(counted.jump.smallest > SCAFFOLD_JUMP);
+        REQUIRE(counted.jump.limit == SCAFFOLD_JUMP);
+    }
+    SECTION("a placement that reaches the end of a flank cut at the near flank") {
+        const string far_before = scaffold_bases(SCAFFOLD_NEAR_FLANK + 50000, 48);
+        const array<optional<ScaffoldGuide>, 2> deep{ScaffoldGuide{far_before, called, after}, nullopt};
+        const ScaffoldCounters counted =
+            scaffold_alleles(deep, {{"a", far_before.substr(40000) + called + after.substr(0, 1000), nullopt}}, {})
+                .counters;
+        REQUIRE(counted.flank_edge.times >= 1);
+        REQUIRE(counted.flank_edge.limit == SCAFFOLD_NEAR_FLANK);
+    }
+    SECTION("a cut aligned in the flank") {
+        // A mismatch 10 bases before the bound leaves no anchor that the contig matches to it.
+        const ScaffoldCounters counted =
+            scaffold_alleles(one, {{"a", changed(before, 1990).substr(1000) + called + after.substr(0, 1000), nullopt}}, {})
+                .counters;
+        REQUIRE(counted.band.times >= 1);
+        REQUIRE(counted.band.amount >= counted.band.times);
+        REQUIRE(counted.band.largest > 0);
+        REQUIRE(counted.band.limit == SCAFFOLD_NEAR_FLANK);
+    }
+    SECTION("a contig that fits the guide fires none") {
+        const ScaffoldCounters counted = scaffold_alleles(one, {{"a", spanning, nullopt}}, {}).counters;
+        REQUIRE(counted.no_anchor.times == 0);
+        REQUIRE(counted.jump.times == 0);
+        REQUIRE(counted.flank_edge.times == 0);
+        REQUIRE(counted.band.times == 0);
+    }
+}
+
 TEST_CASE("Contigs are bridges between their landings, and bounds move to candidate pairs",
           "[contig_scaffold]") {
     const string before = scaffold_bases(2000, 21);
