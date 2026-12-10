@@ -1199,10 +1199,13 @@ int32_t GraphAlignedAlleleLikelihoodCalculator::PairingGrid::best_score(double& 
     }
     assert(best.score != NEG);
     if (banded) {
-        // Whether a best cell of the last row lies on an edge of its band that cuts the grid.
+        // Whether a best cell of the last row lies on an edge of its band that cuts the grid. P
+        // carries its best rightward along a row for free, so a P cell is at the edge only where
+        // it did not take its score from the cell before it.
         auto best_at = [&](size_t j) {
-            return std::max({previous.P[j].score, previous.M[j].score, previous.I[j].score})
-                   == best.score;
+            const bool p_here = previous.P[j].score == best.score
+                                && (j == band_from[m] || previous.P[j - 1].score != best.score);
+            return p_here || std::max(previous.M[j].score, previous.I[j].score) == best.score;
         };
         const bool at_edge = (band_from[m] > 1 && best_at(band_from[m]))
                              || (band_to[m] < n && best_at(band_to[m]));

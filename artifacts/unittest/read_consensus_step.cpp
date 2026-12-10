@@ -347,8 +347,6 @@ TEST_CASE("Reads with more bases between the bounds than the scorer aligns are c
     REQUIRE(left_out.largest == NOVEL.size());
     REQUIRE(left_out.limit == 30);
     REQUIRE(called.counts.long_reads.times == 12);
-    // The sites left alone are reported as the step's own report counts them.
-    REQUIRE(limit_count(Limit::consensus_cap).times == called.counts.over_cap);
     REQUIRE(called.committed.sites_changed == 0);
 }
 
@@ -366,6 +364,21 @@ TEST_CASE("The alignment budget of a consensus is checked against the alleles th
     REQUIRE(limit_count(Limit::consensus_cap).times == 0);
     REQUIRE(called.committed.sites_changed == 1);
     REQUIRE(record_of(called.records, ">4>7").find(NOVEL) != string::npos);
+}
+
+TEST_CASE("A site whose reads and alleles need more alignments than the scorer makes is counted "
+          "as left alone",
+          "[read_consensus_step][limits]") {
+    // The 24 spanning reads of the snarl 4-7 need at least 48 alignments against two alleles.
+    const vector<Alignment> reads = sample_reads(NOVEL);
+    clear_limit_counts();
+    scoring_max_alignments = 40;
+    const Called called = call_chain(reads, true);
+    scoring_max_alignments = 0;
+    REQUIRE(called.counts.over_cap > 0);
+    // The sites left alone are reported as the step's own report counts them.
+    REQUIRE(limit_count(Limit::consensus_cap).times == called.counts.over_cap);
+    REQUIRE(called.committed.sites_changed == 0);
 }
 
 TEST_CASE("A snarl whose reads agree with what is called gains no allele",

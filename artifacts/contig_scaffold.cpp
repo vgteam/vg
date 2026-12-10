@@ -530,10 +530,12 @@ optional<pair<bool, vector<Landing>>> Scaffolder::landings(size_t contig, int st
         for (Anchor& anchor : right) {
             anchor.first += end;
         }
-        for (vector<Anchor>& segment : segment_anchors(left, &counted)) {
+        // `best_run` counted the jumps and pieces of these chains, and the run it kept holds the
+        // same jumps again, so splitting it counts nothing.
+        for (vector<Anchor>& segment : segment_anchors(left)) {
             candidates_found.push_back(Landing{'L', reverse, std::move(segment), {}});
         }
-        for (vector<Anchor>& segment : segment_anchors(right, &counted)) {
+        for (vector<Anchor>& segment : segment_anchors(right)) {
             candidates_found.push_back(Landing{'R', reverse, std::move(segment), {}});
         }
         for (const vector<Anchor>& segment :
