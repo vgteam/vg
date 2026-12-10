@@ -283,7 +283,7 @@ size_t PloidyRegions::check_contigs(const vector<string>& ref_path_names, const 
         }
     }
     const size_t matched = by_contig.size() - missing.size();
-    if (matched > 0 && !missing.empty()) {
+    if (!missing.empty()) {
         std::ranges::sort(missing);
         out << "warning [vg call]: " << matched << " of the " << by_contig.size()
             << " contigs " << source << " names are reference paths of the graph; not";

@@ -3073,11 +3073,7 @@ int main_call(int argc, char** argv) {
         const string source = opts.ploidy_preset.has_value()
                                   ? "--ploidy-preset " + *opts.ploidy_preset
                                   : "--ploidy-bed " + opts.ploidy_bed_filename;
-        if (ploidy_regions->num_contigs() > 0
-            && ploidy_regions->check_contigs(graph_ref_paths, source, cerr) == 0) {
-            logger.error() << "none of the " << ploidy_regions->num_contigs() << " contigs "
-                           << source << " names is a reference path of the graph" << endl;
-        }
+        ploidy_regions->check_contigs(graph_ref_paths, source, cerr);
         if (multipass_caller != nullptr) {
             multipass_settings.ploidy_regions = std::move(*ploidy_regions);
         } else {

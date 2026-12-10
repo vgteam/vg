@@ -43,7 +43,9 @@ TEST_CASE("The contigs a ploidy BED names are checked against the reference path
     SECTION("no contig matches") {
         ostringstream out;
         REQUIRE(table.check_contigs({"X", "chr1"}, "BED", out) == 0);
-        REQUIRE(out.str().empty());
+        REQUIRE(out.str()
+                == "warning [vg call]: 0 of the 3 contigs BED names are reference paths of the "
+                   "graph; not chrM, chrX, chrY\n");
     }
 }
 
