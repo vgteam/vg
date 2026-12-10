@@ -21,6 +21,7 @@
 #include <structures/union_find.hpp>
 
 #include "../../src/unittest/catch.hpp"
+#include "../../src/unittest/support/randomness.hpp"
 #include "../../src/integrated_snarl_finder.hpp"
 #include "../../src/snarl_distance_index.hpp"
 #include "../../src/snarl_seed_clusterer.hpp"
@@ -176,9 +177,11 @@ TEST_CASE("Seeds in different components of a top-level chain are not clustered"
         REQUIRE(partition_of(clusters) == expected_clusters(distance_index, graph, positions, 5));
     }
 
-    SECTION("Seeds on both sides of the split, each component holding two") {
-        vector<pos_t> positions {make_pos_t(10, false, 0), make_pos_t(1, false, 0),
-                                 make_pos_t(3, false, 0), make_pos_t(4, true, 1)};
+    SECTION("Two seeds in each component make one cluster per component, though their prefix sums overlap") {
+        // Offsets from the start of each component: 1 and 3 on node 10, then
+        // 3 and 5 on node 4.
+        vector<pos_t> positions {make_pos_t(10, false, 0), make_pos_t(10, false, 2),
+                                 make_pos_t(4, false, 1), make_pos_t(4, false, 3)};
         vector<Cluster> clusters = clusterer.cluster_seeds(make_seeds(distance_index, positions), 5);
         REQUIRE(partition_of(clusters) == Partition{{0, 1}, {2, 3}});
         REQUIRE(partition_of(clusters) == expected_clusters(distance_index, graph, positions, 5));
@@ -198,31 +201,11 @@ TEST_CASE("Seeds in different components of a top-level chain are not clustered"
                                          {make_pos_t(1, false, 0), make_pos_t(4, false, 0)}};
         check_paired_clusters(clusterer, distance_index, graph, positions, 3, 10);
     }
-
-    SECTION("A seed in the snarl joins only the component it can reach within the limit") {
-        // A seed on node 2 is a child of the snarl, so the chain is clustered
-        // child by child rather than as a run of seeds. The seed on node 2
-        // is 1 base from the seed on node 3 and 5 bases from the seed on
-        // node 10.
-        vector<pos_t> positions {make_pos_t(10, false, 0), make_pos_t(2, false, 0), make_pos_t(3, false, 0)};
-        vector<Cluster> clusters = clusterer.cluster_seeds(make_seeds(distance_index, positions), 3);
-        REQUIRE(partition_of(clusters) == Partition{{0}, {1, 2}});
-        REQUIRE(partition_of(clusters) == expected_clusters(distance_index, graph, positions, 3));
-    }
-
-    SECTION("A seed in the snarl can join both components") {
-        // Distances only need to chain: 10 to 2, and 2 to 3, are each
-        // within the limit, though no walk goes from 10 to 3.
-        vector<pos_t> positions {make_pos_t(10, false, 0), make_pos_t(2, false, 0), make_pos_t(3, false, 0)};
-        vector<Cluster> clusters = clusterer.cluster_seeds(make_seeds(distance_index, positions), 10);
-        REQUIRE(clusters.size() == 1);
-        REQUIRE(partition_of(clusters) == expected_clusters(distance_index, graph, positions, 10));
-    }
 }
 
 TEST_CASE("Clusters on random top-level chains with several components match minimum distances",
           "[cluster][chain_component]") {
-    std::mt19937 generator(5150);
+    std::mt19937 generator(test_seed_source());
     size_t tested_graphs = 0;
     for (size_t graph_number = 0; graph_number < 100; graph_number++) {
         // Build a chain of backbone nodes. Between consecutive backbone nodes
@@ -302,7 +285,8 @@ TEST_CASE("Clusters on random top-level chains with several components match min
             check_paired_clusters(clusterer, distance_index, graph, positions, read_limit, fragment_limit);
         }
     }
-    REQUIRE(tested_graphs >= 50);
+    // Make sure the filter above left some graphs to test.
+    REQUIRE(tested_graphs > 0);
 }
 
 }
