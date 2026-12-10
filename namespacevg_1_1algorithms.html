@@ -91,6 +91,9 @@ Classes</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1algorithms_1_1SparseAnchorChain.html">SparseAnchorChain</a></td></tr>
 <tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">A single chain result with only anchors in order.  <a href="structvg_1_1algorithms_1_1SparseAnchorChain.html#details">More...</a><br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1algorithms_1_1AffixCollapseStats.html">AffixCollapseStats</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">What <a class="el" href="namespacevg_1_1algorithms.html#a95690e3147318eb0c14a35f04b816f7d">collapse_affixes()</a> did.  <a href="structvg_1_1algorithms_1_1AffixCollapseStats.html#details">More...</a><br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1algorithms_1_1GFAIDMapInfo.html">GFAIDMapInfo</a></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1algorithms_1_1GFAParser.html">GFAParser</a></td></tr>
@@ -191,6 +194,8 @@ Functions</h2></td></tr>
 <tr class="separator:a5d8762b533e64039ce1a917b047097d8"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a3b9b29e2d11dfb73ebb031e6172777aa"><td class="memItemLeft" align="right" valign="top">int&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a3b9b29e2d11dfb73ebb031e6172777aa">check_recombination</a> (const <a class="el" href="classvg_1_1algorithms_1_1Anchor.html">Anchor</a> &amp;from, const <a class="el" href="classvg_1_1algorithms_1_1Anchor.html">Anchor</a> &amp;to)</td></tr>
 <tr class="separator:a3b9b29e2d11dfb73ebb031e6172777aa"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a95690e3147318eb0c14a35f04b816f7d"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structvg_1_1algorithms_1_1AffixCollapseStats.html">AffixCollapseStats</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a95690e3147318eb0c14a35f04b816f7d">collapse_affixes</a> (<a class="el" href="classhandlegraph_1_1MutablePathDeletableHandleGraph.html">handlegraph::MutablePathDeletableHandleGraph</a> *graph, const function&lt; bool(const string &amp;)&gt; &amp;is_protected_path)</td></tr>
+<tr class="separator:a95690e3147318eb0c14a35f04b816f7d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a6341683f1b89495d2ac1558ed2875343"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a6341683f1b89495d2ac1558ed2875343">traverse_components</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;graph, function&lt; void(void)&gt; &amp;on_new_comp, function&lt; void(<a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a>)&gt; &amp;on_node)</td></tr>
 <tr class="separator:a6341683f1b89495d2ac1558ed2875343"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aa84bd9740e748431857b5fd8a0397183"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#aa84bd9740e748431857b5fd8a0397183">num_components</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;graph)</td></tr>
@@ -329,7 +334,7 @@ Functions</h2></td></tr>
 <tr class="separator:a3961418e3f3af94c4275118e4693a2fe"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aa015cfde6842fff0d0dcd81f7130c659"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#aa015cfde6842fff0d0dcd81f7130c659">locally_expand_graph</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;parent, <a class="el" href="classhandlegraph_1_1MutableHandleGraph.html">MutableHandleGraph</a> &amp;subgraph, <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> from, int64_t max_dist)</td></tr>
 <tr class="separator:aa015cfde6842fff0d0dcd81f7130c659"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a91a6bbd822f6380421a973f75036c3d3"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a91a6bbd822f6380421a973f75036c3d3">merge</a> (<a class="el" href="classhandlegraph_1_1MutablePathDeletableHandleGraph.html">handlegraph::MutablePathDeletableHandleGraph</a> *graph, const vector&lt; pair&lt; <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a>, size_t &gt;&gt; &amp;start, size_t length)</td></tr>
+<tr class="memitem:a91a6bbd822f6380421a973f75036c3d3"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a91a6bbd822f6380421a973f75036c3d3">merge</a> (<a class="el" href="classhandlegraph_1_1MutablePathDeletableHandleGraph.html">handlegraph::MutablePathDeletableHandleGraph</a> *graph, const vector&lt; pair&lt; <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a>, size_t &gt;&gt; &amp;start, size_t <a class="el" href="collapse__affixes_8cpp.html#ae809d5359ac030c60a30a8f0b2294b82">length</a>)</td></tr>
 <tr class="separator:a91a6bbd822f6380421a973f75036c3d3"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a0820d23864c46dc1bc71ec68aee4e55e"><td class="memItemLeft" align="right" valign="top">pair&lt; vector&lt; unordered_set&lt; size_t &gt; &gt;, size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a0820d23864c46dc1bc71ec68aee4e55e">kargers_min_cut</a> (<a class="el" href="structvg_1_1algorithms_1_1Graph.html">Graph</a> graph, const int seed)</td></tr>
 <tr class="separator:a0820d23864c46dc1bc71ec68aee4e55e"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -394,13 +399,13 @@ Functions</h2></td></tr>
 <tr class="memitem:ae1998da7905d222d25839ca3b9b6c52c"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#ae1998da7905d222d25839ca3b9b6c52c">expand_subgraph_to_node_count</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;source, <a class="el" href="classhandlegraph_1_1MutableHandleGraph.html">MutableHandleGraph</a> &amp;subgraph, const uint64_t &amp;node_count, bool forward_only=false)</td></tr>
 <tr class="memdesc:ae1998da7905d222d25839ca3b9b6c52c"><td class="mdescLeft">&#160;</td><td class="mdescRight">expand the subgraph iteratively until its node count is at least node_count  <a href="namespacevg_1_1algorithms.html#ae1998da7905d222d25839ca3b9b6c52c">More...</a><br /></td></tr>
 <tr class="separator:ae1998da7905d222d25839ca3b9b6c52c"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a5b57bed3b0fc8427419ccddc077fe20c"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a5b57bed3b0fc8427419ccddc077fe20c">expand_subgraph_by_length</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;source, <a class="el" href="classhandlegraph_1_1MutableHandleGraph.html">MutableHandleGraph</a> &amp;subgraph, const uint64_t &amp;length, bool forward_only=false)</td></tr>
+<tr class="memitem:a5b57bed3b0fc8427419ccddc077fe20c"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a5b57bed3b0fc8427419ccddc077fe20c">expand_subgraph_by_length</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;source, <a class="el" href="classhandlegraph_1_1MutableHandleGraph.html">MutableHandleGraph</a> &amp;subgraph, const uint64_t &amp;<a class="el" href="collapse__affixes_8cpp.html#ae809d5359ac030c60a30a8f0b2294b82">length</a>, bool forward_only=false)</td></tr>
 <tr class="memdesc:a5b57bed3b0fc8427419ccddc077fe20c"><td class="mdescLeft">&#160;</td><td class="mdescRight">expand the subgraph iteratively to include at least length new sequence  <a href="namespacevg_1_1algorithms.html#a5b57bed3b0fc8427419ccddc077fe20c">More...</a><br /></td></tr>
 <tr class="separator:a5b57bed3b0fc8427419ccddc077fe20c"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aa93f6a90a43d95f7340318a0d9ac4fe6"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#aa93f6a90a43d95f7340318a0d9ac4fe6">expand_subgraph_to_length</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;source, <a class="el" href="classhandlegraph_1_1MutableHandleGraph.html">MutableHandleGraph</a> &amp;subgraph, const uint64_t &amp;length, bool forward_only=false)</td></tr>
+<tr class="memitem:aa93f6a90a43d95f7340318a0d9ac4fe6"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#aa93f6a90a43d95f7340318a0d9ac4fe6">expand_subgraph_to_length</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;source, <a class="el" href="classhandlegraph_1_1MutableHandleGraph.html">MutableHandleGraph</a> &amp;subgraph, const uint64_t &amp;<a class="el" href="collapse__affixes_8cpp.html#ae809d5359ac030c60a30a8f0b2294b82">length</a>, bool forward_only=false)</td></tr>
 <tr class="memdesc:aa93f6a90a43d95f7340318a0d9ac4fe6"><td class="mdescLeft">&#160;</td><td class="mdescRight">expand the subgraph iterativel until its total sequence length is greater than length  <a href="namespacevg_1_1algorithms.html#aa93f6a90a43d95f7340318a0d9ac4fe6">More...</a><br /></td></tr>
 <tr class="separator:aa93f6a90a43d95f7340318a0d9ac4fe6"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a38ea20ebc7800702ec0cdb96920c6184"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a38ea20ebc7800702ec0cdb96920c6184">extract_context</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;source, <a class="el" href="classhandlegraph_1_1MutableHandleGraph.html">MutableHandleGraph</a> &amp;subgraph, const <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &amp;handle, const uint64_t &amp;<a class="el" href="namespacevg.html#ad48a54a3ddd5e6ffd8e3e6296fb9c037">offset</a>, const uint64_t &amp;length, bool fwd, bool rev)</td></tr>
+<tr class="memitem:a38ea20ebc7800702ec0cdb96920c6184"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a38ea20ebc7800702ec0cdb96920c6184">extract_context</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;source, <a class="el" href="classhandlegraph_1_1MutableHandleGraph.html">MutableHandleGraph</a> &amp;subgraph, const <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &amp;handle, const uint64_t &amp;<a class="el" href="namespacevg.html#ad48a54a3ddd5e6ffd8e3e6296fb9c037">offset</a>, const uint64_t &amp;<a class="el" href="collapse__affixes_8cpp.html#ae809d5359ac030c60a30a8f0b2294b82">length</a>, bool fwd, bool rev)</td></tr>
 <tr class="memdesc:a38ea20ebc7800702ec0cdb96920c6184"><td class="mdescLeft">&#160;</td><td class="mdescRight">expand the context around a single handle position  <a href="namespacevg_1_1algorithms.html#a38ea20ebc7800702ec0cdb96920c6184">More...</a><br /></td></tr>
 <tr class="separator:a38ea20ebc7800702ec0cdb96920c6184"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ac53dd7f2ff1b53bec309f368a79db951"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#ac53dd7f2ff1b53bec309f368a79db951">extract_id_range</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;source, const <a class="el" href="namespacevg.html#a26f660292f00451f15d1c95d9b8c6ffb">nid_t</a> &amp;id1, const <a class="el" href="namespacevg.html#a26f660292f00451f15d1c95d9b8c6ffb">nid_t</a> &amp;id2, <a class="el" href="classhandlegraph_1_1MutableHandleGraph.html">MutableHandleGraph</a> &amp;subgraph)</td></tr>
@@ -1440,6 +1445,41 @@ Variables</h2></td></tr>
       </table>
 </div><div class="memdoc">
 <p>If the current anchor does not share paths with the chain, pay a penalty. Returns a positive value (gap penalty) </p>
+
+</div>
+</div>
+<a id="a95690e3147318eb0c14a35f04b816f7d"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a95690e3147318eb0c14a35f04b816f7d">&#9670;&nbsp;</a></span>collapse_affixes()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname"><a class="el" href="structvg_1_1algorithms_1_1AffixCollapseStats.html">AffixCollapseStats</a> vg::algorithms::collapse_affixes </td>
+          <td>(</td>
+          <td class="paramtype"><a class="el" href="classhandlegraph_1_1MutablePathDeletableHandleGraph.html">handlegraph::MutablePathDeletableHandleGraph</a> *&#160;</td>
+          <td class="paramname"><em>graph</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const function&lt; bool(const string &amp;)&gt; &amp;&#160;</td>
+          <td class="paramname"><em>is_protected_path</em> = <code>nullptr</code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Collapse shared affixes of sibling nodes, as GFAffix does, without adding or removing any walk.</p>
+<p>For each oriented node v, the nodes on its right (its children) are grouped by their first base and their exact set of left neighbours (parents). When a group has two or more children, the longest prefix that they all share, made of A, C, G and T only (matched exactly, so case counts), is split off each child and the pieces are merged into one node. As the children of a group have the same parents, no walk is added or removed. Collapsing the suffixes of nodes is the same thing seen from their other strand. Each merged node is then visited on both sides, and passes over the whole graph repeat until one collapses nothing, so the result is a fixpoint: running this again changes nothing.</p>
+<p>Nodes visited by a path whose name is_protected_path accepts are never divided, merged away or renumbered, so every protected path keeps exactly the steps it had. A protected node only joins a group when its whole sequence is the shared prefix; it then keeps its ID and the others' prefixes are merged into it. Two protected nodes are never merged. Otherwise protected children are left out and the rest of the group, if two or more, is collapsed without them.</p>
+<p>The node that the others in a group are merged into is the protected one if there is one, else the one with the most path steps (the fewest steps to move), then the one with the lowest ID.</p>
+<p>Every path spells the same sequence as before. <a class="el" href="classvg_1_1Paths.html">Paths</a> are rewritten as nodes are divided and merged; a circular path is the same cycle, starting at the same place. Leaves nodes that unchop could join (the pieces of divided nodes), so follow with <a class="el" href="namespacehandlegraph_1_1algorithms.html#a407196811333767aa7f89b7ecc231564">handlealgs::unchop()</a> if wanted.</p>
+<p>Unlike GFAffix, this does not collapse blunt ends (a node with no left edges whose sequence ends another node's), as that adds walks.</p>
+<p>Moving a path step onto the merged node takes constant time in a PackedGraph. In a HashGraph it takes time linear in the number of steps on the node, so merging nodes that paths visit very many times is slow there. </p>
 
 </div>
 </div>
