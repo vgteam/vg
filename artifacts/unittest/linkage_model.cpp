@@ -415,6 +415,14 @@ TEST_CASE("Sites and entries past the linkage model's narrow types are counted",
         const LimitCount allele = limit_count(Limit::linkage_vcf_allele);
         REQUIRE(allele.times == 1);
         REQUIRE(allele.largest == 200);
+        // Rendering the record again counts the same slot once; a slot newly past 126 counts.
+        table.set_vcf_alleles(table[0], to_allele);
+        REQUIRE(limit_count(Limit::linkage_vcf_allele).times == 1);
+        to_allele[2] = 300;
+        table.set_vcf_alleles(table[0], to_allele);
+        table.set_vcf_alleles(table[0], to_allele);
+        REQUIRE(limit_count(Limit::linkage_vcf_allele).times == 2);
+        REQUIRE(limit_count(Limit::linkage_vcf_allele).largest == 300);
     }
     SECTION("an offset past 32 bits or a traversal past 65,535 stops the run") {
         // Either would name another site's slices or another traversal.

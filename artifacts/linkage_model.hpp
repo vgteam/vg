@@ -588,8 +588,11 @@ private:
     void append_site_data(Entry& e, const CompactSite& cs, const vector<int>& haplotype_traversal,
                           const vector<int>& traversal_to_allele);
     /// Stop the run where `offset` or `trav` does not fit an entry's narrow fields (see
-    /// `narrow_field_error`), and count an `allele` past what the 8-bit allele arena names.
-    void check_narrow(const Entry& e, size_t offset, int trav, int allele) const;
+    /// `narrow_field_error`).
+    void check_narrow(const Entry& e, size_t offset, int trav) const;
+    /// Store `allele` as the VCF allele of `allele_arena[at]`, or none where it is negative or
+    /// past what the 8-bit arena names, which is counted once per slot.
+    void store_vcf_allele(size_t at, int allele);
 
     size_t n_haplotypes;
 
@@ -606,6 +609,8 @@ private:
     vector<uint16_t> trav_arena;
     /// Per compact allele, the VCF allele it was emitted as, or -1 for none.
     vector<int8_t> allele_arena;
+    /// Per compact allele, whether a VCF allele past what `allele_arena` names was counted there.
+    vector<bool> allele_counted;
     /// Contig names, by contig number.
     vector<string> contig_names;
     /// Reverse of `contig_names`, so that numbering a contig does not scan it. A gRef cover can
