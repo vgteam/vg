@@ -1,4 +1,5 @@
 #include "site_emitter.hpp"
+#include "../artifacts/limit_counts.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -216,6 +217,8 @@ SiteEmitter::Outcome SiteEmitter::file_record(const PathPositionHandleGraph& gra
     if (!added) {
         stringstream ss;
         ss << out_variant;
+        count_limit(Limit::vcf_line, 0, ss.str().size(),
+                    (size_t)SortedVCFWriter::max_vcf_line_length);
         cerr << "Warning [vg call]: Skipping variant at " << out_variant.sequenceName << ":"
              << out_variant.position << " with ID=" << out_variant.id
              << " because its line length of " << ss.str().length()

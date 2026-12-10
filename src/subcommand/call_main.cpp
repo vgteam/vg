@@ -3062,6 +3062,7 @@ int main_call(int argc, char** argv) {
 
     // Give the per-region ploidy, if any, to the caller.
     if (ploidy_regions.has_value()) {
+        ploidy_regions->count_misnamed(opts.ref_paths);
         if (multipass_caller != nullptr) {
             multipass_settings.ploidy_regions = std::move(*ploidy_regions);
         } else {

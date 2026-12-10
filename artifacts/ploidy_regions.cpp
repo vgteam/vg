@@ -5,6 +5,7 @@
 #include <sstream>
 
 #include "ploidy_regions.hpp"
+#include "limit_counts.hpp"
 #include "../src/path.hpp"
 
 namespace vg {
@@ -244,6 +245,23 @@ vector<string> PloidyRegions::preset_names() {
         names.push_back(name);
     }
     return names;
+}
+
+void PloidyRegions::count_misnamed(const vector<string>& ref_path_names) const {
+    for (const string& name : ref_path_names) {
+        string contig = Paths::strip_subrange(name);
+        if (string locus = PathMetadata::parse_locus_name(contig);
+            locus != PathMetadata::NO_LOCUS_NAME) {
+            contig = locus;
+        }
+        if (by_contig.contains(contig)) {
+            continue;
+        }
+        const bool prefixed = contig.rfind("chr", 0) == 0;
+        if (by_contig.contains(prefixed ? contig.substr(3) : "chr" + contig)) {
+            count_limit(Limit::ploidy_name, 0, 0, 0);
+        }
+    }
 }
 
 int PloidyRegions::region_ploidy(const string& ref_path_name, size_t position,

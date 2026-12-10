@@ -1,4 +1,5 @@
 #include "read_phasing.hpp"
+#include "limit_counts.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -949,9 +950,13 @@ void fit_panel_errors(const vector<pair<size_t, bool>>& pairs, ReadPhasingCounte
     counters.panel_pairs = pairs.size();
     counters.panel_pairs_reversed = std::ranges::count(pairs, true, &pair<size_t, bool>::second);
     if (pairs.size() < PANEL_FIT_MIN_PAIRS) {
+        count_limit(Limit::phase_fit_pairs, 0, pairs.size(), PANEL_FIT_MIN_PAIRS);
         return;
     }
     double best = -std::numeric_limits<double>::infinity();
+    // The grid point fitted, to tell a fit at the grid's edge.
+    int best_s = 0;
+    int best_f = 0;
     vector<double> decay(pairs.size());
     for (int s = 0; s <= 140; ++s) {
         const double switch_rate = std::pow(10.0, -9.0 + s / 20.0);
@@ -969,8 +974,13 @@ void fit_panel_errors(const vector<pair<size_t, bool>>& pairs, ReadPhasingCounte
             if (total > best) {
                 best = total;
                 counters.panel = PanelErrorModel{switch_rate, flip_rate, true};
+                best_s = s;
+                best_f = f;
             }
         }
+    }
+    if (best_s == 0 || best_s == 140 || best_f == 0 || best_f == 30) {
+        count_limit(Limit::phase_fit_edge, 0, 0, 0);
     }
 }
 

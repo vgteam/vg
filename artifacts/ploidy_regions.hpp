@@ -54,6 +54,10 @@ public:
 
     /// Return the names of the presets, sorted.
     static vector<string> preset_names();
+    /// Count, as a limit that fired, each of `ref_path_names` whose contig no interval names but
+    /// which an interval names with "chr" added or taken off: a likely naming mismatch, under
+    /// which the contig silently takes the fallback ploidy.
+    void count_misnamed(const vector<string>& ref_path_names) const;
 
     /// Return the ploidy at a position on a reference path, or `fallback` where no interval covers
     /// it.

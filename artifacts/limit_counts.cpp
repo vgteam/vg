@@ -47,6 +47,15 @@ constexpr std::array<LimitSpec, (size_t)Limit::count> specs{{
     {"scaffold-jump", "chains cut", "jumps", true},
     {"scaffold-flank-edge", "placements, chains or spans at a cut flank", nullptr},
     {"scaffold-band", "cuts aligned", "alignments"},
+    {"phase-fit-pairs", "panel error fits skipped for too few site pairs", nullptr},
+    {"phase-fit-edge", "panel error fits at the edge of their grid", nullptr, false, true},
+    {"temper-checks", "temper fits skipped for too few strand checks", nullptr},
+    {"temper-cap", "temper fits at the top of their grid", nullptr, false, false, " hundredths"},
+    {"flat-run-bases", "flat runs split", nullptr},
+    {"edit-free-steps", "free-node searches stopped", nullptr, false, true},
+    {"ploidy-name", "reference paths the ploidy regions name only with or without chr", nullptr,
+     false, true},
+    {"vcf-line", "records too long to write", nullptr},
 }};
 
 /// The run's counts, kept in atomics so that a limit firing on many threads at once waits for

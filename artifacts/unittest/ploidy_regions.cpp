@@ -8,9 +8,20 @@
 
 #include "../../src/unittest/catch.hpp"
 #include "../ploidy_regions.hpp"
+#include "../limit_counts.hpp"
 
 namespace vg {
 namespace unittest {
+
+TEST_CASE("A reference path the ploidy regions name only with or without chr is counted",
+          "[ploidy_regions][limits]") {
+    istringstream bed("chrX\t10\t20\t1\nY\t0\t50\t1\n");
+    PloidyRegions table(bed, "test BED");
+    clear_limit_counts();
+    table.count_misnamed({"X", "chrY", "chrX", "chr1"});
+    // X and chrY are named only as chrX and Y; chrX matches, and chr1 is named in no form.
+    REQUIRE(limit_count(Limit::ploidy_name).times == 2);
+}
 
 TEST_CASE("A ploidy BED read from a stream gives each region its ploidy", "[ploidy_regions]") {
     istringstream bed("# a comment\nx\t10\t20\t1\nx\t30\t40\t0\n");

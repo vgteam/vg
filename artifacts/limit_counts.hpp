@@ -37,6 +37,14 @@ enum class Limit : size_t {
     scaffold_jump,
     scaffold_flank_edge,
     scaffold_band,
+    phase_fit_pairs,
+    phase_fit_edge,
+    temper_checks,
+    temper_cap,
+    flat_run_bases,
+    edit_free_steps,
+    ploidy_name,
+    vcf_line,
     count
 };
 

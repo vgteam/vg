@@ -214,7 +214,15 @@ int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGra
                 // The records at one POS are ordered by the run's ID and their index among the
                 // run's records, whichever sites own them.
                 const string order = staged.flat->run->id + "_" + std::to_string(cut);
-                return output.add_variant(line, cut, false, &order);
+                const bool added = output.add_variant(line, cut, false, &order);
+                if (!added) {
+                    // The writer refuses a line longer than it holds.
+                    stringstream text;
+                    text << line;
+                    count_limit(Limit::vcf_line, 0, text.str().size(),
+                                (size_t)SortedVCFWriter::max_vcf_line_length);
+                }
+                return added;
             });
     }
     if (caller.flatten_records && caller.withholds_lines(staged)) {
@@ -439,6 +447,7 @@ vector<MultiPassCaller::FlatRunPlan> MultiPassCaller::flat_runs(
                                     - graph.get_length(nodes_after[before].back());
                 if (bases + more > flat_run_max_bases) {
                     // The site would make the run too long, so it starts the next run.
+                    count_limit(Limit::flat_run_bases, 0, bases + more, flat_run_max_bases);
                     runs.push_back(std::move(run));
                     run = FlatRunPlan();
                     bases = 0;
