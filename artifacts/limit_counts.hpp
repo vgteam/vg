@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <limits>
 #include <ostream>
+#include <string>
 
 namespace vg {
 
@@ -27,8 +28,6 @@ enum class Limit : size_t {
     offpanel_indel_length,
     linkage_alleles,
     linkage_vcf_allele,
-    nesting_level,
-    fill_pin_depth,
     asm_read_window,
     scaffold_no_anchor,
     scaffold_min_anchors,
@@ -74,6 +73,15 @@ void add_limit_count(Limit limit, const LimitCount& counted);
 
 /// Return the run's count of `limit`.
 LimitCount limit_count(Limit limit);
+
+/// The deepest snarl nesting vg call holds, since it keeps a site's level, and the depth of a site
+/// among those around a fill point, in a byte. A deeper level would merge levels that must be
+/// resolved one after another, and a deeper site would go unrecorded around its fill point.
+constexpr size_t MAX_NESTING = 255;
+
+/// Return the message that stops the run where `what` lies `depth` nested snarls deep, past
+/// `MAX_NESTING`, or an empty string where it does not.
+std::string nesting_error(const std::string& what, size_t depth);
 
 /// Forget every count, as a unit test does before it forces a limit to fire.
 void clear_limit_counts();

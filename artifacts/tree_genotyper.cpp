@@ -2,6 +2,7 @@
 #include <limits>
 
 #include "limit_counts.hpp"
+#include "../src/log.hpp"
 #include "tree_genotyper.hpp"
 #include "../src/graph_caller.hpp"
 #include "site_values.hpp"
@@ -208,13 +209,15 @@ bool TreeGenotyper::genotype_tree(const net_handle_t& view, const string& parent
     return genotyped;
 }
 
-/// Give a staged site its place in the nesting tree, with the level capped at 255.
-static void place_in_tree(StagedSite& staged, const NestingPlacement& placement) {
-    staged.placement = placement;
-    staged.placement.level = min(placement.level, (size_t)255);
-    if (placement.level > 255) {
-        count_limit(Limit::nesting_level, 0, placement.level, 255);
+/// Give a staged site its place in the nesting tree. Stop the run at a level past
+/// `MAX_NESTING`, which the linkage pass would merge with the levels around it.
+static void place_in_tree(StagedSite& staged, const NestingPlacement& placement,
+                          const string& site) {
+    if (const string error = nesting_error("the site at " + site, placement.level);
+        !error.empty()) {
+        logging::error("vg call") << error << endl;
     }
+    staged.placement = placement;
 }
 
 bool TreeGenotyper::genotype_nested_chain(SiteCall& call) {
@@ -251,7 +254,9 @@ bool TreeGenotyper::genotype_nested_chain(SiteCall& call) {
                            .no_reference = no_ref_position,
                            .position_from_parent = position_from_parent},
         call.ploidy);
-    place_in_tree(*call.staged, placement);
+    place_in_tree(*call.staged, placement,
+                  call.site.ref_path_name + ":"
+                      + std::to_string(get<0>(call.site.ref_interval) + ref_offset + 1));
     call.staged->region_ploidy = call.region_ploidy;
     call.staged_nested = true;
     record_nested_chain(call);
@@ -522,7 +527,9 @@ void TreeGenotyper::genotype_edit_site(const HeldEdit& edit,
                            .position_from_parent = position_from_parent},
         ploidy);
     if (!top_level) {
-        place_in_tree(*staged, placement);
+        place_in_tree(*staged, placement,
+                      ref_path_name + ":"
+                          + std::to_string(parent_ref_interval.first + ref_offset + 1));
     }
     staged->alleles.edits = edit.alleles.edits;
     // A retain_only site is crossed by no called parent allele, so it is not filed yet. A site
