@@ -19,7 +19,6 @@
 #include "../feature_lift.hpp"
 #include "../gbwtgraph_helper.hpp"
 #include "../gref.hpp"
-#include "../haplotype_depth.hpp"
 #include "../nested_variants.hpp"
 #include "../utility.hpp"
 #include "../vcf_alleles.hpp"
@@ -31,87 +30,42 @@ using namespace vg::subcommand;
 void help_lift(char** argv) {
     cerr << "usage: " << argv[0] << " lift [options] graph.gbz features.bed > features.gaf" << endl
          << "       " << argv[0] << " lift [options] graph.gbz variants.vcf > variants.lifted.vcf" << endl
-         << "       " << argv[0] << " lift --depth [options] graph.gbz [regions.bed] > depth.bedGraph" << endl
-         << "Lift features to the graph and the gref, and to each path that visits them." << endl
-         << "A feature can be on a cover sequence (a gref path of the GBZ or a tig of" << endl
-         << "vg unitigs) or on any path in the GBZ, named without a subrange or phase" << endl
-         << "block and in coordinates of the full path (for haplotypes, the assembly" << endl
-         << "contig). A feature on several sequences at the same graph place is reported" << endl
-         << "once." << endl
+         << "Lift features to the graph, the gref and the paths that visit them." << endl
          << endl
-         << "Each feature gets an ID (f1, f2, ...) and a GAF record with that query name," << endl
-         << "its graph walk, and the tags sp:i: (visits of the whole walk by paths other" << endl
-         << "than gref paths), gr:Z: (gref placement, see vg unitigs), pc:Z: (path" << endl
-         << "coordinate) and an:Z: (BED name)." << endl
+         << "BED features on gref paths, tigs of vg unitigs or any path of the GBZ (in" << endl
+         << "coordinates of the full path) are written as GAF, each feature once, with tags:" << endl
+         << "  sp:i  visits of the whole walk of the feature by paths other than gref paths" << endl
+         << "  gr:Z  gref placement, as in vg unitigs" << endl
+         << "  pc:Z  path coordinate: PATH:START-END:STRAND on the first path, in priority" << endl
+         << "        order, that carries the whole feature; gref paths come first" << endl
+         << "  an:Z  BED name" << endl
          << endl
-         << "The path coordinate names a feature exactly, as PATH:START-END:STRAND on the" << endl
-         << "first path, in priority order, that carries the whole feature: the gref path" << endl
-         << "it lies along, else a reference or assembly path. Paths keep their" << endl
-         << "coordinates in clipped, filtered and sampled graphs, and no two places in the" << endl
-         << "graph share one. Naming a feature off the gref takes a pass over all paths." << endl
-         << endl
-         << "A VCF of variants in the graph gives a feature for each ALT allele: its walk" << endl
-         << "without the first and last nodes, which lie on the reference on either side." << endl
-         << "The walk comes from INFO/AT (vg deconstruct) or, for a record with one ALT" << endl
-         << "allele and no AT, from a PanGenie variant ID (CHROM-POS-TYPE-WALK-LENGTH)." << endl
-         << "The VCF is written out with each allele's gref placement in INFO/GR, its" << endl
-         << "segments separated by |, and its path coordinate in INFO/PC. A deletion has" << endl
-         << "no nodes left to place and gets neither. The VCF must be a regular file," << endl
-         << "plain or compressed, since it is read twice; features on a pipe are read as" << endl
-         << "BED. Its features are numbered in file order and named by the ID of" << endl
-         << "their record, with :N added for the Nth ALT allele of a record with several." << endl
-         << endl
-         << "Where an allele runs along a gref alt contig and differs from it, such as an" << endl
-         << "insertion with SNPs in it, each difference becomes a biallelic record on the" << endl
-         << "contig, written after the calls as vg deconstruct writes nested records. A" << endl
-         << "haplotype gets 1 if its called allele has the variant, 0 if the allele reads" << endl
-         << "that part of the contig without it, and . otherwise, so allele frequencies" << endl
-         << "are among the carriers of the contig. Its GQ is the lowest GQ of the calls" << endl
-         << "that give the genotype, if they have GQ. With --gref-segs, each such record" << endl
-         << "gets INFO/PS, the top-level snarl of its contig. A VCF that already has" << endl
-         << "records on alt contigs gets none added." << endl
-         << endl
-         << "With --depth, write how many haplotypes read each base of the gref paths, or" << endl
-         << "of the paths chosen with -Q, as bedGraph: the path, the 0-based start and end" << endl
-         << "of a run of bases of equal depth, and the depth, which is the number of" << endl
-         << "distinct haplotypes (sample and haplotype number) that read them. Runs of" << endl
-         << "depth 0 are written too. Haplotype paths count, and reference paths with" << endl
-         << "--references; gref paths and generic paths never do. A regions BED, on paths" << endl
-         << "named and placed as features are, limits the count to the bases inside it," << endl
-         << "and a path without regions counts nothing. Given one assembly's QC flags as" << endl
-         << "regions, the depth is the number of haplotypes flagged there; given the" << endl
-         << "regions each assembly's QC could assess, it is the number assessed. Unlike" << endl
-         << "vg depth -P, this counts haplotypes, not path names." << endl
+         << "The ALT alleles of a VCF, with walks in INFO/AT or in PanGenie variant IDs, are" << endl
+         << "written back as VCF with INFO/GR (gref placement) and INFO/PC (path" << endl
+         << "coordinate). The variants that alleles carry along gref alt contigs follow as" << endl
+         << "records on those contigs. The VCF must be a regular file, plain or compressed." << endl
          << endl
          << "options:" << endl
-         << "  -u, --tigs FILE         GAF of the tigs, from vg unitigs -g" << endl
-         << "  -c, --canonical FILE    write each feature once to FILE as BED at its path" << endl
-         << "                          coordinate, in priority order, with the columns of -a" << endl
-         << "  -P, --priority PREFIX   name features off the gref on paths whose name starts" << endl
-         << "                          with PREFIX first (may repeat, first given first);" << endl
-         << "                          then come reference paths, then the rest by name" << endl
+         << "  -u, --tigs FILE         GAF of the tigs that BED features are on, from" << endl
+         << "                          vg unitigs -g" << endl
+         << "  -P, --priority PREFIX   for path coordinates off the gref, take paths whose" << endl
+         << "                          name starts with PREFIX first (may repeat); then come" << endl
+         << "                          reference paths, then the rest by name" << endl
+         << "  -c, --canonical FILE    write each feature once to FILE as BED, at its path" << endl
+         << "                          coordinate, with the columns of -a" << endl
          << "  -a, --assemblies FILE   write each place where a path visits a feature to FILE" << endl
-         << "                          as BED on the full path: the feature's name, score" << endl
-         << "                          and strand (., 0 and . if it has none), any further" << endl
-         << "                          BED columns, and then its ID" << endl
-         << "  -m, --min-match F       write a place wherever a path visits at least F of the" << endl
-         << "                          feature's bases in order (liftover), and end each row" << endl
-         << "                          with that fraction. Without -m, a place must hold the" << endl
-         << "                          feature's whole walk. A gap on the path longer than" << endl
-         << "                          the feature splits a place." << endl
-         << "  -b, --blocks            write places as BED12, with a block for each stretch" << endl
-         << "                          that holds feature bases" << endl
-         << "      --gref-segs FILE    with a VCF, take the top-level snarl of each alt" << endl
-         << "                          contig for INFO/PS from FILE, the table of gref" << endl
-         << "                          fragments from vg paths --gref-segs" << endl
-         << "  -Q, --paths-by PREFIX   only write places (with --depth, rows) on paths whose" << endl
-         << "                          name starts with PREFIX (may repeat). With --depth," << endl
-         << "                          the default is the gref paths." << endl
-         << "      --depth             write the depth of haplotypes along paths as bedGraph" << endl
-         << "                          (see above); takes no -u, -c, -P, -a, -m or -b" << endl
-         << "      --visits            with --depth, count the visits of haplotype paths" << endl
-         << "                          instead of distinct haplotypes" << endl
-         << "      --references        with --depth, count reference paths as haplotypes" << endl
+         << "                          as BED on the full path, with the BED columns of the" << endl
+         << "                          feature and then its ID" << endl
+         << "  -Q, --paths-by PREFIX   with -a, only write places on paths whose name starts" << endl
+         << "                          with PREFIX (may repeat)" << endl
+         << "  -m, --min-match F       with -a, write a place wherever a path visits at least" << endl
+         << "                          F of the bases of the feature in order, and end each" << endl
+         << "                          row with that fraction [the whole walk]" << endl
+         << "  -b, --blocks            with -a, write places as BED12, with a block for each" << endl
+         << "                          stretch that holds feature bases" << endl
+         << "      --gref-segs FILE    with a VCF, add INFO/PS (the top-level snarl of the" << endl
+         << "                          contig) to the records on alt contigs, from the table" << endl
+         << "                          of vg paths --gref-segs" << endl
          << "  -t, --threads N         number of threads to use [all available]" << endl
          << "  -p, --progress          show progress" << endl
          << "  -h, --help              print this help message to stderr and exit" << endl;
@@ -120,7 +74,7 @@ void help_lift(char** argv) {
 /// The options and arguments of vg lift.
 struct LiftConfig {
     string graph_file;
-    /// The BED or VCF of features, or with --depth the regions BED, if any.
+    /// The BED or VCF of features.
     string input_file;
     /// True if the features are the ALT alleles of a VCF.
     bool vcf_input = false;
@@ -132,8 +86,6 @@ struct LiftConfig {
     double min_match = 0;
     bool blocks = false;
     bool progress = false;
-    bool depth_mode = false;
-    HaplotypeDepth::Options depth_options;
     string gref_segs_file;
 
     /**
@@ -147,26 +99,10 @@ struct LiftConfig {
 private:
     /// Read the options, leaving optind at the first argument.
     void read_options(int argc, char** argv, const Logger& logger);
-    /// Return true if an option for lifting features is set.
-    bool has_lift_options() const;
 };
 
 LiftConfig::LiftConfig(int argc, char** argv, const Logger& logger) {
     read_options(argc, argv, logger);
-    if (!depth_mode && (depth_options.count_visits || depth_options.count_references)) {
-        logger.error() << "--visits and --references need --depth" << endl;
-    }
-    if (depth_mode) {
-        if (has_lift_options()) {
-            logger.error() << "--depth takes no -u, -c, -P, -a, -m, -b or --gref-segs" << endl;
-        }
-        if (optind + 1 != argc && optind + 2 != argc) {
-            logger.error() << "expected a GBZ file and optionally a regions BED" << endl;
-        }
-        graph_file = require_exists(logger, argv[optind]);
-        input_file = optind + 2 == argc ? argv[optind + 1] : "";
-        return;
-    }
     if (optind + 2 != argc) {
         logger.error() << "expected a GBZ file and a BED or VCF file" << endl;
     }
@@ -179,17 +115,11 @@ LiftConfig::LiftConfig(int argc, char** argv, const Logger& logger) {
 }
 
 void LiftConfig::read_options(int argc, char** argv, const Logger& logger) {
-    constexpr int OPT_DEPTH = 1001;
-    constexpr int OPT_VISITS = 1002;
-    constexpr int OPT_REFERENCES = 1003;
-    constexpr int OPT_GREF_SEGS = 1004;
+    constexpr int OPT_GREF_SEGS = 1001;
 
     optind = 2; // force optind past command positional argument
     while (true) {
         static struct option long_options[] = {
-            {"depth", no_argument, nullptr, OPT_DEPTH},
-            {"visits", no_argument, nullptr, OPT_VISITS},
-            {"references", no_argument, nullptr, OPT_REFERENCES},
             {"gref-segs", required_argument, nullptr, OPT_GREF_SEGS},
             {"tigs", required_argument, nullptr, 'u'},
             {"canonical", required_argument, nullptr, 'c'},
@@ -239,15 +169,6 @@ void LiftConfig::read_options(int argc, char** argv, const Logger& logger) {
         case 'p':
             progress = true;
             break;
-        case OPT_DEPTH:
-            depth_mode = true;
-            break;
-        case OPT_VISITS:
-            depth_options.count_visits = true;
-            break;
-        case OPT_REFERENCES:
-            depth_options.count_references = true;
-            break;
         case OPT_GREF_SEGS:
             gref_segs_file = require_exists(logger, optarg);
             break;
@@ -258,11 +179,6 @@ void LiftConfig::read_options(int argc, char** argv, const Logger& logger) {
             std::exit(EXIT_FAILURE);
         }
     }
-}
-
-bool LiftConfig::has_lift_options() const {
-    return !tigs_file.empty() || !canonical_file.empty() || !priority_prefixes.empty() || !assemblies_file.empty() ||
-           min_match > 0 || blocks || !gref_segs_file.empty();
 }
 
 //------------------------------------------------------------------------------
@@ -890,122 +806,6 @@ static void write_canonical(const vector<GraphFeature>& features, const string& 
 
 //------------------------------------------------------------------------------
 
-/// Load the regions in a BED file, or none if the file name is empty.
-static unique_ptr<PathRegions> read_regions(const string& regions_file, const Logger& logger) {
-    unique_ptr<PathRegions> regions;
-    if (regions_file.empty()) {
-        return regions;
-    }
-    get_input_file(regions_file, [&](istream& in) {
-        try {
-            regions = make_unique<PathRegions>(in);
-        } catch (const runtime_error& e) {
-            logger.error() << e.what() << endl;
-        }
-    });
-    return regions;
-}
-
-/// A path to write depth along.
-struct OutputPath {
-    /// The name of the full path, as for_each_path_start() gives it.
-    string name;
-    /// Where the path starts on the full path.
-    uint64_t start;
-    gbwt::size_type id;
-};
-
-/**
- * Return the paths to write depth along, sorted by name and then along each
- * full path. They are the gref paths, or those whose names start with one of
- * the prefixes.
- */
-static vector<OutputPath> output_paths(const gbwtgraph::GBZ& gbz, const vector<string>& path_prefixes) {
-    vector<OutputPath> outputs;
-    for_each_path_start(gbz.index, [&](gbwt::size_type path_id, const string& name, uint64_t start) {
-        if (path_prefixes.empty() ? GrefCover::is_gref_derived(name) : starts_with_any(name, path_prefixes)) {
-            outputs.emplace_back(name, start, path_id);
-        }
-    });
-    std::sort(outputs.begin(), outputs.end(), [](const OutputPath& a, const OutputPath& b) {
-        return std::tie(a.name, a.start) < std::tie(b.name, b.start);
-    });
-    return outputs;
-}
-
-/**
- * Write the depth of haplotypes along paths as bedGraph on standard output.
- *
- * The paths are the gref paths, or those whose names start with one of the
- * prefixes, in name order and then in order along each full path.
- *
- * @param regions_file A BED of the regions to count in, or empty to count
- * every base.
- */
-static void write_depth(const gbwtgraph::GBZ& gbz, const string& graph_file, const string& regions_file,
-                        HaplotypeDepth::Options options, const vector<string>& path_prefixes, const Logger& logger,
-                        bool progress) {
-    unique_ptr<PathRegions> regions = read_regions(regions_file, logger);
-    options.regions = regions.get();
-    HaplotypeDepth depth(gbz, options);
-    if (progress) {
-        cerr << "[vg lift] counted " << depth.haplotype_count() << " haplotypes";
-        if (regions) {
-            cerr << ", " << depth.haplotypes_without_regions() << " of them without regions";
-        }
-        cerr << endl;
-    }
-    if (const vector<string>& unmatched = depth.uncounted_region_paths(); !unmatched.empty()) {
-        logger.warn() << unmatched.size() << " paths in " << regions_file << ", such as " << unmatched.front()
-                      << ", are not counted paths in " << graph_file << ", so their regions are ignored" << endl;
-    }
-
-    vector<OutputPath> outputs = output_paths(gbz, path_prefixes);
-    if (outputs.empty()) {
-        logger.warn() << "no " << (path_prefixes.empty() ? "gref paths" : "paths chosen with -Q") << " in "
-                      << graph_file << ", so no depth is written" << endl;
-    }
-    size_t rows = 0;
-    const gbwtgraph::GBWTGraph& graph = gbz.graph;
-    // The nodes that the output paths visit, by node ID minus the smallest.
-    nid_t min_id = graph.get_node_count() > 0 ? graph.min_node_id() : 0;
-    vector<bool> on_output(graph.get_node_count() > 0 ? graph.max_node_id() - min_id + 1 : 0, false);
-    for (const OutputPath& path : outputs) {
-        PathSteps steps(graph, path.id);
-        for (const PathSteps::Step& step : steps.steps()) {
-            on_output[graph.get_id(step.handle) - min_id] = true;
-        }
-        depth.for_each_run(steps, path.start, [&](uint64_t start, uint64_t end, uint32_t value) {
-            cout << path.name << '\t' << start << '\t' << end << '\t' << value << '\n';
-            rows++;
-        });
-    }
-    cout.flush();
-    if (progress) {
-        cerr << "[vg lift] " << rows << " depth rows on " << outputs.size() << " paths" << endl;
-    }
-
-    // Say how much of what the haplotypes read the rows leave out, such as
-    // haplotype sequence in gref fragments too short to keep.
-    uint64_t read = 0;
-    uint64_t left_out = 0;
-    graph.for_each_handle([&](const handle_t& handle) {
-        nid_t id = graph.get_id(handle);
-        uint64_t bases = depth.bases_read(id, static_cast<uint32_t>(graph.get_length(handle)));
-        read += bases;
-        if (!on_output[id - min_id]) {
-            left_out += bases;
-        }
-    });
-    if (left_out > 0) {
-        logger.info() << left_out << " of the " << read << " " << (options.count_visits ? "visited" : "haplotype")
-                      << " bases counted are on nodes that no output path visits, so the rows leave them out"
-                      << endl;
-    }
-}
-
-//------------------------------------------------------------------------------
-
 int main_lift(int argc, char** argv) {
     Logger logger("vg lift");
     if (argc == 2) {
@@ -1013,13 +813,6 @@ int main_lift(int argc, char** argv) {
         return 1;
     }
     LiftConfig config(argc, argv, logger);
-    if (config.depth_mode) {
-        gbwtgraph::GBZ gbz;
-        load_gbz(gbz, config.graph_file, config.progress);
-        write_depth(gbz, config.graph_file, config.input_file, config.depth_options, config.path_prefixes, logger,
-                    config.progress);
-        return 0;
-    }
     unordered_map<string, string> top_level_snarls = read_contig_snarls(config.gref_segs_file, logger);
 
     gbwtgraph::GBZ gbz;
