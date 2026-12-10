@@ -184,13 +184,20 @@ vector<Observation> collect_substitutions(const HandleGraph& graph, const ReadSo
     LimitCount below_quality;
     LimitCount no_quality;
     for_each_read([&](const Alignment& aln) {
+        // A read is visited by every count whose nodes it touches, so the reads the filters drop
+        // are counted only by the count that owns the node the read starts on.
+        const bool owns_start = aln.path().mapping_size() > 0
+                                && owns(aln.path().mapping(0).position().node_id());
         if (aln.mapping_quality() < params.min_mapq) {
-            below_mapq.note(0, (size_t)std::max(0, aln.mapping_quality()), (size_t)params.min_mapq);
+            if (owns_start) {
+                below_mapq.note(0, (size_t)std::max(0, aln.mapping_quality()),
+                                (size_t)params.min_mapq);
+            }
             return;
         }
         if (const size_t low = low_quality_bases(graph, aln, params.min_base_quality, owns)) {
             below_quality.note(low, low, (size_t)params.min_base_quality);
-        } else if (aln.quality().empty() && params.min_base_quality > 0) {
+        } else if (owns_start && aln.quality().empty() && params.min_base_quality > 0) {
             // Every base of such a read passes the floor untested.
             no_quality.note(0, 0, (size_t)params.min_base_quality);
         }

@@ -5,6 +5,7 @@
 /// under, which does not depend on where the aligner put it or on which window counts it, and the
 /// classes a read falls into for an indel of 50 bases or more, which is matched loosely.
 
+#include <algorithm>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -261,6 +262,24 @@ TEST_CASE("The floors of off-panel counting are counted where they set evidence 
         REQUIRE(below.times == reads.size());
         REQUIRE(below.largest == 60);
         REQUIRE(below.limit == 61);
+    }
+    SECTION("a read below the mapping quality floor is counted only where its start is owned") {
+        params.min_mapq = 61;
+        const nid_t start = reads[0].path().mapping(0).position().node_id();
+        clear_limit_counts();
+        count_edits(
+            graph,
+            [&](const function<void(const Alignment&)>& visit) {
+                for (const Alignment& aln : reads) {
+                    visit(aln);
+                }
+            },
+            [&](nid_t id) { return id != start; }, params);
+        const size_t elsewhere = std::ranges::count_if(reads, [&](const Alignment& aln) {
+            return aln.path().mapping(0).position().node_id() != start;
+        });
+        REQUIRE(elsewhere < reads.size());
+        REQUIRE(limit_count(Limit::offpanel_mapq).times == elsewhere);
     }
     SECTION("bases below the quality floor") {
         vector<Alignment> with_quality = reads;

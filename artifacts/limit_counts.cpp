@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
 
 #include "limit_counts.hpp"
 
@@ -55,7 +56,8 @@ constexpr std::array<LimitSpec, (size_t)Limit::count> specs{{
     {"ploidy-name", "reference paths the ploidy regions name only with or without chr", nullptr,
      false, true},
     {"vcf-line", "records too long to write", nullptr},
-    {"unexamined-reference", "reference stretches whose reads were never examined", "bases"},
+    {"unexamined-reference", "reference stretches whose reads were never examined", "bases",
+     false, true},
 }};
 
 /// The run's counts, kept in atomics so that a limit firing on many threads at once waits for
@@ -68,6 +70,9 @@ struct Tally {
     std::atomic<size_t> limit{0};
 };
 std::array<Tally, (size_t)Limit::count> tallies;
+
+/// The innermost hold of this thread's counts, if any.
+thread_local HeldLimitCounts* holding_counts = nullptr;
 
 /// Raise `to` to `value` where `value` is larger, or lower it where `lower` and it is smaller.
 void extreme(std::atomic<size_t>& to, size_t value, bool lower) {
@@ -107,12 +112,39 @@ void add_limit_count(Limit limit, const LimitCount& counted) {
     if (counted.times == 0) {
         return;
     }
+    if (holding_counts != nullptr) {
+        holding_counts->held[(size_t)limit] += counted;
+        return;
+    }
     Tally& tally = tallies[(size_t)limit];
     tally.times.fetch_add(counted.times, std::memory_order_relaxed);
     tally.amount.fetch_add(counted.amount, std::memory_order_relaxed);
     extreme(tally.largest, counted.largest, false);
     extreme(tally.smallest, counted.smallest, true);
     extreme(tally.limit, counted.limit, false);
+}
+
+HeldLimitCounts::HeldLimitCounts() : outer(holding_counts) {
+    holding_counts = this;
+}
+
+HeldLimitCounts::~HeldLimitCounts() {
+    release();
+}
+
+void HeldLimitCounts::release() {
+    if (holding) {
+        assert(holding_counts == this);
+        holding_counts = outer;
+        holding = false;
+    }
+}
+
+void HeldLimitCounts::keep() {
+    release();
+    for (size_t i = 0; i < held.size(); ++i) {
+        add_limit_count((Limit)i, held[i]);
+    }
 }
 
 LimitCount limit_count(Limit limit) {

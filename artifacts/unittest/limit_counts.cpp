@@ -30,5 +30,41 @@ TEST_CASE("Read filters are reported after the limits, under their own prefix", 
                "against 5\n");
 }
 
+TEST_CASE("A limit with no value to compare writes no value", "[limits]") {
+    clear_limit_counts();
+    count_limit(Limit::unexamined_reference, 40, 40, 0);
+    std::ostringstream out;
+    report_limits(out);
+    clear_limit_counts();
+    REQUIRE(out.str()
+            == "[vg call] limits: unexamined-reference: 1 reference stretches whose reads were "
+               "never examined, 40 bases\n");
+}
+
+TEST_CASE("Held counts reach the run's counts only where kept", "[limits]") {
+    clear_limit_counts();
+    {
+        HeldLimitCounts dropped;
+        count_limit(Limit::vcf_line, 0, 7, 6);
+    }
+    REQUIRE(limit_count(Limit::vcf_line).times == 0);
+    {
+        HeldLimitCounts kept;
+        count_limit(Limit::vcf_line, 0, 7, 6);
+        {
+            HeldLimitCounts inner;
+            count_limit(Limit::vcf_line, 0, 9, 6);
+        }
+        REQUIRE(limit_count(Limit::vcf_line).times == 0);
+        kept.keep();
+        // Counts after the hold is kept go straight to the run's counts.
+        count_limit(Limit::vcf_line, 0, 8, 6);
+    }
+    const LimitCount counted = limit_count(Limit::vcf_line);
+    clear_limit_counts();
+    REQUIRE(counted.times == 2);
+    REQUIRE(counted.largest == 8);
+}
+
 }
 }

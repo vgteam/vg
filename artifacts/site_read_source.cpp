@@ -1,4 +1,5 @@
 #include "site_read_source.hpp"
+#include "limit_counts.hpp"
 #include "../src/utility.hpp"
 
 #include <algorithm>
@@ -850,6 +851,9 @@ void WindowedSiteReadSource::deliver_wide(const vector<pair<nid_t, nid_t>>& rang
     counters.scanned += n_scanned;
     counters.delivered += sieve.delivered();
     if (!to_count.empty()) {
+        // Threads may count the same nodes of wide sites at once, and which do depends on timing,
+        // so the limits this count fires are dropped: only window counts report them.
+        HeldLimitCounts dropped_limits;
         vector<EditCandidate> counted = sieve.count_edits(*edit_graph, edit_params);
         record_span_edits(std::move(to_count), counted);
     }
@@ -908,7 +912,11 @@ WindowedSiteReadSource::get_window(size_t window, bool& was_fetched, bool counte
     }
     vector<EditCandidate> window_candidates;
     const bool count = counted && !edits_counted;
+    // Another thread may count the window at the same time, so the limits counting it fires are
+    // held, and kept only by the thread whose candidates are kept.
+    optional<HeldLimitCounts> window_limits;
     if (count) {
+        window_limits.emplace();
         window_candidates = count_window_edits(reads);
     }
 
@@ -921,7 +929,9 @@ WindowedSiteReadSource::get_window(size_t window, bool& was_fetched, bool counte
             starts.try_emplace(window, std::move(tallies));
         }
         if (count) {
-            edits.try_emplace(window, std::move(window_candidates));
+            if (edits.try_emplace(window, std::move(window_candidates)).second) {
+                window_limits->keep();
+            }
         }
         if (found_entry) {
             return found_entry;
@@ -1073,9 +1083,15 @@ const vector<EditCandidate>& WindowedSiteReadSource::window_edits(size_t window)
             return found->second;
         }
     }
+    // As in `get_window`, the limits counted are kept only with the candidates.
+    HeldLimitCounts window_limits;
     vector<EditCandidate> counted = count_window_edits(*entry);
     std::scoped_lock guard(cache_mutex);
-    return edits.try_emplace(window, std::move(counted)).first->second;
+    const auto [kept, added] = edits.try_emplace(window, std::move(counted));
+    if (added) {
+        window_limits.keep();
+    }
+    return kept->second;
 }
 
 void WindowedSiteReadSource::hold_reads(const EditCallBar& bar) const {
