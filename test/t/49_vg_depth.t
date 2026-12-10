@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 10
+plan tests 11
 
 vg construct -m 10 -r tiny/tiny.fa >flat.vg
 vg view flat.vg| sed 's/CAAATAAGGCTTGGAAATTTTCTGGAGTTCTATTATATTCCAACTCTCTG/CAAATAAGGCTTGGAAATTTTCTGGAGATCTATTATACTCCAACTCTCTG/' | vg view -Fv - >2snp.vg
@@ -34,6 +34,8 @@ vg view -JaG - > known.gam <<'EOF'
 EOF
 # With no nodes to average, the mean and standard deviation print as nan.
 is "$(vg depth known.vg -g known.gam -n 0 | grep -c -i nan)" "1" "vg depth of a GAM considers no nodes when asked for none"
+# The default node limit keeps all five nodes, so no node is sampled out.
+is "$(vg depth known.vg -g known.gam -m 1 | tr '\t' ' ')" "2 0" "vg depth of a GAM leaves out nodes below the minimum depth, here half-covered node 2"
 rm -f known.vg known.gam
 
 # Build a GBZ with a generic reference 'x' and two haplotype paths from x.vcf samples

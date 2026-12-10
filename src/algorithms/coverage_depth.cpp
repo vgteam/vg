@@ -242,8 +242,9 @@ static void update_sample_gam_depth(const Alignment& aln, unordered_map<nid_t, s
     }
 }
 
-// sum up the results from the different threads and return the average.
-// if a min_coverage is given, nodes with less coverage are ignored
+// Sum the aligned bases that each thread counted on each node, and return the mean and variance of node depth.
+// The depth of a node is the number of bases aligned to it divided by its length.
+// Leave out nodes with depth below min_coverage.
 static pair<double, double> combine_and_average_node_coverages(const HandleGraph& graph, vector<unordered_map<nid_t, size_t>>& node_coverages, size_t min_coverage) {
     for (int i = 1; i < node_coverages.size(); ++i) {
         for (const auto& node_cov : node_coverages[i]) {
@@ -254,10 +255,10 @@ static pair<double, double> combine_and_average_node_coverages(const HandleGraph
     double mean = 0.;
     double M2 = 0.;
     for (const auto & node_cov : node_coverages[0]) {
-        if (node_cov.second >= min_coverage) {
-            // we normalize the bases covered by the node length as we sum
-            double node_len = graph.get_length(graph.get_handle(node_cov.first));
-            wellford_update(count, mean, M2, (double)node_cov.second / node_len);
+        double node_len = graph.get_length(graph.get_handle(node_cov.first));
+        double depth = (double)node_cov.second / node_len;
+        if (depth >= min_coverage) {
+            wellford_update(count, mean, M2, depth);
         }
     }
 
