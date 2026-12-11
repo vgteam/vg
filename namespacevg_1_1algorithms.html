@@ -225,8 +225,6 @@ Functions</h2></td></tr>
 <tr class="separator:a4152fa019243d9fd4c41c73fafce2241"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a16bd0de261a829b2d81ec48eed9d6482"><td class="memItemLeft" align="right" valign="top">pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a16bd0de261a829b2d81ec48eed9d6482">sample_mapping_depth</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;graph, const string &amp;input_filename, size_t max_nodes, size_t random_seed, size_t min_coverage, size_t min_mapq, const string &amp;format)</td></tr>
 <tr class="separator:a16bd0de261a829b2d81ec48eed9d6482"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a80703607cfe21f1f593f7b2f03c08b40"><td class="memItemLeft" align="right" valign="top">pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a80703607cfe21f1f593f7b2f03c08b40">sample_gam_depth</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;graph, const vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt; &amp;alignments, size_t max_nodes, size_t random_seed, size_t min_coverage, size_t min_mapq)</td></tr>
-<tr class="separator:a80703607cfe21f1f593f7b2f03c08b40"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a85250c33b7d32346be371ab7e4404471"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a85250c33b7d32346be371ab7e4404471">path_depths</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> &amp;graph, const string &amp;path_name, size_t min_coverage, bool count_cycles, ostream &amp;out_stream)</td></tr>
 <tr class="separator:a85250c33b7d32346be371ab7e4404471"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a8c66507d55ed6e10e9d77e1281d4bcfc"><td class="memItemLeft" align="right" valign="top">pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a8c66507d55ed6e10e9d77e1281d4bcfc">path_depth_of_bin</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> &amp;graph, <a class="el" href="structhandlegraph_1_1step__handle__t.html">step_handle_t</a> start_step, <a class="el" href="structhandlegraph_1_1step__handle__t.html">step_handle_t</a> end_plus_one_step, size_t min_coverage, bool count_cycles)</td></tr>
@@ -234,9 +232,6 @@ Functions</h2></td></tr>
 <tr class="separator:a8c66507d55ed6e10e9d77e1281d4bcfc"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a1d48562b230a318ee15820aa508867fc"><td class="memItemLeft" align="right" valign="top">vector&lt; tuple&lt; size_t, size_t, double, double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a1d48562b230a318ee15820aa508867fc">binned_path_depth</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> &amp;graph, const string &amp;path_name, size_t bin_size, size_t min_coverage, bool count_cycles)</td></tr>
 <tr class="separator:a1d48562b230a318ee15820aa508867fc"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a244822514c71473756cfd5ad87f79e08"><td class="memItemLeft" align="right" valign="top">pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a244822514c71473756cfd5ad87f79e08">sample_mapping_depth</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;graph, const vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt; &amp;alignments, size_t max_nodes, size_t random_seed, size_t min_coverage, size_t min_mapq)</td></tr>
-<tr class="memdesc:a244822514c71473756cfd5ad87f79e08"><td class="mdescLeft">&#160;</td><td class="mdescRight">As above, but read a vector instead of a stream.  <a href="namespacevg_1_1algorithms.html#a244822514c71473756cfd5ad87f79e08">More...</a><br /></td></tr>
-<tr class="separator:a244822514c71473756cfd5ad87f79e08"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a2a2ca7e29cbf4769c5f6432499a45e23"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a2a2ca7e29cbf4769c5f6432499a45e23">dfs</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;graph, const function&lt; void(const <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &amp;)&gt; &amp;handle_begin_fn, const function&lt; void(const <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &amp;)&gt; &amp;handle_end_fn, const function&lt; bool(void)&gt; &amp;break_fn, const function&lt; void(const <a class="el" href="namespacevg.html#a3de8fe5f38b1730a36af4ad9c4258963">edge_t</a> &amp;)&gt; &amp;edge_fn, const function&lt; void(const <a class="el" href="namespacevg.html#a3de8fe5f38b1730a36af4ad9c4258963">edge_t</a> &amp;)&gt; &amp;tree_fn, const function&lt; void(const <a class="el" href="namespacevg.html#a3de8fe5f38b1730a36af4ad9c4258963">edge_t</a> &amp;)&gt; &amp;edge_curr_fn, const function&lt; void(const <a class="el" href="namespacevg.html#a3de8fe5f38b1730a36af4ad9c4258963">edge_t</a> &amp;)&gt; &amp;edge_cross_fn, const vector&lt; <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &gt; &amp;sources, const unordered_set&lt; <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &gt; &amp;sinks)</td></tr>
 <tr class="separator:a2a2ca7e29cbf4769c5f6432499a45e23"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ade95900b3f3715ae3ecf9b3aee79961f"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#ade95900b3f3715ae3ecf9b3aee79961f">dfs</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;graph, const function&lt; void(const <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &amp;)&gt; &amp;handle_begin_fn, const function&lt; void(const <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &amp;)&gt; &amp;handle_end_fn, const vector&lt; <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &gt; &amp;sources, const unordered_set&lt; <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &gt; &amp;sinks)</td></tr>
@@ -4927,60 +4922,8 @@ template&lt;typename Int1 , typename Int2 &gt; </div>
 
 </div>
 </div>
-<a id="a80703607cfe21f1f593f7b2f03c08b40"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a80703607cfe21f1f593f7b2f03c08b40">&#9670;&nbsp;</a></span>sample_gam_depth()</h2>
-
-<div class="memitem">
-<div class="memproto">
-      <table class="memname">
-        <tr>
-          <td class="memname">pair&lt;double, double&gt; vg::algorithms::sample_gam_depth </td>
-          <td>(</td>
-          <td class="paramtype">const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;&#160;</td>
-          <td class="paramname"><em>graph</em>, </td>
-        </tr>
-        <tr>
-          <td class="paramkey"></td>
-          <td></td>
-          <td class="paramtype">const vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt; &amp;&#160;</td>
-          <td class="paramname"><em>alignments</em>, </td>
-        </tr>
-        <tr>
-          <td class="paramkey"></td>
-          <td></td>
-          <td class="paramtype">size_t&#160;</td>
-          <td class="paramname"><em>max_nodes</em>, </td>
-        </tr>
-        <tr>
-          <td class="paramkey"></td>
-          <td></td>
-          <td class="paramtype">size_t&#160;</td>
-          <td class="paramname"><em>random_seed</em>, </td>
-        </tr>
-        <tr>
-          <td class="paramkey"></td>
-          <td></td>
-          <td class="paramtype">size_t&#160;</td>
-          <td class="paramname"><em>min_coverage</em>, </td>
-        </tr>
-        <tr>
-          <td class="paramkey"></td>
-          <td></td>
-          <td class="paramtype">size_t&#160;</td>
-          <td class="paramname"><em>min_mapq</em>&#160;</td>
-        </tr>
-        <tr>
-          <td></td>
-          <td>)</td>
-          <td></td><td></td>
-        </tr>
-      </table>
-</div><div class="memdoc">
-
-</div>
-</div>
 <a id="a16bd0de261a829b2d81ec48eed9d6482"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a16bd0de261a829b2d81ec48eed9d6482">&#9670;&nbsp;</a></span>sample_mapping_depth() <span class="overload">[1/2]</span></h2>
+<h2 class="memtitle"><span class="permalink"><a href="#a16bd0de261a829b2d81ec48eed9d6482">&#9670;&nbsp;</a></span>sample_mapping_depth()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -5034,61 +4977,7 @@ template&lt;typename Int1 , typename Int2 &gt; </div>
         </tr>
       </table>
 </div><div class="memdoc">
-<p>Return the mean and variance of coverage of randomly sampled nodes from a mappings file Nodes with less than min_coverage are ignored The input_filename can be - for stdin The stream is scanned in parallel with all threads max_nodes is used to keep memory down valid formats are "GAM" and "GAF" </p>
-
-</div>
-</div>
-<a id="a244822514c71473756cfd5ad87f79e08"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a244822514c71473756cfd5ad87f79e08">&#9670;&nbsp;</a></span>sample_mapping_depth() <span class="overload">[2/2]</span></h2>
-
-<div class="memitem">
-<div class="memproto">
-      <table class="memname">
-        <tr>
-          <td class="memname">pair&lt;double, double&gt; vg::algorithms::sample_mapping_depth </td>
-          <td>(</td>
-          <td class="paramtype">const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;&#160;</td>
-          <td class="paramname"><em>graph</em>, </td>
-        </tr>
-        <tr>
-          <td class="paramkey"></td>
-          <td></td>
-          <td class="paramtype">const vector&lt; <a class="el" href="structvg_1_1Alignment.html">Alignment</a> &gt; &amp;&#160;</td>
-          <td class="paramname"><em>alignments</em>, </td>
-        </tr>
-        <tr>
-          <td class="paramkey"></td>
-          <td></td>
-          <td class="paramtype">size_t&#160;</td>
-          <td class="paramname"><em>max_nodes</em>, </td>
-        </tr>
-        <tr>
-          <td class="paramkey"></td>
-          <td></td>
-          <td class="paramtype">size_t&#160;</td>
-          <td class="paramname"><em>random_seed</em>, </td>
-        </tr>
-        <tr>
-          <td class="paramkey"></td>
-          <td></td>
-          <td class="paramtype">size_t&#160;</td>
-          <td class="paramname"><em>min_coverage</em>, </td>
-        </tr>
-        <tr>
-          <td class="paramkey"></td>
-          <td></td>
-          <td class="paramtype">size_t&#160;</td>
-          <td class="paramname"><em>min_mapq</em>&#160;</td>
-        </tr>
-        <tr>
-          <td></td>
-          <td>)</td>
-          <td></td><td></td>
-        </tr>
-      </table>
-</div><div class="memdoc">
-
-<p>As above, but read a vector instead of a stream. </p>
+<p>Return the mean and variance of node depth in a GAM or GAF file, over a random sample of the graph's nodes. Sample each node with probability max_nodes / node count, or every node in a smaller graph, to keep memory down. The depth of a node is the number of bases aligned to it divided by its length. Leave out nodes with depth below min_coverage. If no node is left, both values are NaN. The input_filename can be - for stdin The stream is scanned in parallel with all threads valid formats are "GAM" and "GAF" </p>
 
 </div>
 </div>
