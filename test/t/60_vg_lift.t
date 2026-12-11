@@ -338,7 +338,6 @@ vg paths -x nesting/snp_in_insertion_in_deletion.gfa -Q x --compute-gref > lift.
 vg convert -f lift.parent.gref.vg > lift.parent.gref.gfa
 vg gbwt -G lift.parent.gref.gfa --gbz-format -g lift.parent.gbz
 vg deconstruct -P x -a lift.parent.gbz > lift.parent.vcf 2> /dev/null
-is "$(grep -c 'LV=1' lift.parent.vcf)" "1" "the nested site has a record of its own"
 is "$(vg lift lift.parent.gbz lift.parent.vcf 2> /dev/null | grep '^gref' | cut -f 2,4,5,10-12 | tr '\t' ' ')" "21 A C 0 1 ." "a walk in the records of a site and of a site nested in it counts once"
 
 # The same two records for an unphased sample with one copy of the insertion
@@ -360,6 +359,15 @@ vg gbwt -G lift.frag.gref.gfa --gbz-format -g lift.frag.gbz
 vg deconstruct -P x -a lift.frag.gbz > lift.frag.vcf 2> /dev/null
 is "$(vg lift lift.frag.gbz lift.frag.vcf 2> /dev/null | grep '^gref' | cut -f 10-12 | tr '\t' ' ')" "0 1 ." "a haplotype with a call only at the nested site keeps its allele"
 
+# With a second reference path y through the insertion, the nested site's record is on y. Its LV
+# is 0, as LV counts only sites on the same reference path, and its PS names the site on x.
+{ grep -v -e $'^L\t1\t+\t9' -e $'^W\tu' nesting/snp_in_insertion_in_deletion.gfa; printf 'P\ty\t1+,2+,4+,6+,8+,3+,9+\t*\n'; } > lift.tworef.gfa
+vg paths -x lift.tworef.gfa -Q x --compute-gref > lift.tworef.gref.vg
+vg convert -f lift.tworef.gref.vg > lift.tworef.gref.gfa
+vg gbwt -G lift.tworef.gref.gfa --gbz-format -g lift.tworef.gbz
+vg deconstruct -p x -p y -a lift.tworef.gbz > lift.tworef.vcf 2> /dev/null
+is "$(vg lift lift.tworef.gbz lift.tworef.vcf 2> /dev/null | grep '^gref' | cut -f 10-11 | tr '\t' ' ')" "0 1" "a record whose PS names another record is nested in it, whatever its LV"
+
 # A haplotype that goes through the insertion twice counts once
 vg paths -x nesting/nested_snp_in_ins_cycle.gfa -Q x --compute-gref -l 1 > lift.cycle.gref.vg 2> /dev/null
 vg convert -f lift.cycle.gref.vg > lift.cycle.gref.gfa
@@ -379,6 +387,7 @@ rm -f lift.nest.gfa lift.nest.gref.vg lift.nest.gref.gfa lift.nest.gbz lift.nest
 rm -f lift.cycle.gref.vg lift.cycle.gref.gfa lift.cycle.gbz lift.cycle.vcf
 rm -f lift.parent.gref.vg lift.parent.gref.gfa lift.parent.gbz lift.parent.vcf lift.parent.het.vcf lift.parent.inner.vcf
 rm -f lift.parent.clustered.vcf lift.frag.gfa lift.frag.gref.vg lift.frag.gref.gfa lift.frag.gbz lift.frag.vcf
+rm -f lift.tworef.gfa lift.tworef.gref.vg lift.tworef.gref.gfa lift.tworef.gbz lift.tworef.vcf
 
 rm -f lift.paths.bed lift.paths.exact.bed lift.paths.lift.bed lift.paths.blocks.bed lift.outside.bed
 rm -f lift.overlap.gfa lift.overlap.gbz lift.overlap.bed lift.gap.gfa lift.gap.gbz lift.gap.bed

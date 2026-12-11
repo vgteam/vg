@@ -131,9 +131,10 @@ struct VcfSite {
     /// VCF. The record's other ALT alleles follow it.
     size_t first_allele = 0;
     size_t alt_count = 0;
-    /// The nesting level of the record's site, from INFO/LV: 0 for a site with
-    /// no site around it, 1 for a site nested in such a site, and so on. A
-    /// record without LV has level 0.
+    /// The nesting level of the record's site: 0 for a site with no site of
+    /// the VCF around it, and more for a site nested in another. It is the
+    /// record's INFO/LV (0 without one), or one more than the level of its
+    /// parent record, the record whose ID is its INFO/PS, if that is more.
     uint32_t level = 0;
 };
 
@@ -160,8 +161,8 @@ struct VcfCalls {
  * allele. With several ALT alleles it gets no walks, and its alleles are
  * counted in multi_alt_pangenie_alleles.
  *
- * Each record keeps the nesting level of its site, from INFO/LV, as vg
- * deconstruct writes it.
+ * Each record keeps the nesting level of its site, from its INFO/LV and the
+ * level of the record its INFO/PS names, as vg deconstruct writes them.
  *
  * @throws std::runtime_error on a malformed VCF, on a walk that is not in the
  * graph, or on a walk with fewer than two nodes.

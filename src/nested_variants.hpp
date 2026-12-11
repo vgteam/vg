@@ -238,7 +238,8 @@ private:
  * as vg deconstruct can write. A haplotype that passes through both sites has
  * a walk in the records of both, and the two walks are one copy of its
  * sequence. So at each variant, a sample's alleles come from its walks in the
- * most nested record that gives it one there, by the INFO/LV of the records.
+ * most nested record that gives it one there, by the nesting levels that
+ * read_vcf_calls() gives the records.
  * Walks are compared on each haplotype of a phased sample, and over the whole
  * sample otherwise.
  *

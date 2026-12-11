@@ -8,6 +8,9 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <functional>
+#include <limits>
+#include <optional>
 #include <ostream>
 #include <stdexcept>
 #include <unordered_set>
@@ -123,13 +126,18 @@ bool is_variant_file(const std::string& path) {
     // file throws that block away, so whoever opens the path next starts in the
     // middle. A VCF has to be a regular file here in any case, since the lift
     // reads it twice.
-    // On macOS, a path under /dev/, such as /dev/stdin, can name a regular file
-    // that every open reads from one shared offset, so probing it moves where
-    // the next reader starts.
     struct stat info;
-    if (path.starts_with("/dev/") || stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) {
+    if (stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) {
         return false;
     }
+#ifdef __APPLE__
+    // On macOS, a path under /dev/, such as /dev/stdin, can name a regular file
+    // that every open reads from one shared offset, so probing it would move
+    // where the next reader starts.
+    if (path.starts_with("/dev/")) {
+        return false;
+    }
+#endif
     htsFile* file = hts_open(path.c_str(), "r");
     if (file == nullptr) {
         return false;
@@ -344,12 +352,68 @@ void add_walk(VcfAllele& allele, std::string_view walk, std::string_view alt, co
     }
 }
 
+/**
+ * Raise the nesting level of each record to more than the level of its parent
+ * record, if the VCF has it. The parent record is the record whose ID is the
+ * record's INFO/PS.
+ *
+ * vg deconstruct counts in LV only the sites around a site whose records are
+ * on the same reference path. So a site on one reference path that is nested
+ * in a site on another gets LV 0, like the site around it, and only its PS says
+ * that it is nested.
+ *
+ * @param id_hashes The hash of the ID of each record that has an ID, with the
+ * index of the record. Sorted here.
+ * @param parent_hashes For each record, the hash of its INFO/PS, if it has one.
+ */
+void raise_levels_by_parent(std::vector<VcfSite>& sites, std::vector<std::pair<size_t, size_t>>& id_hashes,
+                            const std::vector<std::optional<size_t>>& parent_hashes) {
+    constexpr size_t NO_PARENT = std::numeric_limits<size_t>::max();
+    std::sort(id_hashes.begin(), id_hashes.end());
+    std::vector<size_t> parent(sites.size(), NO_PARENT);
+    for (size_t record = 0; record < sites.size(); record++) {
+        if (!parent_hashes[record]) {
+            continue;
+        }
+        size_t hash = *parent_hashes[record];
+        auto found = std::lower_bound(id_hashes.begin(), id_hashes.end(), std::pair<size_t, size_t>(hash, 0));
+        if (found != id_hashes.end() && found->first == hash && found->second != record) {
+            parent[record] = found->second;
+        }
+    }
+    // Follow the parents of each record up to a record whose level is final,
+    // or that has no parent, or that is already on the way up (a cycle). Then
+    // make the levels final on the way back down.
+    enum class State : uint8_t { OPEN, ON_THE_WAY, FINAL };
+    std::vector<State> state(sites.size(), State::OPEN);
+    std::vector<size_t> way_up;
+    for (size_t record = 0; record < sites.size(); record++) {
+        way_up.clear();
+        for (size_t at = record; at != NO_PARENT && state[at] == State::OPEN; at = parent[at]) {
+            state[at] = State::ON_THE_WAY;
+            way_up.push_back(at);
+        }
+        for (size_t i = way_up.size(); i-- > 0;) {
+            size_t at = way_up[i];
+            if (size_t up = parent[at]; up != NO_PARENT && state[up] == State::FINAL) {
+                sites[at].level = std::max(sites[at].level, sites[up].level + 1);
+            }
+            state[at] = State::FINAL;
+        }
+    }
+}
+
 }
 
 VcfCalls read_vcf_calls(const std::string& path, const GBWTGraph& graph, int threads) {
     VcfCalls calls;
     std::vector<VcfAllele>& alleles = calls.alleles;
     VcfCursor cursor(path, threads);
+    // Hashes stand in for record IDs, so that each record costs 8 to 32 bytes
+    // more. A false match of two IDs is possible but unlikely.
+    std::hash<std::string_view> hash_of;
+    std::vector<std::pair<size_t, size_t>> id_hashes;
+    std::vector<std::optional<size_t>> parent_hashes;
     while (cursor.next()) {
         if (cursor.at_header()) {
             // The column names line ends with the sample names, after FORMAT.
@@ -376,11 +440,16 @@ VcfCalls read_vcf_calls(const std::string& path, const GBWTGraph& graph, int thr
                 fail_record(cursor, "bad INFO/LV");
             }
         }
+        std::string_view id = cursor.column(VcfCursor::ID);
+        if (id != ".") {
+            id_hashes.emplace_back(hash_of(id), calls.sites.size() - 1);
+        }
+        std::optional<std::string_view> parent = cursor.info_value("PS");
+        parent_hashes.push_back(parent ? std::optional<size_t>(hash_of(*parent)) : std::nullopt);
 
         std::vector<std::string_view> walks = alt_walks(cursor, alts.size(), calls.multi_alt_pangenie_alleles);
         // Name a record without an ID by its CHROM:POS, so that the names of
         // its alleles say where they come from.
-        std::string_view id = cursor.column(VcfCursor::ID);
         std::string record_name = (id == "." ? cursor.locus() : std::string(id));
         for (size_t i = 0; i < alts.size(); i++) {
             VcfAllele& allele = alleles.emplace_back();
@@ -394,6 +463,7 @@ VcfCalls read_vcf_calls(const std::string& path, const GBWTGraph& graph, int thr
             }
         }
     }
+    raise_levels_by_parent(calls.sites, id_hashes, parent_hashes);
     return calls;
 }
 

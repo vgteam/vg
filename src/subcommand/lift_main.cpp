@@ -45,7 +45,7 @@ void help_lift(char** argv) {
          << "The ALT alleles of a VCF, with walks in INFO/AT or in PanGenie variant IDs, are" << endl
          << "written back as VCF with INFO/GR (gref placement) and INFO/PC (path" << endl
          << "coordinate). The variants that alleles carry along gref alt contigs follow as" << endl
-         << "records on those contigs. The VCF must be a regular file, plain or compressed." << endl
+         << "records on those contigs. The VCF must be a regular file, plain, gzip or bgzip." << endl
          << endl
          << "options:" << endl
          << "  -u, --tigs FILE         GAF of the tigs that BED features are on, from" << endl
