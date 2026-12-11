@@ -2,9 +2,12 @@
 ///
 /// Unit tests for running another program with its output in files.
 
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 #include "../../src/unittest/catch.hpp"
 #include "../../src/utility.hpp"
@@ -27,6 +30,50 @@ TEST_CASE("A program is found on PATH, or by its path", "[external_program]") {
     REQUIRE(!find_program("vg-no-such-program-here"));
     REQUIRE(!find_program("/no/such/directory/sh"));
     REQUIRE(!find_program(""));
+}
+
+TEST_CASE("A program is ended once its stop flag becomes true, and says it was stopped", "[external_program]") {
+    const string directory = temp_file::create_directory();
+    std::atomic<bool> stop = false;
+    ExternalProgram program{.arguments = {"sleep", "30"}, .directory = directory, .stop = &stop};
+    const auto start = std::chrono::steady_clock::now();
+    std::thread stopper([&stop]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        stop = true;
+    });
+    const ExternalProgramResult result = run_program(program);
+    stopper.join();
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    REQUIRE(!result.ok());
+    REQUIRE(result.stopped);
+    // The program would sleep for 30 seconds; killed, it ends at once.
+    REQUIRE(seconds < 10.0);
+    temp_file::remove(directory);
+}
+
+TEST_CASE("A program whose stop flag is already true is not started", "[external_program]") {
+    const string directory = temp_file::create_directory();
+    std::atomic<bool> stop = true;
+    ExternalProgram program{.arguments = {"sh", "-c", "touch started"}, .directory = directory,
+                            .stop = &stop};
+    const ExternalProgramResult result = run_program(program);
+    REQUIRE(result.stopped);
+    // A started program has its standard output file opened for it before it runs, so the file
+    // is there exactly where the program was started; a program killed at once would leave it.
+    REQUIRE(!std::ifstream(directory + "/" + program.stdout_file));
+    REQUIRE(!std::ifstream(directory + "/started"));
+    temp_file::remove(directory);
+}
+
+TEST_CASE("A program that ends before its stop flag becomes true ends as it would without one", "[external_program]") {
+    const string directory = temp_file::create_directory();
+    std::atomic<bool> never = false;
+    ExternalProgram program{.arguments = {"sh", "-c", "exit 3"}, .directory = directory, .stop = &never};
+    const ExternalProgramResult result = run_program(program);
+    REQUIRE(!result.ok());
+    REQUIRE(!result.stopped);
+    REQUIRE(result.error.rfind("sh: exited with status 3", 0) == 0);
+    temp_file::remove(directory);
 }
 
 TEST_CASE("A program runs in its directory, with its output in files", "[external_program]") {
