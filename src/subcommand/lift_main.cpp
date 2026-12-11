@@ -284,7 +284,11 @@ static vector<GraphFeature> lift_to_graph(vector<BedFeature> bed_features, const
                                           const PathDirectory& paths, const gbwtgraph::GBWTGraph& graph,
                                           const GrefIndex* gref, size_t& skipped) {
     vector<GraphFeature> features(bed_features.size());
-    vector<bool> lifted(bed_features.size(), true);
+    // A flag for each feature that is set if the feature lifts. Each flag is a
+    // byte of its own, so threads can set the flags of different features at
+    // once. A vector<bool> would pack flags into shared words, and concurrent
+    // writes to one word race.
+    vector<uint8_t> lifted(bed_features.size(), 1);
     #pragma omp parallel for schedule(dynamic, 1024)
     for (size_t i = 0; i < bed_features.size(); i++) {
         BedFeature& feature = bed_features[i];
@@ -297,7 +301,7 @@ static vector<GraphFeature> lift_to_graph(vector<BedFeature> bed_features, const
         if (interval.has_value()) {
             features[i] = make_graph_feature(graph, gref, std::move(*interval), std::move(feature.fields));
         } else {
-            lifted[i] = false;
+            lifted[i] = 0;
         }
     }
     skipped = 0;
