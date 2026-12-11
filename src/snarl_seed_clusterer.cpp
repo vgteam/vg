@@ -48,16 +48,13 @@ vector<SnarlDistanceIndexClusterer::Cluster> SnarlDistanceIndexClusterer::cluste
     std::vector<std::vector<size_t>> all_clusters =
         std::get<0>(cluster_seeds_internal(all_seed_caches, read_distance_limit, 0))[0].all_groups();
 
+    // The clusters come ordered by their first seeds.
     std::vector<Cluster> result;
     result.reserve(all_clusters.size());
     for (auto& cluster : all_clusters) {
         result.emplace_back();
         result.back().seeds = std::move(cluster);
     }
-    //TODO: Sorting fixes determinism issues but seems unecessary
-    std::sort(result.begin(), result.end(), [&] (Cluster& cluster1, Cluster& cluster2) {
-        return cluster1.seeds.front() < cluster2.seeds.front();
-    });
 
     return result;
 };
@@ -106,12 +103,9 @@ vector<vector<SnarlDistanceIndexClusterer::Cluster>> SnarlDistanceIndexClusterer
     structures::FlatUnionFind* fragment_union_find = &std::get<1>(union_finds);
 
     std::vector<std::vector<Cluster>> result (all_seeds.size());
-    //Map the old group heads to new indices
-    size_t curr_index = 0;
-    size_t read_num_offset = 0;
-    hash_map<size_t, size_t> old_to_new_cluster_index;
-
+    size_t seed_count = 0;
     for (size_t read_num = 0 ; read_num < read_union_finds->size() ; read_num++) {
+        // The clusters come ordered by their first seeds.
         vector<vector<size_t>> read_clusters = read_union_finds->at(read_num).all_groups();
         result[read_num].reserve(read_clusters.size());
         for (vector<size_t>& cluster : read_clusters) {
@@ -119,23 +113,23 @@ vector<vector<SnarlDistanceIndexClusterer::Cluster>> SnarlDistanceIndexClusterer
             Cluster& curr = result[read_num].back();
             curr.seeds = std::move(cluster);
         }
-    //TODO: Sorting fixes determinism issues but seems unecessary
-        std::sort(result[read_num].begin(), result[read_num].end(), [&] (Cluster& cluster1, Cluster& cluster2) {
-            return cluster1.seeds.front() < cluster2.seeds.front();
-        });
+        seed_count += all_seeds[read_num].size();
     }
+    //Number the fragment clusters in the order their read clusters come in.
+    //For each head in fragment_union_find, this holds the number of its
+    //fragment cluster, or max() if it has none yet.
+    vector<size_t> fragment_cluster_numbers (seed_count, std::numeric_limits<size_t>::max());
+    size_t curr_index = 0;
+    size_t read_num_offset = 0;
     for (size_t read_num = 0 ; read_num < result.size() ; read_num++) {
         for (Cluster& cluster : result[read_num]) {
             size_t fragment_index = read_num_offset + cluster.seeds[0];
             size_t fragment_cluster_head = fragment_union_find->find_group(fragment_index);
-            if (old_to_new_cluster_index.count(fragment_cluster_head) == 0) {
-                old_to_new_cluster_index.emplace(fragment_cluster_head, curr_index);
-                fragment_cluster_head = curr_index;
+            if (fragment_cluster_numbers[fragment_cluster_head] == std::numeric_limits<size_t>::max()) {
+                fragment_cluster_numbers[fragment_cluster_head] = curr_index;
                 curr_index++;
-            } else {
-                fragment_cluster_head = old_to_new_cluster_index[fragment_cluster_head];
             }
-            cluster.fragment = fragment_cluster_head;
+            cluster.fragment = fragment_cluster_numbers[fragment_cluster_head];
         }
         read_num_offset += all_seeds[read_num].size();
     }
@@ -428,11 +422,12 @@ cerr << "Add all seeds to nodes: " << endl;
 
 
                 new_parent = false;
-                if (clustering_problem.net_handle_to_node_problem_index.count(seed.payload.parent_handle) == 0) {
+                auto parent_index = clustering_problem.net_handle_to_node_problem_index.find(seed.payload.parent_handle);
+                if (parent_index == clustering_problem.net_handle_to_node_problem_index.end()) {
                     //If we haven't seen the parent chain before, make a new SnarlTreeNodeProblem for it
                     new_parent = true;
+                    parent_index = clustering_problem.net_handle_to_node_problem_index.emplace(seed.payload.parent_handle, clustering_problem.all_node_problems.size()).first;
                     if (seed.payload.is_trivial_chain ) {
-                        clustering_problem.net_handle_to_node_problem_index.emplace(seed.payload.parent_handle, clustering_problem.all_node_problems.size());
                         clustering_problem.all_node_problems.emplace_back(seed.payload.parent_handle, clustering_problem.all_seeds->size(),
                                                      clustering_problem.seed_count_prefix_sum.back(),
                                                      false, seed.payload.node_length, std::numeric_limits<size_t>::max(), std::numeric_limits<size_t>::max(),
@@ -440,7 +435,6 @@ cerr << "Add all seeds to nodes: " << endl;
                         clustering_problem.all_node_problems.back().is_trivial_chain = true;
                     } else {
                         //The parent is an actual chain
-                        clustering_problem.net_handle_to_node_problem_index.emplace(seed.payload.parent_handle, clustering_problem.all_node_problems.size());
                         clustering_problem.all_node_problems.emplace_back(seed.payload.parent_handle, clustering_problem.all_seeds->size(),
                                                               clustering_problem.seed_count_prefix_sum.back(), distance_index,
                                                               &seed, seed.seed->zipcode.max_depth() - 1);
@@ -469,7 +463,7 @@ cerr << "Add all seeds to nodes: " << endl;
                                                                            : seed.payload.node_length- get_offset(pos);
 
                 //Add this seed to its parent cluster
-                SnarlTreeNodeProblem& parent_problem = clustering_problem.all_node_problems.at(clustering_problem.net_handle_to_node_problem_index.at(seed.payload.parent_handle));
+                SnarlTreeNodeProblem& parent_problem = clustering_problem.all_node_problems.at(parent_index->second);
                 parent_problem.children.emplace_back();
                 parent_problem.children.back().net_handle = seed.payload.node_handle;
                 parent_problem.children.back().seed_indices = {read_num, i};
@@ -534,10 +528,11 @@ cerr << "Add all seeds to nodes: " << endl;
 
                 //Create a new SnarlTreeNodeProblem for this node
                 bool new_node = false;
-                if (clustering_problem.net_handle_to_node_problem_index.count(seed.payload.node_handle) == 0) {
+                auto node_index = clustering_problem.net_handle_to_node_problem_index.find(seed.payload.node_handle);
+                if (node_index == clustering_problem.net_handle_to_node_problem_index.end()) {
                     new_node = true;
-                    clustering_problem.net_handle_to_node_problem_index.emplace(seed.payload.node_handle, 
-                                                                                clustering_problem.all_node_problems.size());
+                    node_index = clustering_problem.net_handle_to_node_problem_index.emplace(seed.payload.node_handle, 
+                                                                                clustering_problem.all_node_problems.size()).first;
                     clustering_problem.all_node_problems.emplace_back(seed.payload.node_handle, clustering_problem.all_seeds->size(),
                                              clustering_problem.seed_count_prefix_sum.back(),
                                              false, seed.payload.node_length, std::numeric_limits<size_t>::max(),
@@ -552,7 +547,7 @@ cerr << "Add all seeds to nodes: " << endl;
                 seed.distance_left = seed.payload.is_reversed != is_rev(pos) ? seed.payload.node_length- get_offset(pos) : get_offset(pos) + 1;
                 seed.distance_right = seed.payload.is_reversed != is_rev(pos) ? get_offset(pos) + 1 : seed.payload.node_length- get_offset(pos);
 
-                SnarlTreeNodeProblem& node_problem = clustering_problem.all_node_problems.at(clustering_problem.net_handle_to_node_problem_index.at(seed.payload.node_handle));
+                SnarlTreeNodeProblem& node_problem = clustering_problem.all_node_problems.at(node_index->second);
 
                 node_problem.children.emplace_back();
                 node_problem.children.back().net_handle = seed.payload.node_handle;
