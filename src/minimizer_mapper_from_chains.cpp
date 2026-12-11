@@ -2060,7 +2060,7 @@ void MinimizerMapper::do_alignment_on_chains(const Alignment& aln, const std::ve
             // Only run this check if this is a new chain
             // Ones used in a larger supplementary-leveraging chain
             // will have already been aligned, and will "overlap" themselves
-            if (chains_used_for_supp.count(processed_num)) {
+            if (!chains_used_for_supp.count(processed_num)) {
                 for (size_t anchor_i = 0; anchor_i < total_anchors; anchor_i++) {
                     size_t seed_num = chains.at(processed_num).anchors.at(anchor_i);
                     // Look at the individual pin points and their associated read-node offset
