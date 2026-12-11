@@ -105,7 +105,7 @@ std::vector<handle_t> parse_walk(std::string_view text, const GBWTGraph& graph) 
         }
         nid_t id = 0;
         if (auto parsed = std::from_chars(text.data() + i + 1, text.data() + j, id);
-            (text[i] != '>' && text[i] != '<') || parsed.ec != std::errc() || parsed.ptr != text.data() + j) {
+            (text[i] != '>' && text[i] != '<') || parsed.ec != std::errc() || parsed.ptr != text.data() + j || id <= 0) {
             throw std::runtime_error("not a walk of node IDs: " + std::string(text));
         }
         if (!graph.has_node(id)) {
