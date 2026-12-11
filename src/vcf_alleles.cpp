@@ -123,8 +123,11 @@ bool is_variant_file(const std::string& path) {
     // file throws that block away, so whoever opens the path next starts in the
     // middle. A VCF has to be a regular file here in any case, since the lift
     // reads it twice.
+    // On macOS, a path under /dev/, such as /dev/stdin, can name a regular file
+    // that every open reads from one shared offset, so probing it moves where
+    // the next reader starts.
     struct stat info;
-    if (stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) {
+    if (path.starts_with("/dev/") || stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) {
         return false;
     }
     htsFile* file = hts_open(path.c_str(), "r");
@@ -145,6 +148,12 @@ VcfCursor::VcfCursor(const std::string& path, int threads) {
     if (format->format == bcf) {
         hts_close(file);
         throw std::runtime_error(path + " is BCF, which vg reads only as VCF");
+    }
+    // htslib reads lines of plain, gzip and bgzip files only, and aborts on
+    // the others, such as xz.
+    if (format->compression != no_compression && format->compression != gzip && format->compression != bgzf) {
+        hts_close(file);
+        throw std::runtime_error(path + " is compressed in a way that vg cannot read; use bgzip or gzip");
     }
     if (format->compression == bgzf && threads > 1) {
         hts_set_threads(file, threads);

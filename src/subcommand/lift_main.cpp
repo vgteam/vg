@@ -211,12 +211,20 @@ static string feature_id(size_t i) {
 /**
  * Return the contents of a text file, plain or compressed, as a stream.
  *
- * @throws std::runtime_error if the file cannot be read.
+ * @throws std::runtime_error if the file cannot be read, with a message that
+ * does not name the file.
  */
 static istringstream read_text_file(const string& path) {
     htsFile* file = hts_open(path.c_str(), "r");
     if (file == nullptr) {
-        throw runtime_error("cannot open " + path);
+        throw runtime_error("cannot open it");
+    }
+    // htslib reads lines of plain, gzip and bgzip files only, and aborts on
+    // the others, such as xz.
+    if (enum htsCompression compression = hts_get_format(file)->compression;
+        compression != no_compression && compression != gzip && compression != bgzf) {
+        hts_close(file);
+        throw runtime_error("compressed in a way that vg cannot read; use bgzip or gzip");
     }
     string text;
     kstring_t line = KS_INITIALIZE;
@@ -227,7 +235,7 @@ static istringstream read_text_file(const string& path) {
     ks_free(&line);
     hts_close(file);
     if (status < -1) {
-        throw runtime_error("cannot read " + path);
+        throw runtime_error("cannot read it");
     }
     return istringstream(text);
 }

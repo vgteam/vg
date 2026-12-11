@@ -8,6 +8,7 @@
 #include <gbwtgraph/utils.h>
 
 #include <algorithm>
+#include <charconv>
 #include <istream>
 #include <limits>
 #include <numeric>
@@ -49,19 +50,16 @@ BedFeature parse_bed_line(const std::string& line, size_t line_number) {
     }
     BedFeature feature;
     feature.sequence = columns[0];
-    try {
-        size_t used_start = 0;
-        size_t used_end = 0;
-        feature.start = std::stoull(columns[1], &used_start);
-        feature.end = std::stoull(columns[2], &used_end);
-        if (used_start != columns[1].size() || used_end != columns[2].size()) {
+    auto parse_coordinate = [&](const std::string& text) {
+        uint64_t value = 0;
+        auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (parsed.ec != std::errc() || parsed.ptr != text.data() + text.size()) {
             fail("bad coordinates");
         }
-    } catch (const std::invalid_argument&) {
-        fail("bad coordinates");
-    } catch (const std::out_of_range&) {
-        fail("bad coordinates");
-    }
+        return value;
+    };
+    feature.start = parse_coordinate(columns[1]);
+    feature.end = parse_coordinate(columns[2]);
     if (feature.start >= feature.end) {
         fail("empty feature");
     }

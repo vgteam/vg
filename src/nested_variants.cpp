@@ -692,6 +692,9 @@ private:
 };
 
 void NestedGenotyper::add_call(size_t record, const VcfCursor& cursor) {
+    if (record >= calls.sites.size()) {
+        throw std::runtime_error("the VCF has more records than when it was read");
+    }
     const VcfSite& site = calls.sites[record];
     bool reads_contig = false;
     for (size_t i = 0; i < site.alt_count; i++) {
