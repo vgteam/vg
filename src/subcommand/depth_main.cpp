@@ -47,8 +47,8 @@ void help_depth(char** argv) {
          << "options:" << endl
          << "packed coverage depth (print 1-based positional depths along path):" << endl
          << "  -k, --pack FILE        supports created from vg pack for given input graph" << endl
-         << "  -d, --count-dels       count deletion edges within the bin" << endl
-         << "                         as covering reference positions" << endl
+         << "  -d, --count-dels       count deletion edges within each bin as covering" << endl
+         << "                         reference positions (needs -b N>1)" << endl
          << "GAM/GAF coverage depth (print <mean> <stddev> for depth):" << endl
          << "  -g, --gam FILE         read alignments from this GAM file ('-' for stdin)" << endl
          << "  -a, --gaf FILE         read alignments from this GAF file ('-' for stdin)" << endl
@@ -73,6 +73,7 @@ void help_depth(char** argv) {
          << "  -P, --paths-by STR     select the paths with the given name prefix" << endl        
          << "  -b, --bin-size N       bin size (in bases) [" << DEFAULT_BIN_SIZE << "]" << endl
          << "                         2 extra columns printed when N>1: bin-end-pos & stddev" << endl
+         << "                         (bin start and end are 1-based and inclusive)" << endl
          << "  -m, --min-coverage N   ignore nodes with less than N coverage depth "
                                   << "[" << DEFAULT_MIN_COVERAGE << "]" << endl
          << "  -t, --threads N        number of threads to use [all available]" << endl
@@ -301,8 +302,8 @@ int main_depth(int argc, char** argv) {
     string gam_filename;
     string gaf_filename;
     size_t max_nodes = DEFAULT_MAX_NODES;
-    int random_seed = time(NULL);
-    const int initial_random_seed = random_seed;
+    size_t random_seed = time(NULL);
+    const size_t initial_random_seed = random_seed;
     size_t min_mapq = 0;
     bool count_cycles = false;
 
@@ -428,6 +429,10 @@ int main_depth(int argc, char** argv) {
     if (pack_filename.empty() && count_dels) {
         logger.error() << "--count-dels requires a pack file" << endl;
     }
+    if (count_dels && bin_size <= 1) {
+        // Deletion edges are only counted when depth is averaged over bins.
+        logger.error() << "--count-dels requires a --bin-size greater than 1" << endl;
+    }
     if (gam_filename.empty() && gaf_filename.empty()) {
         if (max_nodes != DEFAULT_MAX_NODES || random_seed != initial_random_seed
             || min_mapq != DEFAULT_MIN_MAPQ) {
@@ -478,8 +483,10 @@ int main_depth(int argc, char** argv) {
             packer->load_from_file(pack_filename);
         }
 
-        // we want our paths sorted by the subpath parse so the output is sorted
-        map<pair<string, int64_t>, string> ref_paths;
+        // The selected paths, as (base name, subrange start or 0 for a full path, full name).
+        // The set sorts the output by base name, then by start. The full name tells apart
+        // paths with the same base name and start, such as x and x[0-8], so each is reported.
+        set<tuple<string, size_t, string>> ref_paths;
         unordered_set<string> base_path_set;
         
         auto select_path = [&](const path_handle_t& path_handle) {
@@ -502,9 +509,7 @@ int main_depth(int argc, char** argv) {
                     }
                 }
                 if (use_it) {
-                    auto coord = make_pair(base_name, subrange == PathMetadata::NO_SUBRANGE ? 0 : subrange.first);
-                    assert(!ref_paths.count(coord));
-                    ref_paths[coord] = path_name;
+                    ref_paths.emplace(base_name, subrange == PathMetadata::NO_SUBRANGE ? 0 : subrange.first, path_name);
                 }
         };
 
@@ -528,15 +533,12 @@ int main_depth(int argc, char** argv) {
             }
         }
 
-        // Flatten ref_paths into a vector so we can OpenMP over indices.  The
-        // map already orders entries by (base_name, subpath_offset); preserve
-        // that ordering for deterministic output.
+        // Flatten ref_paths into a vector so OpenMP can loop over indices.
+        // Keep the set's order, so the output is sorted by base name and start.
         vector<tuple<string, string, size_t>> ordered_paths;
         ordered_paths.reserve(ref_paths.size());
-        for (const auto& ref_coord_path : ref_paths) {
-            ordered_paths.emplace_back(ref_coord_path.first.first,
-                                       ref_coord_path.second,
-                                       ref_coord_path.first.second);
+        for (const auto& [base_name, subpath_offset, path_name] : ref_paths) {
+            ordered_paths.emplace_back(base_name, path_name, subpath_offset);
         }
 
         // Outer parallelism is across paths.  The binned depth helpers have
@@ -575,7 +577,10 @@ int main_depth(int argc, char** argv) {
                 for (auto& bin_cov : binned_depth) {
                     // bins can be nan if min_coverage filters everything out.  just skip
                     if (!isnan(get<3>(bin_cov))) {
-                        buf << base_path << "\t" << (get<0>(bin_cov) + 1 + subpath_offset)<< "\t" << (get<1>(bin_cov) + 1 + subpath_offset) << "\t" << get<2>(bin_cov)
+                        // A bin covers 0-based offsets [start, end) on ref_path. Print them as 1-based
+                        // positions start + 1 to end, inclusive, on the base path, which ref_path
+                        // starts subpath_offset bases into.
+                        buf << base_path << "\t" << (get<0>(bin_cov) + 1 + subpath_offset)<< "\t" << (get<1>(bin_cov) + subpath_offset) << "\t" << get<2>(bin_cov)
                             << "\t" << sqrt(get<3>(bin_cov)) << "\n";
                     }
                 }

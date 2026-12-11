@@ -7,7 +7,7 @@ PATH=../bin:$PATH # for vg
 
 export LC_ALL="C" # force a consistent sort order
 
-plan tests 32
+plan tests 42
 
 is $(vg construct -r small/x.fa -v small/x.vcf.gz | vg mod -k x - | vg view - | grep "^P" | cut -f 3 | grep -o "[0-9]\+" |  wc -l) \
     $(vg construct -r small/x.fa -v small/x.vcf.gz | vg mod -k x - | vg view - | grep "^S" | wc -l) \
@@ -96,3 +96,20 @@ is "$(vg stats x.sample.vg -l | cut -f 2)" "1041" "subsetting a flat-alleles gra
 rm -f x.vg x.sample.vg 
 
 is $(vg mod -M 5 jumble/j.vg|  vg stats -s - | wc -l) 7 "removal of high-degree nodes results in the expected number of subgraphs"
+
+vg mod --collapse-affixes -z ref graphs/affixes.gfa >affixes.vg 2>affixes.log
+vg validate affixes.vg
+is $? 0 "collapsing affixes produces a valid graph"
+is "$(grep -o 'collapsed [0-9]* shared affixes' affixes.log)" "collapsed 5 shared affixes" "collapsing affixes finds the shared prefixes and suffixes"
+is "$(vg stats -l affixes.vg | cut -f 2)" "$(( $(vg stats -l graphs/affixes.gfa | cut -f 2) - 12 ))" "collapsing affixes removes the shared sequence"
+is "$(vg paths -F -x affixes.vg | paste - - | sort | md5sum)" "$(vg paths -F -x graphs/affixes.gfa | paste - - | sort | md5sum)" "collapsing affixes keeps every path's sequence"
+is "$(vg paths -X -Q ref -x affixes.vg | vg view -a - | jq -c '.path.mapping[] | [.position.node_id, .position.is_reverse, .edit[0].from_length]' | md5sum)" "$(vg paths -X -Q ref -x graphs/affixes.gfa | vg view -a - | jq -c '.path.mapping[] | [.position.node_id, .position.is_reverse, .edit[0].from_length]' | md5sum)" "collapsing affixes leaves the nodes of the -z path alone"
+vg mod --collapse-affixes -z ref affixes.vg >affixes.again.vg 2>affixes.log
+is "$(grep -o 'collapsed [0-9]* shared affixes' affixes.log)" "collapsed 0 shared affixes" "collapsing affixes again finds nothing to collapse"
+is "$(vg view affixes.again.vg | sort | md5sum)" "$(vg view affixes.vg | sort | md5sum)" "collapsing affixes again changes nothing"
+is "$(vg mod --collapse-affixes -z ref graphs/affixes.gfa 2>/dev/null | vg view - | sort | md5sum)" "$(vg view affixes.vg | sort | md5sum)" "collapsing affixes makes the same graph each time"
+vg mod --collapse-affixes -z ref -u graphs/affixes.gfa >affixes.vg 2>/dev/null
+vg validate affixes.vg
+is $? 0 "collapsing affixes and then unchopping produces a valid graph"
+is "$(vg paths -F -x affixes.vg | paste - - | sort | md5sum)" "$(vg paths -F -x graphs/affixes.gfa | paste - - | sort | md5sum)" "collapsing affixes and then unchopping keeps every path's sequence"
+rm -f affixes.vg affixes.again.vg affixes.log

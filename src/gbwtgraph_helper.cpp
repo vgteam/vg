@@ -79,7 +79,7 @@ gbwtgraph::GFAParsingParameters get_best_gbwtgraph_gfa_parsing_parameters() {
     return parameters;
 }
 
-void load_gbwtgraph(gbwtgraph::GBWTGraph& graph, const std::string& filename, bool show_progress) {
+void load_gbwtgraph(gbwtgraph::GBWTGraph& graph, gbwt::GBWT& index, const std::string& filename, bool show_progress) {
     if (show_progress) {
         std::cerr << "Loading GBWTGraph from " << filename << std::endl;
     }
@@ -91,7 +91,7 @@ void load_gbwtgraph(gbwtgraph::GBWTGraph& graph, const std::string& filename, bo
             throw sdsl::simple_sds::CannotOpenFile(filename, false);
         }
         in.exceptions(std::ifstream::badbit | std::ifstream::failbit | std::ifstream::eofbit);
-        graph.deserialize(in);
+        graph.simple_sds_load(in, index);
         in.close();
     } catch (const std::runtime_error& e) {
         std::cerr << "error: [load_gbwtgraph()] cannot load GBWTGraph " << filename << ": " << e.what() << std::endl;
@@ -130,8 +130,7 @@ void load_gbz(gbwt::GBWT& index, gbwtgraph::GBWTGraph& graph, const std::string&
 void load_gbz(gbwtgraph::GBZ& gbz, const std::string& gbwt_name, const std::string& graph_name, bool show_progress) {
     gbz = gbwtgraph::GBZ();
     load_gbwt(gbz.index, gbwt_name, show_progress);
-    load_gbwtgraph(gbz.graph, graph_name, show_progress);
-    gbz.graph.set_gbwt(gbz.index); // We know the GBWT index corresponding to the graph.
+    load_gbwtgraph(gbz.graph, gbz.index, graph_name, show_progress);
 }
 
 void load_minimizer(gbwtgraph::DefaultMinimizerIndex& index, const std::string& filename, bool show_progress) {
@@ -158,16 +157,8 @@ void save_gbwtgraph(const gbwtgraph::GBWTGraph& graph, const std::string& filena
     if (show_progress) {
         std::cerr << "Saving GBWTGraph to " << filename << std::endl;
     }
-
-    // This mimics Simple-SDS serialization.
     try {
-        std::ofstream out(filename, std::ios_base::binary);
-        if (!out) {
-            throw sdsl::simple_sds::CannotOpenFile(filename, true);
-        }
-        out.exceptions(std::ofstream::badbit | std::ofstream::failbit);
-        graph.serialize(out);
-        out.close();
+        sdsl::simple_sds::serialize_to(graph, filename);
     } catch (const std::runtime_error& e) {
         std::cerr << "error: [save_gbwtgraph()] cannot save GBWTGraph to " << filename << ": " << e.what() << std::endl;
         std::exit(EXIT_FAILURE);

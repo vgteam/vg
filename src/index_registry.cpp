@@ -38,6 +38,7 @@
 #include <gcsa/gcsa.h>
 #include <gcsa/algorithms.h>
 #include <Fasta.h>
+#include <htslib/hts.h>
 #include <htslib/tbx.h>
 
 #include "vg.hpp"
@@ -409,6 +410,28 @@ static void init_in_out(fstream& strm, const string& name) {
     }
 }
 
+/// Return the KMC input format flag for a read file.
+/// Exit with an error if KMC cannot read the file.
+static string find_kmc_format(const string& filepath) {
+    htsFormat format = detect_file_format(context, filepath);
+    bool readable_compression = format.compression == no_compression
+        || format.compression == gzip || format.compression == bgzf;
+    if (readable_compression && format.format == fasta_format) {
+        // Use -fm for normal, multi-line FASTA
+        return "-fm";
+    }
+    if (readable_compression && format.format == fastq_format) {
+        return "-fq";
+    }
+    char* description_buffer = hts_format_description(&format);
+    string description = description_buffer;
+    free(description_buffer);
+    error(context) << "Cannot count k-mers from " << filepath << ", which is " << description
+                   << "; KMC needs plain or gzipped FASTA or FASTQ" << endl;
+    // error() exits, so this is unreachable.
+    return "";
+}
+
 static auto init_mutable_graph() -> unique_ptr<MutablePathDeletableHandleGraph> {
     unique_ptr<MutablePathDeletableHandleGraph> graph;
     switch (IndexingParameters::mut_graph_impl) {
@@ -585,6 +608,7 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
     registry.register_index("Insertion Sequence FASTA", "insertions.fasta");
     registry.register_index("Reference GFA", "gfa");
     registry.register_index("Reference GFA w/ Haplotypes", "haplo.gfa");
+    registry.register_index("External Sequence FASTA", "ext.fasta");
     registry.register_index("GTF/GFF", "gff");
     registry.register_index("Haplotype GTF/GFF", "haplo.gff");
     
@@ -637,6 +661,8 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
     registry.register_index("Haplotype-Sampled GBZ", "sampled.gbz");
     registry.register_index("Top Level Chain Distance Index", "tcdist");
     registry.register_index("r Index", "ri");
+    // Read files given for haplotype sampling. Each may be FASTA or FASTQ,
+    // gzipped or not.
     registry.register_index("FASTQ", "fastq");
     registry.register_index("Haplotype Index", "hapl");
     registry.register_index("KFF Kmer Counts", "kff");
@@ -1891,7 +1917,7 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
     });
         
     // meta-recipe for creating a VG and its segment space from a GFA
-    auto construct_from_gfa = [&](const vector<const IndexFile*>& inputs,
+    auto construct_from_gfa = [](const vector<const IndexFile*>& inputs,
                                   const IndexingPlan* plan,
                                   const IndexGroup& constructing) {
         
@@ -2275,7 +2301,7 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
         return construct_with_constructor(inputs, plan, constructing, true, false, true);
     });
     registry.register_recipe({"MaxNodeID", "NamedNodeBackTranslation", "VG"}, {"Reference GFA"},
-                             [&](const vector<const IndexFile*>& inputs,
+                             [=](const vector<const IndexFile*>& inputs,
                                  const IndexingPlan* plan,
                                  AliasGraph& alias_graph,
                                  const IndexGroup& constructing) {
@@ -4131,21 +4157,11 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
     // General GBZ Recipes
     ////////////////////////////////////
 
-    registry.register_recipe({"GBZ"}, {"Reference GFA w/ Haplotypes"},
-                             [](const vector<const IndexFile*>& inputs,
-                                const IndexingPlan* plan,
-                                AliasGraph& alias_graph,
-                                const IndexGroup& constructing) {
-        if (IndexingParameters::verbosity != IndexingParameters::None) {
-            info(context) << "Constructing a GBZ from GFA input." << endl;
-        }
-        
-        assert(inputs.size() == 1);
-        if (inputs[0]->get_filenames().size() != 1) {
-            error(context) << "Graph construction does not support multiple GFAs at this time." << endl;
-        }
-        auto gfa_filename = inputs[0]->get_filenames().front();
-        
+    // Meta-recipe for building a GBZ from a GFA with haplotypes.
+    auto build_gbz_from_gfa = [](
+        const std::string& gfa_filename, const std::string* ext_fasta_filename,
+        const IndexingPlan* plan, const IndexGroup& constructing
+    ) {
         assert(constructing.size() == 1);
         vector<vector<string>> all_outputs(constructing.size());
         auto gbz_output = *constructing.begin();
@@ -4158,10 +4174,14 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
         // but it would be kind of a pain to update it like we do the global param
         params.batch_size = IndexingParameters::gbwt_insert_batch_size;
         params.sample_interval = IndexingParameters::gbwt_sampling_interval;
-        params.max_node_length = IndexingParameters::max_node_size;
+        if (ext_fasta_filename) {
+            // This path assumes that long nodes have already been chopped during deduplication.
+            params.fasta_file = *ext_fasta_filename;
+        } else {
+            params.max_node_length = IndexingParameters::max_node_size;
+        }
         // TODO: Here we assume that the GFA file contains 100 haplotypes. If there are more,
-        // we could safely launch more jobs. Using 600 as the divisor would be a better
-        // estimate of the number of segments, but we chop long segments to 32 bp nodes.
+        // we could safely launch more jobs.
         params.parallel_jobs = guess_parallel_gbwt_jobs(
             std::max(get_file_size(gfa_filename) / 300, std::int64_t(1)),
             100,
@@ -4180,10 +4200,58 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
         
         // convert sequences into GBZ and save
         gbwtgraph::GBZ gbz(gbwt_index, seq_source);
-        save_gbz(gbz, output_name, IndexingParameters::verbosity == IndexingParameters::Debug);
+        if (ext_fasta_filename) {
+            // We need to use a recent enough GBZ version to support deduplicated sequences.
+            std::uint32_t gbz_version = std::max(gbwtgraph::GBZ::Header::DEDUP_SEQUENCES_VERSION, gbwtgraph::GBZ::Header::DEFAULT_VERSION);
+            save_gbz_version(gbz, output_name, gbz_version, IndexingParameters::verbosity == IndexingParameters::Debug);
+        } else {
+            save_gbz(gbz, output_name, IndexingParameters::verbosity == IndexingParameters::Debug);
+        }
         
         output_names.push_back(output_name);
         return all_outputs;
+    };
+
+    // Build a GBZ from a GFA file with deduplicated sequences in an external FASTA file.
+    registry.register_recipe({"GBZ"}, {"External Sequence FASTA", "Reference GFA w/ Haplotypes"},
+                             [=](const vector<const IndexFile*>& inputs,
+                                const IndexingPlan* plan,
+                                AliasGraph&,
+                                const IndexGroup& constructing) {
+        if (IndexingParameters::verbosity != IndexingParameters::None) {
+            info(context) << "Constructing a GBZ from GFA input with external sequences." << endl;
+        }
+
+        assert(inputs.size() == 2);
+        if (inputs[1]->get_filenames().size() != 1) {
+            error(context) << "Graph construction does not support multiple GFAs at this time." << endl;
+        }
+        if (inputs[0]->get_filenames().size() != 1) {
+            error(context) << "Graph construction does not support multiple external FASTA files at this time." << endl;
+        }
+        auto gfa_filename = inputs[1]->get_filenames().front();
+        auto fasta_filename = inputs[0]->get_filenames().front();
+
+        return build_gbz_from_gfa(gfa_filename, &fasta_filename, plan, constructing);
+    });
+
+    // Build a GBZ from a GFA file.
+    registry.register_recipe({"GBZ"}, {"Reference GFA w/ Haplotypes"},
+                             [=](const vector<const IndexFile*>& inputs,
+                                const IndexingPlan* plan,
+                                AliasGraph&,
+                                const IndexGroup& constructing) {
+        if (IndexingParameters::verbosity != IndexingParameters::None) {
+            info(context) << "Constructing a GBZ from GFA input." << endl;
+        }
+
+        assert(inputs.size() == 1);
+        if (inputs[0]->get_filenames().size() != 1) {
+            error(context) << "Graph construction does not support multiple GFAs at this time." << endl;
+        }
+        auto gfa_filename = inputs[0]->get_filenames().front();
+
+        return build_gbz_from_gfa(gfa_filename, nullptr, plan, constructing);
     });
 
     ////////////////////////////////////
@@ -4418,6 +4486,20 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
         // Create a temp directory for kmc intermediate files.
         string tmp_dir = temp_file::create_directory();
 
+        // Find the format of the reads to tell KMC. KMC takes one format for
+        // all its inputs.
+        // TODO: Add recipes that convert reads vg can read but KMC cannot,
+        // such as a mix of FASTA and FASTQ files, into a form KMC takes. That
+        // is a lot of fiddly work in the recipe system, so for now we just
+        // fail.
+        string kmc_format = find_kmc_format(fastq_filenames.front());
+        for (size_t i = 1; i < fastq_filenames.size(); i++) {
+            if (find_kmc_format(fastq_filenames[i]) != kmc_format) {
+                error(context) << "Cannot count k-mers from a mix of FASTA and FASTQ read files: "
+                               << fastq_filenames.front() << " and " << fastq_filenames[i] << " differ" << endl;
+            }
+        }
+
         // Total up the read file size in bytes
         std::uintmax_t total_read_bytes = 0;
 
@@ -4475,7 +4557,8 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
             "-k" + to_string(IndexingParameters::haplotype_sampling_minimizer_k),
             "-m128",
             "-okff",
-            "-hp"
+            "-hp",
+            kmc_format
         };
 
         if (kmc_gb != std::numeric_limits<size_t>::max()) {
@@ -4579,7 +4662,7 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
     // faster than loading it from a network drive.
     registry.register_recipe(
         {"Short Read Minimizers", "Short Read Zipcodes"}, {"Giraffe Distance Index", "Giraffe GBZ"},
-        [&](const vector<const IndexFile*>& inputs, const IndexingPlan* plan, AliasGraph& alias_graph, const IndexGroup& constructing) {
+        [](const vector<const IndexFile*>& inputs, const IndexingPlan* plan, AliasGraph& alias_graph, const IndexGroup& constructing) {
             MinimizerIndexParameters params;
             params.minimizers(IndexingParameters::short_read_minimizer_k, IndexingParameters::short_read_minimizer_w)
                 .weighted(IndexingParameters::short_read_minimizer_W, IndexingParameters::minimizer_downweight_threshold)
@@ -4590,7 +4673,7 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
 
     registry.register_recipe(
         {"Long Read Minimizers", "Long Read Zipcodes"}, {"Giraffe Distance Index", "Giraffe GBZ"},
-        [&](const vector<const IndexFile*>& inputs, const IndexingPlan* plan, AliasGraph& alias_graph, const IndexGroup& constructing) {
+        [](const vector<const IndexFile*>& inputs, const IndexingPlan* plan, AliasGraph& alias_graph, const IndexGroup& constructing) {
             MinimizerIndexParameters params;
             params.minimizers(IndexingParameters::long_read_minimizer_k, IndexingParameters::long_read_minimizer_w)
                 .weighted(IndexingParameters::long_read_minimizer_W, IndexingParameters::minimizer_downweight_threshold)
