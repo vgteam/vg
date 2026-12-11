@@ -96,6 +96,8 @@ Public Member Functions</h2></td></tr>
 <tr class="separator:a06515da9cae0f155fc8c73244e2647bf"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a35db923d0ef21b5a86a2484dd02cbd06"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1GrefCover.html#a35db923d0ef21b5a86a2484dd02cbd06">set_verbose</a> (bool <a class="el" href="classvg_1_1GrefCover.html#a113a0d7dfb10a0126d95816681364f4f">verbose</a>)</td></tr>
 <tr class="separator:a35db923d0ef21b5a86a2484dd02cbd06"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a10532b1feed3d1084dc6471ffd52f153"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1GrefCover.html#a10532b1feed3d1084dc6471ffd52f153">set_excluded_samples</a> (const unordered_set&lt; string &gt; &amp;samples)</td></tr>
+<tr class="separator:a10532b1feed3d1084dc6471ffd52f153"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:af93220e9a06d2d05aa1e470b988788a5"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1GrefCover.html#af93220e9a06d2d05aa1e470b988788a5">enforce_top_level_anchoring</a> (const bdsg::SnarlDistanceIndex &amp;distance_index)</td></tr>
 <tr class="separator:af93220e9a06d2d05aa1e470b988788a5"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a70a4d2c624186ae173e0c0182940ee09"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1GrefCover.html#a70a4d2c624186ae173e0c0182940ee09">assign_top_level_snarls</a> (const bdsg::SnarlDistanceIndex &amp;distance_index)</td></tr>
@@ -180,6 +182,8 @@ Protected Attributes</h2></td></tr>
 <tr class="separator:ab2664e44416a71b9725f8149cb44f4bf"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a113a0d7dfb10a0126d95816681364f4f"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1GrefCover.html#a113a0d7dfb10a0126d95816681364f4f">verbose</a> = false</td></tr>
 <tr class="separator:a113a0d7dfb10a0126d95816681364f4f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:af624a185963ddcfd017a84f2ded14773"><td class="memItemLeft" align="right" valign="top">unordered_set&lt; string &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1GrefCover.html#af624a185963ddcfd017a84f2ded14773">excluded_samples</a></td></tr>
+<tr class="separator:af624a185963ddcfd017a84f2ded14773"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <h2 class="groupheader">Member Function Documentation</h2>
 <a id="acd39de959af583dc13c805e778427853"></a>
@@ -784,6 +788,24 @@ Protected Attributes</h2></td></tr>
 
 </div>
 </div>
+<a id="a10532b1feed3d1084dc6471ffd52f153"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a10532b1feed3d1084dc6471ffd52f153">&#9670;&nbsp;</a></span>set_excluded_samples()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void vg::GrefCover::set_excluded_samples </td>
+          <td>(</td>
+          <td class="paramtype">const unordered_set&lt; string &gt; &amp;&#160;</td>
+          <td class="paramname"><em>samples</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+</div>
+</div>
 <a id="a35db923d0ef21b5a86a2484dd02cbd06"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a35db923d0ef21b5a86a2484dd02cbd06">&#9670;&nbsp;</a></span>set_verbose()</h2>
 
@@ -927,6 +949,28 @@ Protected Attributes</h2></td></tr>
       <table class="memname">
         <tr>
           <td class="memname">unordered_set&lt;<a class="el" href="namespacevg.html#a26f660292f00451f15d1c95d9b8c6ffb">nid_t</a>&gt; vg::GrefCover::excluded_nodes</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">protected</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+</div>
+</div>
+<a id="af624a185963ddcfd017a84f2ded14773"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#af624a185963ddcfd017a84f2ded14773">&#9670;&nbsp;</a></span>excluded_samples</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">unordered_set&lt;string&gt; vg::GrefCover::excluded_samples</td>
         </tr>
       </table>
   </td>
