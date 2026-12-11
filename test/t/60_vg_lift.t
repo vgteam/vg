@@ -7,7 +7,7 @@ PATH=../bin:$PATH # for vg
 
 export LC_ALL="C" # force a consistent sort order
 
-plan tests 60
+plan tests 61
 
 # A triallelic SNP with the haplotypes stored as W lines at offset 1000 of contig c,
 # as Minigraph-Cactus stores haplotype fragments
@@ -114,6 +114,14 @@ is "$(for options in '-Q s' '-m 0.9' '-b'; do vg lift $options lift.gbz lift.pat
 printf 's#1#c\t10\t20\tbefore\n' > lift.outside.bed
 vg lift lift.gbz lift.outside.bed 2>&1 > /dev/null | grep -q "1 features on paths are not within one fragment"
 is $? 0 "a feature outside the fragments of its path is skipped with a warning"
+
+# Two fragments of contig c that overlap: the whole contig, and bases 40 to 161 with another
+# allele of the SNP. Both hold the first feature. The second one ends past the later fragment.
+{ awk '$1 != "P" || $2 !~ /^hap/' nesting/core_snp_in_flanks.gfa
+  printf 'W\ts\t1\tc\t0\t201\t>1>2>4>6>7\nW\ts\t1\tc\t40\t161\t>2>5>6\n'; } > lift.overlap.gfa
+vg gbwt -G lift.overlap.gfa --gbz-format -g lift.overlap.gbz
+printf 's#1#c\t90\t110\tboth\ns#1#c\t90\t180\tfirst\n' > lift.overlap.bed
+is "$(vg lift lift.overlap.gbz lift.overlap.bed 2>&1 | cut -f 6 | tr '\n' ' ')" ">2>4>6 >2>4>6>7 " "a feature on overlapping fragments of a path lifts from the first one that holds it"
 
 # A 50 bp insertion on the haplotypes, after base 70 of x
 vg gbwt -G nesting/core_ins50.gfa --gbz-format -g lift.ins.gbz
@@ -335,6 +343,7 @@ rm -f lift.nest.gfa lift.nest.gref.vg lift.nest.gref.gfa lift.nest.gbz lift.nest
 rm -f lift.cycle.gref.vg lift.cycle.gref.gfa lift.cycle.gbz lift.cycle.vcf
 
 rm -f lift.paths.bed lift.paths.exact.bed lift.paths.lift.bed lift.paths.blocks.bed lift.outside.bed
+rm -f lift.overlap.gfa lift.overlap.gbz lift.overlap.bed
 rm -f lift.ins.gbz lift.ins.bed lift.ins.blocks.bed lift.ins.lift.bed lift.ins.tigs.gaf
 rm -f lift.names.input.bed lift.names.bed lift.names.gaf lift.names.err lift.tigs.noheader.gaf lift.shared.bed
 

@@ -203,7 +203,9 @@ public:
     /// Return true if the directory has fragments of the named path.
     bool has_path(const std::string& name) const;
     /// Return bases [start, end) of the named full path, or nothing if no
-    /// fragment holds them all. Requires start < end.
+    /// fragment holds them all. If several fragments hold them, take the walk
+    /// from the one that starts first, or from the first in GBWT path order if
+    /// they start together. Requires start < end.
     std::optional<WalkInterval> interval(const std::string& name, uint64_t start, uint64_t end) const;
 
 private:
@@ -211,8 +213,12 @@ private:
         /// Where the fragment starts on the full path.
         uint64_t start;
         PathSteps steps;
+        /// The largest end, on the full path, of this fragment and of the
+        /// fragments sorted before it.
+        uint64_t max_end = 0;
     };
-    /// The fragments of each path, by name, sorted by start.
+    /// The fragments of each path, by name, sorted by start. Fragments with
+    /// the same start are in GBWT path order.
     std::unordered_map<std::string, std::vector<Fragment>> fragments;
 };
 

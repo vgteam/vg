@@ -251,9 +251,14 @@ PathDirectory::PathDirectory(const gbwtgraph::GBZ& gbz, const std::function<bool
         }
     });
     for (auto& [name, path_fragments] : fragments) {
-        std::sort(path_fragments.begin(), path_fragments.end(), [](const Fragment& a, const Fragment& b) {
+        std::stable_sort(path_fragments.begin(), path_fragments.end(), [](const Fragment& a, const Fragment& b) {
             return a.start < b.start;
         });
+        uint64_t max_end = 0;
+        for (Fragment& fragment : path_fragments) {
+            max_end = std::max(max_end, fragment.start + fragment.steps.length());
+            fragment.max_end = max_end;
+        }
     }
 }
 
@@ -266,12 +271,27 @@ std::optional<WalkInterval> PathDirectory::interval(const std::string& name, uin
     if (found == fragments.end()) {
         return std::nullopt;
     }
-    for (const Fragment& fragment : found->second) {
-        if (fragment.start <= start && end <= fragment.start + fragment.steps.length()) {
-            return fragment.steps.interval(start - fragment.start, end - fragment.start);
+    const std::vector<Fragment>& path_fragments = found->second;
+    // Find the first fragment that starts after the first base. Only the
+    // fragments before it can hold the bases.
+    auto after = std::upper_bound(path_fragments.begin(), path_fragments.end(), start,
+                                  [](uint64_t coord, const Fragment& fragment) { return coord < fragment.start; });
+    // Step back through them while the current fragment or one before it
+    // ends at or past the end of the bases. No fragment further back can hold
+    // them. Each fragment that holds the bases becomes the holder, so the
+    // holder at the end is the first such fragment in the order. The
+    // fragments of a path rarely overlap, so this usually checks one fragment.
+    const Fragment* holder = nullptr;
+    for (auto fragment = after; fragment != path_fragments.begin() && std::prev(fragment)->max_end >= end; --fragment) {
+        const Fragment& candidate = *std::prev(fragment);
+        if (end <= candidate.start + candidate.steps.length()) {
+            holder = &candidate;
         }
     }
-    return std::nullopt;
+    if (holder == nullptr) {
+        return std::nullopt;
+    }
+    return holder->steps.interval(start - holder->start, end - holder->start);
 }
 
 //------------------------------------------------------------------------------
