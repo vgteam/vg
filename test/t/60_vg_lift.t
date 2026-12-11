@@ -7,19 +7,11 @@ PATH=../bin:$PATH # for vg
 
 export LC_ALL="C" # force a consistent sort order
 
-plan tests 70
+plan tests 71
 
 # A triallelic SNP with the haplotypes stored as W lines at offset 1000 of contig c,
 # as Minigraph-Cactus stores haplotype fragments
-awk -v OFS='\t' '$1 == "P" && $2 ~ /^hap/ {
-    n = split($3, steps, ",")
-    walk = ""
-    for (i = 1; i <= n; i++) {
-        walk = walk (substr(steps[i], length(steps[i])) == "+" ? ">" : "<") substr(steps[i], 1, length(steps[i]) - 1)
-    }
-    print "W", "s", ($2 == "hapA" ? 1 : 2), "c", 1000, 1201, walk
-    next
-} { print }' nesting/core_snp_in_flanks.gfa > lift.gfa
+{ grep -v $'^P\thap' nesting/core_snp_in_flanks.gfa; printf 'W\ts\t1\tc\t1000\t1201\t>1>2>4>6>7\nW\ts\t2\tc\t1000\t1201\t>1>2>5>6>7\n'; } > lift.gfa
 vg paths -x lift.gfa -Q x --compute-gref > lift.gref.vg
 vg convert -f lift.gref.vg > lift.gref.gfa
 vg gbwt -G lift.gref.gfa --gbz-format -g lift.gbz
@@ -121,7 +113,14 @@ is $? 0 "a feature outside the fragments of its path is skipped with a warning"
   printf 'W\ts\t1\tc\t0\t201\t>1>2>4>6>7\nW\ts\t1\tc\t40\t161\t>2>5>6\n'; } > lift.overlap.gfa
 vg gbwt -G lift.overlap.gfa --gbz-format -g lift.overlap.gbz
 printf 's#1#c\t90\t110\tboth\ns#1#c\t90\t180\tfirst\n' > lift.overlap.bed
-is "$(vg lift lift.overlap.gbz lift.overlap.bed 2>&1 | cut -f 6 | tr '\n' ' ')" ">2>4>6 >2>4>6>7 " "a feature on overlapping fragments of a path lifts from the first one that holds it"
+is "$(vg lift lift.overlap.gbz lift.overlap.bed 2> /dev/null | cut -f 6 | tr '\n' ' ')" ">2>4>6 >2>4>6>7 " "a feature on overlapping fragments of a path lifts from the first one that holds it"
+
+# Two fragments of contig c with a gap between them: nodes 1 and 2 at 0 to 100, and nodes 6 and
+# 7 at 500 to 600. A feature in each lifts; one across the gap does not.
+{ grep -v $'^P\thap' nesting/core_snp_in_flanks.gfa; printf 'W\ts\t1\tc\t0\t100\t>1>2\nW\ts\t1\tc\t500\t600\t>6>7\n'; } > lift.gap.gfa
+vg gbwt -G lift.gap.gfa --gbz-format -g lift.gap.gbz
+printf 's#1#c\t10\t20\ns#1#c\t520\t530\ns#1#c\t90\t510\n' > lift.gap.bed
+is "$(vg lift lift.gap.gbz lift.gap.bed 2> /dev/null | cut -f 6 | tr '\n' ' ')" ">1 >6 " "a feature lifts from the fragment of its path that holds it, and not across a gap between fragments"
 
 # A 50 bp insertion on the haplotypes, after base 70 of x
 vg gbwt -G nesting/core_ins50.gfa --gbz-format -g lift.ins.gbz
@@ -142,15 +141,7 @@ is $? 0 "tigs of another graph are rejected"
 
 # VCF input: the 50 bp insertion as a gref alt path, with the haplotypes as W lines at
 # offset 1000 of contig c. Haplotype 2 has a SNP at the last base of the insertion.
-awk -v OFS='\t' '$1 == "P" && $2 ~ /^hap/ {
-    n = split($3, steps, ",")
-    walk = ""
-    for (i = 1; i <= n; i++) {
-        walk = walk (substr(steps[i], length(steps[i])) == "+" ? ">" : "<") substr(steps[i], 1, length(steps[i]) - 1)
-    }
-    print "W", "s", ($2 == "hapA" ? 1 : 2), "c", 1000, 1190, walk
-    next
-} { print }' nesting/core_ins50.gfa > lift.vcf.gfa
+{ grep -v $'^P\thap' nesting/core_ins50.gfa; printf 'W\ts\t1\tc\t1000\t1190\t>1>2>3>4>6>7\nW\ts\t2\tc\t1000\t1190\t>1>2>3>5>6>7\n'; } > lift.vcf.gfa
 vg paths -x lift.vcf.gfa -Q x --compute-gref > lift.vcf.gref.vg
 vg convert -f lift.vcf.gref.vg > lift.vcf.gref.gfa
 vg gbwt -G lift.vcf.gref.gfa --gbz-format -g lift.vcf.gbz
@@ -390,7 +381,7 @@ rm -f lift.parent.gref.vg lift.parent.gref.gfa lift.parent.gbz lift.parent.vcf l
 rm -f lift.parent.clustered.vcf lift.frag.gfa lift.frag.gref.vg lift.frag.gref.gfa lift.frag.gbz lift.frag.vcf
 
 rm -f lift.paths.bed lift.paths.exact.bed lift.paths.lift.bed lift.paths.blocks.bed lift.outside.bed
-rm -f lift.overlap.gfa lift.overlap.gbz lift.overlap.bed
+rm -f lift.overlap.gfa lift.overlap.gbz lift.overlap.bed lift.gap.gfa lift.gap.gbz lift.gap.bed
 rm -f lift.ins.gbz lift.ins.bed lift.ins.blocks.bed lift.ins.lift.bed lift.ins.tigs.gaf
 rm -f lift.names.input.bed lift.names.bed lift.names.gaf lift.names.err lift.tigs.noheader.gaf lift.shared.bed
 

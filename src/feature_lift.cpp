@@ -270,15 +270,14 @@ std::optional<WalkInterval> PathDirectory::interval(const std::string& name, uin
         return std::nullopt;
     }
     const std::vector<Fragment>& path_fragments = found->second;
-    // Find the first fragment that starts after the first base. Only the
-    // fragments before it can hold the bases.
+    // Find the first fragment that starts after the first base. Every fragment
+    // before it starts at or before that base, so it holds the bases if it
+    // ends at or past their end.
     auto after = std::upper_bound(path_fragments.begin(), path_fragments.end(), start,
                                   [](uint64_t coord, const Fragment& fragment) { return coord < fragment.start; });
-    // Step back through them while the current fragment or one before it
-    // ends at or past the end of the bases. No fragment further back can hold
-    // them. Each fragment that holds the bases becomes the holder, so the
-    // holder at the end is the first such fragment in the order. The
-    // fragments of a path rarely overlap, so this usually checks one fragment.
+    // Step back from there while max_end says that the candidate or a fragment
+    // sorted before it ends at or past the end of the bases. Keep the last
+    // candidate found that does, which is the first in sorted order.
     const Fragment* holder = nullptr;
     for (auto fragment = after; fragment != path_fragments.begin() && std::prev(fragment)->max_end >= end; --fragment) {
         const Fragment& candidate = *std::prev(fragment);

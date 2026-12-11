@@ -32,12 +32,14 @@ void help_lift(char** argv) {
          << "       " << argv[0] << " lift [options] graph.gbz variants.vcf > variants.lifted.vcf" << endl
          << "Lift features to the graph, the gref and the paths that visit them." << endl
          << endl
-         << "BED features on gref paths, tigs of vg unitigs or any path of the GBZ (in" << endl
-         << "coordinates of the full path) are written as GAF, each feature once, with tags:" << endl
+         << "BED features on gref paths, tigs of vg unitigs, or other paths of the GBZ (named" << endl
+         << "without subrange or phase block, in coordinates of the full path) are written as" << endl
+         << "GAF, each feature once, with an ID (f1, f2, ...) as its query name and the tags:" << endl
          << "  sp:i  visits of the whole walk of the feature by paths other than gref paths" << endl
          << "  gr:Z  gref placement, as in vg unitigs" << endl
-         << "  pc:Z  path coordinate: PATH:START-END:STRAND on the first path, in priority" << endl
-         << "        order, that carries the whole feature; gref paths come first" << endl
+         << "  pc:Z  path coordinate: PATH:START-END:STRAND (1-based, inclusive) on the first" << endl
+         << "        path, in priority order, that carries the whole feature; gref paths come" << endl
+         << "        first" << endl
          << "  an:Z  BED name" << endl
          << endl
          << "The ALT alleles of a VCF, with walks in INFO/AT or in PanGenie variant IDs, are" << endl
@@ -60,7 +62,7 @@ void help_lift(char** argv) {
          << "                          with PREFIX (may repeat)" << endl
          << "  -m, --min-match F       with -a, write a place wherever a path visits at least" << endl
          << "                          F of the bases of the feature in order, and end each" << endl
-         << "                          row with that fraction [the whole walk]" << endl
+         << "                          row with the fraction visited [the whole walk]" << endl
          << "  -b, --blocks            with -a, write places as BED12, with a block for each" << endl
          << "                          stretch that holds feature bases" << endl
          << "      --gref-segs FILE    with a VCF, add INFO/PS (the top-level snarl of the" << endl
@@ -292,10 +294,8 @@ static vector<GraphFeature> lift_to_graph(vector<BedFeature> bed_features, const
                                           const PathDirectory& paths, const gbwtgraph::GBWTGraph& graph,
                                           const GrefIndex* gref, size_t& skipped) {
     vector<GraphFeature> features(bed_features.size());
-    // A flag for each feature that is set if the feature lifts. Each flag is a
-    // byte of its own, so threads can set the flags of different features at
-    // once. A vector<bool> would pack flags into shared words, and concurrent
-    // writes to one word race.
+    // For each feature, 1 if it lifts. Each flag is a byte of its own, so
+    // threads can write the flags of different features at once.
     vector<uint8_t> lifted(bed_features.size(), 1);
     #pragma omp parallel for schedule(dynamic, 1024)
     for (size_t i = 0; i < bed_features.size(); i++) {
