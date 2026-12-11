@@ -104,8 +104,8 @@ private:
 
 /// An ALT allele of a VCF record, as a walk in the graph.
 struct VcfAllele {
-    /// The ID of the record, followed by :N for the Nth ALT allele of a record
-    /// with several.
+    /// The ID of the record, or CHROM:POS if its ID is ".", followed by :N
+    /// for the Nth ALT allele of a record with several.
     std::string name;
     /// The index of the allele's record among the records of the VCF.
     size_t record = 0;
@@ -140,6 +140,10 @@ struct VcfCalls {
     std::vector<VcfSite> sites;
     /// The ALT alleles of all the records, in file order.
     std::vector<VcfAllele> alleles;
+    /// The number of ALT alleles without a walk because their record has
+    /// several ALT alleles, no INFO/AT, and a PanGenie variant ID. Such an ID
+    /// holds only one walk.
+    size_t multi_alt_pangenie_alleles = 0;
 };
 
 /**
@@ -147,7 +151,10 @@ struct VcfCalls {
  * alleles.
  *
  * Each allele's walk comes from INFO/AT. A record without AT and with one ALT
- * allele takes the walk from its ID if that is a PanGenie variant ID.
+ * allele takes the walk from its ID if that is a PanGenie variant ID. Such an
+ * ID holds only one walk, so a record without AT and with several ALT alleles
+ * gets no walks. The result counts the alleles of such records in
+ * multi_alt_pangenie_alleles.
  *
  * @throws std::runtime_error on a malformed VCF, on a walk that is not in the
  * graph, or on a walk with fewer than two nodes.

@@ -517,8 +517,16 @@ vector<size_t> LiftedVcf::add_allele_features(vector<GraphFeature>& features, co
         cerr << "[vg lift] " << alleles.size() << " ALT alleles, " << (features.size() - first_feature)
              << " with bases to place" << endl;
     }
+    // The alleles of records with several ALT alleles and a PanGenie variant
+    // ID get a warning of their own, which says why their ID gives them no
+    // walk. Leave them out of the general count.
+    without_walk -= calls.multi_alt_pangenie_alleles;
     if (without_walk > 0) {
         logger.warn() << without_walk << " ALT alleles have no walk in INFO/AT or in a PanGenie variant ID" << endl;
+    }
+    if (calls.multi_alt_pangenie_alleles > 0) {
+        logger.warn() << calls.multi_alt_pangenie_alleles << " ALT alleles have no walk because their records have "
+                      << "several ALT alleles and no INFO/AT, and a PanGenie variant ID holds only one walk" << endl;
     }
     if (foreign > 0) {
         logger.warn() << foreign << " ALT alleles, such as " << foreign_example

@@ -7,7 +7,7 @@ PATH=../bin:$PATH # for vg
 
 export LC_ALL="C" # force a consistent sort order
 
-plan tests 61
+plan tests 64
 
 # A triallelic SNP with the haplotypes stored as W lines at offset 1000 of contig c,
 # as Minigraph-Cactus stores haplotype fragments
@@ -217,6 +217,21 @@ is "$(vg lift lift.vcf.gbz lift.rev.bed | grep -o 'gr:Z:[^[:space:]]*')" "gr:Z:g
 
 is "$(grep -c '1 ALT alleles have no walk' lift.pg.err)" "1" "alleles without walks are counted"
 
+# A PanGenie variant ID holds one walk, so a record with two ALT alleles and no AT gets none
+printf '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n' > lift.pg2.vcf
+printf 'x\t70\tx-70-INS->2>3>4>6-50\tT\t%s,%s\t.\tPASS\tAC=1,1\nx\t70\tnowalk\tT\tTA\t.\tPASS\t.\n' "$INS1" "$INS2" >> lift.pg2.vcf
+vg lift lift.vcf.gbz lift.pg2.vcf > lift.pg2.lifted.vcf 2> lift.pg2.err
+is "$(grep -c '1 ALT alleles have no walk in INFO/AT or in a PanGenie variant ID' lift.pg2.err) $(grep -c '2 ALT alleles have no walk because their records have several ALT alleles and no INFO/AT' lift.pg2.err)" "1 1" "alleles of a record with several ALT alleles and a PanGenie variant ID are counted apart from other alleles without walks"
+
+is "$(grep -v '^##' lift.pg2.lifted.vcf)" "$(grep -v '^##' lift.pg2.vcf)" "a record whose alleles have no walk is written out as it is"
+
+# Records without an ID, with walks in AT: one with one ALT allele, and one with two
+printf '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n' > lift.noid.vcf
+printf 'x\t70\t.\tT\t%s\t.\tPASS\tAT=>2>6,>2>3>4>6\n' "$INS1" >> lift.noid.vcf
+printf 'x\t70\t.\tT\t%s,%s\t.\tPASS\tAT=>2>6,>2>3>4>6,>2>3>5>6\n' "$INS1" "$INS2" >> lift.noid.vcf
+vg lift -c lift.noid.bed lift.vcf.gbz lift.noid.vcf > /dev/null
+is "$(cut -f 1-4 lift.noid.bed | tr '\t\n' ' ;')" "gref_x_1_alt 0 50 x:70;gref_x_1_alt 0 50 x:70:1;s#2#c 1070 1120 x:70:2;s#2#c 1119 1120 gref_x_1_alt-50-SNV->3>5>6-1;" "the alleles of a record without an ID are named by its CHROM:POS, and by number if it has several"
+
 bgzip -c lift.pg.vcf > lift.pg.vcf.gz
 vg lift lift.vcf.gbz lift.pg.vcf.gz 2> /dev/null | cmp -s - lift.pg.lifted.vcf
 is $? 0 "a compressed VCF gives the same output"
@@ -334,6 +349,7 @@ is "$(vg lift lift.cycle.gbz lift.cycle.vcf 2> /dev/null | grep '^gref' | cut -f
 
 rm -f lift.vcf.gfa lift.vcf.gref.vg lift.vcf.gref.gfa lift.vcf.gbz lift.decon.vcf lift.decon.bed lift.decon.lifted.vcf
 rm -f lift.pg.vcf lift.pg.vcf.gz lift.pg.lifted.vcf lift.pg.err lift.foreign.vcf lift.vcf.segs.tsv lift.gq.vcf lift.gq.lifted.vcf
+rm -f lift.pg2.vcf lift.pg2.lifted.vcf lift.pg2.err lift.noid.vcf lift.noid.bed
 rm -f lift.head.gfa lift.head.gref.vg lift.head.gref.gfa lift.head.gbz lift.head.vcf lift.head.lifted.vcf lift.rev.bed
 rm -f lift.snp3.err lift.snp3.gfa lift.snp3.gref.vg lift.snp3.gref.gfa lift.snp3.gbz lift.snp3.vcf lift.snp3.lifted.vcf lift.snp3.rev.vcf
 rm -f lift.snp3.conflict.vcf lift.snp3.conflict.lifted.vcf lift.snp3.conflict.err

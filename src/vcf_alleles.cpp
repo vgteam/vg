@@ -279,9 +279,14 @@ namespace {
  * the ID of a record with one ALT allele, if that is a PanGenie variant ID. A
  * record with neither has none.
  *
+ * A PanGenie variant ID holds one walk, so a record with several ALT alleles
+ * gets no walks from it. Count the ALT alleles of such a record in
+ * multi_alt_pangenie_alleles.
+ *
  * @throws std::runtime_error if INFO/AT does not have a walk for each allele.
  */
-std::vector<std::string_view> alt_walks(const VcfCursor& cursor, size_t alt_count) {
+std::vector<std::string_view> alt_walks(const VcfCursor& cursor, size_t alt_count,
+                                        size_t& multi_alt_pangenie_alleles) {
     std::vector<std::string_view> walks;
     if (std::optional<std::string_view> at = cursor.info_value("AT")) {
         walks = split(*at, ',');
@@ -290,9 +295,11 @@ std::vector<std::string_view> alt_walks(const VcfCursor& cursor, size_t alt_coun
                                 std::to_string(alt_count + 1) + " alleles");
         }
         walks.erase(walks.begin());
-    } else if (alt_count == 1) {
-        if (std::optional<std::string_view> walk = pangenie_walk(cursor.column(VcfCursor::ID))) {
+    } else if (std::optional<std::string_view> walk = pangenie_walk(cursor.column(VcfCursor::ID))) {
+        if (alt_count == 1) {
             walks.push_back(*walk);
+        } else {
+            multi_alt_pangenie_alleles += alt_count;
         }
     }
     return walks;
@@ -354,10 +361,14 @@ VcfCalls read_vcf_calls(const std::string& path, const GBWTGraph& graph, int thr
         site.first_allele = alleles.size();
         site.alt_count = alts.size();
 
-        std::vector<std::string_view> walks = alt_walks(cursor, alts.size());
+        std::vector<std::string_view> walks = alt_walks(cursor, alts.size(), calls.multi_alt_pangenie_alleles);
+        // Name a record without an ID by its CHROM:POS, so that the names of
+        // its alleles say where they come from.
+        std::string_view id = cursor.column(VcfCursor::ID);
+        std::string record_name = (id == "." ? cursor.locus() : std::string(id));
         for (size_t i = 0; i < alts.size(); i++) {
             VcfAllele& allele = alleles.emplace_back();
-            allele.name = cursor.column(VcfCursor::ID);
+            allele.name = record_name;
             if (alts.size() > 1) {
                 allele.name += ":" + std::to_string(i + 1);
             }
