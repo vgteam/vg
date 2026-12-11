@@ -235,6 +235,8 @@ int main_convert(int argc, char** argv) {
                            << "with the GBWTGraph library GFA conversion algorithm" << endl;
         }
     }
+    // These GFA output options are only supported by the VG GFA algorithm.
+    bool gfa_needs_vg_algorithm = !rgfa_paths.empty() || !rgfa_prefixes.empty() || rgfa_pline || !wline;
     if (output_format == "gfa" && !ref_samples.empty()) {
         logger.error() << "paths cannot be converted to reference sense when writing GFA output" << endl;
     }
@@ -352,14 +354,18 @@ int main_convert(int argc, char** argv) {
         if (input == input_handlegraph) {
             string input_graph_filename = get_input_file_name(optind, argc, argv);
             if (output_format == "gfa" && gfa_output_algorithm == algorithm_auto
-                && rgfa_paths.empty() && rgfa_prefixes.empty() && !rgfa_pline && wline
-                && !drop_haplotypes && ref_samples.empty() && hap_locus.empty()
-                && new_sample.empty()
+                && !gfa_needs_vg_algorithm && !drop_haplotypes && use_translation
                 && vg::algorithms::GFAzParser::looks_like_gfaz(input_graph_filename)) {
-                // A GFAz container decodes to GFA with its own writer, as a
-                // GBZ does with the GBWTGraph one, so no graph is loaded.
-                gfaz::CompressedData data = gfaz::deserialize_compressed_data(input_graph_filename);
-                write_gfa_from_compressed_data(data, "/dev/stdout", num_threads);
+                // A GFAz file decodes to GFA with GFAz's own writer, as a GBZ
+                // does with the GBWTGraph one. No graph is loaded, and segments
+                // keep their GFA names, where the VG algorithm writes node IDs.
+                try {
+                    gfaz::CompressedData data = gfaz::deserialize_compressed_data(input_graph_filename);
+                    ::write_gfa_from_compressed_data(data, std::cout, num_threads);
+                } catch (std::exception& e) {
+                    logger.error() << "GFAZ file " << input_graph_filename
+                                   << " cannot be decoded: " << e.what() << endl;
+                }
                 return 0;
             }
             input_graph = vg::io::VPKG::load_one<HandleGraph>(input_graph_filename);
@@ -418,7 +424,7 @@ int main_convert(int argc, char** argv) {
         const gbwtgraph::GBZ* gbz = ((gbz_graph != nullptr) ? &gbz_graph->gbz : nullptr);
         if (gfa_output_algorithm == algorithm_auto) {
             // Determine algorithm to use.
-            if (!rgfa_paths.empty() || !rgfa_prefixes.empty() || rgfa_pline || !wline) {
+            if (gfa_needs_vg_algorithm) {
                 // We've asked for special conversion options that only the vg algorithm supports.
                 gfa_output_algorithm = algorithm_vg;
             } else if (gbz != nullptr) {

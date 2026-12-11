@@ -59,22 +59,16 @@ private:
     /// Assign the node ID for the next segment in file order, given its
     /// segment number and its GFA name.
     ///
-    /// The node ID of a GFA segment is defined by
-    /// GFAParser::assign_new_sequence_id(), applied to the segment names in
-    /// file order: a name made only of digits, with a positive value, takes that
-    /// value as its ID as long as every earlier name did too, and from the
-    /// first other name on, each segment gets one more than the highest ID
-    /// so far. The IDs assigned here are always the
-    /// ones that function gives for the names seen so far, so a GFAz and a
-    /// GFA with the same segment names in the same order agree on node IDs.
+    /// Node IDs are the ones GFAParser::assign_new_sequence_id() gives when
+    /// applied to the segment names in file order: an all-digit name with a
+    /// positive value is its own ID while every earlier name was one too, and
+    /// from the first other name on each segment gets the highest ID so far
+    /// plus one. A GFAz and a GFA with the same segment names in the same
+    /// order therefore agree on node IDs.
     ///
-    /// While every segment is named by its own number, 1..N, that function
-    /// would return the segment number, so the number is used directly and no
-    /// names are stored. At the first segment named anything else, the
-    /// earlier names are entered into the ID map and every later name goes
-    /// through assign_new_sequence_id().
-    ///
-    /// Throws GFAFormatError if the name has been used already.
+    /// While every segment is named by its own number, 1..N, the number is
+    /// the ID and no names are stored. Throws GFAFormatError on a repeated
+    /// name.
     nid_t assign_node_id(uint32_t segment, const string& name);
 
     void prepare_decode();

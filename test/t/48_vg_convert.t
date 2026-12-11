@@ -7,7 +7,7 @@ PATH=../bin:$PATH # for vg
 
 export LC_ALL="C" # force a consistent sort order
 
-plan tests 102
+plan tests 104
 
 vg construct -r complex/c.fa -v complex/c.vcf.gz > c.vg
 cat <(vg view c.vg | grep ^S | sort) <(vg view c.vg | grep L | uniq | wc -l) <(vg paths -v c.vg -E) > c.info
@@ -419,6 +419,13 @@ diff <(VG_GFAZ_CONVERT=1 vg convert -f --vg-algorithm gfaz_names/named.gfaz | so
 is $? 0 "converted GFAZ and GFA agree on non-numeric segment names"
 diff <(vg convert -f gfaz_names/named.gfaz | sort) <(sort gfaz_names/named.gfa)
 is $? 0 "GFAZ decoded to GFA has the segment names of the GFA it was made from"
+echo "kept" > named.append.gfa
+vg convert -f gfaz_names/named.gfaz >> named.append.gfa
+is "$(head -n 1 named.append.gfa)" "kept" "GFAZ decoded to GFA can be appended to a file"
+head -c 4 gfaz_names/named.gfaz > broken.gfaz
+echo "not a container" >> broken.gfaz
+vg convert -f broken.gfaz > /dev/null 2> broken.gfaz.err
+is "$(grep -c "cannot be decoded" broken.gfaz.err)" 1 "a broken GFAZ is reported when decoding to GFA"
 vg convert -g gfaz_names/named.gfaz -T named.gfaz.trans -p > /dev/null
 vg convert -g gfaz_names/named.gfa -T named.gfa.trans -p > /dev/null
 diff named.gfaz.trans named.gfa.trans
@@ -427,7 +434,7 @@ diff <(vg convert -f --vg-algorithm gfaz_names/padded.gfaz | sort) <(vg convert 
 is $? 0 "GFAZ read in place and GFA agree on zero-padded segment names with a suffix"
 is "$(vg stats -r gfaz_names/sparse.gfaz)" "$(vg stats -r gfaz_names/sparse.gfa)" "GFAZ read in place and GFA agree on node IDs for numeric segment names"
 is "$(VG_GFAZ_CONVERT=1 vg stats -r gfaz_names/sparse.gfaz)" "$(vg stats -r gfaz_names/sparse.gfa)" "converted GFAZ and GFA agree on node IDs for numeric segment names"
-rm -f named.gfaz.trans named.gfa.trans
+rm -f named.gfaz.trans named.gfa.trans named.append.gfa broken.gfaz broken.gfaz.err
 
 grep -v "S	6" tiny/tiny.gfa > tiny.unsort.gfa
 grep "S	6" tiny/tiny.gfa >> tiny.unsort.gfa

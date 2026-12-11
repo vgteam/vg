@@ -47,6 +47,7 @@ static void* file_backed_loader(istream& input, const string& filename) {
     } catch (std::exception& e) {
         fail_to_load(filename, e);
     }
+    // Not reached: fail_to_load() exits.
     return nullptr;
 }
 
@@ -54,7 +55,6 @@ static void* file_backed_loader(istream& input, const string& filename) {
 static void* convert_loader(istream& input, const string& filename) {
     GFAHandleGraph* gfa_graph = new GFAHandleGraph();
     try {
-        // Load the graph
         algorithms::GFAzParser parser;
         algorithms::attach_parser(parser, &gfa_graph->gfa_id_space);
         algorithms::attach_parser(parser, gfa_graph);
@@ -71,10 +71,10 @@ void register_loader_gfaz() {
     std::uint32_t magic_number = gfaz::GFAZ_MAGIC;
     std::string magic_string(reinterpret_cast<char*>(&magic_number), sizeof(magic_number));
 
-    // VG_GFAZ_CONVERT=1 is a debugging switch: it makes every graph type load
-    // through the converting loader, to tell whether a problem comes from the
-    // file-backed graph or from the file. It is an environment variable
-    // because loaders are registered before any options are parsed.
+    // VG_GFAZ_CONVERT=1 is a debugging switch: every graph that is loaded
+    // then comes from the converting loader, to tell whether a problem comes
+    // from the file-backed graph or from the file. It is an environment
+    // variable because loaders are registered before any options are parsed.
     const char* convert_env = getenv("VG_GFAZ_CONVERT");
     bool always_convert = convert_env != nullptr && string(convert_env) != "0";
 
