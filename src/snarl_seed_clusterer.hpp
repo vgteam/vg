@@ -7,6 +7,7 @@
 #include "hash_map.hpp"
 #include "small_bitset.hpp"
 #include <structures/union_find.hpp>
+#include <structures/flat_union_find.hpp>
 
 
 namespace vg{
@@ -171,7 +172,7 @@ class SnarlDistanceIndexClusterer {
 
         //Actual clustering function that takes a vector of pointers to seeds
         //fragment_distance_limit defaults to 0, meaning that we don't cluster by fragment
-        tuple<vector<structures::UnionFind>, structures::UnionFind> cluster_seeds_internal ( 
+        tuple<vector<structures::FlatUnionFind>, structures::FlatUnionFind> cluster_seeds_internal ( 
                 vector<vector<SeedCache>*>& all_seeds,
                 size_t read_distance_limit, size_t fragment_distance_limit=0) const;
 
@@ -201,6 +202,13 @@ class SnarlDistanceIndexClusterer {
             //set of the indices of heads of clusters (group ids in the 
             //union find)
             //pair of <read index, seed index>
+            //The order in which the clusterer visits these heads sets the
+            //order of its union_groups() calls. That decides which seed heads
+            //each cluster, and the head seed holds the cluster's distances.
+            //The clustering code does not show that the seeds of each cluster
+            //are the same in any order. The order comes from the set's bucket
+            //count, so keep the reserve() calls in the constructors.
+            //TODO: Show that the clusters do not depend on this order.
             hash_set<pair<size_t, size_t>> read_cluster_heads;
 
             //Struct to store one child, which may be a seed, node, snarl, or chain
@@ -385,12 +393,12 @@ class SnarlDistanceIndexClusterer {
             //////////Data structures to hold clustering information
 
             //Structure to hold the clustering of the seeds
-            vector<structures::UnionFind> read_union_find;
+            vector<structures::FlatUnionFind> read_union_find;
             //The indices of seeds in the union find are the indices if you appended each of
             //the vectors of seeds for the fragment (i.e. if a seed in the second read is
             //at index x in the second vector of seeds, then its index in fragment_union_find
             //is x + the length of the first vector of seeds)
-            structures::UnionFind fragment_union_find;
+            structures::FlatUnionFind fragment_union_find;
 
 
 
@@ -434,16 +442,17 @@ class SnarlDistanceIndexClusterer {
             ClusteringProblem (vector<vector<SeedCache>*>* all_seeds, 
                        size_t read_distance_limit, size_t fragment_distance_limit, size_t seed_count) :
                 all_seeds(all_seeds),
+                seed_count_prefix_sum(1,0),
                 read_distance_limit(read_distance_limit),
                 fragment_distance_limit(fragment_distance_limit),
-                fragment_union_find (seed_count, false),
-                seed_count_prefix_sum(1,0){
+                fragment_union_find (seed_count){
 
+                read_union_find.reserve(all_seeds->size());
                 for (size_t i = 0 ; i < all_seeds->size() ; i++) {
                     size_t size = all_seeds->at(i)->size();
                     size_t offset = seed_count_prefix_sum.back() + size;
                     seed_count_prefix_sum.push_back(offset);
-                    read_union_find.emplace_back(size, false);
+                    read_union_find.emplace_back(size);
 
                 }
 
