@@ -176,6 +176,10 @@ class SnarlDistanceIndexClusterer {
                 vector<vector<SeedCache>*>& all_seeds,
                 size_t read_distance_limit, size_t fragment_distance_limit=0) const;
 
+        //Fill in the payload of every seed cache from its seed's zipcode.
+        //Throws if a seed has no zipcode.
+        void fill_in_payloads(vector<vector<SeedCache>*>& all_seeds) const;
+
         const SnarlDistanceIndex& distance_index;
         const HandleGraph* graph;
 

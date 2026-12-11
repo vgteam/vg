@@ -29,21 +29,11 @@ vector<SnarlDistanceIndexClusterer::Cluster> SnarlDistanceIndexClusterer::cluste
     //Wrapper for single ended
 
     vector<SeedCache> seed_caches(seeds.size());
-
-    //Remember how to get the net handle from the connected component number so we don't need to look it up in the distance index
-    hash_map<size_t, net_handle_t> component_to_net_handle;
     for (size_t i = 0 ; i < seeds.size() ; i++) {
-#ifdef DEBUG_CLUSTER
-        assert (seeds[i].zipcode.byte_count() != 0) ;
-#endif
         seed_caches[i].seed = &(seeds[i]);
-        if (seeds[i].zipcode.byte_count() != 0) {
-            seed_caches[i].payload = seeds[i].zipcode.get_payload_from_zipcode(id(seeds[i].pos), distance_index, &component_to_net_handle);
-        } else {
-            throw std::runtime_error("error: snarl seed clusterer requires zipcodes in its seeds");
-        }
     }
     vector<vector<SeedCache>*> all_seed_caches = {&seed_caches};
+    fill_in_payloads(all_seed_caches);
 
     std::vector<std::vector<size_t>> all_clusters =
         std::get<0>(cluster_seeds_internal(all_seed_caches, read_distance_limit, 0))[0].all_groups();
@@ -72,22 +62,10 @@ vector<vector<SnarlDistanceIndexClusterer::Cluster>> SnarlDistanceIndexClusterer
     vector<vector<SeedCache>> all_seed_caches;
     all_seed_caches.reserve(all_seeds.size());
 
-    //Remember how to get the net handle from the connected component number so we don't need to look it up in the distance index
-    hash_map<size_t, net_handle_t> component_to_net_handle;
-
     for (size_t read_num = 0 ; read_num < all_seeds.size() ; read_num++) {
         all_seed_caches.emplace_back(all_seeds[read_num].size());
         for (size_t i = 0 ; i < all_seeds[read_num].size() ; i++) {
-#ifdef DEBUG_CLUSTER
-            //The zipcode should be filled in
-            assert(all_seeds[read_num][i].zipcode.byte_count() != 0);
-#endif
             all_seed_caches[read_num][i].seed = &(all_seeds[read_num][i]);
-            if (all_seeds[read_num][i].zipcode.byte_count() != 0) {
-                all_seed_caches[read_num][i].payload = all_seeds[read_num][i].zipcode.get_payload_from_zipcode(id(all_seeds[read_num][i].pos), distance_index, &component_to_net_handle);
-            } else {
-                throw std::runtime_error("error: snarl seed clusterer requires zipcodes in its seeds");
-            }
         }
     }
     vector<vector<SeedCache>*> seed_cache_pointers;
@@ -95,6 +73,7 @@ vector<vector<SnarlDistanceIndexClusterer::Cluster>> SnarlDistanceIndexClusterer
     seed_cache_pointers.reserve(all_seed_caches.size());
 
     for (vector<SeedCache>& v : all_seed_caches) seed_cache_pointers.push_back(&v);
+    fill_in_payloads(seed_cache_pointers);
 
     //Actually cluster the seeds
     auto union_finds = cluster_seeds_internal(seed_cache_pointers, read_distance_limit, fragment_distance_limit);
@@ -138,6 +117,57 @@ vector<vector<SnarlDistanceIndexClusterer::Cluster>> SnarlDistanceIndexClusterer
     return result;
 }
 
+
+void SnarlDistanceIndexClusterer::fill_in_payloads(vector<vector<SeedCache>*>& all_seeds) const {
+    size_t seed_count = 0;
+    for (size_t read_num = 0 ; read_num < all_seeds.size() ; read_num++) {
+        seed_count += all_seeds[read_num]->size();
+    }
+
+    // The first seed on each node, as read number and index, so that a later
+    // seed on the node with the same zipcode can copy its payload instead of
+    // computing it.
+    hash_map<nid_t, pair<size_t, size_t>> first_seeds;
+    first_seeds.reserve(seed_count);
+
+    // The net handle that get_payload_from_zipcode() stores for each connected
+    // component number the first time it sees the component, so that it does
+    // not look it up in the distance index again. An entry never changes once
+    // set. Which kind of net handle it holds depends on the zipcode that saw
+    // the component first.
+    hash_map<size_t, net_handle_t> component_to_net_handle;
+
+    // Fill in the payloads in seed order. A payload can depend on which seed
+    // first put its component into component_to_net_handle, so this order
+    // keeps every payload the same as computing each seed's payload in turn.
+    for (size_t read_num = 0 ; read_num < all_seeds.size() ; read_num++) {
+        for (size_t i = 0 ; i < all_seeds[read_num]->size() ; i++) {
+            SeedCache& seed_cache = all_seeds[read_num]->at(i);
+            const Seed& seed = *seed_cache.seed;
+            if (seed.zipcode.byte_count() == 0) {
+                throw std::runtime_error("error: snarl seed clusterer requires zipcodes in its seeds");
+            }
+            nid_t node = id(seed.pos);
+            auto inserted = first_seeds.emplace(node, make_pair(read_num, i));
+            if (inserted.second) {
+                // This is the first seed on its node.
+                seed_cache.payload = seed.zipcode.get_payload_from_zipcode(node, distance_index, &component_to_net_handle);
+                continue;
+            }
+            const pair<size_t, size_t>& first_seed = inserted.first->second;
+            const SeedCache& source_cache = all_seeds[first_seed.first]->at(first_seed.second);
+            if (source_cache.seed->zipcode == seed.zipcode) {
+                // The first seed on this node came earlier in this loop with
+                // the same zipcode, and entries in component_to_net_handle
+                // never change once set, so computing the payload again would
+                // give that seed's payload.
+                seed_cache.payload = source_cache.payload;
+            } else {
+                seed_cache.payload = seed.zipcode.get_payload_from_zipcode(node, distance_index, &component_to_net_handle);
+            }
+        }
+    }
+}
 
 tuple<vector<structures::FlatUnionFind>, structures::FlatUnionFind> SnarlDistanceIndexClusterer::cluster_seeds_internal (
               vector<vector<SeedCache>*>& all_seeds, 
