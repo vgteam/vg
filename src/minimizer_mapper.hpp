@@ -913,8 +913,10 @@ protected:
     /**
      * If applicable, construct chains by joining via supplementary connections,
      * adding them to the end of "chains".
+     * 
+     * Returns indexes of chains which went into a supplementary.
      */
-    void add_supplementary_chains(std::vector<algorithms::SparseAnchorChain>& chains) const;
+    unordered_set<size_t> add_supplementary_chains(std::vector<algorithms::SparseAnchorChain>& chains) const;
     
     /**
      * Collect stats about the best chains for annotating the final alignment
@@ -932,6 +934,7 @@ protected:
                                 const VectorView<MinimizerMapper::Minimizer>& minimizers, 
                                 const vector<algorithms::Anchor>& seed_anchors,
                                 const std::vector<algorithms::SparseAnchorChain>& chains,
+                                const unordered_set<size_t>& chains_used_for_supp,
                                 const std::vector<std::vector<size_t>>& minimizer_kept_chain_count,
                                 vector<Alignment>& alignments,
                                 vector<double>& multiplicity_by_alignment,
@@ -992,6 +995,10 @@ protected:
 
     /**
      * Convert anchors within [read_start, read_end] to a base-level alignment
+     * 
+     * Attempts to reuse alignments already computed and stored as
+     * {(start seed, end seed) : path} in memoized_alignments.
+     * Saves all new alignments to there too.
      *
      * If given base processing stats for bases and for time, adds aligned bases and consumed time to them.
      */
@@ -1000,6 +1007,7 @@ protected:
                                       size_t read_end,
                                       const VectorView<algorithms::Anchor>& to_chain,
                                       const algorithms::SparseAnchorChain& chain,
+                                      unordered_map<pair<size_t, size_t>, ScoredPath>& memoized_alignments,
                                       aligner_stats_t* stats = nullptr) const;
 
     // A bunch of helpers for do_base_level_alignment() that do bits and pieces    

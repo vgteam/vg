@@ -786,8 +786,11 @@ vector<Alignment> MinimizerMapper::map_from_chains(Alignment& aln) {
                          alignments, minimizer_explored, multiplicity_by_alignment,
                          rng, funnel);
 
+    // Indexes of chains combined with another via a supplementary connection
+    unordered_set<size_t> chains_used_for_supp;
+
     if (this->find_supplementaries) {
-        add_supplementary_chains(chains);
+        chains_used_for_supp = add_supplementary_chains(chains);
     }
 
     //Fill in chain stats for annotating the final alignment
@@ -829,7 +832,7 @@ vector<Alignment> MinimizerMapper::map_from_chains(Alignment& aln) {
     alignments_to_source.reserve(chains.size());
 
     if (alignments.empty() && !chains.empty()) {
-        do_alignment_on_chains(aln, seeds, minimizers, seed_anchors, chains,
+        do_alignment_on_chains(aln, seeds, minimizers, seed_anchors, chains, chains_used_for_supp,
                                minimizer_kept_chain_count, alignments, multiplicity_by_alignment, 
                                alignments_to_source, minimizer_explored, stats, rng, funnel);
     }
@@ -1755,11 +1758,11 @@ void MinimizerMapper::do_chaining_on_trees(const Alignment& aln, const ZipCodeFo
 
 }
 
-void MinimizerMapper::add_supplementary_chains(std::vector<algorithms::SparseAnchorChain>& chains) const {
+unordered_set<size_t> MinimizerMapper::add_supplementary_chains(std::vector<algorithms::SparseAnchorChain>& chains) const {
     // We only want to make as many chains as we'd actually align
     size_t max_chains = this->target_alignment_attempts;
     if (max_chains == 0 || chains.size() < 2) {
-        return;
+        return unordered_set<size_t>();
     }
 
     if (show_work) {
@@ -1850,6 +1853,8 @@ void MinimizerMapper::add_supplementary_chains(std::vector<algorithms::SparseAnc
         dp[i] = std::move(candidates);
     }
 
+    unordered_set<size_t> component_chains;
+
     // Materialize the resulting supplementary chains.
     for (const Candidate& candidate : dp[chains.size()]) {
         // Single-chain solutions are deliberately discarded.
@@ -1868,26 +1873,31 @@ void MinimizerMapper::add_supplementary_chains(std::vector<algorithms::SparseAnc
         chains.back().multiplicity = std::numeric_limits<size_t>::max();
 
         for (size_t idx : candidate.indices) {
+            // Add to growing joined-up chain
             chains.back().anchors.insert(
                 chains.back().anchors.end(),
                 chains[idx].anchors.begin(),
                 chains[idx].anchors.end()
             );
-
             chains.back().read_sections.insert(
                 chains.back().read_sections.end(),
                 chains[idx].read_sections.begin(),
                 chains[idx].read_sections.end()
             );
 
+            // Combined chain has all recombinations
             chains.back().rec_count += chains[idx].rec_count;
+            // Combined chain has the better multiplicity
             chains.back().multiplicity = std::min(chains.back().multiplicity, chains[idx].multiplicity);
+            // Remember that we used this sub-chain
+            component_chains.emplace(idx);
         }
     }
     if (show_work) {
         #pragma omp critical (cerr)
         cerr << "Now have " << chains.size() << " chains" << endl;
     }
+    return component_chains;
 }
 
 void MinimizerMapper::get_best_chain_stats(const Alignment& aln, const std::vector<Seed>& seeds,
@@ -1946,6 +1956,7 @@ void MinimizerMapper::do_alignment_on_chains(const Alignment& aln, const std::ve
                                              const VectorView<MinimizerMapper::Minimizer>& minimizers,
                                              const vector<algorithms::Anchor>& seed_anchors,
                                              const std::vector<algorithms::SparseAnchorChain>& chains,
+                                             const unordered_set<size_t>& chains_used_for_supp,
                                              const std::vector<std::vector<size_t>>& minimizer_kept_chain_count,
                                              vector<Alignment>& alignments, vector<double>& multiplicity_by_alignment,
                                              vector<size_t>& alignments_to_source,
@@ -2009,6 +2020,9 @@ void MinimizerMapper::do_alignment_on_chains(const Alignment& aln, const std::ve
     // Use pairs since we can't hash tuples.
     // {((node ID, orientation), read-minus-node) : alignment number}
     std::unordered_map<std::pair<std::pair<nid_t, bool>, int64_t>, size_t> used_matchings;
+    // To avoid redoing alignment components we've already done
+    // {(start seed, end seed) : path}
+    unordered_map<pair<size_t, size_t>, ScoredPath> memoized_alignments;
     
     // Go through the chains in estimated-score order.
     process_until_threshold_b<int>(chain_scores,
@@ -2043,52 +2057,57 @@ void MinimizerMapper::do_alignment_on_chains(const Alignment& aln, const std::ve
             }
             
             size_t total_anchors = chains.at(processed_num).anchors.size();
-            for (size_t anchor_i = 0; anchor_i < total_anchors; anchor_i++) {
-                size_t seed_num = chains.at(processed_num).anchors.at(anchor_i);
-                // Look at the individual pin points and their associated read-node offset
-                size_t read_pos = minimizers[seeds.at(seed_num).source].pin_offset();
-                pos_t graph_pos = seeds.at(seed_num).pos;
+            // Only run this check if this is a new chain
+            // Ones used in a larger supplementary-leveraging chain
+            // will have already been aligned, and will "overlap" themselves
+            if (chains_used_for_supp.count(processed_num)) {
+                for (size_t anchor_i = 0; anchor_i < total_anchors; anchor_i++) {
+                    size_t seed_num = chains.at(processed_num).anchors.at(anchor_i);
+                    // Look at the individual pin points and their associated read-node offset
+                    size_t read_pos = minimizers[seeds.at(seed_num).source].pin_offset();
+                    pos_t graph_pos = seeds.at(seed_num).pos;
 
-                nid_t node_id = id(graph_pos);
-                bool orientation = is_rev(graph_pos);
-                int64_t read_minus_node_offset = (int64_t)read_pos - (int64_t)offset(graph_pos);
-                auto matching = std::make_pair(std::make_pair(node_id, orientation), read_minus_node_offset);
-                if (used_matchings.count(matching)) {
-                    if (track_provenance) {
-                        funnel.fail("no-chain-overlap", processed_num);
-                    }
-                    if (show_work) {
-                        #pragma omp critical (cerr)
-                        {
-                            cerr << log_name() << "Chain " << processed_num << " overlaps a previous alignment at read pos "
-                                 << read_pos << " and graph pos " << graph_pos << " with matching "
-                                 << matching.first.first << ", " << matching.first.second << ", " << matching.second << endl;
+                    nid_t node_id = id(graph_pos);
+                    bool orientation = is_rev(graph_pos);
+                    int64_t read_minus_node_offset = (int64_t)read_pos - (int64_t)offset(graph_pos);
+                    auto matching = std::make_pair(std::make_pair(node_id, orientation), read_minus_node_offset);
+                    if (used_matchings.count(matching)) {
+                        if (track_provenance) {
+                            funnel.fail("no-chain-overlap", processed_num);
                         }
-                    }
-                    if (chain_scores[processed_num] == chain_scores[alignments_to_source[used_matchings.at(matching)]]) {
-                        // Don't count this chain against the other one, since it's overlapping
-                        crash_unless(chain_count_by_alignment[used_matchings.at(matching)] > 0);
-                        chain_count_by_alignment[used_matchings.at(matching)]--;
-                    }
-                    return false;
-                } else {
-#ifdef debug
-                    if (show_work) {
-                        #pragma omp critical (cerr)
-                        {
-                            cerr << log_name() << "Chain " << processed_num << " uniquely places read pos "
-                                 << read_pos << " at graph pos " << graph_pos << " with matching "
-                                 << matching.first.first << ", " << matching.first.second << ", " << matching.second << endl;
+                        if (show_work) {
+                            #pragma omp critical (cerr)
+                            {
+                                cerr << log_name() << "Chain " << processed_num << " overlaps a previous alignment at read pos "
+                                     << read_pos << " and graph pos " << graph_pos << " with matching "
+                                     << matching.first.first << ", " << matching.first.second << ", " << matching.second << endl;
+                            }
                         }
+                        if (chain_scores[processed_num] == chain_scores[alignments_to_source[used_matchings.at(matching)]]) {
+                            // Don't count this chain against the other one, since it's overlapping
+                            crash_unless(chain_count_by_alignment[used_matchings.at(matching)] > 0);
+                            chain_count_by_alignment[used_matchings.at(matching)]--;
+                        }
+                        return false;
+                    } else {
+    #ifdef debug
+                        if (show_work) {
+                            #pragma omp critical (cerr)
+                            {
+                                cerr << log_name() << "Chain " << processed_num << " uniquely places read pos "
+                                     << read_pos << " at graph pos " << graph_pos << " with matching "
+                                     << matching.first.first << ", " << matching.first.second << ", " << matching.second << endl;
+                            }
+                        }
+    #endif
                     }
-#endif
                 }
-            }
-            if (show_work) {
-                #pragma omp critical (cerr)
-                {
-                    cerr << log_name() << "Chain " << processed_num << " overlaps none of the "
-                         << used_matchings.size() << " read-node matchings used in previous alignments" << endl;
+                if (show_work) {
+                    #pragma omp critical (cerr)
+                    {
+                        cerr << log_name() << "Chain " << processed_num << " overlaps none of the "
+                             << used_matchings.size() << " read-node matchings used in previous alignments" << endl;
+                    }
                 }
             }
             if (track_provenance) {
@@ -2130,7 +2149,7 @@ void MinimizerMapper::do_alignment_on_chains(const Alignment& aln, const std::ve
                             ? aln.sequence().length() - 1
                             : chains.at(processed_num).read_sections[i+1].first - 1;
                         aln_pieces.emplace_back(do_base_level_alignment(
-                            aln, read_start, read_end, seed_anchors, chains.at(processed_num), &alignment_stats));
+                            aln, read_start, read_end, seed_anchors, chains.at(processed_num), memoized_alignments, &alignment_stats));
                         aln_pieces.back().set_sequence(aln.sequence().substr(read_start, read_end - read_start + 1));
                         // Remember the stats' usages
                         stats += alignment_stats;
@@ -3316,6 +3335,7 @@ Alignment MinimizerMapper::do_base_level_alignment(
     size_t read_end,
     const VectorView<algorithms::Anchor>& to_chain,
     const algorithms::SparseAnchorChain& chain,
+    unordered_map<pair<size_t, size_t>, ScoredPath>& memoized_alignments,
     aligner_stats_t* stats
 ) const {
     
@@ -3446,16 +3466,21 @@ Alignment MinimizerMapper::do_base_level_alignment(
         }
 #endif
 
-        ScoredPath link = find_link_alignment(to_chain, aln, here_it, next_it, wfa_extender, aligner, stats);
+        pair<size_t, size_t> link_mem = make_pair(*here_it, *next_it);
+        if (!memoized_alignments.count(link_mem)) {
+            memoized_alignments[link_mem] = find_link_alignment(
+                to_chain, aln, here_it, next_it, wfa_extender, aligner, stats);
+        }
+
         longest_attempted_connection = std::max(longest_attempted_connection, (*next).read_start() - (*here).read_end());
 
-        if (link.score == -std::numeric_limits<int32_t>::max()) {
+        if (memoized_alignments[link_mem].score == -std::numeric_limits<int32_t>::max()) {
             // We gave up. Jump to right tail.
             break;
         }
 
-        append_path(composed_path, link.path);
-        composed_score += link.score;
+        append_path(composed_path, memoized_alignments[link_mem].path);
+        composed_score += memoized_alignments[link_mem].score;
         
         // Advance here to next and start considering the next after it
         here_it = next_it;
