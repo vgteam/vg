@@ -8,6 +8,7 @@
 #include <getopt.h>
 #include <regex>
 #include <algorithm>
+#include <cmath>
 #include <list>
 #include <fstream>
 #include <sstream>
@@ -405,6 +406,13 @@ void help_call(char** argv) {
          << "                            strand, which include all reads below the mapping" << endl
          << "                            quality floor, go to both; a unit whose sites are" << endl
          << "                            not all in one phase set is assembled together" << endl
+         << "      --base-coverage X     the sample's read coverage of a diploid region," << endl
+         << "                            both copies together (44 for 22x per haplotype):" << endl
+         << "                            hifiasm is given a genome size of each assembly's" << endl
+         << "                            read bases over X; an assembly of one copy's reads" << endl
+         << "                            (a haploid region, or one haplotype's reads under" << endl
+         << "                            --assemble-per-strand) gets none, as hifiasm would" << endl
+         << "                            then drop the k-mers of its repeats [0: none]" << endl
          << "  read scoring:" << endl
          << "      --gap-open N          gap-open penalty for scoring reads [6]" << endl
          << "      --gap-extend N        gap-extension penalty for scoring reads [1]" << endl
@@ -747,6 +755,7 @@ constexpr int OPT_ASSEMBLE_ALLELES = 1133;
 constexpr int OPT_ASSEMBLE_KEEP = 1139;
 constexpr int OPT_ASSEMBLE_PER_STRAND = 1140;
 constexpr int OPT_MARKS_OUT = 1141;
+constexpr int OPT_BASE_COVERAGE = 1142;
 constexpr int OPT_GRAPH_OUT = 1134;
 constexpr int OPT_GAF_OUT = 1135;
 constexpr int OPT_GRAPH_OUT_SPLIT = 1136;
@@ -913,6 +922,7 @@ static map<string, OptionGroup> call_option_groups() {
          [](const CallOptions& opts) { return opts.assembly.enabled; }, {
             {"assemble-keep", required_argument, nullptr, OPT_ASSEMBLE_KEEP},
             {"assemble-per-strand", no_argument, nullptr, OPT_ASSEMBLE_PER_STRAND},
+            {"base-coverage", required_argument, nullptr, OPT_BASE_COVERAGE},
         }}},
         // Re-genotyping needs read phasing, so it is off without it, even where a preset turned it
         // on.
@@ -1128,6 +1138,13 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_ASSEMBLE_PER_STRAND:
         opts.assembly.per_strand = true;
+        break;
+    case OPT_BASE_COVERAGE:
+        opts.assembly.coverage = parse<double>(optarg);
+        if (!std::isfinite(opts.assembly.coverage) || opts.assembly.coverage < 0) {
+            logger.error() << "--base-coverage must be a number >= 0 (0 gives no genome size)"
+                           << endl;
+        }
         break;
     case OPT_BOTTOM_UP:
         opts.bottom_up = true;

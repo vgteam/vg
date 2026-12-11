@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <cctype>
 #include <map>
@@ -108,6 +109,11 @@ struct AssemblyProposer::Assembly {
     ReadAssembler::Contigs result;
     /// The strand whose reads it assembles, or none where it assembles all of a unit's.
     optional<int> strand;
+    /// The bases of its reads.
+    size_t bases = 0;
+    /// The copies of the unit's region its reads cover: the fewest of its sites' ploidies for all of
+    /// the unit's reads, and one for one strand's.
+    int copies = 2;
 };
 
 struct AssemblyProposer::Unit {
@@ -372,19 +378,22 @@ struct TakenRead {
 };
 
 /// Write `names` of `reads` to `directory`, as `reads.fq` (or `reads.fa` where a read has no
-/// qualities) and `reads.names`, in the order of their names.
-static void write_reads(const string& directory, const map<string, TakenRead>& reads,
-                        const vector<string>& names) {
+/// qualities) and `reads.names`, in the order of their names. Return the bases of the reads written.
+static size_t write_reads(const string& directory, const map<string, TakenRead>& reads,
+                          const vector<string>& names) {
     const bool qualities = std::ranges::all_of(names, [&](const string& name) {
         return reads.at(name).quality.size() == reads.at(name).sequence.size();
     });
     ofstream out(directory + (qualities ? "/reads.fq" : "/reads.fa"));
     ofstream listed(directory + "/reads.names");
+    size_t bases = 0;
     for (const string& name : names) {
         const TakenRead& read = reads.at(name);
         write_read(out, name, read.sequence, read.quality, qualities);
         listed << name << '\n';
+        bases += read.sequence.size();
     }
+    return bases;
 }
 
 /// Return the contigs of the contig GFA `file`, each its name there and its bases, in the order of
@@ -417,11 +426,30 @@ optional<string> HifiasmAssembler::missing() const {
     return string(program) + " on PATH";
 }
 
+size_t assembly_genome_size(size_t bases, double coverage, int copies) {
+    if (!(coverage > 0.0) || copies < 2) {
+        return 0;
+    }
+    const double size = (double)bases / (coverage * copies / 2.0);
+    return size >= 1.0 && size < 1e15 ? (size_t)std::llround(size) : 0;
+}
+
 ReadAssembler::Contigs HifiasmAssembler::assemble(const string& directory, const string& reads,
-                                                  int threads, bool haplotypes) const {
+                                                  int threads, bool haplotypes,
+                                                  size_t genome_size) const {
     Contigs contigs;
+    vector<string> arguments = {program, "--ont", "-t", std::to_string(threads), "-f0"};
+    if (genome_size > 0) {
+        // hifiasm reads a genome size only with a suffix such as k. Given one, it takes the k-mer
+        // coverage peak nearest the reads' bases over the genome size.
+        std::ostringstream size;
+        size << std::fixed << std::setprecision(3) << (double)genome_size / 1000.0 << "k";
+        arguments.emplace_back("--hg-size");
+        arguments.push_back(size.str());
+    }
+    arguments.insert(arguments.end(), {"-o", "asm", reads});
     const ExternalProgramResult ran = run_program(ExternalProgram{
-        .arguments = {program, "--ont", "-t", std::to_string(threads), "-f0", "-o", "asm", reads},
+        .arguments = arguments,
         .directory = directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log"});
     if (!ran.ok()) {
         contigs.error = ran.error;
@@ -1722,8 +1750,14 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
     }
     unit.unseparated = options.per_strand && !assembled_apart(options.per_strand, phase_set, has);
     if (!assembled_apart(options.per_strand, phase_set, has)) {
-        write_reads(unit.directory, taken, names);
-        unit.assemblies.push_back(Assembly{.directory = unit.directory});
+        // Reads of a unit whose sites differ in ploidy cover the fewest copies of any of them.
+        int copies = sites[unit.members.front()]->ploidy;
+        for (const size_t member : unit.members) {
+            copies = std::min(copies, sites[member]->ploidy);
+        }
+        const size_t bases = write_reads(unit.directory, taken, names);
+        unit.assemblies.push_back(
+            Assembly{.directory = unit.directory, .bases = bases, .copies = copies});
     } else {
         // Each strand's reads: those `read_sets_of` puts on it.
         vector<string> strand_names[2];
@@ -1742,8 +1776,9 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
             }
             const string directory = unit.directory + "/strand" + std::to_string(strand);
             std::filesystem::create_directory(directory);
-            write_reads(directory, taken, strand_names[strand]);
-            unit.assemblies.push_back(Assembly{.directory = directory, .strand = strand});
+            const size_t bases = write_reads(directory, taken, strand_names[strand]);
+            unit.assemblies.push_back(
+                Assembly{.directory = directory, .strand = strand, .bases = bases, .copies = 1});
         }
     }
     if (keep) {
@@ -1757,9 +1792,10 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
 
 void AssemblyProposer::assemble(Assembly& assembly, int threads) const {
     const bool qualities = std::filesystem::exists(assembly.directory + "/reads.fq");
-    assembly.result = options.assembler->assemble(assembly.directory,
-                                                  qualities ? "reads.fq" : "reads.fa", threads,
-                                                  !assembly.strand.has_value());
+    assembly.result = options.assembler->assemble(
+        assembly.directory, qualities ? "reads.fq" : "reads.fa", threads,
+        !assembly.strand.has_value(),
+        assembly_genome_size(assembly.bases, options.coverage, assembly.copies));
 }
 
 vector<Alignment> AssemblyProposer::region_of(const Parts& parts,

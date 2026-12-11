@@ -3,6 +3,7 @@
 /// Unit tests for the assembly proposer's selection signal and its test of a placed allele.
 
 #include "../../src/unittest/catch.hpp"
+#include "../../src/utility.hpp"
 #include "../assembly_proposer.hpp"
 #include "../off_panel.hpp"
 #include "../phase_table.hpp"
@@ -11,9 +12,14 @@
 #include "../regenotype.hpp"
 #include "support/staged_nested_sites.hpp"
 
+#include <sys/stat.h>
+
 #include <bdsg/hash_graph.hpp>
 #include <bdsg/overlays/path_position_overlays.hpp>
 
+#include <cstdlib>
+#include <fstream>
+#include <limits>
 #include <map>
 #include <random>
 #include <sstream>
@@ -660,6 +666,56 @@ TEST_CASE("Read phasing joins both flanks of an assembled site through it", "[as
         REQUIRE(flips.count(4) == 0);
         REQUIRE(flips.count(5) == 0);
     }
+}
+
+TEST_CASE("An assembly's genome size is its bases over the coverage of the copies its reads cover",
+          "[assembly_proposer]") {
+    // 44x over both copies: a diploid region's 4.4 Mb of reads cover 100 kb.
+    REQUIRE(multipass::assembly_genome_size(4400000, 44.0, 2) == 100000);
+    // Reads of one copy get none: the assembler finds their coverage itself.
+    REQUIRE(multipass::assembly_genome_size(2200000, 44.0, 1) == 0);
+    // No coverage given, or none that makes sense: the assembler finds it.
+    REQUIRE(multipass::assembly_genome_size(4400000, 0.0, 2) == 0);
+    REQUIRE(multipass::assembly_genome_size(4400000, -44.0, 2) == 0);
+    REQUIRE(multipass::assembly_genome_size(4400000, std::numeric_limits<double>::quiet_NaN(), 2) == 0);
+}
+
+/// Puts a directory first on PATH, and puts PATH back however the test ends.
+struct FirstOnPath {
+    string path = getenv("PATH") != nullptr ? getenv("PATH") : "";
+
+    explicit FirstOnPath(const string& directory) {
+        setenv("PATH", (directory + ":" + path).c_str(), 1);
+    }
+    FirstOnPath(const FirstOnPath&) = delete;
+    FirstOnPath& operator=(const FirstOnPath&) = delete;
+    ~FirstOnPath() { setenv("PATH", path.c_str(), 1); }
+};
+
+TEST_CASE("hifiasm is given a genome size in kilobases, and none where it is 0", "[assembly_proposer]") {
+    // A stand-in hifiasm on PATH writes its arguments, one to a line.
+    const string bin = temp_file::create_directory();
+    {
+        ofstream script(bin + "/hifiasm");
+        script << "#!/bin/sh\nprintf '%s\\n' \"$@\" > arguments.txt\n";
+    }
+    chmod((bin + "/hifiasm").c_str(), 0700);
+    const FirstOnPath stand_in(bin);
+    const string directory = temp_file::create_directory();
+    auto arguments = [&directory](size_t genome_size) {
+        multipass::HifiasmAssembler().assemble(directory, "reads.fq", 4, true, genome_size);
+        ifstream written(directory + "/arguments.txt");
+        vector<string> lines;
+        for (string line; getline(written, line);) {
+            lines.push_back(line);
+        }
+        return lines;
+    };
+    REQUIRE(arguments(100000)
+            == vector<string>{"--ont", "-t", "4", "-f0", "--hg-size", "100.000k", "-o", "asm", "reads.fq"});
+    REQUIRE(arguments(0) == vector<string>{"--ont", "-t", "4", "-f0", "-o", "asm", "reads.fq"});
+    temp_file::remove(directory);
+    temp_file::remove(bin);
 }
 
 }

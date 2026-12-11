@@ -58,9 +58,11 @@ public:
      * Assemble the reads in the file `reads` in `directory`, working there, on `threads` threads.
      * Give the contigs of the two haplotypes where `haplotypes`, and the primary contigs
      * otherwise. It is called from several threads at once, each in a directory of its own.
+     * Where `genome_size` is not 0, it is the size of the genome the reads cover, which tells the
+     * assembler the reads' coverage.
      */
     virtual Contigs assemble(const string& directory, const string& reads, int threads,
-                             bool haplotypes) const = 0;
+                             bool haplotypes, size_t genome_size) const = 0;
 };
 
 /// The assembler hifiasm, found on PATH, run on ONT reads. Its haplotype contigs are those of
@@ -73,8 +75,18 @@ public:
     optional<string> missing() const override;
 
     Contigs assemble(const string& directory, const string& reads, int threads,
-                     bool haplotypes) const override;
+                     bool haplotypes, size_t genome_size) const override;
 };
+
+/// Return the genome size to give the assembler for reads of `bases` bases that cover `copies`
+/// copies of their region, in a sample whose reads cover the two copies of a diploid region
+/// `coverage` times: the bases over the coverage of that many copies. Return 0, so that the
+/// assembler finds the coverage itself, where `coverage` is not a positive number, or where the
+/// reads cover one copy (a haploid region, or one strand's reads). hifiasm drops k-mers seen more
+/// than 5 times the coverage it is given. At one copy's coverage, that drops the k-mers of
+/// multi-copy sequence such as chrY's ampliconic arrays, whose reads then cannot find their
+/// overlaps. Left to itself on such reads, hifiasm takes a higher coverage, which keeps them.
+size_t assembly_genome_size(size_t bases, double coverage, int copies);
 
 /// The settings of the assembly proposer.
 struct AssemblyOptions {
@@ -90,6 +102,10 @@ struct AssemblyOptions {
     bool per_strand = false;
     /// The assembler of each unit's reads.
     shared_ptr<const ReadAssembler> assembler = make_shared<HifiasmAssembler>();
+    /// How many times the sample's reads cover the two copies of a diploid region, together. Each
+    /// assembly's genome size, given to the assembler, follows from it. 0 lets the assembler find
+    /// the coverage from its reads, which repeats can mislead.
+    double coverage = 0.0;
 };
 
 /// What the assembly proposer did, for its report.
