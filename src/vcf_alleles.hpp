@@ -130,6 +130,10 @@ struct VcfSite {
     /// VCF. The record's other ALT alleles follow it.
     size_t first_allele = 0;
     size_t alt_count = 0;
+    /// True if the record's INFO/PS is the ID of another record of the VCF.
+    /// The record's site is then nested in that record's site, and the walks
+    /// of its alleles are parts of the walks of that record's alleles.
+    bool has_parent_record = false;
 };
 
 /// The records of a VCF of graph variants, with their ALT alleles as walks.
@@ -155,6 +159,12 @@ struct VcfCalls {
  * ID holds only one walk, so a record without AT and with several ALT alleles
  * gets no walks. The result counts the alleles of such records in
  * multi_alt_pangenie_alleles.
+ *
+ * A record whose INFO/PS is the ID of another record is marked as having a
+ * parent record. vg deconstruct writes the snarl of a record as its ID and the
+ * parent snarl as its PS. IDs are compared by 64-bit hash, so a record would
+ * be marked by mistake if its PS and the ID of an unrelated record had the
+ * same hash.
  *
  * @throws std::runtime_error on a malformed VCF, on a walk that is not in the
  * graph, or on a walk with fewer than two nodes.

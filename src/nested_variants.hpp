@@ -234,6 +234,12 @@ private:
  * carriers of the contig. Phased calls give phased genotypes. A sample with
  * more walks there than haplotypes gets a missing genotype.
  *
+ * A VCF can hold a record for a site and records for the sites nested in it,
+ * as vg deconstruct writes for every snarl. The alleles of the outer record
+ * hold the walks of the nested ones, so a sample's walks are taken from the
+ * records without a parent record in the VCF, and each is counted once. A
+ * nested record still counts if its parent record was filtered out.
+ *
  * A genotype is only as good as the calls it comes from, so its GQ is the
  * lowest GQ of the calls whose walks give it, if they all have one. A record's
  * PS names the top-level snarl of its contig, the site that the contig is an

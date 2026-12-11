@@ -653,8 +653,13 @@ private:
 void NestedGenotyper::add_call(size_t record, const VcfCursor& cursor) {
     const VcfSite& site = calls.sites[record];
     bool reads_contig = false;
-    for (size_t i = 0; i < site.alt_count; i++) {
-        reads_contig |= !catalog.readings(site.first_allele + i).empty();
+    // The alleles of a record's parent record hold the walks of its own
+    // alleles, and the sample's calls there count them. Counting them here
+    // too would give the sample each walk twice, so such a record adds none.
+    if (!site.has_parent_record) {
+        for (size_t i = 0; i < site.alt_count; i++) {
+            reads_contig |= !catalog.readings(site.first_allele + i).empty();
+        }
     }
     std::vector<std::string_view> genotypes;
     std::vector<std::string_view> qualities;
