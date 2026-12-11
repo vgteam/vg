@@ -1831,7 +1831,7 @@ bool VG::mapping_is_total_match(const Mapping& m) {
 }
 
 
-void VG::build_node_indexes_no_init_size(void) {
+void VG::build_node_indexes(void) {
     for (nid_t i = 0; i < graph.node_size(); ++i) {
         Node* n = graph.mutable_node(i);
         node_index[n] = i;
@@ -1839,53 +1839,22 @@ void VG::build_node_indexes_no_init_size(void) {
     }
 }
 
-void VG::build_node_indexes(void) {
-#ifdef USE_DENSE_HASH
-    node_by_id.resize(graph.node_size());
-    node_index.resize(graph.node_size());
-#endif
-    build_node_indexes_no_init_size();
-}
-
-void VG::build_edge_indexes_no_init_size(void) {
+void VG::build_edge_indexes(void) {
     for (nid_t i = 0; i < graph.edge_size(); ++i) {
         Edge* e = graph.mutable_edge(i);
         edge_index[e] = i;
         index_edge_by_node_sides(e);
     }
 }
-
-void VG::build_edge_indexes(void) {
-#ifdef USE_DENSE_HASH
-    edges_on_start.resize(graph.node_size());
-    edges_on_end.resize(graph.node_size());
-    edge_by_sides.resize(graph.edge_size());
-#endif
-    build_edge_indexes_no_init_size();
-}
     
 void VG::build_indexes(void) {
     build_node_indexes();
     build_edge_indexes();
 }
-    
-void VG::build_indexes_no_init_size(void) {
-    build_node_indexes_no_init_size();
-    build_edge_indexes_no_init_size();
-}
 
 void VG::clear_node_indexes(void) {
     node_index.clear();
     node_by_id.clear();
-}
-
-void VG::clear_node_indexes_no_resize(void) {
-#ifdef USE_DENSE_HASH
-    node_index.clear_no_resize();
-    node_by_id.clear_no_resize();
-#else
-    clear_node_indexes();
-#endif
 }
 
 void VG::clear_edge_indexes(void) {
@@ -1895,49 +1864,20 @@ void VG::clear_edge_indexes(void) {
     edges_on_end.clear();
 }
 
-void VG::clear_edge_indexes_no_resize(void) {
-#ifdef USE_DENSE_HASH
-    edge_by_sides.clear_no_resize();
-    edge_index.clear_no_resize();
-    edges_on_start.clear_no_resize();
-    edges_on_end.clear_no_resize();
-#else
-    clear_edge_indexes();
-#endif
-}
-
 void VG::clear_indexes(void) {
     clear_node_indexes();
     clear_edge_indexes();
 }
 
-void VG::clear_indexes_no_resize(void) {
-#ifdef USE_DENSE_HASH
-    clear_node_indexes_no_resize();
-    clear_edge_indexes_no_resize();
-#else
-    clear_indexes();
-#endif
-}
-
-void VG::resize_indexes(void) {
-    node_index.resize(graph.node_size());
-    node_by_id.resize(graph.node_size());
-    edge_by_sides.resize(graph.edge_size());
-    edge_index.resize(graph.edge_size());
-    edges_on_start.resize(graph.node_size());
-    edges_on_end.resize(graph.node_size());
-}
-
 void VG::rebuild_indexes(void) {
-    clear_indexes_no_resize();
-    build_indexes_no_init_size();
+    clear_indexes();
+    build_indexes();
     paths.rebuild_node_mapping();
 }
 
 void VG::rebuild_edge_indexes(void) {
-    clear_edge_indexes_no_resize();
-    build_edge_indexes_no_init_size();
+    clear_edge_indexes();
+    build_edge_indexes();
 }
 
 bool VG::empty(void) const {
