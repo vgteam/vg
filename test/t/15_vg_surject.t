@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 105
+plan tests 114
 
 vg construct -r small/x.fa >j.vg
 vg index -x j.xg j.vg
@@ -414,3 +414,49 @@ is "$(cut -f1 paired-learning.sam | sort)" \
     "Learning emits every buffered and later read pair once"
 
 rm paired-selection.bam paired-selection.sam paired-gaf.sam paired-parallel.bam paired-parallel.sam paired-parallel.names paired-fallback.sam paired-learning.bam paired-learning.sam paired-learning.log
+
+# A graph reference cover (vg paths -u) adds a gref_ copy of the reference, with the same sequence,
+# and fragments over the sequence off it, all reference-sense.  Without a reference named, surject
+# must not guess them as targets: the copy would split reads with the path it was copied from.
+seqn() { # $1=length $2=offset: that many bases of a fixed pattern, from a given offset into it
+    awk -v n="$1" -v o="$2" 'BEGIN { s = ""; for (i = 0; i < n; i++) s = s substr("ACGTTGCAAGTC", ((i + o) % 12) + 1, 1); print s }'
+}
+{
+    printf 'H\tVN:Z:1.1\tRS:Z:REF\n'
+    printf 'S\t1\t%s\nS\t2\t%s\nS\t3\t%s\n' "$(seqn 200 0)" "$(seqn 80 5)" "$(seqn 200 7)"
+    printf 'L\t1\t+\t2\t+\t0M\nL\t2\t+\t3\t+\t0M\nL\t1\t+\t3\t+\t0M\n'
+    printf 'W\tREF\t0\tchr1\t0\t400\t>1>3\n'
+    printf 'W\tSAMP\t1\tchr1\t0\t480\t>1>2>3\n'
+} > gref-surject.gfa
+vg paths -x gref-surject.gfa -u -Q REF --min-gref-len 50 > gref-surject.vg
+vg sim -x gref-surject.vg -n 20 -l 50 -a --random-seed 1 > gref-surject.gam
+is "$(vg paths -x gref-surject.vg -L | grep -c '^gref_REF#0#chr1')" "2" "the test graph has a gref copy of the reference and a fragment"
+vg surject -x gref-surject.vg -s gref-surject.gam > gref-surject.sam 2> gref-surject.err
+is "$(grep '^@SQ' gref-surject.sam | cut -f2)" "SN:REF#0#chr1" "surject targets the reference, not its gref copy or fragments, when no reference is named"
+is "$(grep -c 'multiple target reference assemblies' gref-surject.err)" "0" "and does not take the gref cover for a second reference assembly"
+is "$(vg surject -x gref-surject.vg -n gref_REF -s gref-surject.gam | grep '^@SQ' | cut -f2 | sort | tr '\n' ' ')" \
+    "SN:gref_REF#0#chr1 SN:gref_REF#0#chr1_1_alt " "naming the gref sample selects the gref paths"
+vg paths -x gref-surject.vg -d -S REF > gref-only.vg
+is "$(vg surject -x gref-only.vg -s gref-surject.gam 2> /dev/null | grep -c '^@SQ')" "2" "a gref cover that is the only reference is still used"
+
+# a cover of a generic reference path has reference-sense paths too: the fragments it cannot trace back
+# to the reference are named for the sample they came from.  the reference must still be the guess
+{
+    printf 'H\tVN:Z:1.0\n'
+    printf 'S\t1\t%s\nS\t2\t%s\nS\t3\t%s\nS\t4\t%s\n' "$(seqn 200 0)" "$(seqn 80 5)" "$(seqn 200 7)" "$(seqn 300 3)"
+    printf 'L\t1\t+\t2\t+\t0M\nL\t2\t+\t3\t+\t0M\nL\t1\t+\t3\t+\t0M\n'
+    printf 'P\tx\t1+,3+\t*\nP\ta#1#ctg\t1+,2+,3+\t*\nP\ta#1#ctg2\t4+\t*\n'
+} > gref-generic.gfa
+vg paths -x gref-generic.gfa -u -Q x --min-gref-len 1 > gref-generic.vg
+vg sim -x gref-generic.vg -n 20 -l 50 -a --random-seed 1 > gref-generic.gam
+is "$(vg paths -x gref-generic.vg -L -R)" "gref_a#1#ctg2_1_alt" "a gref cover of a generic reference has a reference-sense fragment it could not trace back"
+is "$(vg surject -x gref-generic.vg -s gref-generic.gam 2> /dev/null | grep '^@SQ' | cut -f2)" "SN:x" "surject targets a generic reference over the reference-sense paths of its gref cover"
+# Drop the generic reference, leaving its gref cover.
+vg paths -x gref-generic.vg -d -Q x > gref-generic-nox.vg
+vg surject -x gref-generic-nox.vg -s gref-generic.gam > gref-generic-nox.sam 2> gref-generic-nox.err
+is "$(grep '^@SQ' gref-generic-nox.sam | cut -f2 | sort | tr '\n' ' ')" \
+    "SN:gref_a#1#ctg2_1_alt SN:gref_x SN:gref_x_1_alt " "surject targets the generic and reference-sense paths of a gref cover whose generic reference is gone"
+is "$(grep -c 'multiple target reference assemblies' gref-generic-nox.err)" "0" "and takes that cover for one reference assembly"
+
+rm -f gref-surject.gfa gref-surject.vg gref-surject.gam gref-surject.sam gref-surject.err gref-only.vg
+rm -f gref-generic.gfa gref-generic.vg gref-generic.gam gref-generic-nox.vg gref-generic-nox.sam gref-generic-nox.err

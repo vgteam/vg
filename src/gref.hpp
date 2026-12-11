@@ -126,6 +126,11 @@ public:
     // Print progress and per-stage counts to stderr while computing.
     void set_verbose(bool verbose);
 
+    // Never build the cover from the paths of these samples, which stay in the graph: a node only
+    // they visit is left uncovered.  For paths that are no assembly of anything, such as the
+    // minigraph paths cactus keeps for clipping.
+    void set_excluded_samples(const unordered_set<string>& samples);
+
 
     // Summary of how the final cover sits inside the top-level snarl decomposition.
     // Filled in by assign_top_level_snarls(); all zero when no distance index was supplied.
@@ -384,6 +389,7 @@ protected:
 
     // Whether to print progress and per-stage counts to stderr.
     bool verbose = false;
+    unordered_set<string> excluded_samples;
 
     // Copy the base reference paths into the gref namespace.
     // Creates new paths like "gref_CHM13#0#chr1" from "CHM13#0#chr1".
