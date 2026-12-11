@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 31
+plan tests 33
 
 vg construct -m 10 -r tiny/tiny.fa >flat.vg
 vg view flat.vg| sed 's/CAAATAAGGCTTGGAAATTTTCTGGAGTTCTATTATATTCCAACTCTCTG/CAAATAAGGCTTGGAAATTTTCTGGAGATCTATTATACTCCAACTCTCTG/' | vg view -Fv - >2snp.vg
@@ -85,15 +85,7 @@ rm -f depth_x.gbz depth_x.pg depth_x.sim.gam depth_x.pack depth_x.dist depth_x.s
 # Haplotype depth. A triallelic SNP with the haplotypes stored as W lines at offset 1000 of
 # contig c, as Minigraph-Cactus stores haplotype fragments. Both haplotypes skip the
 # reference's SNP base.
-awk -v OFS='\t' '$1 == "P" && $2 ~ /^hap/ {
-    n = split($3, steps, ",")
-    walk = ""
-    for (i = 1; i <= n; i++) {
-        walk = walk (substr(steps[i], length(steps[i])) == "+" ? ">" : "<") substr(steps[i], 1, length(steps[i]) - 1)
-    }
-    print "W", "s", ($2 == "hapA" ? 1 : 2), "c", 1000, 1201, walk
-    next
-} { print }' nesting/core_snp_in_flanks.gfa > hapdepth.gfa
+{ grep -v $'^P\thap' nesting/core_snp_in_flanks.gfa; printf 'W\ts\t1\tc\t1000\t1201\t>1>2>4>6>7\nW\ts\t2\tc\t1000\t1201\t>1>2>5>6>7\n'; } > hapdepth.gfa
 vg paths -x hapdepth.gfa -Q x --compute-gref > hapdepth.gref.vg
 vg convert -f hapdepth.gref.vg > hapdepth.gref.gfa
 vg gbwt -G hapdepth.gref.gfa --gbz-format -g hapdepth.gbz
@@ -114,7 +106,7 @@ printf 'zz#1#c\t0\t10\n' >> hapdepth.bed
 vg depth --haplotypes --regions hapdepth.bed hapdepth.gbz 2>&1 > /dev/null | grep -q "1 paths in hapdepth.bed, such as zz#1#c, are not counted paths"
 is $? 0 "regions on paths that are not counted get a warning"
 
-vg depth --haplotypes -b 10 hapdepth.gbz 2>&1 | grep -q "takes no -k, -g, -a, -b, -m, -d, -n, -s or -Q"
+vg depth --haplotypes -b 10 hapdepth.gbz 2>&1 | grep -q "cannot be used with -b"
 is $? 0 "the haplotype depth rejects the options of the other modes"
 
 vg depth --references hapdepth.gbz 2>&1 | grep -q "need --haplotypes"
@@ -122,6 +114,8 @@ is $? 0 "the options of the haplotype depth need it"
 
 vg depth --haplotypes hapdepth.gref.vg 2>&1 | grep -q "needs a GBZ"
 is $? 0 "the haplotype depth needs a GBZ"
+
+is "$(vg depth --haplotypes <(cat hapdepth.gbz) | tr '\t\n' ' ;')" "gref_x 0 100 2;gref_x 100 101 0;gref_x 101 201 2;" "the haplotype depth reads a GBZ from a pipe"
 
 vg depth --haplotypes hapdepth.gbz hapdepth.bed 2>&1 | grep -q "expected one graph file"
 is $? 0 "vg depth takes one graph file and no other arguments"
@@ -133,7 +127,8 @@ is $? 0 "the haplotype depth says how many haplotype bases the rows leave out, s
 # reference path
 printf 'H\tVN:Z:1.1\tRS:Z:ref\nS\t1\tAAAAAAAAAA\nS\t2\tCCCC\nS\t3\tGGGGGGGGGG\nL\t1\t+\t2\t+\t0M\nL\t2\t+\t2\t+\t0M\nL\t2\t+\t3\t+\t0M\n' > hapdepth.loop.gfa
 printf 'W\tref\t0\tx\t0\t24\t>1>2>3\nW\ts\t1\tc\t0\t28\t>1>2>2>3\nW\ts\t2\tc\t0\t24\t<3<2<1\n' >> hapdepth.loop.gfa
-is "$(vg depth -p 'ref#0#x' hapdepth.loop.gfa | cut -f 3 | uniq | tr '\n' ' ')$(vg depth -c -p 'ref#0#x' hapdepth.loop.gfa | cut -f 3 | uniq | tr '\n' ' ')" "2 2 3 2 " "vg depth of paths counts each visit when counting cycles"
+is "$(vg depth -p 'ref#0#x' hapdepth.loop.gfa | cut -f 3 | uniq | tr '\n' ' ')" "2 " "path coverage counts a path once at a base it visits twice"
+is "$(vg depth -c -p 'ref#0#x' hapdepth.loop.gfa | cut -f 3 | uniq | tr '\n' ' ')" "2 3 2 " "path coverage counts each visit when counting cycles"
 
 vg paths -x hapdepth.loop.gfa -Q ref --compute-gref > hapdepth.loop.gref.vg
 vg convert -f hapdepth.loop.gref.vg > hapdepth.loop.gref.gfa

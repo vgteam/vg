@@ -23,6 +23,7 @@
 #include "../handle.hpp"
 #include <bdsg/overlays/overlay_helper.hpp>
 #include "../gbwtgraph_helper.hpp"
+#include "../gbzgraph.hpp"
 #include "../gref.hpp"
 #include "../haplotype_depth.hpp"
 #include "../utility.hpp"
@@ -60,13 +61,16 @@ void help_depth(char** argv) {
          << "   activate by giving none of -k, -g, -a or --haplotypes" << endl
          << "  -c, --count-cycles     count each time a path steps on a position" << endl
          << "                         (by default paths are only counted once)" << endl
-         << "haplotype depth (print bedGraph of the distinct haplotypes reading each base):" << endl
+         << "haplotype depth (print bedGraph of how many haplotypes read each base):" << endl
          << "      --haplotypes       count the haplotypes (sample and haplotype number) of a" << endl
          << "                         GBZ along the paths chosen with -p and -P, or along the" << endl
-         << "                         gref paths by default; with -c, count their visits" << endl
-         << "      --regions FILE     count only the bases of each path inside its regions" << endl
-         << "                         in this BED, in coordinates of the full path; a path" << endl
-         << "                         without regions counts nothing" << endl
+         << "                         gref paths by default; with -c, count their visits." << endl
+         << "                         A path is named without its phase block or subrange," << endl
+         << "                         and rows are 0-based on the full path of that name." << endl
+         << "                         -b and -m do not apply" << endl
+         << "      --regions FILE     count only the bases of each counted path inside its" << endl
+         << "                         regions in this BED, with paths named and placed as in" << endl
+         << "                         the rows; a counted path without regions counts nothing" << endl
          << "      --references       count reference paths as haplotypes too" << endl
          << "common options:" << endl
          << "  -p, --ref-path NAME    reference path to call on (may repeat; defaults all)" << endl
@@ -95,7 +99,7 @@ static void check_haplotype_options(bool haplotype_mode, const unordered_set<int
     if (haplotype_mode) {
         for (char option : string_view("kgabmdnsQ")) {
             if (given.contains(option)) {
-                logger.error() << "--haplotypes takes no -k, -g, -a, -b, -m, -d, -n, -s or -Q" << endl;
+                logger.error() << "--haplotypes cannot be used with -" << option << endl;
             }
         }
     } else if (given.contains(OPT_REGIONS) || given.contains(OPT_REFERENCES)) {
@@ -103,15 +107,7 @@ static void check_haplotype_options(bool haplotype_mode, const unordered_set<int
     }
 }
 
-/// Return true if the file starts with the tag of a GBZ.
-static bool is_gbz_file(const string& filename) {
-    ifstream in(filename, ios::binary);
-    uint32_t tag = 0;
-    in.read(reinterpret_cast<char*>(&tag), sizeof(tag));
-    return in && tag == gbwtgraph::GBZ::Header::TAG;
-}
-
-/// Load the regions in a BED file, or none if the file name is empty.
+/// Return the regions in a BED file, or null if the file name is empty.
 static unique_ptr<PathRegions> read_regions(const string& regions_file, const Logger& logger) {
     unique_ptr<PathRegions> regions;
     if (regions_file.empty()) {
@@ -127,15 +123,19 @@ static unique_ptr<PathRegions> read_regions(const string& regions_file, const Lo
     return regions;
 }
 
+namespace {
+
 /// A path to write haplotype depth along.
 struct OutputPath {
-    /// The name of the full path, as for_each_path_start() gives it.
+    /// The name of the path without any subrange or phase block.
     string name;
-    /// Where the path starts on the full path.
+    /// The offset of the path's first base on the full path of that name.
     uint64_t start;
     /// The GBWT path ID.
     gbwt::size_type id;
 };
+
+}
 
 /// Return true if the name starts with one of the prefixes.
 static bool starts_with_any(string_view name, const vector<string>& prefixes) {
@@ -171,8 +171,9 @@ static vector<OutputPath> output_paths(const gbwtgraph::GBZ& gbz, const unordere
             logger.error() << "Path \"" << name << "\" not found in graph" << endl;
         }
     }
+    // Paths can share a name and a start, so the path ID settles their order.
     std::sort(outputs.begin(), outputs.end(), [](const OutputPath& a, const OutputPath& b) {
-        return std::tie(a.name, a.start) < std::tie(b.name, b.start);
+        return std::tie(a.name, a.start, a.id) < std::tie(b.name, b.start, b.id);
     });
     return outputs;
 }
@@ -259,15 +260,16 @@ static void report_left_out(const gbwtgraph::GBWTGraph& graph, const HaplotypeDe
 static void write_haplotype_depth(const string& graph_file, const string& regions_file,
                                   HaplotypeDepth::Options options, const unordered_set<string>& path_names,
                                   const vector<string>& path_prefixes, const Logger& logger) {
+    unique_ptr<PathRegions> regions = read_regions(regions_file, logger);
     // The GBWT metadata of a GBZ says which sample and haplotype each path
     // belongs to.
-    if (!is_gbz_file(graph_file)) {
+    unique_ptr<PathHandleGraph> graph = vg::io::VPKG::load_one<PathHandleGraph>(graph_file);
+    const GBZGraph* gbz_graph = dynamic_cast<const GBZGraph*>(graph.get());
+    if (gbz_graph == nullptr) {
         logger.error() << "--haplotypes needs a GBZ, for the sample and haplotype of each path, and "
                        << graph_file << " is not one" << endl;
     }
-    unique_ptr<PathRegions> regions = read_regions(regions_file, logger);
-    gbwtgraph::GBZ gbz;
-    load_gbz(gbz, graph_file);
+    const gbwtgraph::GBZ& gbz = gbz_graph->gbz;
     vector<OutputPath> outputs = output_paths(gbz, path_names, path_prefixes, logger);
     if (outputs.empty()) {
         logger.warn() << "no " << (path_names.empty() && path_prefixes.empty() ? "gref paths" : "paths chosen with -P")
