@@ -20,12 +20,14 @@ For more in-depth explanations of tools and workflows, see the [general wiki pag
     - [`vg haplotypes`](#haplotypes): haplotype sample a graph. Recommended for mapping with giraffe. [wiki page](https://github.com/vgteam/vg/wiki/Haplotype-Sampling)
     - [`vg index`](#index): manually build individual indexes (xg, distance, GCSA, etc). [wiki page](https://github.com/vgteam/vg/wiki/Index-Construction) 
     - [`vg minimizer`](#minimizer): manually build a minimizer index for mapping. 
+    - [`vg rymer`](#rymer): manually build an RYmer index for mapping ancient DNA with vg safari.
     - [`vg rna`](#rna): construct splicing graphs and pantranscriptomes. [wiki page](https://github.com/vgteam/vg/wiki/Transcriptomic-analyses). Also see [rpvg](https://github.com/jonassibbesen/rpvg) 
 - **Read mapping**
     - [`vg giraffe`](#giraffe): fast haplotype-aware short read alignment. [wiki page](https://github.com/vgteam/vg/wiki/Mapping-short-reads-with-Giraffe)
     - [`vg giraffe-server`](#giraffe-server): load Giraffe indexes once and map or surject reads streamed on stdin.
     - [`vg map`](#map): MEM-based read alignment.
     - [`vg mpmap`](#mpmap): splice-aware multipath alignment of short reads. [wiki page](https://github.com/vgteam/vg/wiki/Multipath-alignments-and-vg-mpmap)
+    - [`vg safari`](#safari): map ancient DNA reads with damage-aware seed finding (SAFARI). Please cite [the SAFARI paper](https://doi.org/10.1093/nargab/lqaf170).
 - **Downstream analyses**
     - [`vg call`](#call): call or genotype VCF variants. Uses [vg pack](#pack). [wiki page](https://github.com/vgteam/vg/wiki/SV-Genotyping-and-variant-calling)
     - [`vg deconstruct`](#deconstruct): create a VCF from variation in the graph. [wiki page](https://github.com/vgteam/vg/wiki/VCF-export-with-vg-deconstruct)

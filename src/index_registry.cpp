@@ -61,6 +61,7 @@
 #include "job_schedule.hpp"
 #include "path.hpp"
 #include "recombinator.hpp"
+#include "rymer_index.hpp"
 #include "zip_code.hpp"
 
 #include "io/save_handle_graph.hpp"
@@ -672,6 +673,10 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
 
     registry.register_index("Long Read Minimizers", "longread.withzip.min");
     registry.register_index("Long Read Zipcodes", "longread.zipcodes");
+
+    // SAFARI's index of minimizers filed under their purine/pyrimidine
+    // encoding, for seed finding in reads with DNA damage.
+    registry.register_index("RYmer Index", "ry");
 
     registry.register_index("Long Read PathMinimizers", "longread.path.min");
     registry.register_index("Long Read PathZipcodes", "longread.path.zipcodes");
@@ -4680,6 +4685,28 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
                 .kmer_counting(IndexingParameters::space_efficient_counting)
                 .verbose(IndexingParameters::verbosity >= IndexingParameters::Debug);
             return construct_minimizers_impl(inputs, plan, constructing, params);
+        }
+    );
+
+    // The RYmer index chooses minimizers as the short read minimizer index
+    // does, so the k-mers it proposes have the k-mer length of that index.
+    registry.register_recipe({"RYmer Index"}, {"Giraffe GBZ"},
+        [&](const vector<const IndexFile*>& inputs, const IndexingPlan* plan, AliasGraph& alias_graph, const IndexGroup& constructing) {
+            if (IndexingParameters::verbosity != IndexingParameters::None) {
+                info(context) << "Constructing RYmer index." << endl;
+            }
+            auto gbz_filenames = inputs.at(0)->get_filenames();
+            assert(gbz_filenames.size() == 1);
+            unique_ptr<gbwtgraph::GBZ> gbz = vg::io::VPKG::load_one<gbwtgraph::GBZ>(gbz_filenames.front());
+
+            gbwtgraph::DefaultMinimizerIndex rymers(IndexingParameters::short_read_minimizer_k,
+                                                    IndexingParameters::short_read_minimizer_w,
+                                                    RYMER_PAYLOAD_SIZE, false);
+            index_rymers(*gbz, rymers);
+
+            string output_name = plan->output_filepath(*constructing.begin());
+            save_minimizer(rymers, output_name, IndexingParameters::verbosity == IndexingParameters::Debug);
+            return vector<vector<string>>{{output_name}};
         }
     );
 

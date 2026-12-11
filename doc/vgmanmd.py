@@ -11,7 +11,7 @@ cmds = ['align', 'annotate', 'augment', 'autoindex', 'bench-dist-query',
         'gamsort', 'gbwt', 'giraffe', 'giraffe-server', 'haplotypes', 'help',
         'ids',
         'index', 'inject', 'map', 'mask', 'minimizer', 'mod', 'mpmap',
-        'pack', 'paths', 'primers', 'prune', 'rna', 'sim', 'simplify', 'snarls',
+        'pack', 'paths', 'primers', 'prune', 'rna', 'rymer', 'safari', 'sim', 'simplify', 'snarls',
         'stats', 'surject', 'test', 'trace', 'unitigs', 'validate', 'vectorize', 'version',
         'view', 'zipcode'
 ]

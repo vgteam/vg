@@ -70,6 +70,18 @@ bool giraffe_rec_mode(const gbwtgraph::DefaultMinimizerIndex& minimizer_index,
 /// which needs the loaded minimizer index.
 void set_up_giraffe_mapper(GroupedOptionGroup& parser, bool use_rec_mode, MinimizerMapper& mapper);
 
+/// The read mapping commands that run_giraffe() can run.
+enum class GiraffeCommand {
+    /// vg giraffe.
+    GIRAFFE,
+    /// vg safari, which maps ancient DNA. It has vg giraffe's options and
+    /// SAFARI's own, and also finds seeds for k-mers changed by DNA damage.
+    SAFARI
+};
+
+/// Run vg giraffe or vg safari on a command line.
+int run_giraffe(int argc, char** argv, GiraffeCommand command);
+
 }
 }
 
