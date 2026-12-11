@@ -262,7 +262,11 @@ class SnarlDistanceIndexClusterer {
             //last component for a multicomponent chain 
             size_t node_length = std::numeric_limits<size_t>::max();             
             size_t prefix_sum_value = std::numeric_limits<size_t>::max(); //of node or first node in snarl
-            size_t chain_component_start = 0; //of node or start of snarl
+            /// Which component is the start of this node/snarl/chain in?
+            /// For nodes and snarls, this refers to components of the parent chain.
+            /// For chains, it refers to components of the chain itself.
+            size_t chain_component_start = 0;
+            /// Which component is the end of this node/snarl/chain in?
             size_t chain_component_end = 0; //of node or end of snarl, or the last component of a chain
 
             size_t loop_left = std::numeric_limits<size_t>::max();
@@ -306,16 +310,18 @@ class SnarlDistanceIndexClusterer {
                     read_cluster_heads.reserve(seed_count);
             }
 
-            //Set is_looping_chain, node_length, chain_component_end and
-            //is_reversed_in_parent, which are needed to find distances to
-            //the chain's ends. A chain that skips distances to its ends does
-            //not call this. It cannot loop, so is_looping_chain keeps its
-            //correct value of false, and the other three fields are unset
-            //and must not be read. A trivial chain gets its values from its
-            //constructor.
+            
+            /// Set the values needed to look upwards from a non-trivial chain.
+            ///
+            /// These include:
+            /// - node_length
+            /// - chain_component_end
+            /// - is_reversed_in_parent
+            ///
+            /// If you want to use any of these for a non-trivial chain, this
+            /// function needs to have been called first.
             void set_chain_values(const SnarlDistanceIndex& distance_index) {
                 ZipCode::chain_code_t chain_code = seed->seed->zipcode.unpack_chain_code(zipcode_depth);
-                is_looping_chain = chain_code.get_is_looping_chain();
                 node_length = zipcode_depth == 0 ? distance_index.chain_minimum_length(containing_net_handle)
                                                  : chain_code.get_length();
                 chain_component_end = chain_code.get_last_component();
@@ -484,14 +490,16 @@ class SnarlDistanceIndexClusterer {
         //Cluster the seeds in a snarl
         void cluster_one_snarl(ClusteringProblem& clustering_problem, SnarlTreeNodeProblem* snarl_problem) const;
 
-        //Cluster the seeds in a chain
-        //The children are unsorted, they get sorted before clustering
-        //If the children of the chain are only seeds on nodes, then cluster as if it is a node
-        //If skip_distances_to_ends is true, the distances from the chain's
-        //clusters to its ends are not found. The chain must then be a
-        //top-level chain that does not loop and is not externally connected.
+        /// Cluster the seeds in a chain.
+        ///
+        /// The children are unsorted, they get sorted before clustering.
+        ///
+        /// If the children of the chain are only seeds on nodes, then cluster as if it is a node.
+        ///
+        /// If ignore_outside is set, takes shortcuts that rely on there not
+        /// being able to be any important connectivity outside the chain.
         void cluster_one_chain(ClusteringProblem& clustering_problem, SnarlTreeNodeProblem* chain_problem,
-            bool skip_distances_to_ends) const;
+            bool ignore_outside) const;
 
         //Helper function for adding the next seed to the chain clusters
         void add_seed_to_chain_problem(ClusteringProblem& clustering_problem, SnarlTreeNodeProblem* chain_problem,
@@ -500,7 +508,7 @@ class SnarlDistanceIndexClusterer {
                                         vector<ClusterHead>& cluster_heads_to_add_again,
                                         bool& found_first_node, pair<bool, bool>& found_first_node_by_read,
                                         const SnarlTreeNodeProblem::SnarlTreeChild& current_child, bool is_first_child, bool is_last_child,
-                                        bool skip_distances_to_ends) const;
+                                        bool ignore_outside) const;
 
         //Helper function for adding the next snarl to the chain clusters
         void add_snarl_to_chain_problem(ClusteringProblem& clustering_problem, SnarlTreeNodeProblem* chain_problem,
@@ -509,22 +517,31 @@ class SnarlDistanceIndexClusterer {
                                         vector<ClusterHead>& cluster_heads_to_add_again,
                                         bool& found_first_node, pair<bool, bool>& found_first_node_by_read,
                                         const SnarlTreeNodeProblem::SnarlTreeChild& current_child, bool is_first_child, bool is_last_child, 
-                                        bool skip_distances_to_ends) const;
+                                        bool ignore_outside) const;
 
         //Cluster in the root - everything in clustering_problem.root_children 
         void cluster_root(ClusteringProblem& clustering_problem) const;
 
-        //Cluster a list of seeds (SeedIndexes) that are on a single linear structure (node or chain)
-        //Requires that the list of seeds are sorted relative to their position on the structure
-        //This can be called on a chain if there are no nested seeds on the chain
-        //and all the seeds are in one chain component, since it measures the
-        //distance between seeds as the difference of their prefix sums
-        //left offset is the distance from the left side of the structure
-        //if include_prefix_sum, then this is being called on a chain and the prefix sum must be added to the
-        //distance_left of the seeds
+        /// Cluster a list of seeds (SeedIndexes) that are on a single linear structure (node or chain).
+        ///
+        /// Requires that the list of seeds are sorted relative to their
+        /// position on the structure. This can be called on a chain if there
+        /// are no nested seeds on the chain and all the seeds are in one chain
+        /// component.
+        ///
+        /// Left offset is the distance from the left side of the structure.
+        ///
+        /// structure_length is the min distance across the structure, or
+        /// std::numeric_limits<size_t>::max() if unavailable.
+        ///
+        /// If include_prefix_sum is set, then this is being called on a chain
+        /// and the prefix sum must be added to the distance_left of the seeds.
+        ///
+        /// If ignore_outside is set, takes shortcuts that rely on there not
+        /// being able to be any important connectivity outside the chain.
         void cluster_seeds_on_linear_structure(ClusteringProblem& clustering_problem, 
                 SnarlTreeNodeProblem* problem, size_t structure_length, bool include_prefix_sum, 
-                bool skip_distances_to_ends) const;
+                bool ignore_outside) const;
 
         //Compare two children of the parent and combine their clusters, to create clusters in the parent
         //child_distances contains the distances for cluster heads in the children, 
