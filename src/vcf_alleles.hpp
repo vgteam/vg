@@ -120,7 +120,8 @@ struct VcfAllele {
     bool holds_alt = true;
 };
 
-/// The place of a VCF record on its reference.
+/// A VCF record: its place on its reference, its ALT alleles and its nesting
+/// level.
 struct VcfSite {
     std::string chrom;
     /// The 1-based position of the first base of REF.
@@ -130,10 +131,10 @@ struct VcfSite {
     /// VCF. The record's other ALT alleles follow it.
     size_t first_allele = 0;
     size_t alt_count = 0;
-    /// True if the record's INFO/PS is the ID of another record of the VCF.
-    /// The record's site is then nested in that record's site, and the walks
-    /// of its alleles are parts of the walks of that record's alleles.
-    bool has_parent_record = false;
+    /// The nesting level of the record's site, from INFO/LV: 0 for a site with
+    /// no site around it, 1 for a site nested in such a site, and so on. A
+    /// record without LV has level 0.
+    uint32_t level = 0;
 };
 
 /// The records of a VCF of graph variants, with their ALT alleles as walks.
@@ -154,17 +155,13 @@ struct VcfCalls {
  * Read the records of a VCF of graph variants, and the walks of their ALT
  * alleles.
  *
- * Each allele's walk comes from INFO/AT. A record without AT and with one ALT
- * allele takes the walk from its ID if that is a PanGenie variant ID. Such an
- * ID holds only one walk, so a record without AT and with several ALT alleles
- * gets no walks. The result counts the alleles of such records in
- * multi_alt_pangenie_alleles.
+ * Each allele's walk comes from INFO/AT. A record without AT takes its walk
+ * from its ID if that is a PanGenie variant ID and the record has one ALT
+ * allele. With several ALT alleles it gets no walks, and its alleles are
+ * counted in multi_alt_pangenie_alleles.
  *
- * A record whose INFO/PS is the ID of another record is marked as having a
- * parent record. vg deconstruct writes the snarl of a record as its ID and the
- * parent snarl as its PS. IDs are compared by 64-bit hash, so a record would
- * be marked by mistake if its PS and the ID of an unrelated record had the
- * same hash.
+ * Each record keeps the nesting level of its site, from INFO/LV, as vg
+ * deconstruct writes it.
  *
  * @throws std::runtime_error on a malformed VCF, on a walk that is not in the
  * graph, or on a walk with fewer than two nodes.

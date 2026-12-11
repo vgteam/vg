@@ -235,10 +235,12 @@ private:
  * more walks there than haplotypes gets a missing genotype.
  *
  * A VCF can hold a record for a site and records for the sites nested in it,
- * as vg deconstruct writes for every snarl. The alleles of the outer record
- * hold the walks of the nested ones, so a sample's walks are taken from the
- * records without a parent record in the VCF, and each is counted once. A
- * nested record still counts if its parent record was filtered out.
+ * as vg deconstruct can write. A haplotype that passes through both sites has
+ * a walk in the records of both, and the two walks are one copy of its
+ * sequence. So at each variant, a sample's alleles come from its walks in the
+ * most nested record that gives it one there, by the INFO/LV of the records.
+ * Walks are compared on each haplotype of a phased sample, and over the whole
+ * sample otherwise.
  *
  * A genotype is only as good as the calls it comes from, so its GQ is the
  * lowest GQ of the calls whose walks give it, if they all have one. A record's
@@ -284,6 +286,8 @@ private:
         int haplotype;
         /// The GQ of the call, or -1 if it has none.
         int quality;
+        /// The nesting level of the record of the call.
+        uint32_t level;
     };
 
     /// A sample's genotype at a variant.
@@ -306,8 +310,9 @@ private:
      * @param haplotype The haplotype that carries the walk, or -1 if the call
      * is not phased.
      * @param quality The GQ of the call, or -1 if it has none.
+     * @param level The nesting level of the record of the call.
      */
-    void carry(size_t sample, size_t allele, int haplotype, int quality);
+    void carry(size_t sample, size_t allele, int haplotype, int quality, uint32_t level);
     /// Write the records of the variants on a contig, and forget its walks.
     void write_contig(size_t contig);
     /// Write the record of a variant on the contig, with the sample columns.

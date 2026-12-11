@@ -493,11 +493,12 @@ private:
  * A sample's genotype at a variant, from the walks that it carries along the
  * variant's contig.
  *
- * Each walk that has an allele at the variant fills a haplotype with it. The
- * walks of a phased sample fill their own haplotypes, and those of an
- * unphased one fill the haplotypes in order of allele. More walks than
- * haplotypes, or two on one, conflict, and leave every haplotype missing. The
- * genotype's GQ is the lowest GQ of the calls of its walks.
+ * Each walk that has an allele at the variant fills a haplotype with it,
+ * unless a walk from a more nested record has one there too. The walks of a
+ * phased sample fill their own haplotypes, and those of an unphased one fill
+ * the haplotypes in order of allele. More walks than haplotypes, or two on
+ * one, conflict, and leave every haplotype missing. The genotype's GQ is the
+ * lowest GQ of the calls of the walks that fill it.
  */
 class NestedGenotyper::Genotype {
 public:
@@ -505,15 +506,18 @@ public:
     /// the walks along the contig, and has ploidy haplotypes.
     Genotype(const std::vector<Carried>& walks, const ReaderAlleleTable& table, size_t i, size_t ploidy) :
         alleles(std::max<size_t>(ploidy, 1), '.') {
-        // The allele of each walk that has one here, with its haplotype.
-        std::vector<std::pair<int, int>> values;
+        // The allele of each walk that has one here.
+        std::vector<Value> values;
         bool phased = true;
         for (const Carried& walk : walks) {
             if (int8_t allele = table.allele(walk.reader, i); allele >= 0) {
-                values.emplace_back(walk.haplotype, allele);
+                values.push_back({ walk.haplotype, allele, walk.quality, walk.level });
                 phased = phased && walk.haplotype >= 0;
-                lowest_quality = std::min(lowest_quality, walk.quality);
             }
+        }
+        keep_most_nested(values, phased);
+        for (const Value& value : values) {
+            lowest_quality = std::min(lowest_quality, value.quality);
         }
         has_walks = !values.empty();
         conflict = values.size() > alleles.size();
@@ -555,24 +559,61 @@ public:
     }
 
 private:
+    /// The allele that a walk has at the variant.
+    struct Value {
+        /// The haplotype that carries the walk, or -1 if its call is not phased.
+        int haplotype;
+        /// 0 for the contig's allele and 1 for the variant's.
+        int allele;
+        /// The GQ of the walk's call, or -1 if it has none.
+        int quality;
+        /// The nesting level of the record of the call.
+        uint32_t level;
+    };
+
+    /**
+     * Leave only the alleles of the walks from the most nested records.
+     *
+     * A haplotype that passes through a site and through a site nested in it
+     * has a walk in the records of both. The two walks are one copy of its
+     * sequence, so only one may fill a haplotype. The walk from the nested
+     * record is the one to keep. The outer record can lack the sample's call,
+     * if the haplotype starts or ends inside the outer site. It can also give
+     * the sample the walk of a similar haplotype, if its alleles were
+     * clustered.
+     *
+     * Levels are compared on each haplotype if every walk is phased, and over
+     * the whole sample if not.
+     */
+    static void keep_most_nested(std::vector<Value>& values, bool phased) {
+        // The highest level on each haplotype, or under -1 if not phased.
+        std::map<int, uint32_t> highest;
+        for (const Value& value : values) {
+            uint32_t& level = highest[phased ? value.haplotype : -1];
+            level = std::max(level, value.level);
+        }
+        std::erase_if(values, [&](const Value& value) {
+            return value.level < highest.at(phased ? value.haplotype : -1);
+        });
+    }
     /// Fill the haplotype of each walk with its allele. Conflict if a walk's
     /// haplotype is past the last one, or already filled.
-    void place_phased(const std::vector<std::pair<int, int>>& values) {
-        for (const auto& [haplotype, allele] : values) {
-            if (size_t(haplotype) >= alleles.size() || alleles[haplotype] != '.') {
+    void place_phased(const std::vector<Value>& values) {
+        for (const Value& value : values) {
+            if (size_t(value.haplotype) >= alleles.size() || alleles[value.haplotype] != '.') {
                 conflict = true;
                 return;
             }
-            alleles[haplotype] = char('0' + allele);
+            alleles[value.haplotype] = char('0' + value.allele);
         }
     }
     /// Fill the first haplotypes with the walks' alleles, REF first.
-    void place_unphased(std::vector<std::pair<int, int>>& values) {
-        std::sort(values.begin(), values.end(), [](const std::pair<int, int>& a, const std::pair<int, int>& b) {
-            return a.second < b.second;
+    void place_unphased(std::vector<Value>& values) {
+        std::sort(values.begin(), values.end(), [](const Value& a, const Value& b) {
+            return a.allele < b.allele;
         });
         for (size_t h = 0; h < values.size(); h++) {
-            alleles[h] = char('0' + values[h].second);
+            alleles[h] = char('0' + values[h].allele);
         }
     }
 
@@ -653,13 +694,8 @@ private:
 void NestedGenotyper::add_call(size_t record, const VcfCursor& cursor) {
     const VcfSite& site = calls.sites[record];
     bool reads_contig = false;
-    // The alleles of a record's parent record hold the walks of its own
-    // alleles, and the sample's calls there count them. Counting them here
-    // too would give the sample each walk twice, so such a record adds none.
-    if (!site.has_parent_record) {
-        for (size_t i = 0; i < site.alt_count; i++) {
-            reads_contig |= !catalog.readings(site.first_allele + i).empty();
-        }
+    for (size_t i = 0; i < site.alt_count; i++) {
+        reads_contig |= !catalog.readings(site.first_allele + i).empty();
     }
     std::vector<std::string_view> genotypes;
     std::vector<std::string_view> qualities;
@@ -693,7 +729,7 @@ size_t NestedGenotyper::carry_genotype(const VcfSite& site, size_t sample, std::
             number = 0;
         }
         if (number > 0) {
-            carry(sample, site.first_allele + number - 1, phased ? int(haplotype) : -1, quality);
+            carry(sample, site.first_allele + number - 1, phased ? int(haplotype) : -1, quality, site.level);
         }
         start = end + 1;
         haplotype++;
@@ -701,12 +737,12 @@ size_t NestedGenotyper::carry_genotype(const VcfSite& site, size_t sample, std::
     return haplotype;
 }
 
-void NestedGenotyper::carry(size_t sample, size_t allele, int haplotype, int quality) {
+void NestedGenotyper::carry(size_t sample, size_t allele, int haplotype, int quality, uint32_t level) {
     for (const auto& [contig, reader] : catalog.readings(allele)) {
         if (carried[contig].empty()) {
             carried[contig].resize(calls.samples.size());
         }
-        carried[contig][sample].push_back({ reader, haplotype, quality });
+        carried[contig][sample].push_back({ reader, haplotype, quality, level });
     }
 }
 

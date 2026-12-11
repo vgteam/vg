@@ -7,7 +7,7 @@ PATH=../bin:$PATH # for vg
 
 export LC_ALL="C" # force a consistent sort order
 
-plan tests 67
+plan tests 70
 
 # A triallelic SNP with the haplotypes stored as W lines at offset 1000 of contig c,
 # as Minigraph-Cactus stores haplotype fragments
@@ -341,22 +341,14 @@ is "$(awk -F '\t' '$1 == "gref_x_2_alt" { print $2, $4, $5, $10, $11 }' lift.nes
 is "$(awk -F '\t' '$1 == "gref_x_1_alt" { print $2, length($5) }' lift.nest.lifted.txt | tr '\n' ';')" "60 51;60 51;120 1;" "the detour onto the inner contig is an insertion on the outer one"
 
 # A site nested in another: the insertion of 4, 6 and 8 between 2 and 3, with a SNP on t, lies
-# inside the deletion of 2 and 3. vg deconstruct writes the walks of s and t in both records
-printf 'H\tVN:Z:1.0\nS\t1\tACGTACGTACGTACGTACGT\nS\t9\tCATGCATGCATGCATGCATG\n' > lift.parent.gfa
-printf 'S\t2\tTTTCCTCATGCAATTCAAAACCATGTCCGTAATGTAGGCGAAATAGTAAACCATTTTACG\n' >> lift.parent.gfa
-printf 'S\t3\tTGGCTAGTGTCACTGCGCACAGTAAACATTATCGCACATTTTTAACGGGTGAGCGGGCAT\n' >> lift.parent.gfa
-printf 'S\t4\tACGGGATGTTTAGCGGGGCC\nS\t6\tA\nS\t7\tC\nS\t8\tCAACCAACGCAGTGGTGGCCGGCGTCTTT\n' >> lift.parent.gfa
-for edge in 1,2 2,3 3,9 1,9 2,4 4,6 4,7 6,8 7,8 8,3; do
-    printf 'L\t%s\t+\t%s\t+\t0M\n' ${edge%,*} ${edge#*,} >> lift.parent.gfa
-done
-printf 'P\tx\t1+,2+,3+,9+\t*\nW\ts\t1\tc\t1000\t1210\t>1>2>4>6>8>3>9\n' >> lift.parent.gfa
-printf 'W\tt\t1\tc\t1000\t1210\t>1>2>4>7>8>3>9\nW\tu\t1\tc\t1000\t1040\t>1>9\n' >> lift.parent.gfa
-vg paths -x lift.parent.gfa -Q x --compute-gref > lift.parent.gref.vg
+# inside the deletion of 2 and 3. vg deconstruct writes a record for each site (LV=0 and LV=1),
+# and the walks of s and t are in both. The SNP comes from the nested record alone.
+vg paths -x nesting/snp_in_insertion_in_deletion.gfa -Q x --compute-gref > lift.parent.gref.vg
 vg convert -f lift.parent.gref.vg > lift.parent.gref.gfa
 vg gbwt -G lift.parent.gref.gfa --gbz-format -g lift.parent.gbz
 vg deconstruct -P x -a lift.parent.gbz > lift.parent.vcf 2> /dev/null
-vg lift lift.parent.gbz lift.parent.vcf 2> lift.parent.err | grep '^gref' > lift.parent.lifted.txt
-is "$(grep -c 'PS=>1>9' lift.parent.vcf) $(cut -f 2,4,5,10-12 lift.parent.lifted.txt | tr '\t' ' ') $(grep -c CONFLICT lift.parent.lifted.txt) $(grep -c 'nested genotypes are missing' lift.parent.err)" "1 21 A C 0 1 . 0 0" "a walk in the records of a site and of the site around it counts once"
+is "$(grep -c 'LV=1' lift.parent.vcf)" "1" "the nested site has a record of its own"
+is "$(vg lift lift.parent.gbz lift.parent.vcf 2> /dev/null | grep '^gref' | cut -f 2,4,5,10-12 | tr '\t' ' ')" "21 A C 0 1 ." "a walk in the records of a site and of a site nested in it counts once"
 
 # The same two records for an unphased sample with one copy of the insertion
 awk -F '\t' -v OFS='\t' '/^##/ { print; next } { print $1, $2, $3, $4, $5, $6, $7, $8, $9, ($1 == "#CHROM" ? "d" : "0/1") }' lift.parent.vcf > lift.parent.het.vcf
@@ -364,6 +356,18 @@ is "$(vg lift lift.parent.gbz lift.parent.het.vcf 2> /dev/null | grep '^gref' | 
 
 awk -F '\t' '$3 != ">1>9"' lift.parent.vcf > lift.parent.inner.vcf
 is "$(vg lift lift.parent.gbz lift.parent.inner.vcf 2> /dev/null | grep '^gref' | cut -f 10-12 | tr '\t' ' ')" "0 1 ." "a nested record counts if the record of the site around it is not in the VCF"
+
+# Clustering gives t the allele of s at the outer site, so only the nested record has the SNP of t
+vg deconstruct -P x -a -L 0.985 lift.parent.gbz > lift.parent.clustered.vcf 2> /dev/null
+is "$(vg lift lift.parent.gbz lift.parent.clustered.vcf 2> /dev/null | grep '^gref' | cut -f 10-12 | tr '\t' ' ')" "0 1 ." "the nested record decides where the outer record's allele is a clustered one"
+
+# The haplotype of t starts inside the outer site, so it has no call there, only at the nested site
+{ grep -v $'^W\tt' nesting/snp_in_insertion_in_deletion.gfa; printf 'W\tt\t1\tc\t1020\t1210\t>2>4>7>8>3>9\n'; } > lift.frag.gfa
+vg paths -x lift.frag.gfa -Q x --compute-gref > lift.frag.gref.vg
+vg convert -f lift.frag.gref.vg > lift.frag.gref.gfa
+vg gbwt -G lift.frag.gref.gfa --gbz-format -g lift.frag.gbz
+vg deconstruct -P x -a lift.frag.gbz > lift.frag.vcf 2> /dev/null
+is "$(vg lift lift.frag.gbz lift.frag.vcf 2> /dev/null | grep '^gref' | cut -f 10-12 | tr '\t' ' ')" "0 1 ." "a haplotype with a call only at the nested site keeps its allele"
 
 # A haplotype that goes through the insertion twice counts once
 vg paths -x nesting/nested_snp_in_ins_cycle.gfa -Q x --compute-gref -l 1 > lift.cycle.gref.vg 2> /dev/null
@@ -382,8 +386,8 @@ rm -f lift.ends.gfa lift.ends.gref.vg lift.ends.gref.gfa lift.ends.gbz lift.ends
 rm -f lift.touch.gfa lift.touch.gref.vg lift.touch.gref.gfa lift.touch.gbz lift.touch.vcf
 rm -f lift.nest.gfa lift.nest.gref.vg lift.nest.gref.gfa lift.nest.gbz lift.nest.vcf lift.nest.lifted.txt
 rm -f lift.cycle.gref.vg lift.cycle.gref.gfa lift.cycle.gbz lift.cycle.vcf
-rm -f lift.parent.gfa lift.parent.gref.vg lift.parent.gref.gfa lift.parent.gbz lift.parent.vcf lift.parent.err
-rm -f lift.parent.lifted.txt lift.parent.het.vcf lift.parent.inner.vcf
+rm -f lift.parent.gref.vg lift.parent.gref.gfa lift.parent.gbz lift.parent.vcf lift.parent.het.vcf lift.parent.inner.vcf
+rm -f lift.parent.clustered.vcf lift.frag.gfa lift.frag.gref.vg lift.frag.gref.gfa lift.frag.gbz lift.frag.vcf
 
 rm -f lift.paths.bed lift.paths.exact.bed lift.paths.lift.bed lift.paths.blocks.bed lift.outside.bed
 rm -f lift.overlap.gfa lift.overlap.gbz lift.overlap.bed

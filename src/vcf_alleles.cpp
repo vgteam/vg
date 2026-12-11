@@ -7,7 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
-#include <functional>
+#include <charconv>
 #include <ostream>
 #include <stdexcept>
 #include <unordered_set>
@@ -340,12 +340,6 @@ void add_walk(VcfAllele& allele, std::string_view walk, std::string_view alt, co
 VcfCalls read_vcf_calls(const std::string& path, const GBWTGraph& graph, int threads) {
     VcfCalls calls;
     std::vector<VcfAllele>& alleles = calls.alleles;
-    // The hash of each record's ID, and the hash of the INFO/PS of each record
-    // that has one, with the index of the record. Hashes take 8 bytes for a
-    // record, where its ID could take many times that.
-    std::hash<std::string_view> hash_of;
-    std::vector<size_t> id_hashes;
-    std::vector<std::pair<size_t, size_t>> parent_hashes;
     VcfCursor cursor(path, threads);
     while (cursor.next()) {
         if (cursor.at_header()) {
@@ -359,26 +353,26 @@ VcfCalls read_vcf_calls(const std::string& path, const GBWTGraph& graph, int thr
         std::vector<std::string_view> alts = cursor.alt_alleles();
         VcfSite& site = calls.sites.emplace_back();
         site.chrom = cursor.column(VcfCursor::CHROM);
-        try {
-            site.pos = std::stoull(std::string(cursor.column(VcfCursor::POS)));
-        } catch (const std::exception&) {
+        std::string_view pos = cursor.column(VcfCursor::POS);
+        if (auto parsed = std::from_chars(pos.data(), pos.data() + pos.size(), site.pos);
+            parsed.ec != std::errc() || parsed.ptr != pos.data() + pos.size()) {
             fail_record(cursor, "bad POS");
         }
         site.ref_length = cursor.column(VcfCursor::REF).size();
         site.first_allele = alleles.size();
         site.alt_count = alts.size();
+        if (std::optional<std::string_view> level = cursor.info_value("LV")) {
+            auto parsed = std::from_chars(level->data(), level->data() + level->size(), site.level);
+            if (parsed.ec != std::errc() || parsed.ptr != level->data() + level->size()) {
+                fail_record(cursor, "bad INFO/LV");
+            }
+        }
 
         std::vector<std::string_view> walks = alt_walks(cursor, alts.size(), calls.multi_alt_pangenie_alleles);
         // Name a record without an ID by its CHROM:POS, so that the names of
         // its alleles say where they come from.
         std::string_view id = cursor.column(VcfCursor::ID);
         std::string record_name = (id == "." ? cursor.locus() : std::string(id));
-        if (id != ".") {
-            id_hashes.push_back(hash_of(id));
-        }
-        if (std::optional<std::string_view> parent = cursor.info_value("PS")) {
-            parent_hashes.emplace_back(calls.sites.size() - 1, hash_of(*parent));
-        }
         for (size_t i = 0; i < alts.size(); i++) {
             VcfAllele& allele = alleles.emplace_back();
             allele.name = record_name;
@@ -390,12 +384,6 @@ VcfCalls read_vcf_calls(const std::string& path, const GBWTGraph& graph, int thr
                 add_walk(allele, walks[i], alts[i], cursor, graph);
             }
         }
-    }
-    // A record has a parent record if its PS is the ID of some record. The
-    // parent can come before or after it in the file.
-    std::sort(id_hashes.begin(), id_hashes.end());
-    for (const auto& [record, parent_hash] : parent_hashes) {
-        calls.sites[record].has_parent_record = std::binary_search(id_hashes.begin(), id_hashes.end(), parent_hash);
     }
     return calls;
 }
