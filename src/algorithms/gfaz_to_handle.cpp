@@ -76,21 +76,6 @@ void GFAzParser::on_header(const string& header_line) {
     }
 }
 
-/// Return true if the name is the canonical decimal form of the number.
-static bool is_number(const string& name, uint32_t number) {
-    if (name.empty() || name.size() > 10 || name[0] == '0') {
-        return false;
-    }
-    uint64_t value = 0;
-    for (char c : name) {
-        if (c < '0' || c > '9') {
-            return false;
-        }
-        value = value * 10 + (c - '0');
-    }
-    return value == number;
-}
-
 nid_t GFAzParser::node_id_for(uint32_t segment) const {
     if (segment_node_ids.empty()) {
         return static_cast<nid_t>(segment);
@@ -105,15 +90,15 @@ nid_t GFAzParser::node_id_for(uint32_t segment) const {
 nid_t GFAzParser::assign_node_id(uint32_t segment, const string& name) {
     auto& map_info = id_map();
     if (segment_node_ids.empty()) {
-        if (is_number(name, segment)) {
-            // Still named 1..N: the numbers are the IDs and need no map.
+        if (name == to_string(segment)) {
+            // Every segment so far is named by its own number, so the
+            // numbers are the node IDs and no name has to be stored.
             map_info.max_id = segment;
             return static_cast<nid_t>(segment);
         }
-        // This is the first segment not named after its number. Go back and
-        // put the earlier ones through the same ID assignment a text GFA
-        // gets, so that the rest of the names are handled as they would be
-        // there.
+        // This is the first segment whose name is not its number, so from
+        // here on node IDs come from the name-to-ID map. Enter the earlier
+        // names into it first, in file order.
         map_info.direct_numeric_lookup = false;
         map_info.max_id = 0;
         segment_node_ids.reserve(segment + 1);
