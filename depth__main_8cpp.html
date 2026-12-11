@@ -77,13 +77,20 @@ $(function() {
 <code>#include &lt;unistd.h&gt;</code><br />
 <code>#include &lt;getopt.h&gt;</code><br />
 <code>#include &lt;algorithm&gt;</code><br />
+<code>#include &lt;fstream&gt;</code><br />
 <code>#include &lt;iostream&gt;</code><br />
+<code>#include &lt;memory&gt;</code><br />
 <code>#include &lt;sstream&gt;</code><br />
+<code>#include &lt;string_view&gt;</code><br />
 <code>#include &quot;<a class="el" href="subcommand_8hpp.html">subcommand.hpp</a>&quot;</code><br />
 <code>#include &lt;<a class="el" href="vpkg_8hpp.html">vg/io/vpkg.hpp</a>&gt;</code><br />
 <code>#include &lt;<a class="el" href="stream_8hpp.html">vg/io/stream.hpp</a>&gt;</code><br />
 <code>#include &quot;<a class="el" href="handle_8hpp.html">../handle.hpp</a>&quot;</code><br />
 <code>#include &lt;bdsg/overlays/overlay_helper.hpp&gt;</code><br />
+<code>#include &quot;<a class="el" href="gbwtgraph__helper_8hpp.html">../gbwtgraph_helper.hpp</a>&quot;</code><br />
+<code>#include &quot;<a class="el" href="gbzgraph_8hpp.html">../gbzgraph.hpp</a>&quot;</code><br />
+<code>#include &quot;<a class="el" href="gref_8hpp.html">../gref.hpp</a>&quot;</code><br />
+<code>#include &quot;<a class="el" href="haplotype__depth_8hpp.html">../haplotype_depth.hpp</a>&quot;</code><br />
 <code>#include &quot;<a class="el" href="utility_8hpp.html">../utility.hpp</a>&quot;</code><br />
 <code>#include &quot;<a class="el" href="packer_8hpp.html">../packer.hpp</a>&quot;</code><br />
 <code>#include &quot;<a class="el" href="coverage__depth_8hpp.html">algorithms/coverage_depth.hpp</a>&quot;</code><br />
@@ -105,9 +112,15 @@ Variables</h2></td></tr>
 <tr class="separator:ab0ea407d54f26e746c446ff76219b023"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a6a8b0e7845954c73f7ec29b36aa2e4a1"><td class="memItemLeft" align="right" valign="top">const size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="depth__main_8cpp.html#a6a8b0e7845954c73f7ec29b36aa2e4a1">DEFAULT_MIN_COVERAGE</a> = 1</td></tr>
 <tr class="separator:a6a8b0e7845954c73f7ec29b36aa2e4a1"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:acfc5440cf4f4219b3cd82ef6b75fbb2b"><td class="memItemLeft" align="right" valign="top">constexpr int&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="depth__main_8cpp.html#acfc5440cf4f4219b3cd82ef6b75fbb2b">OPT_HAPLOTYPES</a> = 1000</td></tr>
+<tr class="separator:acfc5440cf4f4219b3cd82ef6b75fbb2b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a122dabb22ed70c5bdcfbdc1f96c37ac6"><td class="memItemLeft" align="right" valign="top">constexpr int&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="depth__main_8cpp.html#a122dabb22ed70c5bdcfbdc1f96c37ac6">OPT_REGIONS</a> = 1001</td></tr>
+<tr class="separator:a122dabb22ed70c5bdcfbdc1f96c37ac6"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:afdb072fbdf4778e4d51e52ad51d3615c"><td class="memItemLeft" align="right" valign="top">constexpr int&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="depth__main_8cpp.html#afdb072fbdf4778e4d51e52ad51d3615c">OPT_REFERENCES</a> = 1002</td></tr>
+<tr class="separator:afdb072fbdf4778e4d51e52ad51d3615c"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
-<div class="textblock"><p>Estimate sequencing depth from a (packed) alignment. </p>
+<div class="textblock"><p>Estimate sequencing depth from a (packed) alignment, or count the haplotypes that read each base of a path. </p>
 </div><h2 class="groupheader">Function Documentation</h2>
 <a id="aa182528e1e692b2b6ea79e3ed6a36661"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#aa182528e1e692b2b6ea79e3ed6a36661">&#9670;&nbsp;</a></span>help_depth()</h2>
@@ -208,6 +221,72 @@ Variables</h2></td></tr>
           <td class="memname">const size_t DEFAULT_MIN_MAPQ = 0</td>
         </tr>
       </table>
+</div><div class="memdoc">
+
+</div>
+</div>
+<a id="acfc5440cf4f4219b3cd82ef6b75fbb2b"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#acfc5440cf4f4219b3cd82ef6b75fbb2b">&#9670;&nbsp;</a></span>OPT_HAPLOTYPES</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">constexpr int OPT_HAPLOTYPES = 1000</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">constexpr</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+</div>
+</div>
+<a id="afdb072fbdf4778e4d51e52ad51d3615c"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#afdb072fbdf4778e4d51e52ad51d3615c">&#9670;&nbsp;</a></span>OPT_REFERENCES</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">constexpr int OPT_REFERENCES = 1002</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">constexpr</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+</div>
+</div>
+<a id="a122dabb22ed70c5bdcfbdc1f96c37ac6"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a122dabb22ed70c5bdcfbdc1f96c37ac6">&#9670;&nbsp;</a></span>OPT_REGIONS</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">constexpr int OPT_REGIONS = 1001</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">constexpr</span></span>  </td>
+  </tr>
+</table>
 </div><div class="memdoc">
 
 </div>

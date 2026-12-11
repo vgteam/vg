@@ -1,5 +1,5 @@
 var searchData=
 [
-  ['xdrops_15418',['xdrops',['../classvg_1_1Aligner.html#a6379438f31b8f9f5900acb7ba00596f8',1,'vg::Aligner::xdrops()'],['../classvg_1_1QualAdjAligner.html#a996c23b1f8d703c099a376c0bc610a97',1,'vg::QualAdjAligner::xdrops()']]],
-  ['xindex_15419',['xindex',['../classvg_1_1BaseMapper.html#a0afffd854c5bcf69e8bd1125de4c7267',1,'vg::BaseMapper']]]
+  ['xdrops_15828',['xdrops',['../classvg_1_1Aligner.html#a6379438f31b8f9f5900acb7ba00596f8',1,'vg::Aligner::xdrops()'],['../classvg_1_1QualAdjAligner.html#a996c23b1f8d703c099a376c0bc610a97',1,'vg::QualAdjAligner::xdrops()']]],
+  ['xindex_15829',['xindex',['../classvg_1_1BaseMapper.html#a0afffd854c5bcf69e8bd1125de4c7267',1,'vg::BaseMapper']]]
 ];

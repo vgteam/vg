@@ -156,6 +156,10 @@ $(function() {
 <li>haploid_scoring
 : <a class="el" href="structvg_1_1Recombinator_1_1Parameters.html#a500ad8a5fa909da483c0d84121b80dbd">vg::Recombinator::Parameters</a>
 </li>
+<li>haplotype
+: <a class="el" href="structvg_1_1NestedGenotyper_1_1Carried.html#a4b49d68d1d388048dd117780a800d77d">vg::NestedGenotyper::Carried</a>
+, <a class="el" href="structvg_1_1NestedGenotyper_1_1Genotype_1_1Value.html#a92bb1f85e03e12b639aedcacae17b965">vg::NestedGenotyper::Genotype::Value</a>
+</li>
 <li>Haplotype()
 : <a class="el" href="classvg_1_1PhasedGenome_1_1Haplotype.html#aba98c5b032e48cf1a83b21cae31966a0">vg::PhasedGenome::Haplotype</a>
 , <a class="el" href="classvg_1_1PhasedGenome_1_1iterator.html#a2a8d7bc98747d6a54dbeef69cc966afc">vg::PhasedGenome::iterator</a>
@@ -165,6 +169,9 @@ $(function() {
 </li>
 <li>haplotype_consistency_exponent
 : <a class="el" href="classvg_1_1BaseMapper.html#a33465e76a17e2580a6e095f3373239c5">vg::BaseMapper</a>
+</li>
+<li>haplotype_count()
+: <a class="el" href="classvg_1_1HaplotypeDepth.html#a8f3debfe308310d15857d57b4a3bdad6">vg::HaplotypeDepth</a>
 </li>
 <li>haplotype_gbwt_ids
 : <a class="el" href="structvg_1_1TranscriptPath.html#aafc713083bff5a107e2eb70e4d131541">vg::TranscriptPath</a>
@@ -223,6 +230,9 @@ $(function() {
 <li>HaplotypeAssigner()
 : <a class="el" href="classvg_1_1HaplotypeAssigner.html#a1fa6c395e7e2c00289e7db906befb645">vg::HaplotypeAssigner</a>
 </li>
+<li>HaplotypeDepth()
+: <a class="el" href="classvg_1_1HaplotypeDepth.html#ada86fa30323d0842a4d7cb1c8eaba5ed">vg::HaplotypeDepth</a>
+</li>
 <li>HaplotypeIndexer()
 : <a class="el" href="classvg_1_1HaplotypeIndexer.html#ae0b8cbfe64f32152ceefa57daf9ece72">vg::HaplotypeIndexer</a>
 </li>
@@ -233,11 +243,18 @@ $(function() {
 <li>HaplotypePartitioner()
 : <a class="el" href="classvg_1_1HaplotypePartitioner.html#a6faa6da8cc4a62f7cabc8d66e19e9ac1">vg::HaplotypePartitioner</a>
 </li>
+<li>HaplotypePaths
+: <a class="el" href="classvg_1_1HaplotypeDepth.html#a2620394f2ce9c90da167ab10e9d929bb">vg::HaplotypeDepth</a>
+</li>
 <li>haplotypes
 : <a class="el" href="structGBWTConfig.html#a1b5f59745e1b75e70af68ef9e8cd0378">GBWTConfig</a>
+, <a class="el" href="classvg_1_1HaplotypeDepth.html#a03e6d7344bf40aa473d70d5e7ef0d722">vg::HaplotypeDepth</a>
 , <a class="el" href="classvg_1_1PhasedGenome.html#aa7b2bebc28cc37da09216fca8361c75c">vg::PhasedGenome</a>
 , <a class="el" href="classvg_1_1Recombinator.html#a536bca6a31d76be8d90571b24b8ff0e8">vg::Recombinator</a>
 , <a class="el" href="structvg_1_1Recombinator_1_1Statistics.html#a1541408a463fbbcea0e4a3ac08bac9df">vg::Recombinator::Statistics</a>
+</li>
+<li>haplotypes_without_regions()
+: <a class="el" href="classvg_1_1HaplotypeDepth.html#afc98d8d7f794f910dcadc825f5ff86fa">vg::HaplotypeDepth</a>
 </li>
 <li>HaplotypesConfig()
 : <a class="el" href="structHaplotypesConfig.html#a45bef8cdfe50758d06d6d078b5a6a13f">HaplotypesConfig</a>
@@ -272,6 +289,9 @@ $(function() {
 <li>has_content
 : <a class="el" href="structvg_1_1BitStringTree_1_1TreeNode.html#ac222ba76d226ad0f457be10e8c8a8b30">vg::BitStringTree&lt; Item &gt;::TreeNode</a>
 </li>
+<li>has_contig_records()
+: <a class="el" href="classLiftedVcf.html#a02c425dbacd9633407e59fe7debc8897">LiftedVcf</a>
+</li>
 <li>has_current()
 : <a class="el" href="classvg_1_1io_1_1MessageIterator.html#abcbec4e2b7376ae5ca8bbd4e05d9103a">vg::io::MessageIterator</a>
 , <a class="el" href="classvg_1_1io_1_1ProtobufIterator.html#a59294f819b65352528da9224ea39d973">vg::io::ProtobufIterator&lt; T &gt;</a>
@@ -279,7 +299,7 @@ $(function() {
 <li>has_edge()
 : <a class="el" href="classhandlegraph_1_1HandleGraph.html#a6171cdd6036c73623c96656f8b44fe9d">handlegraph::HandleGraph</a>
 , <a class="el" href="classhaplo_1_1hDP__gbwt__graph__accessor.html#a6fd765d7a5623bef825effc7fdf46b87">haplo::hDP_gbwt_graph_accessor&lt; GBWTType &gt;</a>
-, <a class="el" href="classvg_1_1VG.html#a1c7ff3b6f9cfca2c21e1a8d1c848fc01">vg::VG</a>
+, <a class="el" href="classvg_1_1VG.html#aa69701fcb4bf9e8b593681ba1d818571">vg::VG</a>
 </li>
 <li>has_end()
 : <a class="el" href="structvg_1_1HaplotypePartitioner_1_1Subchain.html#a0aa037691bcf20d78faad42eea3c8f57">vg::HaplotypePartitioner::Subchain</a>
@@ -355,7 +375,7 @@ $(function() {
 , <a class="el" href="classvg_1_1SubHandleGraph.html#a66e144a38ed8437cbf71a186a6e8afa0">vg::SubHandleGraph</a>
 , <a class="el" href="classvg_1_1SubpathOverlay.html#a7c9a83697a1f3041e3dfbcb10f3a831b">vg::SubpathOverlay</a>
 , <a class="el" href="classvg_1_1TreeSubgraph.html#a84c11ffd899e018587d6ccb25dd1211b">vg::TreeSubgraph</a>
-, <a class="el" href="classvg_1_1VG.html#ac9339913ecff654569a9c81ae091ebfe">vg::VG</a>
+, <a class="el" href="classvg_1_1VG.html#ab000649761c7201555284390dd8a4fa0">vg::VG</a>
 , <a class="el" href="classxg_1_1XG.html#a60dd1cf3ec755863aabc99e6948011e0">xg::XG</a>
 </li>
 <li>has_node_mapping()
@@ -377,6 +397,7 @@ $(function() {
 : <a class="el" href="classhandlegraph_1_1PathHandleGraph.html#ab7de11c1e994bc104378c4b798013430">handlegraph::PathHandleGraph</a>
 , <a class="el" href="classvg_1_1AnchorBackedPositionGraph.html#a71af66f628f86f420d730885f532073a">vg::AnchorBackedPositionGraph</a>
 , <a class="el" href="classvg_1_1MemoizingGraph.html#a62559a9038db86f33b149616dd6c5d27">vg::MemoizingGraph</a>
+, <a class="el" href="classvg_1_1PathDirectory.html#a49a1c25667ddbea989f8b8ec0d99d44d">vg::PathDirectory</a>
 , <a class="el" href="classvg_1_1Paths.html#a38cd0087925c24ea1bf8a22755c30cbf">vg::Paths</a>
 , <a class="el" href="classvg_1_1PathSubgraphOverlay.html#a284e49aa618e321cc8402f4b98c9b41b">vg::PathSubgraphOverlay</a>
 , <a class="el" href="classvg_1_1subpath__t.html#a55a56773ae505e410262b8954d34fc3c">vg::subpath_t</a>
@@ -396,6 +417,9 @@ $(function() {
 </li>
 <li>has_qualities()
 : <a class="el" href="classvg_1_1Packer.html#ae00e614a5cb879210690e3b94e2dcc6e">vg::Packer</a>
+</li>
+<li>has_quality
+: <a class="el" href="classvg_1_1NestedGenotyper_1_1SampleColumns.html#a5e132c5a8183e2a89800d47cb85bb68a">vg::NestedGenotyper::SampleColumns</a>
 </li>
 <li>has_reachability_edges
 : <a class="el" href="classvg_1_1MultipathAlignmentGraph.html#a77a113d4c5b6b5ca1d7748c1b812e8d3">vg::MultipathAlignmentGraph</a>
@@ -422,6 +446,9 @@ $(function() {
 </li>
 <li>has_translation()
 : <a class="el" href="classvg_1_1Translator.html#ae6ccab957bfb3f7eba512f7021a4052b">vg::Translator</a>
+</li>
+<li>has_walks
+: <a class="el" href="classvg_1_1NestedGenotyper_1_1Genotype.html#a5f8f7638d21177e4a5b78a243df7cd9c">vg::NestedGenotyper::Genotype</a>
 </li>
 <li>hash()
 : <a class="el" href="classvg_1_1VG.html#a2b75ca400f858be77b0716ab7c68dfcb">vg::VG</a>
@@ -459,9 +486,11 @@ $(function() {
 </li>
 <li>header
 : <a class="el" href="classvg_1_1Haplotypes.html#ac2671cb0e5d0cdf19a8aa849ec9a2577">vg::Haplotypes</a>
+, <a class="el" href="structvg_1_1VcfAlleleInfo.html#aedf8e0dbaee67f8d2d93e050b7d1be6e">vg::VcfAlleleInfo</a>
 </li>
 <li>header_lines
 : <a class="el" href="structvg_1_1GAFSorterFile.html#afa438623700e5f4da92a81bcff3147dd">vg::GAFSorterFile</a>
+, <a class="el" href="classvg_1_1NestedGenotyper.html#a4913c4dedc170f644d2213d2695e36fb">vg::NestedGenotyper</a>
 </li>
 <li>header_listeners
 : <a class="el" href="classvg_1_1algorithms_1_1GFAParser.html#aeedc94c6fcd57b9da7e627c2136eab45">vg::algorithms::GFAParser</a>
@@ -532,6 +561,9 @@ $(function() {
 <li>Holder
 : <a class="el" href="structvg_1_1subcommand_1_1FlagArgSpec.html#ad6398c9b83de015bcad49cf70c0e572f">vg::subcommand::FlagArgSpec&lt; Receiver &gt;</a>
 , <a class="el" href="structvg_1_1subcommand_1_1RangeArgSpec.html#ad4fcbe28c637e8a88821368d02ec7621">vg::subcommand::RangeArgSpec&lt; T, Receiver &gt;</a>
+</li>
+<li>holds_alt
+: <a class="el" href="structvg_1_1VcfAllele.html#ade9b14ab019967b6032de9b6b33e779e">vg::VcfAllele</a>
 </li>
 <li>homozygous_prior_ln
 : <a class="el" href="classvg_1_1FixedGenotypePriorCalculator.html#ade32a0216586eb9467d476e2880c188b">vg::FixedGenotypePriorCalculator</a>
