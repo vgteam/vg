@@ -54,7 +54,10 @@ matched to its site by its ID (`MultiPassCaller::record_id_of_site`).
    stages each child in the same way, at both ploidy 1 and ploidy 2 when it has more than one
    candidate allele. Under the linkage model it also genotypes and stages the chains no called
    allele crosses (see "retained only" below), and, with off-reference genotyping on, the chains
-   off the reference. The later passes use the per-read evidence the direct pass staged, and
+   off the reference. Then, with off-panel detection on, a windowed source fetches every window
+   of the called reference paths that no site fetched (`MultiPassCaller::count_reference_windows`),
+   and the edit sites no site holds are genotyped from the candidates of all the reads there.
+   The later passes use the per-read evidence the direct pass staged, and
    `main_call` frees the read source's cache once it ends. Only the read-consensus step fetches
    reads again.
 2. **Round 1.** The linkage pass (`GenotypeLinker::link`) has the linkage model choose the

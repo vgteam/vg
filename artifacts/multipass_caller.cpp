@@ -93,8 +93,10 @@ void MultiPassCaller::call(GraphCaller::RecurseType recurse_type,
     walker.walk(recurse_type, snarl_batch_window, show_progress,
                 [&](const net_handle_t& site) { return tree_genotyper.genotype(site); });
     if (off_panel.is_enabled()) {
-        // The edit sites no site holds, from the windows the sites fetched. A window no site
-        // fetched holds no site, and is not fetched for its candidates alone.
+        // The edit sites no site holds. A windowed source has counted only the windows the sites
+        // fetched, so first it counts every window of the called reference paths: then it has the
+        // candidates the in-memory source counts from all its reads.
+        count_reference_windows();
         tree_genotyper.genotype_top_level_edits(off_panel.source()->counted_edit_candidates());
     }
     if (const auto* windowed = dynamic_cast<const WindowedSiteReadSource*>(read_source)) {
@@ -149,6 +151,41 @@ void MultiPassCaller::call(GraphCaller::RecurseType recurse_type,
     write_no_panel_blocks();
     write_marks();
     block_records.report();
+}
+
+void MultiPassCaller::count_reference_windows() const {
+    const SiteReadSource* source = off_panel.source();
+    if (dynamic_cast<const WindowedSiteReadSource*>(source) == nullptr) {
+        // The in-memory source counted every read when it loaded them.
+        return;
+    }
+    vector<nid_t> nodes;
+    graph.for_each_path_handle([&](const path_handle_t& path) {
+        if (ref_paths.contains(graph.get_path_name(path))) {
+            graph.for_each_step_in_path(path, [&](const step_handle_t& step) {
+                nodes.push_back(graph.get_id(graph.get_handle_of_step(step)));
+            });
+        }
+    });
+    std::ranges::sort(nodes);
+    auto repeats = std::ranges::unique(nodes);
+    nodes.erase(repeats.begin(), repeats.end());
+    // Looking up a window's candidates fetches and counts the window if no site did. The nodes
+    // are sorted, so each window's are consecutive, and the windows are looked up in parallel.
+    vector<size_t> window_starts;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        if (i == 0 || !source->fetched_together(nodes[window_starts.back()], nodes[i])) {
+            window_starts.push_back(i);
+        }
+    }
+    const size_t windows = window_starts.size();
+    window_starts.push_back(nodes.size());
+#pragma omp parallel for schedule(dynamic, 1)
+    for (size_t w = 0; w < windows; ++w) {
+        const vector<nid_t> in_window(nodes.begin() + window_starts[w],
+                                      nodes.begin() + window_starts[w + 1]);
+        source->for_each_edit_candidate(in_window, [](const EditCandidate&) {});
+    }
 }
 
 LimitCount unexamined_stretches(const PathHandleGraph& graph, const path_handle_t& path,

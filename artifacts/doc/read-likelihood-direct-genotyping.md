@@ -491,7 +491,10 @@ every value of it. A floating-point sum depends on its order, so a site's reads 
 order, by read name, then by where the alignment begins, then by their values, before anything is
 summed over them. The reads that begin in a rate window (see
 [Depth term inputs](#depth-term-inputs)) are tallied as counts per MAPQ, which do not depend on
-order.
+order. Every source gives the same calls for the same reads. In particular, off-panel detection
+sees every read on the called reference paths: after the direct pass, an indexed source fetches
+each range of those paths that no site fetched and counts its off-panel candidates, as the
+in-memory source counts them from all its reads.
 
 A read whose alignment crosses the site against the direction of the alleles is reverse-complemented
 before it is scored. We decide the direction by a vote over the read's visits to the nodes that the

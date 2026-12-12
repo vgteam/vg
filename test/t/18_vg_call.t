@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 229
+plan tests 230
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -155,7 +155,14 @@ is $(grep -v "^#" rl_haploid.vcf | cut -f10 | cut -d: -f1 | grep -c "[/|]") "0" 
 vg call HGSVC_rl.xg -k HGSVC_rl.pack --read-likelihood -t 1 > /dev/null 2> rl_err.txt
 is "$?" "1" "--read-likelihood without --gam/--gaf is an error"
 is $(grep -c "requires reads" rl_err.txt) "1" "the error explains that reads are required"
-rm -f HGSVC_rl.xg HGSVC_rl.pack HGSVC_rl.vcf rl_err.txt rl_haploid.vcf
+# The same reads from an indexed GAM give the same calls. With small windows, some windows of the
+# reference hold no site, and their off-panel candidates are found only if they are fetched too.
+vg gamsort -i HGSVC_rl.sorted.gam.gai call/HGSVC_chr22_17119590_17880307.gam > HGSVC_rl.sorted.gam 2>/dev/null
+vg call HGSVC_rl.xg -k HGSVC_rl.pack --read-likelihood --gam HGSVC_rl.sorted.gam --gam-index HGSVC_rl.sorted.gam.gai \
+    --read-window 512 -t 1 > HGSVC_rl_ix.vcf 2>/dev/null
+is "$(/usr/bin/cmp HGSVC_rl.vcf HGSVC_rl_ix.vcf && echo same)" "same" \
+   "an indexed GAM gives the calls the in-memory GAM gives"
+rm -f HGSVC_rl.xg HGSVC_rl.pack HGSVC_rl.vcf rl_err.txt rl_haploid.vcf HGSVC_rl.sorted.gam HGSVC_rl.sorted.gam.gai HGSVC_rl_ix.vcf
 vg construct -a -r small/x.fa -v small/x.vcf.gz > x.vg
 vg index -x x.xg x.vg -L
 vg sim -s 1 -n 1000 -l 150 -x x.xg -a > sim.gam

@@ -576,6 +576,11 @@ private:
 
     /// The read source of the sites, or null when the caller has none of its own.
     const SiteReadSource* read_source = nullptr;
+    /// Have a windowed off-panel source fetch and count every window of the called reference
+    /// paths that no site fetched, so that its candidates are those of all the reads there.
+    ///
+    /// Do nothing for the in-memory source, which counts every read as it loads them.
+    void count_reference_windows() const;
     /// Report what nested descent did: the depth histogram, and how many children it skipped and
     /// why.
     ///
