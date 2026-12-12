@@ -120,11 +120,14 @@ size_t scoring_max_alignments = 0;
 
 /// Call the chain that `make` builds, whose panel is `panel`, from `reads` with the linkage
 /// model, read phasing and the read-consensus step, which has the settings `options`.
+/// `set_assembly`, where given, is applied to the assembly settings after `assemble`,
+/// `per_strand` and `assembler`, so it can change any of them.
 Called call_graph(const function<void(bdsg::HashGraph&)>& make,
                   const vector<vector<nid_t>>& panel, const vector<Alignment>& reads,
                   const ReadConsensusOptions& options, bool flatten = false,
                   bool assemble = false, bool per_strand = false,
-                  shared_ptr<const ReadAssembler> assembler = nullptr) {
+                  shared_ptr<const ReadAssembler> assembler = nullptr,
+                  const function<void(AssemblyOptions&)>& set_assembly = nullptr) {
     const vector<vector<nid_t>>& PANEL = panel;
     const bool consensus = options.enabled;
     bdsg::HashGraph graph;
@@ -204,6 +207,9 @@ Called call_graph(const function<void(bdsg::HashGraph&)>& make,
     settings.assembly.per_strand = per_strand;
     if (assembler != nullptr) {
         settings.assembly.assembler = assembler;
+    }
+    if (set_assembly) {
+        set_assembly(settings.assembly);
     }
     settings.read_source = &source;
     caller.configure(settings);
@@ -747,21 +753,11 @@ void make_long(bdsg::HashGraph& graph) {
     }
 }
 
-}
-
-TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with that allele",
-          "[read_consensus_step][assembly_proposer]") {
-    // hifiasm is a script on PATH that writes one contig, the flanks with the insertion, as a
-    // haplotype contig and as a primary one. The strands' bases are alike, so the scaffolder
-    // gives it to one of them.
-    bdsg::HashGraph graph;
-    make_long(graph);
-    const string flank0 = graph.get_sequence(graph.get_handle(1));
-    const string flank1 = graph.get_sequence(graph.get_handle(4));
-    const string inserted = inserted_bases();
-    const HifiasmOnPath hifiasm(flank0 + "A" + inserted + flank1);
-    // Every read ends in the insertion, so none spans the snarl and read consensus cannot take
-    // it: half come from the left flank and half go on to the right one.
+/// Reads of `make_long`'s chain that each end in `inserted`, which follows node 2's A: half come
+/// from the left flank, `flank0`, and half go on to the right one, `flank1`. None spans the snarl,
+/// so read consensus cannot take it.
+vector<Alignment> reads_ending_in(const string& flank0, const string& flank1,
+                                  const string& inserted) {
     vector<Alignment> reads;
     for (size_t i = 0; i < 6; ++i) {
         for (const bool left : {true, false}) {
@@ -801,22 +797,46 @@ TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with 
             reads.push_back(aln);
         }
     }
-    // The same assembly made by an assembler given in the options, in place of hifiasm: the
-    // contig as the one haplotype contig, or as the primary one of a strand's reads.
-    struct OneContigAssembler : ReadAssembler {
-        string contig;
-        mutable std::atomic<size_t> runs{0};
-        optional<string> missing() const override {
-            return std::nullopt;
-        }
-        Contigs assemble(const string&, const string&, int, bool haplotypes, size_t,
-                         const std::atomic<bool>*) const override {
-            ++runs;
-            Contigs made;
-            (haplotypes ? made.haplotypes[0] : made.primary).emplace_back("ctg1", contig);
-            return made;
-        }
-    };
+    return reads;
+}
+
+/// An assembler, given in the options in place of hifiasm, that makes one contig: as the one
+/// haplotype contig, or as the primary one of a strand's reads. It keeps the genome size its
+/// latest run was given.
+struct OneContigAssembler : ReadAssembler {
+    string contig;
+    mutable std::atomic<size_t> runs{0};
+    mutable std::atomic<size_t> genome_size{0};
+    optional<string> missing() const override {
+        return std::nullopt;
+    }
+    Contigs assemble(const string&, const string&, int, bool haplotypes, size_t size,
+                     const std::atomic<bool>*) const override {
+        ++runs;
+        genome_size = size;
+        Contigs made;
+        (haplotypes ? made.haplotypes[0] : made.primary).emplace_back("ctg1", contig);
+        return made;
+    }
+};
+
+}
+
+TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with that allele",
+          "[read_consensus_step][assembly_proposer]") {
+    // hifiasm is a script on PATH that writes one contig, the flanks with the insertion, as a
+    // haplotype contig and as a primary one. The strands' bases are alike, so the scaffolder
+    // gives it to one of them.
+    bdsg::HashGraph graph;
+    make_long(graph);
+    const string flank0 = graph.get_sequence(graph.get_handle(1));
+    const string flank1 = graph.get_sequence(graph.get_handle(4));
+    const string inserted = inserted_bases();
+    const HifiasmOnPath hifiasm(flank0 + "A" + inserted + flank1);
+    // Every read ends in the insertion, so none spans the snarl and read consensus cannot take
+    // it.
+    const vector<Alignment> reads = reads_ending_in(flank0, flank1, inserted);
+    // The same assembly made by an assembler given in the options, in place of hifiasm.
     auto given = make_shared<OneContigAssembler>();
     given->contig = flank0 + "A" + inserted + flank1;
     ReadConsensusOptions options;
@@ -838,6 +858,66 @@ TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with 
                 == per_strand);
     }
     REQUIRE(given->runs > 0);
+}
+
+TEST_CASE("An assembly of both copies' reads is given a genome size from the sample's coverage",
+          "[read_consensus_step][assembly_proposer]") {
+    bdsg::HashGraph graph;
+    make_long(graph);
+    const string flank0 = graph.get_sequence(graph.get_handle(1));
+    const string flank1 = graph.get_sequence(graph.get_handle(4));
+    const string inserted = inserted_bases();
+    const vector<Alignment> reads = reads_ending_in(flank0, flank1, inserted);
+    // Every read is in the one assembly.
+    size_t bases = 0;
+    for (const Alignment& read : reads) {
+        bases += read.sequence().size();
+    }
+    auto assembler = make_shared<OneContigAssembler>();
+    assembler->contig = flank0 + "A" + inserted + flank1;
+    // Call with a coverage of `coverage`, where a read depth is taken as the coverage from
+    // `min_sites` sites or more, and return the genome size the assembler is given and the
+    // proposer's report.
+    auto call = [&](optional<double> coverage, size_t min_sites) {
+        const size_t runs_before = assembler->runs;
+        assembler->genome_size = std::numeric_limits<size_t>::max();
+        const Called called = call_graph(
+            make_long, {{1, 2, 4}, {1, 3, 4}, {1, 2, 4}, {1, 3, 4}}, reads, ReadConsensusOptions(),
+            false, true, false, assembler, [coverage, min_sites](AssemblyOptions& assembly) {
+                assembly.coverage = coverage;
+                assembly.min_depth_sites = min_sites;
+                assembly.report = true;
+            });
+        REQUIRE(assembler->runs > runs_before);
+        return make_pair(assembler->genome_size.load(), called.report);
+    };
+    const size_t min_sites = AssemblyOptions().min_depth_sites;
+
+    SECTION("a coverage of 0 gives none") {
+        // From 1 site or more the call's read depth would give one, so none comes from the 0.
+        REQUIRE(call(0.0, 1).first == 0);
+    }
+    SECTION("a given coverage gives the read bases over it") {
+        REQUIRE(call(2.0, min_sites).first == assembly_genome_size(bases, 2.0, 2));
+    }
+    SECTION("with no coverage given, the read depth of the call's sites gives one where it is "
+            "measured at enough sites and none where too few") {
+        const auto [size, report] = call(std::nullopt, 1);
+        CAPTURE(report);
+        std::smatch median;
+        REQUIRE(std::regex_search(report, median,
+                                  std::regex("median read depth \\(DP\\) of \\d+ top-level sites? "
+                                             "called at two copies is ([0-9.]+)x, taken as the "
+                                             "base coverage")));
+        REQUIRE(size == assembly_genome_size(bases, std::stod(median[1]), 2));
+        // The chain has far fewer sites than the proposer's own floor.
+        const auto [none, too_few] = call(std::nullopt, min_sites);
+        CAPTURE(too_few);
+        REQUIRE(none == 0);
+        REQUIRE(too_few.find("it is taken as the base coverage only from "
+                             + std::to_string(min_sites) + " sites or more")
+                != string::npos);
+    }
 }
 
 TEST_CASE("Two snarls the reads assemble to insertions are a unit proposed across its run",
@@ -928,11 +1008,31 @@ TEST_CASE("Two snarls the reads assemble to insertions are a unit proposed acros
         }
     }
     ReadConsensusOptions options;
-    auto call = [&]() {
+    auto call = [&](shared_ptr<const ReadAssembler> assembler = nullptr,
+                    const function<void(AssemblyOptions&)>& set_assembly = nullptr) {
         return call_graph(make_three, {{1, 2, 4, 5, 7, 8, 10}, {1, 3, 4, 6, 7, 9, 10},
                                        {1, 2, 4, 5, 7, 8, 10}, {1, 3, 4, 6, 7, 9, 10}},
-                          reads, options, false, true, false);
+                          reads, options, false, true, false, assembler, set_assembly);
     };
+    SECTION("The sample's read depth is measured at all its top-level snarls, not only those "
+            "selected for assembly") {
+        // The proposer selects the two snarls with an insertion, not the middle one. A read depth
+        // taken from 3 sites or more gives a genome size only where the middle snarl counts too.
+        auto assembler = make_shared<OneContigAssembler>();
+        assembler->contig = node(1) + "A" + first + node(4) + "C" + node(7) + "A" + second
+                            + node(10);
+        for (const size_t min_sites : {3, 4}) {
+            assembler->genome_size = std::numeric_limits<size_t>::max();
+            const Called called = call(assembler, [min_sites](AssemblyOptions& assembly) {
+                assembly.min_depth_sites = min_sites;
+                assembly.report = true;
+            });
+            CAPTURE(min_sites, called.report);
+            REQUIRE(called.report.find("median read depth (DP) of 3 top-level sites")
+                    != string::npos);
+            REQUIRE((assembler->genome_size > 0) == (min_sites == 3));
+        }
+    }
     SECTION("A contig across both insertions makes them one site with the snarl between them") {
         const HifiasmOnPath hifiasm(node(1) + "A" + first + node(4) + "C" + node(7) + "A" + second
                                     + node(10));

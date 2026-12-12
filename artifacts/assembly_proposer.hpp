@@ -118,6 +118,45 @@ public:
 /// overlaps. Left to itself on such reads, hifiasm takes a higher coverage, which keeps them.
 size_t assembly_genome_size(size_t bases, double coverage, int copies);
 
+/// The read depth of a sample: the median read count of a set of its sites.
+struct ReadDepth {
+    /// The median of the sites' read counts, or 0 where there is no site.
+    double median = 0.0;
+    /// How many sites it is the median of.
+    size_t sites = 0;
+};
+
+/**
+ * Return the read depth of the sample at the sites of `staged` that are top-level, are not edit
+ * sites of `sites`, and are called at two copies with a read-likelihood score that has reads. It
+ * walks the table, so call it between passes, not while sites are being staged.
+ *
+ * A site's read count is the number of reads in its genotyping matrix, which the VCF writes as
+ * DP. Most sites are far shorter than a read, so a site's read count is about the coverage there
+ * of both its copies together. The median keeps long sites, whose reads include some that overlap
+ * only part of them, from pulling it up. Edit sites are left out, because their depths are not a
+ * fair sample of the genome's. An edit site is staged only where `EditCallBar` admits its change,
+ * which takes enough reads carrying it, and where `EditCallBar::max_depth_ratio`, if set, caps its
+ * call's depth ratio.
+ */
+ReadDepth two_copy_read_depth(StagedSiteTable& staged, const EditSnarlDecompositionOverlay& sites);
+
+/// The coverage that the genome sizes of a call's assemblies are computed from.
+struct AssemblyCoverage {
+    /// The coverage. 0 gives no genome size.
+    double coverage = 0.0;
+    /// The read depth measured at the call's sites, where no coverage was given. It is set even
+    /// where too few sites were measured to take the coverage from it; `coverage` is then 0.
+    optional<ReadDepth> measured;
+};
+
+/// Return the coverage that the genome sizes of a call's assemblies are computed from. Return
+/// `given` where it is set, even to 0, without measuring. Otherwise measure the read depth with
+/// `measure`, and take its median as the coverage where it comes from `min_sites` sites or more,
+/// and 0 otherwise.
+AssemblyCoverage assembly_coverage(const optional<double>& given,
+                                   const function<ReadDepth()>& measure, size_t min_sites);
+
 /// Return the bases of `path` from its first step on any of `nodes` to its last, inclusive: the
 /// stretch of reference those nodes span, nodes the path visits between them included. Return no
 /// bases where the path visits none of `nodes`. Where the path visits a node more than once, one
@@ -129,7 +168,8 @@ string reference_stretch(const PathPositionHandleGraph& graph, path_handle_t pat
 struct AssemblyOptions {
     /// Whether the proposer runs.
     bool enabled = false;
-    /// Whether each unit's reads, contigs and cuts are reported on stderr.
+    /// Whether the proposer reports its work on stderr: the coverage it measured, its jobs, and
+    /// each unit's reads, contigs and cuts.
     bool report = false;
     /// Where each unit's assembler directory is kept, with its site strands' bases and its reads'
     /// strands, instead of being removed; empty to remove it.
@@ -140,9 +180,17 @@ struct AssemblyOptions {
     /// The assembler of each unit's reads.
     shared_ptr<const ReadAssembler> assembler = make_shared<HifiasmAssembler>();
     /// How many times the sample's reads cover the two copies of a diploid region, together. Each
-    /// assembly's genome size, given to the assembler, follows from it. 0 lets the assembler find
-    /// the coverage from its reads, which repeats can mislead.
-    double coverage = 0.0;
+    /// assembly's genome size, given to the assembler, is computed from it
+    /// (`assembly_genome_size`). Where it is empty, `propose()` measures it
+    /// (`two_copy_read_depth`): the median read count of the call's top-level sites called at two
+    /// copies, edit sites left out. A read depth measured at fewer than `min_depth_sites` sites
+    /// gives no genome size. 0 gives no genome size: the assembler finds the coverage from its
+    /// reads, which repeats can mislead.
+    optional<double> coverage;
+    /// The fewest sites whose read depth is taken as the coverage, where it is measured. A call of
+    /// a short region has too few sites for their median to stand for the sample's coverage. Sites
+    /// above the floor can still all lie in one repeat, whose depth they then give.
+    size_t min_depth_sites = 1000;
 };
 
 /// What the assembly proposer did, for its report.
@@ -414,7 +462,10 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  * ## The allele
  *
  * The unit's reads are assembled once, by `AssemblyOptions::assembler`, hifiasm unless the
- * options give another (`HifiasmAssembler`). Its haplotype contigs, both haplotypes' together,
+ * options give another (`HifiasmAssembler`). An assembly of both copies' reads is given a genome
+ * size, its read bases over the sample's coverage (`assembly_genome_size`), where that coverage
+ * is above 0: `propose()` takes it from the options, or measures it from the read counts of the
+ * call's sites (`chosen_coverage`). The assembly's haplotype contigs, both haplotypes' together,
  * are laid along each site's two
  * strands by `scaffold_alleles`, which gives each contig a strand and builds each strand's
  * allele between the site's bounds from the contigs of that strand, with the strand's called
@@ -501,7 +552,10 @@ public:
      * Assemble the units of `selection`, made by `select` from `sites`, and propose the alleles
      * kept. A unit with a run is proposed as one site across it; where the run keeps no allele or
      * is not made, its sites are proposed one by one. `build` makes each proposal's site, as its
-     * unit is finished, and is called on several threads at once.
+     * unit is finished, and is called on several threads at once. Where
+     * `AssemblyOptions::coverage` is empty and there is a unit to assemble, the coverage is
+     * measured (`chosen_coverage`). It is measured at all the call's staged top-level sites called
+     * at two copies (`two_copy_read_depth`), not only at `sites`.
      *
      * @return The proposals of each run that keeps any and is made, and of each site that keeps
      * any and is made, its members as indices in the `top_level` given to `select`.
@@ -600,10 +654,18 @@ private:
     /// units can be prepared at once.
     void prepare(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit) const;
 
+    /// Return the coverage that the genome sizes of the assemblies of a call are computed from:
+    /// the one the options give, or else the median read depth measured at the staged sites of
+    /// `parts`, or 0 where it comes from fewer than `AssemblyOptions::min_depth_sites` sites
+    /// (`assembly_coverage`). Report a measured depth where the options say to.
+    AssemblyCoverage chosen_coverage(const Parts& parts) const;
+
     /// Assemble the reads of `assembly`, one of a unit's, in `directory`, on `threads` threads,
-    /// and return its contigs; where `stop` is set, the assembler ends as soon as it becomes true.
+    /// and return its contigs. Give the assembler a genome size computed from `coverage`
+    /// (`assembly_genome_size`). Where `stop` is set, the assembler ends as soon as it becomes
+    /// true.
     ReadAssembler::Contigs assemble(const Assembly& assembly, const string& directory, int threads,
-                                    const std::atomic<bool>* stop) const;
+                                    double coverage, const std::atomic<bool>* stop) const;
 
     /// Build each site strand's allele of `unit` from its assembly, place it, keep it where it
     /// has a large indel, and align the region's reads to the site's kept alleles, with

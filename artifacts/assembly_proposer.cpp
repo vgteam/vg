@@ -32,6 +32,7 @@
 #include "proposal_step.hpp"
 #include "read_strand_table.hpp"
 #include "repeat_content.hpp"
+#include "../src/statistics.hpp"
 #include "../src/utility.hpp"
 
 namespace vg::multipass {
@@ -502,6 +503,29 @@ ReadAssembler::Contigs HifiasmAssembler::assemble(const string& directory, const
         contigs.primary = gfa_contigs(directory + "/asm.bp.p_ctg.gfa");
     }
     return contigs;
+}
+
+ReadDepth two_copy_read_depth(StagedSiteTable& staged, const EditSnarlDecompositionOverlay& sites) {
+    // The number of sites with each read count.
+    map<size_t, size_t> sites_with;
+    staged.for_each([&sites_with, &sites](const StagedSite& site) {
+        if (site.placement.level == 0 && !sites.is_edit(site.net) && site.ploidy == 2
+            && !site.genotype.empty() && site.score != nullptr && site.score->n_reads > 0) {
+            ++sites_with[site.score->n_reads];
+        }
+    });
+    const SummaryStatistics statistics = summary_statistics(sites_with);
+    return ReadDepth{.median = statistics.median, .sites = statistics.number_of_values};
+}
+
+AssemblyCoverage assembly_coverage(const optional<double>& given,
+                                   const function<ReadDepth()>& measure, size_t min_sites) {
+    if (given.has_value()) {
+        return AssemblyCoverage{.coverage = *given, .measured = std::nullopt};
+    }
+    const ReadDepth depth = measure();
+    return AssemblyCoverage{.coverage = depth.sites >= min_sites ? depth.median : 0.0,
+                            .measured = depth};
 }
 
 string reference_stretch(const PathPositionHandleGraph& graph, path_handle_t path,
@@ -1415,11 +1439,12 @@ class AssemblyProposer::Crew {
 public:
     /**
      * Make a crew for `proposer` that runs the jobs of `units`, the units of `selected` made from
-     * `sites`, as `dispatcher` orders them. `build` makes each proposal's site.
+     * `sites`, as `dispatcher` orders them. `build` makes each proposal's site. The genome size
+     * given to each assembly is computed from `coverage`.
      */
     Crew(const AssemblyProposer& proposer, const Parts& parts, const vector<StagedSite*>& sites,
          const Selected& selected, const function<void(SiteProposals&)>& build,
-         const vector<Unit*>& units, AssemblyJobDispatcher&& dispatcher);
+         const vector<Unit*>& units, AssemblyJobDispatcher&& dispatcher, double coverage);
 
     /// Run every job on `workers` worker threads, and return once every unit is finished. The
     /// worker threads are made once and live until the process ends (`run_on_kept_threads`).
@@ -1509,6 +1534,8 @@ private:
     vector<Unit*> units;
     /// The dispatcher that says which job starts next, and on how many threads.
     AssemblyJobDispatcher dispatcher;
+    /// The coverage that the genome size given to each assembly is computed from.
+    const double coverage;
     /// What each unit's jobs made, by unit.
     vector<UnitResult> results;
     /// How many units' reads are written.
@@ -1533,9 +1560,11 @@ private:
 AssemblyProposer::Crew::Crew(const AssemblyProposer& proposer, const Parts& parts,
                              const vector<StagedSite*>& sites, const Selected& selected,
                              const function<void(SiteProposals&)>& build,
-                             const vector<Unit*>& units, AssemblyJobDispatcher&& dispatcher)
+                             const vector<Unit*>& units, AssemblyJobDispatcher&& dispatcher,
+                             double coverage)
     : proposer(proposer), parts(parts), sites(sites), selected(selected), build(build),
-      units(units), dispatcher(std::move(dispatcher)), results(units.size()) {}
+      units(units), dispatcher(std::move(dispatcher)), coverage(coverage),
+      results(units.size()) {}
 
 void AssemblyProposer::Crew::run(size_t workers) {
     run_on_kept_threads(workers, [this]() { work(); });
@@ -1664,7 +1693,7 @@ AssemblyProposer::Crew::JobResult AssemblyProposer::Crew::run_job(const Job& job
                 return made;
             }
         }
-        made.contigs = proposer.assemble(assembly, directory, job.threads, stop);
+        made.contigs = proposer.assemble(assembly, directory, job.threads, coverage, stop);
     }
     return made;
 }
@@ -1758,6 +1787,9 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
     for (auto& [first, unit] : selection.held->units) {
         units.push_back(&unit);
     }
+    // With no unit, no assembly takes a genome size, so the staged sites are not walked and no
+    // depth is reported.
+    const AssemblyCoverage chosen = units.empty() ? AssemblyCoverage{} : chosen_coverage(parts);
     vector<WindowFootprint> footprints(units.size());
 #pragma omp parallel for schedule(dynamic, 1)
     for (size_t u = 0; u < units.size(); ++u) {
@@ -1771,7 +1803,8 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
         [this, &units](size_t unit, int assembly) {
             return options.assembler->well_under_way(units[unit]->assemblies[assembly].directory);
         });
-    Crew crew(*this, parts, sites, *selection.held, build, units, std::move(dispatcher));
+    Crew crew(*this, parts, sites, *selection.held, build, units, std::move(dispatcher),
+              chosen.coverage);
     // A worker runs one job at a time: as many as there are of the largest number of assemblies
     // and finishes the threads can hold at once, and of the units' reads written at once.
     crew.run(std::max<size_t>(1, std::min<size_t>(3 * units.size(),
@@ -1986,8 +2019,41 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
     }
 }
 
+AssemblyCoverage AssemblyProposer::chosen_coverage(const Parts& parts) const {
+    const AssemblyCoverage chosen = assembly_coverage(
+        options.coverage,
+        [&parts]() { return two_copy_read_depth(*parts.staged_sites, *parts.sites); },
+        options.min_depth_sites);
+    if (!options.report || !chosen.measured.has_value()) {
+        return chosen;
+    }
+    const ReadDepth& depth = *chosen.measured;
+    // Format the line in its own stream, so that `std::fixed` and the precision stay off `cerr`.
+    std::ostringstream line;
+    line << "[vg call] assembly: ";
+    if (depth.sites == 0) {
+        line << "no top-level site called at two copies has reads";
+    } else {
+        line << "the median read depth (DP) of " << depth.sites << " top-level site"
+             << (depth.sites == 1 ? "" : "s") << " called at two copies is " << std::fixed
+             << std::setprecision(1) << depth.median << "x";
+    }
+    if (chosen.coverage > 0.0) {
+        line << ", taken as the base coverage";
+    } else {
+        if (depth.sites > 0 && depth.sites < options.min_depth_sites) {
+            line << "; it is taken as the base coverage only from " << options.min_depth_sites
+                 << " sites or more";
+        }
+        line << ", so the assembler finds each assembly's coverage itself";
+    }
+    cerr << line.str() << endl;
+    return chosen;
+}
+
 ReadAssembler::Contigs AssemblyProposer::assemble(const Assembly& assembly, const string& directory,
-                                                  int threads, const std::atomic<bool>* stop) const {
+                                                  int threads, double coverage,
+                                                  const std::atomic<bool>* stop) const {
     const bool qualities = std::filesystem::exists(assembly.directory + "/reads.fq");
     const string reads = qualities ? "reads.fq" : "reads.fa";
     // A copy runs in a directory of its own, so it is given the path of the assembly's reads.
@@ -1996,7 +2062,7 @@ ReadAssembler::Contigs AssemblyProposer::assemble(const Assembly& assembly, cons
                             : std::filesystem::absolute(assembly.directory + "/" + reads).string();
     return options.assembler->assemble(
         directory, path, threads, !assembly.strand.has_value(),
-        assembly_genome_size(assembly.bases, options.coverage, assembly.copies), stop);
+        assembly_genome_size(assembly.bases, coverage, assembly.copies), stop);
 }
 
 vector<Alignment> AssemblyProposer::region_of(const Parts& parts,

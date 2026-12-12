@@ -407,12 +407,19 @@ void help_call(char** argv) {
          << "                            quality floor, go to both; a unit whose sites are" << endl
          << "                            not all in one phase set is assembled together" << endl
          << "      --base-coverage X     the sample's read coverage of a diploid region," << endl
-         << "                            both copies together (44 for 22x per haplotype):" << endl
-         << "                            hifiasm is given a genome size of each assembly's" << endl
-         << "                            read bases over X; an assembly of one copy's reads" << endl
-         << "                            (a haploid region, or one haplotype's reads under" << endl
-         << "                            --assemble-per-strand) gets none, as hifiasm would" << endl
-         << "                            then drop the k-mers of its repeats [0: none]" << endl
+         << "                            both copies together (44 for 22x per haplotype," << endl
+         << "                            or about a human sample's read bases over" << endl
+         << "                            3.1 Gbp): hifiasm is given a genome size of each" << endl
+         << "                            assembly's read bases over X; an assembly of one" << endl
+         << "                            copy's reads (a haploid region, or one haplotype's" << endl
+         << "                            reads under --assemble-per-strand) gets none, as" << endl
+         << "                            hifiasm would then drop the k-mers of its repeats;" << endl
+         << "                            0 gives no genome size; give X where a call's" << endl
+         << "                            snarls are few or all in one repeat [the median" << endl
+         << "                            read depth (DP) of the top-level snarls called at" << endl
+         << "                            two copies, off-panel variants left out; none" << endl
+         << "                            where fewer than "
+         << multipass::AssemblyOptions().min_depth_sites << " are]" << endl
          << "  read scoring:" << endl
          << "      --gap-open N          gap-open penalty for scoring reads [6]" << endl
          << "      --gap-extend N        gap-extension penalty for scoring reads [1]" << endl
@@ -1139,13 +1146,15 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
     case OPT_ASSEMBLE_PER_STRAND:
         opts.assembly.per_strand = true;
         break;
-    case OPT_BASE_COVERAGE:
-        opts.assembly.coverage = parse<double>(optarg);
-        if (!std::isfinite(opts.assembly.coverage) || opts.assembly.coverage < 0) {
+    case OPT_BASE_COVERAGE: {
+        const double coverage = parse<double>(optarg);
+        if (!std::isfinite(coverage) || coverage < 0) {
             logger.error() << "--base-coverage must be a number >= 0 (0 gives no genome size)"
                            << endl;
         }
+        opts.assembly.coverage = coverage;
         break;
+    }
     case OPT_BOTTOM_UP:
         opts.bottom_up = true;
         break;
