@@ -430,6 +430,15 @@ struct transition_info {
 };
 
 
+/// A transition as stored while a chaining problem's transitions are
+/// collected and put in destination order: 12 bytes instead of 24.
+/// Indel sizes past 2^32 - 1 are clamped to that value.
+struct compact_transition {
+    uint32_t from_anchor;
+    uint32_t to_anchor;
+    uint32_t indel_size;
+};
+
 /// Represents the scoring scheme for chains, to determine which are best.
 struct ChainScoringScheme {
     /// Score bonus for each item collected
@@ -505,11 +514,14 @@ transition_iterator zip_tree_transition_iterator(const std::vector<SnarlDistance
 /**
  * Walk through the ziptree from left to right to find all seeds,
  * then generate all possible transitions from each given seed.
+ * Transitions between seeds read forward go to forward_transitions and
+ * those between seeds read in reverse go to reverse_transitions, each in
+ * the order they were found.
  * 
  * Calls ZipCodeTree.find_distances() as the core of the algorithm.
  * Used as a helper by zip_tree_transition_iterator().
  */
-std::vector<transition_info> generate_zip_tree_transitions(
+void generate_zip_tree_transitions(
     const std::vector<SnarlDistanceIndexClusterer::Seed>& seeds,
     const ZipCodeTree& zip_code_tree,
     size_t max_graph_lookback_bases,
@@ -518,14 +530,23 @@ std::vector<transition_info> generate_zip_tree_transitions(
     bool allow_seed_overlaps,
     const VectorView<Anchor>& to_chain,
     const std::vector<size_t>& seed_to_starting, 
-    const std::vector<size_t>& seed_to_ending);
+    const std::vector<size_t>& seed_to_ending,
+    std::vector<compact_transition>& forward_transitions,
+    std::vector<compact_transition>& reverse_transitions);
 /**
- * Add a new transition_info to the end of "transitions"
+ * Put transitions in order of their destination anchors' read starts, with
+ * a counting sort on each destination's rank, in place.
+ * Order among transitions with the same destination is not kept.
+ */
+void sort_transitions_by_destination(std::vector<compact_transition>& transitions,
+                                     const VectorView<Anchor>& to_chain);
+/**
+ * Add a new transition to the end of "transitions"
  * if said transition is legal (i.e. reachable in the read).
  * 
  * Helper for generate_zip_tree_transitions() to avoid saving useless stuff.
  */
-void add_transition_if_legal(vector<transition_info>& transitions, const VectorView<Anchor>& to_chain,
+void add_transition_if_legal(vector<compact_transition>& transitions, const VectorView<Anchor>& to_chain,
                              size_t max_read_lookback_bases, size_t max_indel_bases, bool allow_seed_overlaps,
                              size_t from_anchor, size_t to_anchor, size_t graph_distance);
 
