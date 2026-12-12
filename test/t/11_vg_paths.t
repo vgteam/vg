@@ -7,7 +7,7 @@ PATH=../bin:$PATH # for vg
 
 export LC_ALL="C" # force a consistent sort order 
 
-plan tests 139
+plan tests 145
 
 vg construct -r small/x.fa -v small/x.vcf.gz -a > x.vg
 vg construct -r small/x.fa -v small/x.vcf.gz > x2.vg
@@ -156,6 +156,19 @@ is "$(vg paths -x gref-ex.vg -L | grep -c '_alt$')" "1" "--exclude-sample leaves
 is "$(vg paths -x gref-ex.vg -L | grep -c '^mg#')" "1" "--exclude-sample leaves the sample's paths in the graph"
 is "$(grep -v '^#' gref-ex.tsv | cut -f 1)" "a#1#ctg" "--exclude-sample takes the gref fragments from the other samples only"
 rm -f gref-ex.gfa gref-ex.vg gref-ex.tsv
+
+# In two_sample_alts.gfa node 4 is SAMPLEA's alone, node 5 is SAMPLEB's alone, and both
+# samples visit node 6.  Each of these off-reference nodes becomes a fragment of its own.
+vg paths -x nesting/two_sample_alts.gfa -Q CHM13 --compute-gref --min-gref-len 1 --exclude-sample SAMPLEB --gref-segs excl_one.segs > excl_one.vg
+is "$(vg paths -x excl_one.vg -L | grep -c '_alt$')" "2" "--exclude-sample drops the node only that sample visits and keeps the node another sample visits too"
+is "$(grep -v '^#' excl_one.segs | cut -f 1 | sort -u)" "SAMPLEA#1#chr1" "the fragments left after --exclude-sample come from the other sample"
+vg paths -x nesting/two_sample_alts.gfa -Q CHM13 --compute-gref --min-gref-len 1 --exclude-sample SAMPLEB --exclude-sample SAMPLEA > excl_both.vg
+is "$(vg paths -x excl_both.vg -L | grep -c '_alt$')" "0" "--exclude-sample can be repeated to keep several samples out of the gref cover"
+is "$(vg paths -x nesting/two_sample_alts.gfa -L --exclude-sample SAMPLEA --exclude-sample SAMPLEB)" "CHM13#0#chr1" "--exclude-sample can be repeated to exclude several samples from a listing"
+is "$(vg paths -x nesting/two_sample_alts.gfa -Q CHM13 --compute-gref --min-gref-len 1 --exclude-sample SAMPLEB --exclude-sample SAMPLEC 2>&1 > /dev/null | grep -o -- '--exclude-sample .* matches no path')" "--exclude-sample SAMPLEC matches no path" "--exclude-sample warns about a sample with no paths, and only about that one"
+vg paths -x nesting/two_sample_alts.gfa -L --exclude-sample "" > /dev/null 2>&1
+is $? 1 "--exclude-sample refuses an empty sample name"
+rm -f excl_one.vg excl_one.segs excl_both.vg
 
 # Test with triple_nested.gfa which has more complex structure
 vg paths -x nesting/triple_nested.gfa -Q x --compute-gref --min-gref-len 1 > triple_gref.vg
