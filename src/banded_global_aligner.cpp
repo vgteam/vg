@@ -249,7 +249,8 @@ BandedGlobalAligner<IntType>::BAMatrix::~BAMatrix() {
 
 template <class IntType>
 void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& graph, int8_t* score_mat, int8_t* nt_table,
-                                                         int8_t gap_open, int8_t gap_extend, bool qual_adjusted, IntType min_inf) {
+                                                         int8_t gap_open, int8_t gap_extend, bool qual_adjusted, IntType min_inf,
+                                                         const int8_t* score_profile) {
     
 #ifdef debug_banded_aligner_fill_matrix
     cerr << "[BAMatrix::fill_matrix] beginning DP on matrix for node " << as_integer(node) << endl;;
@@ -353,7 +354,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
     
     // initialize with min infs (identity of max function)
     for (int64_t i = iter_start; i < iter_stop; i++) {
-        idx = i * ncols;
+        idx = i;
         match[idx] = min_inf;
         insert_col[idx] = min_inf;
         // can skip insert row since it doesn't cross node boundaries
@@ -361,7 +362,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
     
     // make sure this one insert row value is there so we can use it for checking band boundaries
     // later
-    insert_row[iter_start * ncols] = min_inf;
+    insert_row[iter_start] = min_inf;
     
     // we will allow the alignment to treat this node as a source if it has no seeds or if it
     // is connected to a source node by a length 0 path (which we will check later)
@@ -386,6 +387,8 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
 #endif
         
         int64_t seed_node_seq_len = graph.get_length(seed->node);
+        // matrices are stored column-major: cell (row, col) is at col * band height + row
+        int64_t seed_band_height = seed->bottom_diag - seed->top_diag + 1;
         
         if (seed_node_seq_len == 0) {
 #ifdef debug_banded_aligner_fill_matrix
@@ -418,7 +421,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
         cerr << "[BAMatrix::fill_matrix]: this seed reaches diagonals " << seed_next_top_diag << " to " << seed_next_bottom_diag << " out of matrix range " << top_diag << " to " << bottom_diag << endl;
 #endif
         // special logic for first row
-        idx = (seed_next_top_diag_iter - top_diag) * ncols;
+        idx = (seed_next_top_diag_iter - top_diag);
         
         IntType match_score;
         if (qual_adjusted) {
@@ -449,7 +452,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
 #ifdef debug_banded_aligner_fill_matrix
             cerr << "[BAMatrix::fill_matrix]: top cell in match matrix is reachable without a lead gap" << endl;
 #endif
-            diag_idx = (seed_next_top_diag_iter - seed_next_top_diag) * seed_node_seq_len + seed_node_seq_len - 1;
+            diag_idx = (seed_node_seq_len - 1) * seed_band_height + (seed_next_top_diag_iter - seed_next_top_diag);
             
             match[idx] = max<IntType>(match_score + max<IntType>(max<IntType>(seed->match[diag_idx],
                                                                               seed->insert_row[diag_idx]),
@@ -460,7 +463,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
 #ifdef debug_banded_aligner_fill_matrix
             cerr << "[BAMatrix::fill_matrix]: seed band is greater than height 1, can extend column gap into first row" << endl;
 #endif
-            left_idx = (seed_next_top_diag_iter - seed_next_top_diag + 2) * seed_node_seq_len - 1;
+            left_idx = (seed_node_seq_len - 1) * seed_band_height + (seed_next_top_diag_iter - seed_next_top_diag + 1);
             insert_col[idx] = max<IntType>(max<IntType>(max<IntType>(seed->match[left_idx] - gap_open,
                                                                      seed->insert_row[left_idx] - gap_open),
                                                         seed->insert_col[left_idx] - gap_extend), insert_col[idx]);
@@ -468,14 +471,14 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
         
         
         for (int64_t diag = seed_next_top_diag_iter + 1; diag < seed_next_bottom_diag_iter; diag++) {
-            idx = (diag - top_diag) * ncols;
+            idx = (diag - top_diag);
             
 #ifdef debug_banded_aligner_fill_matrix
             cerr << "[BAMatrix::fill_matrix]: extending a match and column gap into matrix coord (" << diag << ", 0)" << ", rectangular coord coord (" << diag - top_diag << ", 0)" << endl;
 #endif
             
             // extend a match
-            diag_idx = (diag - seed_next_top_diag) * seed_node_seq_len + seed_node_seq_len - 1;
+            diag_idx = (seed_node_seq_len - 1) * seed_band_height + (diag - seed_next_top_diag);
             if (qual_adjusted) {
                 match_score = score_mat[25 * base_quality[diag] + 5 * nt_table[node_seq[0]] + nt_table[read[diag]]];
             }
@@ -492,7 +495,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
                                                                  seed->insert_col[diag_idx]), match[idx]);
             
             // extend a column gap
-            left_idx = (diag - seed_next_top_diag + 2) * seed_node_seq_len - 1;
+            left_idx = (seed_node_seq_len - 1) * seed_band_height + (diag - seed_next_top_diag + 1);
             
 #ifdef debug_banded_aligner_fill_matrix
             cerr << "[BAMatrix::fill_matrix]: extending match from rectangular coord (" << diag - seed_next_top_diag + 1 << ", " << seed_node_seq_len - 1 << ")" << ", scores are " << (int) seed->match[left_idx] << " (M), " << (int) seed->insert_row[left_idx] << " (Ir), and " << (int) seed->insert_col[left_idx] << " (Ic), current score is " << (int) insert_col[idx] << endl;
@@ -514,8 +517,8 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
 #endif
             
             // may only be able to extend a match on last iteration
-            idx = (seed_next_bottom_diag_iter - top_diag) * ncols;
-            diag_idx = (seed_next_bottom_diag_iter - seed_next_top_diag) * seed_node_seq_len + seed_node_seq_len - 1;
+            idx = (seed_next_bottom_diag_iter - top_diag);
+            diag_idx = (seed_node_seq_len - 1) * seed_band_height + (seed_next_bottom_diag_iter - seed_next_top_diag);
             if (qual_adjusted) {
                 match_score = score_mat[25 * base_quality[seed_next_bottom_diag_iter] + 5 * nt_table[node_seq[0]] + nt_table[read[seed_next_bottom_diag_iter]]];
             }
@@ -535,7 +538,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
 #ifdef debug_banded_aligner_fill_matrix
                 cerr << "[BAMatrix::fill_matrix]: can also extend a column gap since already reached edge of matrix" << endl;
 #endif
-                left_idx = (seed_next_bottom_diag_iter - seed_next_top_diag + 2) * seed_node_seq_len - 1;
+                left_idx = (seed_node_seq_len - 1) * seed_band_height + (seed_next_bottom_diag_iter - seed_next_top_diag + 1);
                 insert_col[idx] = max<IntType>(max<IntType>(max<IntType>(seed->match[left_idx] - gap_open,
                                                                          seed->insert_row[left_idx] - gap_open),
                                                             seed->insert_col[left_idx] - gap_extend), insert_col[idx]);
@@ -558,7 +561,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
         
         // find position of the first cell in the rectangularized band
         int64_t iter_start = -top_diag;
-        idx = iter_start * ncols;
+        idx = iter_start;
         
         // cap stop index if last diagonal is below bottom of matrix
         int64_t iter_stop = bottom_diag >= (int64_t) read.length() ? band_height + (int64_t) read.length() - bottom_diag - 1 : band_height;
@@ -579,8 +582,8 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
         insert_col[idx] = max<IntType>(-2 * gap_open, insert_col[idx]);
         
         for (int64_t i = iter_start + 1; i < iter_stop; i++) {
-            idx = i * ncols;
-            up_idx = idx - ncols;
+            idx = i;
+            up_idx = idx - 1;
             // score of a match in this cell
             IntType match_score;
             if (qual_adjusted) {
@@ -608,8 +611,8 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
         // compute the insert row scores without any cases for lead gaps (these can be safely computed after
         // the POA iterations since they do not cross node boundaries)
         for (int64_t i = iter_start + 1; i < iter_stop; i++) {
-            idx = i * ncols;
-            up_idx = (i - 1) * ncols;
+            idx = i;
+            up_idx = (i - 1);
             
             insert_row[idx] = max<IntType>(max<IntType>(match[up_idx] - gap_open, insert_row[up_idx] - gap_extend),
                                            insert_col[up_idx] - gap_open);
@@ -631,7 +634,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
         int64_t iter_start = top_diag_outside ? -(top_diag + j) : 0;
         int64_t iter_stop = bottom_diag_outside ? band_height + int64_t(read.size()) - bottom_diag - j - 1 : band_height;
         
-        idx = iter_start * ncols + j;
+        idx = j * band_height + iter_start;
         
         IntType match_score;
         if (qual_adjusted) {
@@ -649,7 +652,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
 #endif
         }
         else {
-            diag_idx = iter_start * ncols + (j - 1);
+            diag_idx = ((j - 1)) * band_height + iter_start;
             // cells should be present to do normal diagonal iteration
             match[idx] = match_score + max(max(match[diag_idx], insert_row[diag_idx]), insert_col[diag_idx]);
         }
@@ -665,7 +668,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
         
         // normal iteration along row unless band height is 1
         if (band_height != 1) {
-            int64_t left_idx = (iter_start + 1) * ncols + (j - 1);
+            int64_t left_idx = ((j - 1)) * band_height + (iter_start + 1);
             insert_col[idx] = max(max(match[left_idx] - gap_open, insert_row[left_idx] - gap_open),
                                   insert_col[left_idx] - gap_extend);
         }
@@ -674,12 +677,49 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
         }
         
         
+        if (score_profile) {
+            // Fast path, same arithmetic as below. Matrices are column-major, so
+            // match and column inserts depend only on the previous column and
+            // can be computed down the whole column at once; row inserts are
+            // then a running scan down the column.
+            IntType* __restrict m = match + j * band_height;
+            IntType* __restrict ic = insert_col + j * band_height;
+            IntType* __restrict ir = insert_row + j * band_height;
+            const IntType* __restrict pm = match + (j - 1) * band_height;
+            const IntType* __restrict pic = insert_col + (j - 1) * band_height;
+            const IntType* __restrict pir = insert_row + (j - 1) * band_height;
+            // Score of each read base against this node base, indexed by read position
+            const int8_t* __restrict prof = score_profile + nt_table[node_seq[j]] * read.size() + top_diag + j;
+            
+            int64_t last = iter_stop - 1 > iter_start ? iter_stop - 1 : iter_start;
+            for (int64_t i = iter_start + 1; i < last; i++) {
+                m[i] = prof[i] + max(max(pm[i], pir[i]), pic[i]);
+                ic[i] = max(max(pm[i + 1] - gap_open, pir[i + 1] - gap_open), pic[i + 1] - gap_extend);
+            }
+            if (iter_stop - 1 > iter_start) {
+                int64_t i = iter_stop - 1;
+                m[i] = prof[i] + max(max(pm[i], pir[i]), pic[i]);
+                if (bottom_diag_outside) {
+                    // along the bottom edge of the matrix, so the cell to the right is still there
+                    ic[i] = max(max(pm[i + 1] - gap_open, pir[i + 1] - gap_open), pic[i + 1] - gap_extend);
+                }
+                else {
+                    // cell to the right is outside the band
+                    ic[i] = min_inf;
+                }
+                for (int64_t i = iter_start + 1; i <= iter_stop - 1; i++) {
+                    ir[i] = max(max(m[i - 1] - gap_open, ir[i - 1] - gap_extend), ic[i - 1] - gap_open);
+                }
+            }
+            continue;
+        }
+        
         for (int64_t i = iter_start + 1; i < iter_stop - 1; i++) {
             // indices of the current and previous cells in the rectangularized band
-            idx = i * ncols + j;
-            up_idx = (i - 1) * ncols + j;
-            diag_idx = i * ncols + (j - 1);
-            left_idx = (i + 1) * ncols + (j - 1);
+            idx = j * band_height + i;
+            up_idx = (j) * band_height + (i - 1);
+            diag_idx = ((j - 1)) * band_height + i;
+            left_idx = ((j - 1)) * band_height + (i + 1);
             
             if (qual_adjusted) {
                 match_score = score_mat[25 * base_quality[i + top_diag + j] + 5 * nt_table[node_seq[j]] + nt_table[read[i + top_diag + j]]];
@@ -705,9 +745,9 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
         
         // skip this step in edge case where read length is 1
         if (iter_stop - 1 > iter_start) {
-            idx = (iter_stop - 1) * ncols + j;
-            up_idx = (iter_stop - 2) * ncols + j;
-            diag_idx = (iter_stop - 1) * ncols + (j - 1);
+            idx = j * band_height + (iter_stop - 1);
+            up_idx = (j) * band_height + (iter_stop - 2);
+            diag_idx = ((j - 1)) * band_height + (iter_stop - 1);
             
             if (qual_adjusted) {
                 match_score = score_mat[25 * base_quality[iter_stop + top_diag + j - 1] + 5 * nt_table[node_seq[j]] + nt_table[read[iter_stop + top_diag + j - 1]]];
@@ -723,7 +763,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
             
             if (bottom_diag_outside) {
                 // along the bottom edge of the matrix, so the cell to the right is still there
-                left_idx = iter_stop * ncols + (j - 1);
+                left_idx = ((j - 1)) * band_height + iter_stop;
                 insert_col[idx] = max(max(match[left_idx] - gap_open, insert_row[left_idx] - gap_open),
                                       insert_col[left_idx] - gap_extend);
                 
@@ -827,7 +867,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::traceback(const HandleGraph& graph,
         array<matrix_t, 3> prev_mats{Match, InsertCol, InsertRow};
         
         // find optimal traceback
-        idx = i * ncols + j;
+        idx = j * band_height + i;
         bool found_trace = false;
         switch (mat) {
             case Match:
@@ -845,7 +885,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::traceback(const HandleGraph& graph,
                 }
                 
                 curr_score = match[idx];
-                next_idx = i * ncols + j - 1;
+                next_idx = (j - 1) * band_height + i;
                 
                 IntType match_score;
                 if (qual_adjusted) {
@@ -953,7 +993,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::traceback(const HandleGraph& graph,
                 }
                 
                 curr_score = insert_row[idx];
-                next_idx = (i - 1) * ncols + j;
+                next_idx = (j) * band_height + (i - 1);
 
                 for (auto prev_mat : prev_mats) {
                     
@@ -1032,7 +1072,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::traceback(const HandleGraph& graph,
                 }
                 
                 curr_score = insert_col[idx];
-                next_idx = (i + 1) * ncols + j - 1;
+                next_idx = (j - 1) * band_height + (i + 1);
 
                 for (auto prev_mat : prev_mats) {
                     switch (prev_mat) {
@@ -1331,7 +1371,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::traceback_over_edge(const HandleGra
         switch (mat) {
             case Match:
             {
-                curr_score = match[i * ncols];
+                curr_score = match[i];
                 if (qual_adjusted) {
                     match_score = score_mat[25 * base_quality[i + top_diag] + 5 * nt_table[node_seq[j]] + nt_table[read[i + top_diag]]];
                 }
@@ -1343,7 +1383,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::traceback_over_edge(const HandleGra
                 
             case InsertCol:
             {
-                curr_score = insert_col[i * ncols];
+                curr_score = insert_col[i];
                 break;
             }
                 
@@ -1422,7 +1462,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::traceback_over_edge(const HandleGra
             
             int64_t seed_col = seed_ncols - 1;
             int64_t seed_row = -(seed_extended_top_diag - top_diag) + i + (mat == InsertCol);
-            next_idx = seed_row * seed_ncols + seed_col;
+            next_idx = seed_col * (seed->bottom_diag - seed->top_diag + 1) + seed_row;
             
 #ifdef debug_banded_aligner_traceback
             cerr << "[BAMatrix::traceback_over_edge] checking seed rectangular coordinates (" << seed_row << ", " << seed_col << "), with indices calculated from current diagonal " << curr_diag << " (top diag " << top_diag << " + offset " << i << "), seed top diagonal " << seed->top_diag << ", seed seq length " << seed_ncols << " with insert column offset " << (mat == InsertCol) << endl;
@@ -1852,7 +1892,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::print_matrix(const HandleGraph& gra
                 cerr << "\t.";
             }
             else {
-                cerr << "\t" << (int) band_rect[(diag - top_diag) * ncols + j];
+                cerr << "\t" << (int) band_rect[j * (bottom_diag - top_diag + 1) + (diag - top_diag)];
             }
         }
         cerr << endl;
@@ -1907,7 +1947,7 @@ void BandedGlobalAligner<IntType>::BAMatrix::print_band(const HandleGraph& graph
                 cerr << "\t.";
             }
             else {
-                cerr << "\t" << (int) band_rect[i * ncols + j];
+                cerr << "\t" << (int) band_rect[j * band_height + i];
             }
         }
         cerr << endl;
@@ -2303,6 +2343,20 @@ void BandedGlobalAligner<IntType>::align(int8_t* score_mat, int8_t* nt_table, in
     IntType min_inf = numeric_limits<IntType>::min() + max<IntType>((IntType) -max_mismatch, max<IntType>(gap_open, gap_extend));
     
     
+    // Without base qualities, the score of each read base against each of the
+    // 5 graph bases, laid out by graph base and then read position, so the
+    // fill can read a column's match scores contiguously.
+    vector<int8_t> score_profile;
+    if (!adjust_for_base_quality) {
+        const string& read = alignment.sequence();
+        score_profile.resize(5 * read.size());
+        for (size_t c = 0; c < 5; c++) {
+            for (size_t k = 0; k < read.size(); k++) {
+                score_profile[c * read.size() + k] = score_mat[5 * c + nt_table[read[k]]];
+            }
+        }
+    }
+    
     // fill each nodes matrix in topological order
     for (int64_t i = 0; i < banded_matrices.size(); i++) {
         BAMatrix* band_matrix = banded_matrices[i];
@@ -2319,7 +2373,8 @@ void BandedGlobalAligner<IntType>::align(int8_t* score_mat, int8_t* nt_table, in
         cerr << "[BandedGlobalAligner::align] at node " << graph.get_id(band_matrix->node) << " at index " << i << " with sequence " << graph.get_id(band_matrix->node) << endl;
         cerr << "[BandedGlobalAligner::align] node is not masked, filling matrix" << endl;
 #endif
-        band_matrix->fill_matrix(graph, score_mat, nt_table, gap_open, gap_extend, adjust_for_base_quality, min_inf);
+        band_matrix->fill_matrix(graph, score_mat, nt_table, gap_open, gap_extend, adjust_for_base_quality, min_inf,
+                                  score_profile.empty() ? nullptr : score_profile.data());
     }
     
     traceback(score_mat, nt_table, gap_open, gap_extend, min_inf);
@@ -2507,7 +2562,7 @@ BandedGlobalAligner<IntType>::AltTracebackStack::AltTracebackStack(const HandleG
                 int64_t final_col = ncols - 1;
                 int64_t final_row = band_matrix->bottom_diag + ncols > read_length ? read_length - band_matrix->top_diag - ncols : band_matrix->bottom_diag - band_matrix->top_diag;
                 
-                int64_t final_idx = final_row * ncols + final_col;
+                int64_t final_idx = final_col * (band_matrix->bottom_diag - band_matrix->top_diag + 1) + final_row;
                 
                 if (band_matrix->alignment.sequence().empty()) {
                     // if the read sequence is empty then we can only insert relative to the graph
