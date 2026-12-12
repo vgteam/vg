@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 130
+plan tests 138
 
 # The test graph consists of two subgraphs of the HPRC Minigraph-Cactus v1.1 graph:
 # - GRCh38#chr6:31498145-31511124 (micb)
@@ -54,6 +54,56 @@ vg haplotypes --validate -i full.hapl -k haplotype-sampling/HG003.kff --ban-samp
 is $? 0 "sampling banning the selection of CHM13"
 cmp ban_ref.gbz no_ref.gbz > /dev/null
 is $? 1 "the output changes"
+
+# Record where only reference paths could be chosen
+is "$(vg gbwt -Z indirect.gbz --tags | grep -c '^reference_only')" 0 "no reference-only intervals when panel haplotypes can be chosen"
+vg haplotypes --validate -i full.hapl -k haplotype-sampling/HG003.kff --include-reference \
+    $(vg gbwt -Z full.gbz -S --list-names | grep -v -e CHM13 -e GRCh38 | sed 's/^/--ban-sample /') -g ban_panel.gbz full.gbz
+is $? 0 "sampling banning every panel sample"
+is "$(vg gbwt -Z ban_panel.gbz --tags | awk '$1 == "reference_only" {print $2}')" \
+    "$(vg paths -E -x ban_panel.gbz | grep -v '^recombination' | LC_ALL=C sort | awk '{printf "%s%s:0-%s", (NR > 1 ? "," : ""), $1, $2}')" \
+    "every reference path is reference-only over its whole length"
+
+# A panel haplotype (A) identical to the reference and another (B) differing by N bases
+printf 'H\tVN:Z:1.1\tRS:Z:CHM13\n' > refonly.gfa
+printf 'S\t1\tGCTAAAGACAATTACATAACATACACGTCAGCACGAAACTTGTTGGCCCAGTGTGAATCGCTTAAGGGTTAAGTAAGTGT\n' >> refonly.gfa
+printf 'S\t2\tA\nS\t3\tN\n' >> refonly.gfa
+printf 'S\t4\tGATGCATACGCCTTTACTTGCTGTGTCCACCCCATCGGACTGGCATTTTTATTACACTCAGAAACAGAACTCGGGTAATT\n' >> refonly.gfa
+printf 'S\t5\tC\nS\t6\tN\n' >> refonly.gfa
+printf 'S\t7\tTTGACAGGTCACGCAGAGGCGCGCCCTCCTGAAGTGCGTGGACACTCGCTATGAATCTCTGATTTACCCACTCTGCCAAA\n' >> refonly.gfa
+for edge in "1 2" "1 3" "2 4" "3 4" "4 5" "4 6" "5 7" "6 7"; do
+    set -- $edge
+    printf 'L\t%s\t+\t%s\t+\t0M\n' $1 $2 >> refonly.gfa
+done
+printf 'W\tCHM13\t0\tchr1\t0\t242\t>1>2>4>5>7\n' >> refonly.gfa
+printf 'W\tA\t1\tchr1\t0\t242\t>1>2>4>5>7\n' >> refonly.gfa
+printf 'W\tB\t1\tchr1\t0\t242\t>1>3>4>6>7\n' >> refonly.gfa
+vg gbwt -G refonly.gfa --gbz-format -g refonly.gbz -r refonly.ri
+vg index -j refonly.dist refonly.gbz
+vg haplotypes --subchain-length 30 -H refonly.hapl refonly.gbz
+vg haplotypes -i refonly.hapl -k haplotype-sampling/HG003.kff --include-reference --ban-sample B -g refonly_out.gbz refonly.gbz
+is "$(vg gbwt -Z refonly_out.gbz --tags | grep -c '^reference_only')" 0 "no reference-only intervals where a panel haplotype spells the reference"
+vg haplotypes -i refonly.hapl -k haplotype-sampling/HG003.kff --include-reference --ban-sample A --ban-sample B -g refonly_out.gbz refonly.gbz
+is "$(vg gbwt -Z refonly_out.gbz --tags | awk '$1 == "reference_only" {print $2}')" "CHM13#0#chr1:0-242" "the reference is reference-only when its panel copy is banned"
+vg haplotypes -i refonly.hapl -k haplotype-sampling/HG003.kff --include-reference --ban-sample A -g refonly_out.gbz refonly.gbz
+is "$(vg gbwt -Z refonly_out.gbz --tags | grep -c '^reference_only')" 0 "no reference-only intervals when a differing panel haplotype is selected"
+vg haplotypes -i refonly.hapl -k haplotype-sampling/HG003.kff --include-reference --ban-sample A --max-n-bp 0 -g refonly_out.gbz refonly.gbz
+is "$(vg gbwt -Z refonly_out.gbz --tags | awk '$1 == "reference_only" {print $2}')" "CHM13#0#chr1:0-242" "the reference is reference-only when the N-base limit rejects the panel"
+rm -f refonly.gfa refonly.gbz refonly.ri refonly.dist refonly.hapl refonly_out.gbz
+
+# Chains without snarls are sampled as full haplotypes: chr1 has only the reference, chr2 also a panel haplotype
+printf 'H\tVN:Z:1.1\tRS:Z:CHM13\n' > fullhap.gfa
+printf 'S\t1\tGCTAAAGACAATTACATAACATACACGTCAGCACGAAACTTGTTGGCCCAGTGTGAATCGCTTAAGGGTTAAGTAAGTGT\n' >> fullhap.gfa
+printf 'S\t2\tGATGCATACGCCTTTACTTGCTGTGTCCACCCCATCGGACTGGCATTTTTATTACACTCAGAAACAGAACTCGGGTAATT\n' >> fullhap.gfa
+printf 'W\tCHM13\t0\tchr1\t0\t80\t>1\n' >> fullhap.gfa
+printf 'W\tCHM13\t0\tchr2\t0\t80\t>2\n' >> fullhap.gfa
+printf 'W\tA\t1\tchr2\t0\t80\t>2\n' >> fullhap.gfa
+vg gbwt -G fullhap.gfa --gbz-format -g fullhap.gbz -r fullhap.ri
+vg index -j fullhap.dist fullhap.gbz
+vg haplotypes -H fullhap.hapl fullhap.gbz
+vg haplotypes -i fullhap.hapl -k haplotype-sampling/HG003.kff --include-reference -g fullhap_out.gbz fullhap.gbz
+is "$(vg gbwt -Z fullhap_out.gbz --tags | awk '$1 == "reference_only" {print $2}')" "CHM13#0#chr1:0-80" "a full-haplotype chain is reference-only when it has only reference paths"
+rm -f fullhap.gfa fullhap.gbz fullhap.ri fullhap.dist fullhap.hapl fullhap_out.gbz
 
 # Sample a contig using the high-coverage model
 vg haplotypes --validate -i full.hapl -k haplotype-sampling/HG003.kff --high-cov-contig chr6 -g hicov.gbz full.gbz
@@ -473,7 +523,7 @@ is $? 0 "haplotype information for a chain with a snarl that no walk crosses"
 
 # Cleanup
 rm -r full.gbz full.ri full.dist full.hapl
-rm -f indirect.gbz direct.gbz ignored.gbz no_ref.gbz ban_ref.gbz
+rm -f indirect.gbz direct.gbz ignored.gbz no_ref.gbz ban_ref.gbz ban_panel.gbz
 rm -f hicov.gbz hicov8.gbz hicov_pansn.gbz hicov_log.txt
 rm -f halfcov.gbz halfcov6.gbz halfcov_pansn.gbz bothcov_log.txt
 rm -f exclude.gbz exclude_pansn.gbz exclude_log.txt

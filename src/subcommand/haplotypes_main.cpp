@@ -246,7 +246,12 @@ void help_haplotypes(char** argv, bool developer_options) {
     std::cerr << "Haplotype sampling based on kmer counts." << std::endl;
     std::cerr << std::endl;
     std::cerr << "Output files:" << std::endl;
-    std::cerr << "  -g, --gbz-output FILE        write the output GBZ to file (requires -k)" << std::endl;
+    std::cerr << "  -g, --gbz-output FILE        write the output GBZ to file (requires -k);" << std::endl;
+    std::cerr << "                               GBWT tag reference_only lists path:start-end" << std::endl;
+    std::cerr << "                               intervals of included reference paths where" << std::endl;
+    std::cerr << "                               the sampled graph carries only reference" << std::endl;
+    std::cerr << "                               sequence and no unbanned panel haplotype has" << std::endl;
+    std::cerr << "                               that sequence across the interval" << std::endl;
     std::cerr << "  -H, --haplotype-output FILE  write haplotype information to file" << std::endl;
     std::cerr << std::endl;
     std::cerr << "Input files:" << std::endl;

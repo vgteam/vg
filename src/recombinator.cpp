@@ -14,6 +14,7 @@
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_map>
@@ -36,6 +37,7 @@ constexpr double Recombinator::HET_ADJUSTMENT;
 constexpr double Recombinator::ABSENT_SCORE;
 constexpr size_t Recombinator::LONG_READ_HOMOPOLYMERS;
 constexpr size_t Recombinator::MIN_GREF_LENGTH;
+constexpr const char* Recombinator::REFERENCE_ONLY_TAG;
 constexpr double Recombinator::MODEL_TAU;
 constexpr double Recombinator::MODEL_RHO;
 
@@ -1887,6 +1889,125 @@ double get_or_estimate_coverage(
     return coverage;
 }
 
+// Returns the intervals of the given reference paths over the reference-only subchains
+// listed for each chain (by chain offset): path name to sorted and merged semiopen offset
+// intervals. Sets `subchains` to the number of listed subchains. The interval of a subchain
+// is its interior on the path, between the boundary nodes, and the boundary node shared with
+// an adjacent listed subchain. Where the haplotypes copy the chosen path beyond the subchain
+// (before the first and after the last subchain of the chain, and from a prefix or a suffix
+// subchain), the interval extends to the start or the end of the path. A full-haplotype
+// subchain covers each reference path that is one of its sequences.
+std::map<std::string, std::vector<std::pair<size_t, size_t>>> reference_only_intervals(
+    const gbwtgraph::GBZ& gbz, const Haplotypes& haplotypes, const std::vector<std::vector<size_t>>& listed,
+    const std::vector<gbwt::size_type>& reference_paths, size_t& subchains
+) {
+    // A reference-only subchain in chain orientation, with the boundary nodes or ENDMARKER.
+    struct ReferenceOnly {
+        gbwt::node_type start, end;
+        bool to_path_start, to_path_end;
+        // The previous (next) subchain is also reference-only and shares the boundary node.
+        bool joins_previous, joins_next;
+        // A full-haplotype subchain has no boundary nodes, so the paths in it are its sequences.
+        const Haplotypes::Subchain* full;
+    };
+    std::vector<ReferenceOnly> found;
+    for (size_t chain_id = 0; chain_id < listed.size(); chain_id++) {
+        const Haplotypes::TopLevelChain& chain = haplotypes.chains[chain_id];
+        bool has_previous = false;
+        size_t previous = 0;
+        for (size_t i : listed[chain_id]) {
+            const Haplotypes::Subchain& subchain = chain.subchains[i];
+            bool joins_previous = (has_previous && previous + 1 == i && subchain.has_start() && found.back().end == subchain.start);
+            if (joins_previous) {
+                found.back().joins_next = true;
+            }
+            found.push_back({
+                subchain.start, subchain.end,
+                i == 0 || !subchain.has_start(), i + 1 == chain.subchains.size() || !subchain.has_end(),
+                joins_previous, false,
+                (subchain.type == Haplotypes::Subchain::full_haplotype ? &subchain : nullptr)
+            });
+            has_previous = true;
+            previous = i;
+        }
+    }
+    subchains = found.size();
+
+    std::map<std::string, std::vector<std::pair<size_t, size_t>>> result;
+    for (gbwt::size_type path_id : reference_paths) {
+        if (found.empty()) {
+            break;
+        }
+        gbwt::vector_type path = gbz.index.extract(gbwt::Path::encode(path_id, false));
+        // offset[i] is the start of the i-th node; a node is found at its first visit.
+        std::vector<size_t> offset(path.size() + 1, 0);
+        hash_map<gbwt::node_type, size_t> rank;
+        for (size_t i = 0; i < path.size(); i++) {
+            offset[i + 1] = offset[i] + gbz.graph.get_length(gbwtgraph::GBWTGraph::node_to_handle(path[i]));
+            rank.emplace(path[i], i);
+        }
+        auto find = [&](gbwt::node_type node) -> size_t {
+            auto iter = rank.find(node);
+            return (iter == rank.end() ? path.size() : iter->second);
+        };
+        std::vector<std::pair<size_t, size_t>> intervals;
+        for (const ReferenceOnly& subchain : found) {
+            if (subchain.full != nullptr) {
+                // The whole path is in the chain if it is one of the full haplotypes.
+                for (const auto& sequence : subchain.full->sequences) {
+                    if (gbwt::Path::id(sequence.first) == path_id) {
+                        if (offset.back() > 0) {
+                            intervals.emplace_back(0, offset.back());
+                        }
+                        break;
+                    }
+                }
+                continue;
+            }
+            // The path may cross the subchain in either orientation.
+            for (bool reverse : { false, true }) {
+                gbwt::node_type first = (reverse ? subchain.end : subchain.start);
+                gbwt::node_type last = (reverse ? subchain.start : subchain.end);
+                bool to_path_start = (reverse ? subchain.to_path_end : subchain.to_path_start);
+                bool to_path_end = (reverse ? subchain.to_path_start : subchain.to_path_end);
+                // A boundary node between two reference-only subchains joins their intervals.
+                bool joins_first = (reverse ? subchain.joins_next : subchain.joins_previous);
+                bool has_first = (first != gbwt::ENDMARKER), has_last = (last != gbwt::ENDMARKER);
+                size_t i = (has_first ? find(reverse ? gbwt::Node::reverse(first) : first) : 0);
+                size_t j = (has_last ? find(reverse ? gbwt::Node::reverse(last) : last) : path.size());
+                if (i >= path.size() && has_first) {
+                    continue;
+                }
+                if ((j >= path.size() && has_last) || (has_first && has_last && j <= i)) {
+                    continue;
+                }
+                // The flank is included because beyond the first (last) subchain the sampled
+                // haplotypes copy the prefix (suffix) of the path selected in the adjacent subchain,
+                // so they are reference there too.
+                size_t from = (to_path_start || !has_first ? 0 : offset[joins_first ? i : i + 1]);
+                size_t to = (to_path_end || !has_last ? offset.back() : offset[j]);
+                if (from < to) {
+                    intervals.emplace_back(from, to);
+                }
+                break;
+            }
+        }
+        if (intervals.empty()) {
+            continue;
+        }
+        std::sort(intervals.begin(), intervals.end());
+        std::vector<std::pair<size_t, size_t>>& merged = result[gbz.graph.get_path_name(handlegraph::as_path_handle(gbz.graph.id_to_path.at(path_id)))];
+        for (const auto& interval : intervals) {
+            if (!merged.empty() && interval.first <= merged.back().second) {
+                merged.back().second = std::max(merged.back().second, interval.second);
+            } else {
+                merged.push_back(interval);
+            }
+        }
+    }
+    return result;
+}
+
 gbwt::GBWT Recombinator::generate_haplotypes(const std::string& kff_file, const Parameters& parameters) const {
 
     // Input validation (may throw).
@@ -1960,6 +2081,8 @@ gbwt::GBWT Recombinator::generate_haplotypes(const std::string& kff_file, const 
     }
     std::vector<gbwt::GBWT> indexes(jobs.size());
     Statistics statistics;
+    // Reference-only subchains of each chain, filled by the job that samples the chain.
+    std::vector<std::vector<size_t>> reference_only_subchains(this->haplotypes.chains.size());
     #pragma omp parallel for schedule(dynamic, 1)
     for (size_t job = 0; job < jobs.size(); job++) {
         gbwt::GBWTBuilder builder(sdsl::bits::length(this->gbz.index.sigma() - 1), parameters.buffer_size);
@@ -1985,7 +2108,7 @@ gbwt::GBWT Recombinator::generate_haplotypes(const std::string& kff_file, const 
                     Parameters chain_override;
                     chain_statistics = this->generate_haplotypes(
                         this->haplotypes.chains[chain_id], counts, builder, metadata, this->chain_parameters(chain_id, parameters, chain_override),
-                        coverage, pairs[chain_id], selections[chain_id]
+                        coverage, pairs[chain_id], selections[chain_id], &reference_only_subchains[chain_id]
                     );
                 }
                 job_statistics.combine(chain_statistics);
@@ -2011,9 +2134,28 @@ gbwt::GBWT Recombinator::generate_haplotypes(const std::string& kff_file, const 
             statistics.combine(job_statistics);
         }
     }
+    // Intervals of the included reference paths where the sampled graph carries only
+    // reference sequence and no panel haplotype has that sequence across the interval.
+    std::vector<gbwt::size_type> all_reference_paths;
+    for (const auto& job_paths : reference_paths) {
+        all_reference_paths.insert(all_reference_paths.end(), job_paths.begin(), job_paths.end());
+    }
+    size_t reference_only_count = 0, reference_only_bp = 0;
+    std::string reference_only;
+    auto reference_only_by_path = reference_only_intervals(this->gbz, this->haplotypes, reference_only_subchains,
+        all_reference_paths, reference_only_count);
+    for (const auto& path : reference_only_by_path) {
+        for (const auto& interval : path.second) {
+            reference_only += (reference_only.empty() ? "" : ",") + path.first + ":" +
+                std::to_string(interval.first) + "-" + std::to_string(interval.second);
+            reference_only_bp += interval.second - interval.first;
+        }
+    }
+
     if (this->verbosity >= Haplotypes::verbosity_basic) {
         double seconds = gbwt::readTimer() - checkpoint;
         std::cerr << "Total: "; statistics.print(std::cerr) << std::endl;
+        std::cerr << "Reference-only: " << reference_only_count << " subchains, " << reference_only_bp << " bp" << std::endl;
         std::cerr << "Finished the jobs in " << seconds << " seconds" << std::endl;
     }
 
@@ -2027,6 +2169,9 @@ gbwt::GBWT Recombinator::generate_haplotypes(const std::string& kff_file, const 
         // Excluded chains are copied through verbatim and may contain reference
         // paths, so preserve the reference sample tag in that case as well.
         copy_reference_samples(this->gbz.index, merged);
+    }
+    if (!reference_only.empty()) {
+        merged.tags.set(REFERENCE_ONLY_TAG, reference_only);
     }
     if (this->verbosity >= Haplotypes::verbosity_basic) {
         double seconds = gbwt::readTimer() - checkpoint;
@@ -2929,13 +3074,57 @@ std::vector<std::vector<Recombinator::SubchainSelection>> Recombinator::select_i
     return result;
 }
 
+// Returns true if, over the subchain, the sampled graph carries only reference sequence and
+// no panel haplotype has that sequence across it: every selected sequence (offsets in the
+// subchain) is spelled across the subchain by reference paths only, and no path that is
+// neither a named path nor from a banned sample follows the same walk.
+bool is_reference_only(const gbwtgraph::GBZ& gbz, const Haplotypes::Subchain& subchain,
+    const std::vector<size_t>& selected, const gbwt::CachedGBWT& cache, const gbwt::FragmentMap& fragment_map,
+    const std::unordered_set<std::string>& banned_samples) {
+    auto is_panel = [&](size_t seq_offset) -> bool {
+        gbwt::size_type path_id = gbwt::Path::id(subchain.sequences[seq_offset].first);
+        return (gbz.graph.id_to_path.count(path_id) == 0 &&
+            banned_samples.count(gbz.index.metadata.fullPath(path_id).sample_name) == 0);
+    };
+    std::set<size_t> distinct(selected.begin(), selected.end());
+    for (size_t seq_offset : distinct) {
+        if (is_panel(seq_offset)) {
+            return false;
+        }
+    }
+    for (size_t seq_offset : distinct) {
+        std::vector<gbwt::node_type> walk;
+        SubchainWalk::for_each_visit(cache, fragment_map, subchain.start, subchain.end, subchain.get_sequence(seq_offset),
+            [&](gbwt::node_type node, bool) -> bool {
+                walk.push_back(node);
+                return true;
+            });
+        for (size_t i = 0; i < subchain.num_sequences(); i++) {
+            if (!is_panel(i)) {
+                continue;
+            }
+            // Compare node by node, stopping at the first difference.
+            size_t steps = 0;
+            bool same = SubchainWalk::for_each_visit(cache, fragment_map, subchain.start, subchain.end, subchain.get_sequence(i),
+                [&](gbwt::node_type node, bool) -> bool {
+                    return (steps < walk.size() && walk[steps++] == node);
+                });
+            if (same && steps == walk.size()) {
+                return false;
+            }
+        }
+    }
+    return !distinct.empty();
+}
+
 Recombinator::Statistics Recombinator::generate_haplotypes(const Haplotypes::TopLevelChain& chain,
     const hash_map<Haplotypes::Subchain::kmer_type, size_t>& kmer_counts,
     gbwt::GBWTBuilder& builder, gbwtgraph::MetadataBuilder& metadata,
     const Parameters& parameters,
     double coverage,
     const std::vector<std::pair<size_t, size_t>>& pairs,
-    const std::vector<SubchainSelection>& selections
+    const std::vector<SubchainSelection>& selections,
+    std::vector<size_t>* reference_only
 ) const {
     size_t final_haplotypes = (parameters.diploid_sampling ? 2 : parameters.num_haplotypes);
     bool wrap = (parameters.wrap_contigs.find(chain.contig_name) != parameters.wrap_contigs.end());
@@ -2950,10 +3139,21 @@ Recombinator::Statistics Recombinator::generate_haplotypes(const Haplotypes::Top
         // Full haplotypes should all be identical, because there are no snarls.
         // Therefore we do not need kmers.
         auto& subchain = chain.subchains.front();
+        std::vector<size_t> taken;
+        bool all_reference = true;
         for (size_t haplotype = 0; haplotype < haplotypes.size(); haplotype++) {
             assert(!subchain.sequences.empty());
             size_t seq = haplotype % subchain.num_sequences();
             haplotypes[haplotype].take(subchain.sequences[seq].first);
+            taken.push_back(seq);
+            all_reference &= (this->gbz.graph.id_to_path.count(gbwt::Path::id(subchain.sequences[seq].first)) > 0);
+        }
+        // Sequences are taken without regard to bans, so each one must itself be a reference path.
+        if (reference_only != nullptr && all_reference) {
+            gbwt::CachedGBWT cache(this->gbz.index);
+            if (is_reference_only(this->gbz, subchain, taken, cache, this->fragment_map, parameters.banned_samples)) {
+                reference_only->push_back(0);
+            }
         }
         statistics.full_haplotypes = 1;
     } else {
@@ -3045,11 +3245,17 @@ Recombinator::Statistics Recombinator::generate_haplotypes(const Haplotypes::Top
             // share a cache of the GBWT records of the subchain.
             gbwt::CachedGBWT cache(this->gbz.index);
             bool is_last_subchain = (subchain_id + 1 == chain.subchains.size());
+            std::vector<size_t> extended;
             for (size_t haplotype = 0; haplotype < haplotypes.size(); haplotype++) {
                 size_t selected = haplotype_to_selected[haplotype];
                 size_t seq_offset = selected_haplotypes[selected].first;
                 statistics.score += selected_haplotypes[selected].second;
                 haplotypes[haplotype].extend(subchain.sequences[seq_offset], subchain, is_last_subchain, cache);
+                extended.push_back(seq_offset);
+            }
+            if (reference_only != nullptr &&
+                is_reference_only(this->gbz, subchain, extended, cache, this->fragment_map, parameters.banned_samples)) {
+                reference_only->push_back(subchain_id);
             }
             have_haplotypes = subchain.has_end();
             statistics.subchains++;

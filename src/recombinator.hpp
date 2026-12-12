@@ -248,6 +248,21 @@ public:
     /// sampled graph. The same floor as `vg paths --min-gref-len`.
     constexpr static size_t MIN_GREF_LENGTH = 50;
 
+    /// GBWT tag in the output listing the intervals where the sampled graph
+    /// carries only reference sequence and no panel haplotype has that sequence
+    /// across the interval. An interval comes from a subchain, or a chain
+    /// sampled as full haplotypes, where every selected sequence is spelled by
+    /// reference paths only: no path that is neither a named path nor from a
+    /// banned sample follows the same walk. The value is comma-separated
+    /// `path:start-end` entries, semiopen offsets on each included reference
+    /// path that crosses such a subchain, sorted by path and offset, with
+    /// touching entries merged. An entry covers the interior of the subchain
+    /// and any boundary node it shares with another such subchain, extended to
+    /// the start (end) of the path where the haplotypes copy the reference
+    /// before (after) it; a full-haplotype chain covers the whole path. The tag
+    /// is absent without entries.
+    constexpr static const char* REFERENCE_ONLY_TAG = "reference_only";
+
     /// With the model pair, pair scores (log-likelihoods) are divided by this
     /// before they are combined with the transition probabilities.
     constexpr static double MODEL_TAU = 3.0;
@@ -600,13 +615,16 @@ private:
 
     // Generate haplotypes for the given chain. The model pairs are for the subchains
     // of the chain, or empty. The selections are those of `select_in_parallel()` for the
-    // chain, or empty if the chain selects as it goes.
+    // chain, or empty if the chain selects as it goes. Appends the ids of the
+    // reference-only subchains (see `REFERENCE_ONLY_TAG`) to `reference_only` if it is
+    // not null.
     Statistics generate_haplotypes(const Haplotypes::TopLevelChain& chain,
         const hash_map<Haplotypes::Subchain::kmer_type, size_t>& kmer_counts,
         gbwt::GBWTBuilder& builder, gbwtgraph::MetadataBuilder& metadata,
         const Parameters& parameters, double coverage,
         const std::vector<std::pair<size_t, size_t>>& pairs,
-        const std::vector<SubchainSelection>& selections) const;
+        const std::vector<SubchainSelection>& selections,
+        std::vector<size_t>* reference_only = nullptr) const;
 
     // Copy the given chain through verbatim, preserving the reference/generic
     // path and all haplotypes without personalization.
