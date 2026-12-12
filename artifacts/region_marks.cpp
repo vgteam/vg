@@ -32,7 +32,8 @@ string RegionMark::detail() const {
     case MarkKind::nopanel:
         return ".";
     case MarkKind::fill: {
-        string text = "strand=" + std::to_string(strand) + ";length=" + std::to_string(fill.length)
+        string text = "haplotype=" + std::to_string(strand)
+                      + ";length=" + std::to_string(fill.length)
                       + ";fill=" + std::to_string(fill.bases()) + ";stretches=";
         for (size_t i = 0; i < fill.stretches.size(); ++i) {
             text += (i == 0 ? "" : ",") + std::to_string(fill.stretches[i].first) + "-"
@@ -68,6 +69,24 @@ optional<size_t> site_fill_bases(const string& spelled, size_t before, const All
     const int64_t to = from + (int64_t)alt.size();
     return fill_bases_in(fill.stretches, (size_t)std::max<int64_t>(from, 0),
                          (size_t)std::max<int64_t>(to, 0));
+}
+
+optional<size_t> walk_fill_bases(const HandleGraph& graph, const vector<handle_t>& walk,
+                                 const vector<string>& steps, const AlleleFill& fill,
+                                 int64_t trimmed, const string& alt) {
+    if (walk.size() < 2 || (!steps.empty() && steps.size() != walk.size())) {
+        return std::nullopt;
+    }
+    string spelled;
+    for (size_t k = 0; k < walk.size(); ++k) {
+        spelled += steps.empty() ? graph.get_sequence(walk[k]) : steps[k];
+    }
+    const size_t before = steps.empty() ? graph.get_length(walk.front()) : steps.front().size();
+    const size_t after = steps.empty() ? graph.get_length(walk.back()) : steps.back().size();
+    if (spelled.size() != before + fill.length + after) {
+        return std::nullopt;
+    }
+    return site_fill_bases(spelled, before, fill, trimmed, alt);
 }
 
 optional<ReferenceSpan> reference_span(const PathPositionHandleGraph& graph, const handle_t& start,

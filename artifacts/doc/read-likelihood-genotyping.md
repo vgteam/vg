@@ -601,13 +601,13 @@ carry `INFO/AS`.
 
 An assembled allele is laid out from contigs, and where no contig is placed it keeps the bases the
 strand was called as before; those stretches are its **fill**. A record with `INFO/AS` also carries
-`INFO/FB`: for each ALT, the number of its bases that a strand carrying it takes from fill, the
-largest over those strands. On a flat record the ALT's bases are placed on the strand's sequence
+`INFO/FB`: for each ALT, the number of the bases of the ALT allele string, its anchor base included
+for an indel, that are fill bases of a strand carrying it, the largest over those strands. On a flat record the ALT's bases are placed on the strand's sequence
 along the run, and on a site record on the strand's allele after the alleles' common ends are
 trimmed. It is `.` where they cannot be placed: the ALT is a parent's route through gRef fragments,
 the record is on a fragment, the record's similar alleles were merged (`--cluster`), or the
-strand's allele cannot be found where its marks say. The fill of each strand is also a row of the
-[table of marks](#marked-stretches---marks-out), from which `INFO/FB` is read.
+strand's allele cannot be found where its marks say. `INFO/FB` is a count only: the exact stretches
+of fill are rows of the [table of marks](#marked-stretches---marks-out), from which it is read.
 
 Read phasing puts a site with assembled alleles on its phase chain whatever its reliability, since
 that is a mean over all the site's reads, and at a site far longer than a read most reads lie where
@@ -1406,10 +1406,13 @@ kind. A stretch is placed on its contig as a record is. The kinds are:
 
 - `nopanel`: a stretch the graph's GBWT tag `reference_only` lists (see `FILTER=nopanel`); detail
   `.`.
-- `fill`: a strand of a site written with an [assembled allele](#alleles-assembled-from-the-reads---assemble-alleles)
+- `fill`: one row per output haplotype whose allele at a site is an [assembled allele](#alleles-assembled-from-the-reads---assemble-alleles)
   that holds fill. The stretch is the site's reference allele, its bound nodes included. Detail
-  `strand=S;length=L;fill=F;stretches=A-B,...`: the strand, the allele's length between the bound
-  nodes, its fill bases, and each stretch of fill as 0-based half-open offsets in the allele.
+  `haplotype=H;length=L;fill=F;stretches=A-B,...`: the haplotype (0 or 1, the field of the phased
+  `GT`), then the length of that haplotype's allele between the bound nodes, its fill bases, and
+  each stretch of fill as 0-based half-open offsets in the allele. `length`, `fill` and `stretches`
+  describe the allele, so two haplotypes that carry the same allele give two rows that differ only
+  in `haplotype`.
 - `assembly-dropped`: a selected site whose reads were assembled and whose assembled alleles are
   not used. Detail `reason=R`: `refused` (no strand's allele was placed on its called walk),
   `dropped` (no strand's allele was kept), `realign_failed` (the reads could not be aligned to the

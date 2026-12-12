@@ -5,6 +5,10 @@
  * The table of reference stretches that the caller marks: those with no panel haplotype, the
  * rebuilt alleles that keep earlier-called bases, and the sites whose assembly is not used. It is
  * written as a regions file, and the VCF's INFO/FB is read from it.
+ *
+ * A `fill` row is one output haplotype whose allele at a site holds kept bases; its `length` and
+ * `stretches` describe that allele, so two haplotypes that carry the same allele give two rows
+ * with the same content but for `haplotype`.
  */
 
 #include <cstddef>
@@ -48,7 +52,7 @@ struct AlleleFill {
 enum class MarkKind {
     /// The graph's `reference_only` tag lists the stretch (see `NoPanelMarks`).
     nopanel,
-    /// A strand of the site is written with a rebuilt allele that holds fill.
+    /// An output haplotype's allele at the site is a rebuilt allele that holds fill.
     fill,
     /// The site's reads were assembled and the result is not used.
     assembly_dropped
@@ -65,7 +69,8 @@ struct RegionMark {
     int64_t start = 0;
     int64_t end = 0;
     MarkKind kind = MarkKind::nopanel;
-    /// Of a `fill` mark: the strand, and its allele's fill.
+    /// Of a `fill` mark: the output haplotype (the field of the phased GT, written as
+    /// `haplotype=`), and the fill of its allele.
     int strand = -1;
     AlleleFill fill;
     /// Of an `assembly_dropped` mark: why the assembly is not used.
@@ -73,7 +78,7 @@ struct RegionMark {
 
     /**
      * Return the mark's detail column: `.` for `nopanel`;
-     * `strand=S;length=L;fill=F;stretches=A-B,...` for `fill`, the stretches as 0-based
+     * `haplotype=H;length=L;fill=F;stretches=A-B,...` for `fill`, the stretches as 0-based
      * half-open offsets in the allele; `reason=R` for `assembly_dropped`.
      */
     string detail() const;
@@ -90,6 +95,16 @@ size_t fill_bases_in(const Stretches& stretches, size_t begin, size_t end);
  * `spelled`.
  */
 optional<size_t> site_fill_bases(const string& spelled, size_t before, const AlleleFill& fill,
+                                 int64_t trimmed, const string& alt);
+
+/**
+ * Return `site_fill_bases` for the strand whose walk across the site is `walk`, with the step
+ * sequences `steps` (empty where the walk spells the allele): the allele as the record spells it
+ * before trimming is the start bound's bases, the allele, and the end bound's. Return nothing
+ * where the walk has no two bounds or its allele between them is not `fill.length` bases.
+ */
+optional<size_t> walk_fill_bases(const HandleGraph& graph, const vector<handle_t>& walk,
+                                 const vector<string>& steps, const AlleleFill& fill,
                                  int64_t trimmed, const string& alt);
 
 /// A site's reference allele as a stretch of a VCF contig, 0-based half-open.

@@ -558,8 +558,8 @@ void help_call(char** argv) {
          << "      --marks-out FILE      write a TSV of marked reference stretches to FILE:" << endl
          << "                            path, start (0-based), end, kind and detail;" << endl
          << "                            kinds: nopanel (the graph's reference_only tag" << endl
-         << "                            lists it), fill (a strand written with an" << endl
-         << "                            assembled allele that keeps called bases where no" << endl
+         << "                            lists it), fill (one row per haplotype whose" << endl
+         << "                            assembled allele keeps called bases where no" << endl
          << "                            contig is placed), assembly-dropped (a site whose" << endl
          << "                            assembly is not used, with why)" << endl
          << "  quality reporting (does not change genotypes):" << endl
@@ -2289,6 +2289,11 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
     }
     if (!opts.gaf_out.empty() && opts.reads.gaf.empty()) {
         logger.error() << "--gaf-out needs --gaf-reads, whose records it writes" << endl;
+    }
+    if (!opts.marks_out.empty() && !ofstream(opts.marks_out, std::ios::app)) {
+        // The marks are written once the call finishes, so a path that cannot be written must
+        // stop the run before it starts. Appending creates the file without emptying it.
+        logger.error() << "cannot write --marks-out to " << opts.marks_out << endl;
     }
     if (!opts.mosaic_out.empty() && opts.is_explicit("phased") && !opts.phased_output) {
         // The mosaic is written from the phasing, so it cannot be written without it.

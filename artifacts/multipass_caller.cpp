@@ -957,10 +957,11 @@ static const char* const AS_HEADER_LINE =
 /// The header line of INFO/FB.
 static const char* const FB_HEADER_LINE =
     "##INFO=<ID=FB,Number=A,Type=Integer,Description=\"Fill bases (--assemble-alleles), on a "
-    "record with AS: for each ALT, the number of its bases that a strand carrying it takes from "
-    "fill, the bases a rebuilt allele keeps from what the strand was called as before where no "
-    "assembled contig is placed; the largest over the strands that carry the ALT. 0 where none "
-    "are, and . where the ALT's bases cannot be placed on the rebuilt allele\">";
+    "record with AS: for each ALT, the number of the bases of the ALT allele string, its anchor "
+    "base included for an indel, that are kept bases: bases a rebuilt allele keeps from what the "
+    "strand was called as before, where no assembled contig is placed. The largest over the "
+    "strands that carry the ALT; 0 where none are, and . where the ALT's bases cannot be placed "
+    "on the rebuilt allele. The exact stretches are in the --marks-out file\">";
 
 /// The header line of INFO/CR.
 static const char* const CR_HEADER_LINE =
@@ -1914,25 +1915,13 @@ void MultiPassCaller::add_fill_field(const StagedSite& site, SiteRecord& record)
         if (value == ".") {
             continue;
         }
-        // The strand's allele as the record spells it before trimming: its start bound's bases,
-        // the allele, and its end bound's.
         Traversal walk;
         StepSequences steps;
-        string spelled;
-        size_t before = 0;
-        if (splicer.strand_walk(site, mark.strand, walk, steps) && walk.size() >= 2) {
-            for (size_t k = 0; k < walk.size(); ++k) {
-                spelled += steps.empty() ? graph.get_sequence(walk[k]) : steps[k];
-            }
-            before = steps.empty() ? graph.get_length(walk.front()) : steps.front().size();
-        }
-        const size_t after = walk.empty() ? 0
-                             : steps.empty() ? graph.get_length(walk.back()) : steps.back().size();
         const optional<size_t> bases =
-            walk.size() < 2 || spelled.size() != before + mark.fill.length + after
-                ? std::nullopt
-                : site_fill_bases(spelled, before, mark.fill, trimmed,
-                                  variant.alt[allele->second - 1]);
+            splicer.strand_walk(site, mark.strand, walk, steps)
+                ? walk_fill_bases(graph, walk, steps, mark.fill, trimmed,
+                                  variant.alt[allele->second - 1])
+                : std::nullopt;
         value = bases ? std::to_string(std::max<size_t>(std::stoull(value), *bases)) : ".";
     }
     variant.info[FILL_BASES_INFO] = values;
