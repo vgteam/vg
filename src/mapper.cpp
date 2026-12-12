@@ -2529,8 +2529,20 @@ Alignment Mapper::align_to_graph(const Alignment& aln,
     } else if (pinned_alignment) {
         get_aligner(!aln.quality().empty())->align_pinned(aligned, align_graph, pin_left);
     } else if (xdrop_alignment) {
+        // Only forward handles of align_graph are in the dozeu graph, but translate_mems also returns
+        // the reverse copies made by split_strands. A reverse copy taken as the seed makes
+        // DozeuInterface::calculate_seed_position throw std::out_of_range.
+        vector<MaximalExactMatch> xdrop_mems = translate_mems(mems, node_trans);
+        for (auto& mem : xdrop_mems) {
+            mem.nodes.erase(std::remove_if(mem.nodes.begin(), mem.nodes.end(),
+                                           [](gcsa::node_type node) { return gcsa::Node::rc(node); }),
+                            mem.nodes.end());
+        }
+        xdrop_mems.erase(std::remove_if(xdrop_mems.begin(), xdrop_mems.end(),
+                                        [](const MaximalExactMatch& mem) { return mem.nodes.empty(); }),
+                         xdrop_mems.end());
         get_aligner(!aln.quality().empty())->align_xdrop(aligned, align_graph,
-                                                         translate_mems(mems, node_trans),
+                                                         xdrop_mems,
                                                          xdrop_alignment != 1,
                                                          max_xdrop_gap_length);
     } else {
