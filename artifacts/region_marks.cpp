@@ -56,6 +56,20 @@ size_t fill_bases_in(const Stretches& stretches, size_t begin, size_t end) {
     return total;
 }
 
+optional<size_t> site_fill_bases(const string& spelled, size_t before, const AlleleFill& fill,
+                                 int64_t trimmed, const string& alt) {
+    if (spelled.size() < before + fill.length || trimmed < 0
+        || (size_t)trimmed + alt.size() > spelled.size()
+        || spelled.compare((size_t)trimmed, alt.size(), alt) != 0) {
+        return std::nullopt;
+    }
+    // The ALT's bases as offsets in the allele; the bound bases hold no fill.
+    const int64_t from = trimmed - (int64_t)before;
+    const int64_t to = from + (int64_t)alt.size();
+    return fill_bases_in(fill.stretches, (size_t)std::max<int64_t>(from, 0),
+                         (size_t)std::max<int64_t>(to, 0));
+}
+
 optional<ReferenceSpan> reference_span(const PathPositionHandleGraph& graph, const handle_t& start,
                                        const handle_t& end, const string& path_name,
                                        int64_t offset) {

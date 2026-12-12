@@ -39,6 +39,22 @@ TEST_CASE("The fill bases of a stretch are those it shares with the fill", "[reg
     REQUIRE(fill_bases_in({}, 0, 10) == 0);
 }
 
+TEST_CASE("A site record's INFO/FB counts the fill in its trimmed ALT", "[region_marks]") {
+    // Bound bases AC and GT around an allele of eight bases, whose bases 2 to 5 are fill.
+    const string spelled = "AC" "TTGGGGTT" "GT";
+    const AlleleFill fill{.length = 8, .stretches = {{2, 6}}};
+    // Untrimmed, the ALT is the whole allele with its bounds.
+    REQUIRE(site_fill_bases(spelled, 2, fill, 0, spelled) == optional<size_t>(4));
+    // Trimmed to one base of the start bound and the first five bases of the allele.
+    REQUIRE(site_fill_bases(spelled, 2, fill, 1, "CTTGGG") == optional<size_t>(3));
+    // Trimmed past the fill.
+    REQUIRE(site_fill_bases(spelled, 2, fill, 8, "TTG") == optional<size_t>(0));
+    // An ALT that is not those bases of the allele cannot be placed.
+    REQUIRE(!site_fill_bases(spelled, 2, fill, 1, "CTTGGA"));
+    REQUIRE(!site_fill_bases(spelled, 2, fill, 10, "GTA"));
+    REQUIRE(!site_fill_bases(spelled, 2, fill, -1, "A"));
+}
+
 TEST_CASE("The regions file is sorted by path, start and kind, whatever order the marks came in",
           "[region_marks]") {
     const vector<RegionMark> marks{

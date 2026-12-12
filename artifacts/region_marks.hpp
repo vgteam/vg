@@ -82,6 +82,16 @@ struct RegionMark {
 /// Return the number of the bases [begin, end) that lie in `stretches`.
 size_t fill_bases_in(const Stretches& stretches, size_t begin, size_t end);
 
+/**
+ * Return the number of the bases of `alt`, an ALT of a site record, that lie in `fill`, where the
+ * strand's allele as the record spells it before trimming is `spelled`: `before` bases of its start
+ * bound, the allele of `fill.length` bases, and the end bound's bases. The alleles lost `trimmed`
+ * bases from their start when they were trimmed. Return nothing where `alt` is not those bases of
+ * `spelled`.
+ */
+optional<size_t> site_fill_bases(const string& spelled, size_t before, const AlleleFill& fill,
+                                 int64_t trimmed, const string& alt);
+
 /// A site's reference allele as a stretch of a VCF contig, 0-based half-open.
 struct ReferenceSpan {
     string contig;

@@ -1926,21 +1926,14 @@ void MultiPassCaller::add_fill_field(const StagedSite& site, SiteRecord& record)
             }
             before = steps.empty() ? graph.get_length(walk.front()) : steps.front().size();
         }
-        const string& alt = variant.alt[allele->second - 1];
         const size_t after = walk.empty() ? 0
                              : steps.empty() ? graph.get_length(walk.back()) : steps.back().size();
-        if (walk.size() < 2 || spelled.size() != before + mark.fill.length + after
-            || trimmed < 0 || (size_t)trimmed + alt.size() > spelled.size()
-            || spelled.compare((size_t)trimmed, alt.size(), alt) != 0) {
-            value = ".";
-            continue;
-        }
-        // The ALT's bases as offsets in the allele; the bound bases hold no fill.
-        const int64_t from = trimmed - (int64_t)before;
-        const int64_t to = from + (int64_t)alt.size();
-        const size_t bases = fill_bases_in(mark.fill.stretches, (size_t)std::max<int64_t>(from, 0),
-                                           (size_t)std::max<int64_t>(to, 0));
-        value = std::to_string(std::max<size_t>(std::stoull(value), bases));
+        const optional<size_t> bases =
+            walk.size() < 2 || spelled.size() != before + mark.fill.length + after
+                ? std::nullopt
+                : site_fill_bases(spelled, before, mark.fill, trimmed,
+                                  variant.alt[allele->second - 1]);
+        value = bases ? std::to_string(std::max<size_t>(std::stoull(value), *bases)) : ".";
     }
     variant.info[FILL_BASES_INFO] = values;
 }
