@@ -16,6 +16,7 @@
 #include "linkage_model.hpp"
 #include "panel_lookup.hpp"
 #include "read_likelihood_caller.hpp"
+#include "region_marks.hpp"
 #include "site_values.hpp"
 #include "../src/snarl_caller.hpp"
 
@@ -195,6 +196,18 @@ struct StagedSite {
     bool is_assembled_allele(int allele) const {
         return allele >= 0 && (size_t)allele >= first_assembled_allele
                && (size_t)allele < alleles.walks.size();
+    }
+
+    /// The fill of each allele assembled from the reads of a strand, from
+    /// `first_assembled_allele` on, in the order of the alleles.
+    vector<AlleleFill> assembled_fill;
+
+    /// Return the fill of allele `allele`, or null where it is not assembled.
+    const AlleleFill* fill_of(int allele) const {
+        return is_assembled_allele(allele)
+                       && (size_t)allele - first_assembled_allele < assembled_fill.size()
+                   ? &assembled_fill[(size_t)allele - first_assembled_allele]
+                   : nullptr;
     }
 
     /// Return whether the site has alleles assembled from the reads of a strand.

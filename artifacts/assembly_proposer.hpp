@@ -25,6 +25,7 @@
 #include "contig_scaffold.hpp"
 #include "external_program.hpp"
 #include "proposal_parts.hpp"
+#include "region_marks.hpp"
 
 namespace vg::multipass {
 
@@ -155,6 +156,11 @@ struct AssemblyCounts {
     size_t unphased_edits = 0;
     /// Read records left out of a unit's reads for having too few bases on its window.
     LimitCount short_reads;
+    /// Each selected site whose unit was assembled and which is not made again with an assembled
+    /// allele, as an `assembly_dropped` mark, with why: `refused` (no strand's allele placed),
+    /// `dropped` (no strand's allele kept), `realign_failed` (the reads could not be aligned to
+    /// those kept) or `not_made` (the site could not be made with them).
+    vector<RegionMark> unused;
 
     /// Add `other`'s counts to these, and its unit lines after these'.
     AssemblyCounts& operator+=(const AssemblyCounts& other);
@@ -554,6 +560,8 @@ private:
     /// in runs of giraffe that `run_tasks` runs, and return them as proposals for `record_key`.
     /// `label` names the site in `report`; what it did goes to `counts`, and each allele
     /// offered for proposal to `offered`.
+    /// Where none is returned and `why_none` is given, it is set to why, as `AssemblyCounts::unused`
+    /// names it.
     vector<AlleleProposal> propose_strands(const Parts& parts, const string& unit_name,
                                            const string& label, size_t record_key,
                                            const vector<const StagedSite*>& scored,
@@ -562,7 +570,12 @@ private:
                                            const array<optional<ScaffoldedAllele>, 2>& built,
                                            AssemblyCounts& counts,
                                            vector<ScaffoldedAllele>& offered, ostream& report,
-                                           const function<void(vector<RealignTask>&)>& run_tasks) const;
+                                           const function<void(vector<RealignTask>&)>& run_tasks,
+                                           string* why_none = nullptr) const;
+
+    /// Add to `counts.unused` the mark of `site`, whose assembly is not used, for `reason`.
+    void mark_unused(const Parts& parts, const StagedSite& site, const string& reason,
+                     AssemblyCounts& counts) const;
 
     /// Return the records of the reads that can be scored at the sites `scored`, made one site,
     /// against an allele aligned to with flanks from `windows`: every record on the nodes either

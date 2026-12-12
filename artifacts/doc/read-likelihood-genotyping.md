@@ -599,6 +599,16 @@ allele carries it. A snarl that keeps no allele, or is not made again, is given 
 consensus as if it had not been selected. Records whose called genotype has an assembled allele
 carry `INFO/AS`.
 
+An assembled allele is laid out from contigs, and where no contig is placed it keeps the bases the
+strand was called as before; those stretches are its **fill**. A record with `INFO/AS` also carries
+`INFO/FB`: for each ALT, the number of its bases that a strand carrying it takes from fill, the
+largest over those strands. On a flat record the ALT's bases are placed on the strand's sequence
+along the run, and on a site record on the strand's allele after the alleles' common ends are
+trimmed. It is `.` where they cannot be placed: the ALT is a parent's route through gRef fragments,
+the record is on a fragment, the record's similar alleles were merged (`--cluster`), or the
+strand's allele cannot be found where its marks say. The fill of each strand is also a row of the
+[table of marks](#marked-stretches---marks-out), from which `INFO/FB` is read.
+
 Read phasing puts a site with assembled alleles on its phase chain whatever its reliability, since
 that is a mean over all the site's reads, and at a site far longer than a read most reads lie where
 its alleles are equal; so the reads at each of its ends join it to the flank there. Once the phase
@@ -970,6 +980,7 @@ with the records on fragments left out, for tools that read the reference contig
 | `INFO/FL` | the record is a [flat record](#flat-records) |
 | `INFO/RT` | for each ALT of a [parent](#records-on-gref-fragments), its route through gRef fragments, `F:start-end@offset` per stretch joined by `\|`, or `.` |
 | `INFO/CR` | the called genotype of the record's snarl, or of its [merged site](#a-run-as-one-site), has an [allele built from the reads](#alleles-built-from-the-reads---read-consensus), written with `--read-consensus`; on a flat record, the called genotype of its top-level snarl or of a snarl nested in it has one |
+| `INFO/FB` | on a record with `INFO/AS`, for each ALT, the number of its bases that a strand carrying it takes from the [fill](#alleles-assembled-from-the-reads---assemble-alleles) of an assembled allele, the largest over those strands; 0 where none, `.` where they cannot be placed |
 | `INFO/AS` | the called genotype of the record's snarl, or on a flat record of its top-level snarl or of a snarl nested in it, has an [allele assembled from the reads](#alleles-assembled-from-the-reads---assemble-alleles), written with `--assemble-alleles` |
 | `FILTER=noreads` | the site had no reads, so no genotype is called (`GT` is `./.`). Such a record is written only with `--genotype-snarls`, which also writes reference calls |
 | `FILTER=lowconf` | `GQN` is below `--min-confidence`, when that is above 0 |
@@ -1387,6 +1398,26 @@ on nodes of the output graph, within their bases, and align as many read bases a
 the allele. A `[vg call] graph-out check:` line counts the paths, the sites compared, the records
 checked and the failures.
 
+### Marked stretches (`--marks-out`)
+
+`--marks-out FILE` writes a TSV of reference stretches, after a `#` header line naming its
+columns: path (the VCF contig), start (0-based), end, kind and detail, sorted by path, start and
+kind. A stretch is placed on its contig as a record is. The kinds are:
+
+- `nopanel`: a stretch the graph's GBWT tag `reference_only` lists (see `FILTER=nopanel`); detail
+  `.`.
+- `fill`: a strand of a site written with an [assembled allele](#alleles-assembled-from-the-reads---assemble-alleles)
+  that holds fill. The stretch is the site's reference allele, its bound nodes included. Detail
+  `strand=S;length=L;fill=F;stretches=A-B,...`: the strand, the allele's length between the bound
+  nodes, its fill bases, and each stretch of fill as 0-based half-open offsets in the allele.
+- `assembly-dropped`: a selected site whose reads were assembled and whose assembled alleles are
+  not used. Detail `reason=R`: `refused` (no strand's allele was placed on its called walk),
+  `dropped` (no strand's allele was kept), `realign_failed` (the reads could not be aligned to the
+  alleles kept), `not_made` (the site could not be made with them), or `not_called` (the site was
+  made with them, and no strand is written with one).
+
+The `fill` rows are those `INFO/FB` is read from.
+
 ### Assembly anchors (`--anchors-out`)
 
 The anchor file records, for each genotyped site, which reads support which of the sample's
@@ -1600,6 +1631,7 @@ The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `-
 | [Depth term](read-likelihood-direct-genotyping.md#depth-term) | `--depth-term`, `--depth-count-raw` |
 | [Alleles built from the reads](#alleles-built-from-the-reads---read-consensus) | `--read-consensus`, `--consensus-min-gain` |
 | [Alleles assembled from the reads](#alleles-assembled-from-the-reads---assemble-alleles) | `--assemble-alleles` |
+| [Marked stretches](#marked-stretches---marks-out) | `--marks-out` |
 | [Linkage](read-likelihood-linkage-model.md) | `--linkage-weight`, `--linkage-scale`, `--linkage-prior`, `--linkage-mutation`, `--hp-prior`, `--hp-prior-run` |
 | [Nested sites](#nested-sites) | `--nested`, `--no-nested`, `--group-candidates`, `--no-group-candidates`, `--atomize-blocks`, `--no-atomize-blocks`, `--no-off-ref-nesting` |
 | [Ploidy](#ploidy) | `--ploidy`, `--ploidy-regex`, `--ploidy-bed`, `--ploidy-preset` |

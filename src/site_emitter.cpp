@@ -26,7 +26,7 @@ int SiteEmitter::write_blocks(const PathPositionHandleGraph&, const CalledSite&,
     return -1;
 }
 
-void SiteEmitter::finish_record(const CalledSite&, vcflib::Variant&) {
+void SiteEmitter::finish_record(const CalledSite&, SiteRecord&) {
     // The record is written as emit built it.
 }
 
@@ -208,7 +208,7 @@ SiteEmitter::Outcome SiteEmitter::file_record(const PathPositionHandleGraph& gra
     // written too.
     bool hidden = !genotype_snarls && out_variant.alt.empty();
     if (!hidden) {
-        finish_record(site, out_variant);
+        finish_record(site, record);
     }
     // A record kept out of the output goes to the writer as a hidden one does.
     bool added = output.add_variant(out_variant, 0, hidden || withholds_record(site));

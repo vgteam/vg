@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 225
+plan tests 227
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -289,6 +289,11 @@ is "$(grep -v '^#' rl_nopanel_ploidy.vcf | awk -F'\t' '$5 == "<*>" {printf "%s %
 is "$(grep -c '^##FILTER=<ID=nopanel\|^##INFO=<ID=END,\|^##ALT=<ID=\*,' rl_nopanel.vcf)" "3" \
    "the tag adds the FILTER, END and ALT header lines"
 is "$(grep -c 'nopanel\|^##ALT\|ID=END' rl_default.vcf)" "0" "without the tag there are no marks"
+# The table of marks holds the tagged stretch, and writing it changes nothing in the VCF.
+vg call rl_nopanel.gbz --read-likelihood --gam sim.gam --marks-out rl_nopanel.marks 2>/dev/null > rl_nopanel_marks.vcf
+is "$(cat rl_nopanel.marks)" "$(printf '#path\tstart\tend\tkind\tdetail\nx\t100\t300\tnopanel\t.')" \
+   "--marks-out writes the tagged stretch as a nopanel mark, 0-based"
+is "$(cmp rl_nopanel.vcf rl_nopanel_marks.vcf && echo same)" "same" "--marks-out does not change the VCF"
 vg gbwt -Z x.gbz --set-tag reference_only=x:300-100 --gbz-format -g rl_nopanel_bad.gbz 2>/dev/null
 vg call rl_nopanel_bad.gbz --read-likelihood --gam sim.gam > /dev/null 2> rl_nopanel_bad.err
 is "$?" "1" "a malformed reference_only tag stops the run"
@@ -413,6 +418,7 @@ rm -f x.vg x.gbz x.gbwt sim.gam x.pack call.vcf callg.vcf callz.vcf callg.6 call
       callrl_nopack.vcf callrl_nopack_z.vcf rl_autoz_full.vcf rl_autoz.vcf rl_explicit_z.vcf rl_noflag_full.vcf noinput_err.txt \
       rl_t1.vcf rl_t4.vcf rl_link_off.vcf rl_link_default.vcf \
       rl_default.vcf rl_nopanel.gbz rl_nopanel.vcf rl_nopanel_bad.gbz rl_nopanel_bad.err \
+      rl_nopanel.marks rl_nopanel_marks.vcf \
       rl_nopanel_span.gbz rl_nopanel_span.vcf rl_nopanel_ploidy.bed rl_nopanel_ploidy.vcf \
       rl_mosaic.tsv rl_paths.gaf rl_graph.gfa rl_expand.txt \
       rl_anchors.tsv rl_anchors.vcf rl_anchors.err rl_fill0.tsv rl_fill0.vcf rl_fill20.tsv \

@@ -130,8 +130,9 @@ protected:
     virtual int write_blocks(const PathPositionHandleGraph& graph, const CalledSite& site,
                              const SiteRecord& record);
 
-    /// Change the finished record just before it is written. By default it is left alone.
-    virtual void finish_record(const CalledSite& site, vcflib::Variant& record);
+    /// Change the finished record, `record.variant`, just before it is written. By default it is
+    /// left alone.
+    virtual void finish_record(const CalledSite& site, SiteRecord& record);
 
     /// Return whether the one record of the site should be kept out of the output. The site is
     /// still reported to `on_site_done` as it would be with the record written. By default no

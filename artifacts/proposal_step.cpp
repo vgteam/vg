@@ -152,9 +152,14 @@ void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
     interiors.push_back(*base_bases);
     // Add `allele` unless an allele spells its bases: as its walk with its changes, and as a
     // sequence allele where it has no walk. Count how each proposal is entered.
+    // The fill of each proposal entered, in the order of their alleles.
+    vector<AlleleFill> fills;
     auto enter = [&](const AlleleProposal& allele, bool proposal) {
         if (std::ranges::find(interiors, allele.allele) != interiors.end()) {
             return;
+        }
+        if (proposal) {
+            fills.push_back(allele.fill);
         }
         if (allele.walk) {
             const size_t index = across.walks.size();
@@ -243,6 +248,9 @@ void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
         // The proposals of one site come from one proposer.
         (assembled ? proposed.site->first_assembled_allele
                    : proposed.site->first_consensus_allele) = first_proposal;
+        if (assembled) {
+            proposed.site->assembled_fill = std::move(fills);
+        }
     }
 }
 

@@ -202,6 +202,8 @@ public:
         /// The stretches the graph's `reference_only` tag lists, or nothing where the graph has
         /// no such tag (see `set_reference_only`).
         optional<vector<ReferenceOnlyStretch>> reference_only;
+        /// See `set_marks_out`.
+        string marks_path;
     };
 
     /// Apply `settings`. Call it once, before `add_header_lines` and `call`: a second call throws
@@ -251,6 +253,28 @@ private:
 
     /// Add the block record of each stretch `set_reference_only` marked.
     void write_no_panel_blocks();
+
+    /// Write the table of marks to `path` once the records are written (see `RegionMark`): the
+    /// stretches `set_reference_only` marks, each strand written with a rebuilt allele that holds
+    /// fill, and each site whose assembly is not used. Empty writes nothing.
+    void set_marks_out(const string& path) { marks_path = path; }
+
+    /**
+     * Before the render, add to the marks each strand of a site that the render writes with an
+     * assembled allele holding fill, and each site with assembled alleles whose strands carry
+     * none of them (`not_called`). Place the fill of each run of flat records on its strands, for
+     * their INFO/FB.
+     */
+    void collect_assembly_marks();
+
+    /// Give the record of `site`, where it has INFO/AS, INFO/FB from the fill marks of the site's
+    /// strands: for each ALT, the number of its bases that lie in fill, the largest over the
+    /// strands that carry it, and "." for each ALT where similar alleles were merged or a strand's
+    /// allele is not spelled as its marks say.
+    void add_fill_field(const StagedSite& site, SiteRecord& record) const;
+
+    /// Write the table of marks, with the proposer's, to the file `set_marks_out` names.
+    void write_marks() const;
 
     /**
      * Turn nested calling on or off.
@@ -390,7 +414,7 @@ private:
         bool withholds_record(const CalledSite& site) override;
         int write_blocks(const PathPositionHandleGraph& graph, const CalledSite& site,
                          const SiteRecord& record) override;
-        void finish_record(const CalledSite& site, vcflib::Variant& record) override;
+        void finish_record(const CalledSite& site, SiteRecord& record) override;
         void on_site_done(const CalledSite& site, const map<int, int>& trav_to_allele,
                           bool has_line) override;
 
@@ -658,6 +682,15 @@ private:
     /// The stretches with only reference sequence in the sampled graph and no panel haplotype
     /// having it, if the graph lists them.
     optional<NoPanelMarks> no_panel;
+
+    /// Where `write_marks` writes the table of marks, or empty for nowhere.
+    string marks_path;
+    /// The marks `collect_assembly_marks` adds. The INFO/FB of each record is read from them.
+    vector<RegionMark> marks;
+    /// By the record key of a site, the indices in `marks` of the fill marks of its strands.
+    unordered_map<size_t, vector<size_t>> fill_marks_of;
+    /// The fill of each run of flat records with fill, placed on its strands.
+    unordered_map<const FlatRun*, StrandFill> flat_fill;
 
     /// Whether to genotype the child chains of each genotyped site, and write a called traversal
     /// whose symbolic allele equals the reference traversal's as the reference allele.

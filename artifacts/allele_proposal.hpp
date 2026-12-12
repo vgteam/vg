@@ -37,6 +37,9 @@ struct AlleleProposal {
     /// Whether the allele was assembled from the reads of its strand, rather than built as the
     /// consensus of the reads that span the site.
     bool assembled = false;
+    /// Of an assembled allele, where it keeps the bases the strand was called as because no
+    /// contig is placed there.
+    AlleleFill fill;
     /// The allele in the graph: a walk from the site's first bound node to its last, and
     /// changes to the bases of its steps so that it spells `allele` between the bounds (see
     /// `CandidateAlleles::edits`). The changes are empty where the walk spells `allele`. There

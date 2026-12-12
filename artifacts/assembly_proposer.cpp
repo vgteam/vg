@@ -498,6 +498,7 @@ AssemblyCounts& AssemblyCounts::operator+=(const AssemblyCounts& other) {
         growth_refused[i] += other.growth_refused[i];
     }
     candidates_stopped += other.candidates_stopped;
+    unused.insert(unused.end(), other.unused.begin(), other.unused.end());
     add_counters(scaffolder, other.scaffolder);
     short_reads += other.short_reads;
     unphased_edits += other.unphased_edits;
@@ -2222,14 +2223,18 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
                  {&unit.windows[k]}, proposed, build, counts, report, run_tasks)) {
             continue;
         }
+        string why_none;
         vector<AlleleProposal> proposals = propose_strands(
             parts, unit.name, site.id, site.record_key, {&site},
             parts.sites->get_site_start(site.net), parts.sites->get_site_end(site.net),
-            unit.windows[k], done[k].result.alleles, counts, unit.alleles, report, run_tasks);
+            unit.windows[k], done[k].result.alleles, counts, unit.alleles, report, run_tasks,
+            &why_none);
         if (!proposals.empty()) {
             unit.claimed.insert(unit.top_members[k]);
             proposed.push_back(SiteProposals{.run = SiteRun{{unit.top_members[k]}, {}},
                                              .proposals = std::move(proposals)});
+        } else if (ran) {
+            mark_unused(parts, site, why_none, counts);
         }
     }
     // Each site proposed on its own is made here too, and one that is not made is left out, to
@@ -2237,6 +2242,10 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
     for (SiteProposals& one : proposed) {
         if (!one.site) {
             build(one);
+            if (!one.site && ran) {
+                mark_unused(parts, *selected.top_level[one.run.members.front()], "not_made",
+                            counts);
+            }
         }
     }
     std::erase_if(proposed, [](const SiteProposals& one) { return !one.site; });
@@ -2307,7 +2316,7 @@ vector<AlleleProposal> AssemblyProposer::propose_strands(
         const array<optional<Window>, 2>& both,
         const array<optional<ScaffoldedAllele>, 2>& scaffolded, AssemblyCounts& counts,
         vector<ScaffoldedAllele>& offered, ostream& report,
-        const function<void(vector<RealignTask>&)>& run_tasks) const {
+        const function<void(vector<RealignTask>&)>& run_tasks, string* why_none) const {
     const PathPositionHandleGraph& graph = *parts.graph;
     vector<AlleleProposal> proposals;
     // Each strand's allele and where it is placed on the strand's called walk.
@@ -2379,15 +2388,50 @@ vector<AlleleProposal> AssemblyProposer::propose_strands(
             continue;
         }
         ++counts.kept;
+        // The stretches of the allele no contig gives, which keep the called bases.
+        AlleleFill fill{.length = alleles[strand].size()};
+        for (const ScaffoldInterval& stretch : scaffolded[strand]->provenance) {
+            if (stretch.from_contig || stretch.to <= stretch.from) {
+                continue;
+            }
+            if (!fill.stretches.empty() && fill.stretches.back().second == stretch.from) {
+                fill.stretches.back().second = stretch.to;
+            } else {
+                fill.stretches.emplace_back(stretch.from, stretch.to);
+            }
+        }
         proposals.push_back(AlleleProposal{.record_key = record_key, .strand = strand,
                                            .allele = std::move(alleles[strand]),
-                                           .assembled = true, .walk = both[strand]->walk,
+                                           .assembled = true, .fill = std::move(fill),
+                                           .walk = both[strand]->walk,
                                            .edits = std::move(placements[strand]->edits)});
     }
     if (!proposals.empty()) {
         realign(parts, both, region_of(parts, scored, both), proposals, counts, run_tasks);
     }
+    if (proposals.empty() && why_none != nullptr) {
+        // The words of the proposer's report: no strand placed, none kept, or the reads not
+        // aligned to those kept.
+        const bool placed = placements[0] || placements[1];
+        *why_none = !placed ? "refused" : !kept[0] && !kept[1] ? "dropped" : "realign_failed";
+    }
     return proposals;
+}
+
+void AssemblyProposer::mark_unused(const Parts& parts, const StagedSite& site,
+                                   const string& reason, AssemblyCounts& counts) const {
+    if (site.reference.no_reference) {
+        return;
+    }
+    const optional<ReferenceSpan> span =
+        reference_span(*parts.graph, parts.sites->get_site_start(site.net),
+                       parts.sites->get_site_end(site.net), site.reference.path_name,
+                       site.reference.offset);
+    if (span) {
+        counts.unused.push_back(RegionMark{.path = span->contig, .start = span->start,
+                                           .end = span->end, .kind = MarkKind::assembly_dropped,
+                                           .reason = reason});
+    }
 }
 
 void AssemblyProposer::realign(const Parts& parts, const array<optional<Window>, 2>& windows,

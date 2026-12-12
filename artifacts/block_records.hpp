@@ -13,6 +13,7 @@
 
 #include "../src/handle.hpp"
 #include "../src/snarls.hpp"
+#include "region_marks.hpp"
 #include "string_aligner.hpp"
 #include "vcf_genotype_likelihoods.hpp"
 #include "vcf_record.hpp"
@@ -187,6 +188,33 @@ struct FlatSite {
     /// The indices in `run->cuts` of the records the site writes, in order.
     vector<size_t> cuts;
 };
+
+/// Of each strand of a run, by index, the stretches of its sequence that rebuilt alleles keep from
+/// what the strand was called as before (see `AlleleFill`), or nothing where they cannot be
+/// placed on it. A strand past the end has none.
+using StrandFill = vector<optional<Stretches>>;
+
+/**
+ * Return the offset in `sequence`, which the steps of `walk` spell, of the bases a site's walk
+ * `site_walk` spells between its bound steps, which are `interior`: where `site_walk` is a run of
+ * steps of `walk` at exactly one place whose inner steps spell `interior`. Return nothing
+ * otherwise.
+ */
+optional<size_t> interior_offset(const SpelledWalk& walk, const string& sequence,
+                                 const Traversal& site_walk, const string& interior);
+
+/**
+ * Return the value of INFO/FB for each ALT of `line`, a record cut from `cut` of `run` whose first
+ * base is at offset `begin` in the run's reference and whose GT gives `alleles`, one per strand:
+ * the number of the ALT's bases on a strand that carries it that lie in that strand's `fill`, the
+ * largest over those strands, and 0 for "*" or an ALT no strand carries. It is "." where a strand
+ * that carries the ALT has no stretches placed (`fill` null, or nothing for the strand), or its
+ * bases there cannot be placed on its sequence: its difference is a parent's route, or starts
+ * before the record.
+ */
+vector<string> flat_fill_values(const FlatRun& run, const FlatCut& cut, size_t begin,
+                                const vcflib::Variant& line, const vector<int>& alleles,
+                                const StrandFill* fill);
 
 /// Why a site is not written as flat records, so that it and the sites nested in it are written
 /// as they are without flat records, or why a run of several sites is not written as one,
@@ -380,12 +408,15 @@ public:
      * Its GT is phased, with the run's phase set as PS, where the run's strands are ordered. It
      * has INFO/FL. The AT of an allele is the walk of the reference, or of the first strand
      * with the allele, that spells exactly its bases, and "." where no whole steps do.
-     * `add_line` takes each record with its index among the run's records.
+     * `add_line` takes each record with its index among the run's records. A record with
+     * INFO/AS gets INFO/FB from `fill`, the fill on the run's strands (see `flat_fill_values`); a
+     * record on a fragment gets "." for each ALT.
      */
     int write_flat(const PathPositionHandleGraph& graph, const FlatSite& flat,
                    const string& sample_name, const NodeTranslation* translation,
                    const SiteRecord& record, GLLayout gl_layout,
-                   const function<bool(vcflib::Variant&, size_t)>& add_line) const;
+                   const function<bool(vcflib::Variant&, size_t)>& add_line,
+                   const StrandFill* fill = nullptr) const;
 
     /// Print the counters to stderr, if any site was counted.
     void report() const;
@@ -408,7 +439,8 @@ private:
      */
     void cut_flat(const PathPositionHandleGraph& graph, const FlatSite& flat, const SiteRecord& bare,
                   const string& sample_name, const NodeTranslation* translation, GLLayout gl_layout,
-                  vector<vcflib::Variant>& built, vector<size_t>& cut_of) const;
+                  vector<vcflib::Variant>& built, vector<size_t>& cut_of,
+                  const StrandFill* fill) const;
 
     /// The costs and limits of the aligner that `align_flat` uses. A mismatch costs 40, and a gap
     /// of L bases the lesser of 78 + 7L and 162 + 3L. Those are the scores minimap2 aligns two

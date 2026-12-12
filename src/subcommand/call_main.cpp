@@ -80,6 +80,8 @@ struct CallOptions {
     bool   phased_output = true;
     string mosaic_out;
     string anchors_out;
+    // Where the table of marked stretches goes, or empty for nowhere.
+    string marks_out;
     // Whether to genotype off-reference chains: nested chains that the reference paths do not
     // pass through. Their variants have no position on the reference, so they only get VCF records
     // when a gref fragment path (see gref.hpp) gives them a contig of their own. Selecting such a
@@ -552,6 +554,14 @@ void help_call(char** argv) {
          << "      --check-output        debug: check the records against the called" << endl
          << "                            strands, and the --graph-out graph and --gaf-out" << endl
          << "                            GAF, and report on stderr" << endl
+         << "  marks:" << endl
+         << "      --marks-out FILE      write a TSV of marked reference stretches to FILE:" << endl
+         << "                            path, start (0-based), end, kind and detail;" << endl
+         << "                            kinds: nopanel (the graph's reference_only tag" << endl
+         << "                            lists it), fill (a strand written with an" << endl
+         << "                            assembled allele that keeps called bases where no" << endl
+         << "                            contig is placed), assembly-dropped (a site whose" << endl
+         << "                            assembly is not used, with why)" << endl
          << "  quality reporting (does not change genotypes):" << endl
          << "      --no-share-quality    do not scale GQ by the fraction of reads the" << endl
          << "                            called genotype explains (GQI is never scaled)" << endl
@@ -736,6 +746,7 @@ constexpr int OPT_CONSENSUS_MIN_GAIN = 1127;
 constexpr int OPT_ASSEMBLE_ALLELES = 1133;
 constexpr int OPT_ASSEMBLE_KEEP = 1139;
 constexpr int OPT_ASSEMBLE_PER_STRAND = 1140;
+constexpr int OPT_MARKS_OUT = 1141;
 constexpr int OPT_GRAPH_OUT = 1134;
 constexpr int OPT_GAF_OUT = 1135;
 constexpr int OPT_GRAPH_OUT_SPLIT = 1136;
@@ -848,6 +859,7 @@ static map<string, OptionGroup> call_option_groups() {
             {"graph-out", required_argument, nullptr, OPT_GRAPH_OUT},
             {"gaf-out", required_argument, nullptr, OPT_GAF_OUT},
             {"anchors-out", required_argument, nullptr, OPT_ANCHORS_OUT},
+            {"marks-out", required_argument, nullptr, OPT_MARKS_OUT},
             {"read-min-mapq", required_argument, nullptr, OPT_READ_MIN_MAPQ},
             {"gam-index", required_argument, nullptr, OPT_GAM_INDEX},
             {"gaf-index", required_argument, nullptr, OPT_GAF_INDEX},
@@ -1036,6 +1048,9 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_MOSAIC_OUT:
         opts.mosaic_out = optarg;
+        break;
+    case OPT_MARKS_OUT:
+        opts.marks_out = optarg;
         break;
     case 'N':
         opts.translation_file_name = require_exists(logger, optarg);
@@ -3151,6 +3166,7 @@ int main_call(int argc, char** argv) {
             multipass_settings.regenotype_passes = opts.regenotype_passes;
             multipass_settings.group_candidates = opts.group_candidates;
             multipass_settings.show_progress = opts.show_progress;
+            multipass_settings.marks_path = opts.marks_out;
             // A read source that fetches reads by node-ID window works best when snarls are called
             // in node-ID order, batched by its window, so that each fetched window serves many
             // sites in a row.

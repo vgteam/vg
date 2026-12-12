@@ -147,6 +147,7 @@ void MultiPassCaller::call(GraphCaller::RecurseType recurse_type,
              << quality_declined.load() << " quality rewrites refused" << endl;
     }
     write_no_panel_blocks();
+    write_marks();
     block_records.report();
 }
 
@@ -243,6 +244,13 @@ int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGra
                                                      const SiteRecord& record) {
     const StagedSite& staged = caller.rendered_site(site);
     if (staged.flat) {
+        // The fill on the run's strands, which a run with none has on no strand.
+        static const StrandFill no_fill;
+        const StrandFill* fill = nullptr;
+        if (caller.assembly.enabled()) {
+            const auto found = caller.flat_fill.find(staged.flat->run.get());
+            fill = found == caller.flat_fill.end() ? &no_fill : &found->second;
+        }
         // The flat records stand in for the site's record.
         caller.block_records.write_flat(
             graph, *staged.flat, output.sample_name(), output.translation(), record, gl_layout,
@@ -265,7 +273,8 @@ int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGra
                          << endl;
                 }
                 return added;
-            });
+            },
+            fill);
     }
     if (caller.flatten_records && caller.withholds_lines(staged)) {
         // Under flat records a site whose lines are kept out has a line where its record has an
@@ -281,8 +290,9 @@ bool MultiPassCaller::StagedSiteEmitter::withholds_record(const CalledSite& site
     return caller.withholds_lines(caller.rendered_site(site));
 }
 
-void MultiPassCaller::StagedSiteEmitter::finish_record(const CalledSite&, vcflib::Variant& record) {
-    caller.finish_moved_record(record);
+void MultiPassCaller::StagedSiteEmitter::finish_record(const CalledSite& site, SiteRecord& record) {
+    caller.finish_moved_record(record.variant);
+    caller.add_fill_field(caller.rendered_site(site), record);
 }
 
 void MultiPassCaller::StagedSiteEmitter::on_site_done(const CalledSite& site,
@@ -944,6 +954,14 @@ static const char* const AS_HEADER_LINE =
     "allele assembled from the reads of one called haplotype. Its AT is the walk the strand is "
     "called as, whose bases the allele changes.\">";
 
+/// The header line of INFO/FB.
+static const char* const FB_HEADER_LINE =
+    "##INFO=<ID=FB,Number=A,Type=Integer,Description=\"Fill bases (--assemble-alleles), on a "
+    "record with AS: for each ALT, the number of its bases that a strand carrying it takes from "
+    "fill, the bases a rebuilt allele keeps from what the strand was called as before where no "
+    "assembled contig is placed; the largest over the strands that carry the ALT. 0 where none "
+    "are, and . where the ALT's bases cannot be placed on the rebuilt allele\">";
+
 /// The header line of INFO/CR.
 static const char* const CR_HEADER_LINE =
     "##INFO=<ID=CR,Number=0,Type=Flag,Description=\"Read consensus (--read-consensus): the "
@@ -1044,6 +1062,7 @@ void MultiPassCaller::add_header_lines() {
     }
     if (assembly.enabled()) {
         output.add_info_line(AS_HEADER_LINE);
+        output.add_info_line(FB_HEADER_LINE);
     }
     if (flatten_records) {
         output.add_info_line(SB_HEADER_LINE);
@@ -1263,6 +1282,7 @@ void MultiPassCaller::render_retained_records() {
             splicer.index(staged_sites, emit_phasing);
             rendered_sites = staged_sites.by_key();
             plan_flat_records();
+            collect_assembly_marks();
             if (nested_check || check_paths) {
                 // Each strand at each top-level site, as the splicer spells it, before the sites
                 // are freed as they are rendered.
@@ -1346,6 +1366,9 @@ void MultiPassCaller::render_retained_records() {
     }
     rendered_sites.clear();
     flat_withheld.clear();
+    // The runs are freed with their sites, so their fill is let go too.
+    flat_fill.clear();
+    fill_marks_of.clear();
     staged_sites.for_each([&](StagedSite& site) {
         if (sites.is_edit(site.net)) {
             edit_record_ids.emplace(sites.canonical(site.net), site.id);
@@ -1738,6 +1761,7 @@ void MultiPassCaller::configure(const Settings& settings) {
     if (settings.reference_only.has_value()) {
         set_reference_only(*settings.reference_only);
     }
+    set_marks_out(settings.marks_path);
 }
 
 void MultiPassCaller::set_reference_only(const vector<ReferenceOnlyStretch>& stretches) {
@@ -1781,6 +1805,166 @@ void MultiPassCaller::write_no_panel_blocks() {
             begin = end;
         }
     }
+}
+
+void MultiPassCaller::collect_assembly_marks() {
+    marks.clear();
+    fill_marks_of.clear();
+    flat_fill.clear();
+    if (!assembly.enabled()) {
+        return;
+    }
+    staged_sites.for_each([&](const StagedSite& site) {
+        if (!site.has_assembled_alleles() || site.reference.no_reference || sites.is_edit(site.net)) {
+            return;
+        }
+        const optional<ReferenceSpan> span =
+            reference_span(graph, sites.get_site_start(site.net), sites.get_site_end(site.net),
+                           site.reference.path_name, site.reference.offset);
+        if (!span) {
+            return;
+        }
+        // The strands are those the render writes, from the phase it writes them in.
+        bool carried = false;
+        for (int strand = 0; strand < 2; ++strand) {
+            const optional<int> trav = splicer.strand_traversal(site, strand);
+            if (!trav || !site.is_assembled_allele(*trav)) {
+                continue;
+            }
+            carried = true;
+            const AlleleFill* fill = site.fill_of(*trav);
+            if (fill == nullptr || fill->stretches.empty()) {
+                continue;
+            }
+            fill_marks_of[site.record_key].push_back(marks.size());
+            marks.push_back(RegionMark{.path = span->contig, .start = span->start, .end = span->end,
+                                       .kind = MarkKind::fill, .strand = strand, .fill = *fill});
+        }
+        if (!carried) {
+            // The words of the proposer's report: filed again, but not called with an assembled
+            // allele.
+            marks.push_back(RegionMark{.path = span->contig, .start = span->start,
+                                       .end = span->end, .kind = MarkKind::assembly_dropped,
+                                       .reason = "not_called"});
+        }
+    });
+    // Each fill mark of a site in a run of flat records, placed on the run's strand: where the
+    // strand's walk across the site lies in the strand's walk along the run.
+    staged_sites.for_each([&](const StagedSite& site) {
+        const auto found = fill_marks_of.find(site.record_key);
+        if (found == fill_marks_of.end() || !site.flat) {
+            return;
+        }
+        const FlatRun& run = *site.flat->run;
+        StrandFill& on_run =
+            flat_fill.try_emplace(&run, run.strands.size(), Stretches()).first->second;
+        for (const size_t index : found->second) {
+            const RegionMark& mark = marks[index];
+            const auto strand = (size_t)mark.strand;
+            if (strand >= on_run.size() || !on_run[strand]) {
+                continue;
+            }
+            Traversal walk;
+            StepSequences steps;
+            optional<size_t> at;
+            if (splicer.strand_walk(site, mark.strand, walk, steps)) {
+                string interior;
+                for (size_t k = 1; k + 1 < walk.size(); ++k) {
+                    interior += steps.empty() ? graph.get_sequence(walk[k]) : steps[k];
+                }
+                if (interior.size() == mark.fill.length) {
+                    at = interior_offset(run.strands[strand].walk, run.strands[strand].sequence,
+                                         walk, interior);
+                }
+            }
+            if (!at) {
+                on_run[strand].reset();
+                continue;
+            }
+            for (const auto& [from, to] : mark.fill.stretches) {
+                on_run[strand]->emplace_back(*at + from, *at + to);
+            }
+            std::ranges::sort(*on_run[strand]);
+        }
+    });
+}
+
+void MultiPassCaller::add_fill_field(const StagedSite& site, SiteRecord& record) const {
+    vcflib::Variant& variant = record.variant;
+    if (!assembly.enabled() || !variant.infoFlags.contains("AS")) {
+        return;
+    }
+    vector<string> values(variant.alt.size(), record.alleles_merged ? "." : "0");
+    const auto found = fill_marks_of.find(site.record_key);
+    if (record.alleles_merged || found == fill_marks_of.end()) {
+        variant.info[FILL_BASES_INFO] = values;
+        return;
+    }
+    // The bases the alleles lost from their start when they were trimmed.
+    const int64_t trimmed = variant.position - record.unflattened_position;
+    for (const size_t index : found->second) {
+        const RegionMark& mark = marks[index];
+        const optional<int> trav = splicer.strand_traversal(site, mark.strand);
+        const auto allele = trav ? record.trav_to_allele.find(*trav) : record.trav_to_allele.end();
+        if (allele == record.trav_to_allele.end() || allele->second <= 0
+            || allele->second > (int)variant.alt.size()) {
+            continue;
+        }
+        string& value = values[allele->second - 1];
+        if (value == ".") {
+            continue;
+        }
+        // The strand's allele as the record spells it before trimming: its start bound's bases,
+        // the allele, and its end bound's.
+        Traversal walk;
+        StepSequences steps;
+        string spelled;
+        size_t before = 0;
+        if (splicer.strand_walk(site, mark.strand, walk, steps) && walk.size() >= 2) {
+            for (size_t k = 0; k < walk.size(); ++k) {
+                spelled += steps.empty() ? graph.get_sequence(walk[k]) : steps[k];
+            }
+            before = steps.empty() ? graph.get_length(walk.front()) : steps.front().size();
+        }
+        const string& alt = variant.alt[allele->second - 1];
+        const size_t after = walk.empty() ? 0
+                             : steps.empty() ? graph.get_length(walk.back()) : steps.back().size();
+        if (walk.size() < 2 || spelled.size() != before + mark.fill.length + after
+            || trimmed < 0 || (size_t)trimmed + alt.size() > spelled.size()
+            || spelled.compare((size_t)trimmed, alt.size(), alt) != 0) {
+            value = ".";
+            continue;
+        }
+        // The ALT's bases as offsets in the allele; the bound bases hold no fill.
+        const int64_t from = trimmed - (int64_t)before;
+        const int64_t to = from + (int64_t)alt.size();
+        const size_t bases = fill_bases_in(mark.fill.stretches, (size_t)std::max<int64_t>(from, 0),
+                                           (size_t)std::max<int64_t>(to, 0));
+        value = std::to_string(std::max<size_t>(std::stoull(value), bases));
+    }
+    variant.info[FILL_BASES_INFO] = values;
+}
+
+void MultiPassCaller::write_marks() const {
+    if (marks_path.empty()) {
+        return;
+    }
+    vector<RegionMark> table = marks;
+    if (no_panel.has_value()) {
+        for (const NoPanelMarks::Block& block : no_panel->blocks()) {
+            table.push_back(RegionMark{.path = block.contig, .start = block.first - 1,
+                                       .end = block.last, .kind = MarkKind::nopanel});
+        }
+    }
+    if (assembly.enabled()) {
+        const vector<RegionMark>& unused = assembly.counts().unused;
+        table.insert(table.end(), unused.begin(), unused.end());
+    }
+    ofstream out(marks_path);
+    if (!out) {
+        throw std::runtime_error("cannot write the marks to " + marks_path);
+    }
+    vg::multipass::write_marks(out, table);
 }
 
 void MultiPassCaller::set_nested_calling(bool on) {

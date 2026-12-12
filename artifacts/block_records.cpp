@@ -810,6 +810,73 @@ vector<pair<size_t, size_t>> strand_bases_of(const FlatStrand& strand) {
 
 }
 
+optional<size_t> interior_offset(const SpelledWalk& walk, const string& sequence,
+                                 const Traversal& site_walk, const string& interior) {
+    if (site_walk.size() < 2 || walk.starts.size() != walk.steps.size() + 1) {
+        return std::nullopt;
+    }
+    optional<size_t> found;
+    for (size_t k = 0; k + site_walk.size() <= walk.steps.size(); ++k) {
+        if (!std::equal(site_walk.begin(), site_walk.end(), walk.steps.begin() + (int64_t)k)) {
+            continue;
+        }
+        const size_t from = walk.starts[k + 1];
+        const size_t to = walk.starts[k + site_walk.size() - 1];
+        if (to - from != interior.size() || sequence.compare(from, interior.size(), interior) != 0) {
+            continue;
+        }
+        if (found) {
+            // Two places: which one the site is cannot be told.
+            return std::nullopt;
+        }
+        found = from;
+    }
+    return found;
+}
+
+vector<string> flat_fill_values(const FlatRun& run, const FlatCut& cut, size_t begin,
+                                const vcflib::Variant& line, const vector<int>& alleles,
+                                const StrandFill* fill) {
+    vector<string> values;
+    for (int a = 1; a < (int)line.alleles.size(); ++a) {
+        const size_t length = line.alleles[a] == "*" ? 0 : line.alleles[a].size();
+        size_t most = 0;
+        bool placed = true;
+        for (size_t s = 0; s < alleles.size() && length > 0; ++s) {
+            if (alleles[s] != a) {
+                continue;
+            }
+            const optional<FlatDifference>& own = s < cut.on_strand.size() ? cut.on_strand[s]
+                                                                             : std::nullopt;
+            if (fill == nullptr || !own || !own->route.empty() || own->ref_begin < begin
+                || s >= run.strands.size()) {
+                placed = false;
+                break;
+            }
+            if (s >= fill->size()) {
+                continue;
+            }
+            if (!(*fill)[s]) {
+                placed = false;
+                break;
+            }
+            // The strand's bases before the record match the reference's but for its earlier
+            // differences, which move them by what each adds or takes away.
+            int64_t moved = 0;
+            for (const FlatDifference& before : run.strands[s].differences) {
+                if (before.ref_begin >= own->ref_begin) {
+                    break;
+                }
+                moved += (int64_t)before.own_size() - (int64_t)(before.ref_end - before.ref_begin);
+            }
+            const auto at = (size_t)((int64_t)begin + moved);
+            most = std::max(most, fill_bases_in(*(*fill)[s], at, at + length));
+        }
+        values.push_back(placed ? std::to_string(most) : ".");
+    }
+    return values;
+}
+
 RouteFragments index_route_fragments(const PathHandleGraph& graph,
                                      const function<bool(const string&)>& selected,
                                      const function<int64_t(const string&)>& offset_of) {
@@ -1038,7 +1105,8 @@ void BlockRecordWriter::route_flat(const HandleGraph& graph, FlatRun& run) const
 void BlockRecordWriter::cut_flat(const PathPositionHandleGraph& graph, const FlatSite& flat,
                                  const SiteRecord& bare, const string& sample_name,
                                  const NodeTranslation* translation, GLLayout gl_layout,
-                                 vector<vcflib::Variant>& built, vector<size_t>& cut_of) const {
+                                 vector<vcflib::Variant>& built, vector<size_t>& cut_of,
+                                 const StrandFill* fill) const {
     const FlatRun& run = *flat.run;
     const FlatAlignment alignment(flat);
     vector<vcflib::Variant> lines;
@@ -1116,6 +1184,9 @@ void BlockRecordWriter::cut_flat(const PathPositionHandleGraph& graph, const Fla
         if (std::ranges::any_of(routes, [](const string& route) { return route != "."; })) {
             line.info["RT"] = routes;
         }
+        if (line.infoFlags.contains("AS")) {
+            line.info[FILL_BASES_INFO] = flat_fill_values(run, cut, begin, line, alleles, fill);
+        }
         built.push_back(std::move(line));
         cut_of.push_back(run.fragment ? std::numeric_limits<size_t>::max() : flat.cuts[i]);
         // The records of the parent's routes, on their fragments.
@@ -1127,7 +1198,9 @@ void BlockRecordWriter::cut_flat(const PathPositionHandleGraph& graph, const Fla
             SiteRecord placed = bare;
             placed.variant.sequenceName = fragment.contig;
             placed.unflattened_position = fragment.offset + (int64_t)route.fragment_begin + 1;
-            cut_flat(graph, on_fragment, placed, sample_name, translation, gl_layout, built, cut_of);
+            // A fragment's strands are not the run's, so no fill is placed on them.
+            cut_flat(graph, on_fragment, placed, sample_name, translation, gl_layout, built, cut_of,
+                     nullptr);
         }
     }
 }
@@ -1135,7 +1208,8 @@ void BlockRecordWriter::cut_flat(const PathPositionHandleGraph& graph, const Fla
 int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const FlatSite& flat,
                                   const string& sample_name, const NodeTranslation* translation,
                                   const SiteRecord& record, GLLayout gl_layout,
-                                  const function<bool(vcflib::Variant&, size_t)>& add_line) const {
+                                  const function<bool(vcflib::Variant&, size_t)>& add_line,
+                                  const StrandFill* fill) const {
     const FlatRun& run = *flat.run;
     // Each record starts as a copy of the site record and replaces its alleles and their walks,
     // which at a large site are millions of bases, so the copies are made without them.
@@ -1147,7 +1221,7 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
     vector<vcflib::Variant> built;
     // The index in the run's records of each record, or none for a record on a fragment.
     vector<size_t> cut_of;
-    cut_flat(graph, flat, bare, sample_name, translation, gl_layout, built, cut_of);
+    cut_flat(graph, flat, bare, sample_name, translation, gl_layout, built, cut_of, fill);
     const size_t none = std::numeric_limits<size_t>::max();
     for (size_t i = 0; i < built.size(); ++i) {
         // The records are numbered among the site's.
