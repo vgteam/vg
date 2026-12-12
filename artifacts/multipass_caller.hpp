@@ -37,6 +37,7 @@
 #include "off_panel_ledger.hpp"
 #include "panel_lookup.hpp"
 #include "phase_table.hpp"
+#include "no_panel.hpp"
 #include "ploidy_regions.hpp"
 #include "read_likelihood_caller.hpp"
 #include "proposal_step.hpp"
@@ -198,6 +199,9 @@ public:
         bool show_progress = false;
         /// See `set_snarl_batching`.
         size_t snarl_batch_window = 0;
+        /// The stretches the graph's `reference_only` tag lists, or nothing where the graph has
+        /// no such tag (see `set_reference_only`).
+        optional<vector<ReferenceOnlyStretch>> reference_only;
     };
 
     /// Apply `settings`. Call it once, before `add_header_lines` and `call`: a second call throws
@@ -233,6 +237,19 @@ private:
 
     /// Set the ploidy of regions, in place of the ploidy of their contigs.
     void set_ploidy_regions(PloidyRegions regions) { ploidy_regions = std::move(regions); }
+
+    /**
+     * Mark the stretches of the called reference paths over which the graph holds no panel
+     * haplotype other than the reference (see `NoPanelMarks`).
+     *
+     * Each gets a block record with FILTER `nopanel` and a missing genotype, and every other
+     * record that starts in one gets FILTER `nopanel`. Call it after `set_ploidy_regions`, whose
+     * ploidy the block's genotype has.
+     */
+    void set_reference_only(const vector<ReferenceOnlyStretch>& stretches);
+
+    /// Add the block record of each stretch `set_reference_only` marked.
+    void write_no_panel_blocks();
 
     /**
      * Turn nested calling on or off.
@@ -636,6 +653,9 @@ private:
 
     /// The ploidy of regions, in place of the ploidy of their contigs.
     PloidyRegions ploidy_regions;
+
+    /// The stretches with no panel haplotype other than the reference, if the graph lists them.
+    optional<NoPanelMarks> no_panel;
 
     /// Whether to genotype the child chains of each genotyped site, and write a called traversal
     /// whose symbolic allele equals the reference traversal's as the reference allele.

@@ -35,6 +35,10 @@ void SortedVCFWriter::add_filter_line(string line) {
     filter_lines.push_back(std::move(line));
 }
 
+void SortedVCFWriter::add_alt_line(string line) {
+    alt_lines.push_back(std::move(line));
+}
+
 const NodeTranslation* SortedVCFWriter::translation() const {
     return node_translation;
 }
@@ -89,6 +93,9 @@ string SortedVCFWriter::vcf_header(const unordered_set<string>* keep_contigs) co
     for (const string& line : filter_lines) {
         ss << line << endl;
     }
+    for (const string& line : alt_lines) {
+        ss << line << endl;
+    }
     for (const string& name : output_vcf.sampleNames) {
         ss << "##SAMPLE=<ID=" << name << ">" << endl;
     }
@@ -110,6 +117,9 @@ bool SortedVCFWriter::add_variant(vcflib::Variant& var, size_t block, bool hidde
         }
         return true;
     }
+    if (record_edit) {
+        record_edit(var);
+    }
     var.setVariantCallFile(output_vcf);
     stringstream ss;
     ss << var;
@@ -125,6 +135,23 @@ bool SortedVCFWriter::add_variant(vcflib::Variant& var, size_t block, bool hidde
         BufferedRecordKey{var.sequenceName, (size_t)var.position, order_id != nullptr ? *order_id : var.id, block},
         dest);
     return true;
+}
+
+bool SortedVCFWriter::add_line(const string& contig, size_t position, const string& order_id,
+                               const string& line) {
+    if ((int64_t)line.length() > SortedVCFWriter::max_vcf_line_length) {
+        return false;
+    }
+    string dest;
+    int ret = zstdutil::CompressString(line, dest);
+    assert(ret == 0);
+    output_variants[omp_get_thread_num()].emplace_back(
+        BufferedRecordKey{contig, position, order_id, 0}, dest);
+    return true;
+}
+
+void SortedVCFWriter::set_record_edit(function<void(vcflib::Variant&)> edit) {
+    record_edit = std::move(edit);
 }
 
 void SortedVCFWriter::for_each_line(const function<void(const string&)>& visit) const {
@@ -686,6 +713,11 @@ void SortedVCFWriter::update_nesting_info_tags(
             int ret = zstdutil::DecompressString(output_variant_record.second, output_variant_string);
             assert(ret == 0);
             vector<string> toks = split_delims(output_variant_string, "\t", 9);
+            if (toks[2] == ".") {
+                // A record with no ID is of no site, such as a block record of a stretch of the
+                // reference, so it has no place in the snarl tree to tag.
+                continue;
+            }
             // Look the record up by the name of its site, so that a block record gets the tags of
             // its site.
             const string name = block_site_name(toks[2]);

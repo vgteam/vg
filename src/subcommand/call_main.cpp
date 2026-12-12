@@ -3081,6 +3081,19 @@ int main_call(int argc, char** argv) {
         }
     }
 
+    // The read-likelihood caller marks the stretches of the reference that the GBZ's haplotypes
+    // tag as having no panel haplotype other than the reference.
+    if (multipass_caller != nullptr && loaded.gbz_graph != nullptr
+        && loaded.gbz_graph->gbz.index.tags.contains(multipass::REFERENCE_ONLY_TAG)) {
+        const string value = loaded.gbz_graph->gbz.index.tags.get(multipass::REFERENCE_ONLY_TAG);
+        try {
+            multipass_settings.reference_only = multipass::parse_reference_only(value);
+        } catch (const std::invalid_argument& error) {
+            logger.error() << "the GBWT tag " << multipass::REFERENCE_ONLY_TAG << " of "
+                           << loaded.graph_filename << " is malformed: " << error.what() << endl;
+        }
+    }
+
     // Write the nesting INFO tags (such as LV and PS) with -A, --top-down or --bottom-up, and
     // when off-reference chains are genotyped. A record on a gref fragment contig lies inside a
     // non-reference allele, and only these tags say so.

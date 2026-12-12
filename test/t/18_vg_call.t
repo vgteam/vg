@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 210
+plan tests 220
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -246,6 +246,32 @@ vg call x.gbz --read-likelihood --gam sim.gam 2>/dev/null > rl_default.vcf
 is $(grep -c "FORMAT=<ID=PS" rl_default.vcf) "1" "phasing is on by default"
 is $(grep -v "^#" rl_default.vcf | cut -f10 | cut -d: -f1 | grep -c "/") "0" \
    "and the default genotypes are phased"
+# A stretch the GBWT tag reference_only lists has no panel haplotype but the reference: it gets a
+# block record with a missing genotype, and the records in it get FILTER nopanel.
+vg gbwt -Z x.gbz --set-tag reference_only=x:100-300 --gbz-format -g rl_nopanel.gbz 2>/dev/null
+is "$(vg gbwt -Z rl_nopanel.gbz --tags 2>/dev/null | grep -c '^reference_only	x:100-300$')" "1" \
+   "the reference_only tag is in the GBZ's GBWT"
+vg call rl_nopanel.gbz --read-likelihood --gam sim.gam 2>/dev/null > rl_nopanel.vcf
+is "$(grep -v '^#' rl_nopanel.vcf | grep -c '<\*>')" "1" "a tagged stretch gets one block record"
+is "$(grep -v '^#' rl_nopanel.vcf | awk -F'\t' '$5 == "<*>" {print $1, $2, $3, $4, $6, $7, $8, $9, $10}')" \
+   "x 101 . T . nopanel END=300 GT ./." \
+   "the block record starts at the stretch's first base, ends at its last, and has no genotype"
+is "$(grep -v '^#' rl_nopanel.vcf | awk -F'\t' '$5 != "<*>" && $2 >= 101 && $2 <= 300 && $7 != "nopanel"' | wc -l | tr -d ' ')" "0" \
+   "every record in the stretch has FILTER nopanel"
+is "$(grep -v '^#' rl_nopanel.vcf | awk -F'\t' '$5 != "<*>" && $2 >= 101 && $2 <= 300' | wc -l | tr -d ' ')" \
+   "$(grep -v '^#' rl_default.vcf | awk -F'\t' '$2 >= 101 && $2 <= 300' | wc -l | tr -d ' ')" \
+   "and there are as many as without the tag"
+is "$(diff <(grep -v '^#' rl_default.vcf | awk -F'\t' '$2 < 101 || $2 > 300') \
+           <(grep -v '^#' rl_nopanel.vcf | awk -F'\t' '$2 < 101 || $2 > 300') | wc -l | tr -d ' ')" "0" \
+   "records outside the stretch are unchanged"
+is "$(grep -c '^##FILTER=<ID=nopanel\|^##INFO=<ID=END,\|^##ALT=<ID=\*,' rl_nopanel.vcf)" "3" \
+   "the tag adds the FILTER, END and ALT header lines"
+is "$(grep -c 'nopanel\|^##ALT\|ID=END' rl_default.vcf)" "0" "without the tag there are no marks"
+vg gbwt -Z x.gbz --set-tag reference_only=x:300-100 --gbz-format -g rl_nopanel_bad.gbz 2>/dev/null
+vg call rl_nopanel_bad.gbz --read-likelihood --gam sim.gam > /dev/null 2> rl_nopanel_bad.err
+is "$?" "1" "a malformed reference_only tag stops the run"
+is "$(grep -c 'reference_only.*malformed.*x:300-100' rl_nopanel_bad.err)" "1" \
+   "and the error names the tag and the entry"
 # The mosaic, expanded into one path per thread, walks only edges of the graph.
 vg call x.gbz --read-likelihood --gam sim.gam --mosaic-out rl_mosaic.tsv 2>/dev/null >/dev/null
 is "$?" "0" "--mosaic-out produces output"
@@ -364,7 +390,8 @@ is "$(calls_of nest_off_walks.vcf)" "29:2|1 47:1|2 71:1|2 " \
 rm -f x.vg x.gbz x.gbwt sim.gam x.pack call.vcf callg.vcf callz.vcf callg.6 callz.6 \
       callrl_nopack.vcf callrl_nopack_z.vcf rl_autoz_full.vcf rl_autoz.vcf rl_explicit_z.vcf rl_noflag_full.vcf noinput_err.txt \
       rl_t1.vcf rl_t4.vcf rl_link_off.vcf rl_link_default.vcf \
-      rl_default.vcf rl_mosaic.tsv rl_paths.gaf rl_graph.gfa rl_expand.txt \
+      rl_default.vcf rl_nopanel.gbz rl_nopanel.vcf rl_nopanel_bad.gbz rl_nopanel_bad.err \
+      rl_mosaic.tsv rl_paths.gaf rl_graph.gfa rl_expand.txt \
       rl_anchors.tsv rl_anchors.vcf rl_anchors.err rl_fill0.tsv rl_fill0.vcf rl_fill20.tsv \
       rl_fill20.vcf rl_fill20_t4.tsv rl_fill_alone.err rl_sorted.gam rl_sorted.gam.gai \
       rl_ix_0_1.* rl_ix_20_1.* rl_ix_20_4.* \

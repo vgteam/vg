@@ -973,6 +973,7 @@ with the records on fragments left out, for tools that read the reference contig
 | `INFO/AS` | the called genotype of the record's snarl, or on a flat record of its top-level snarl or of a snarl nested in it, has an [allele assembled from the reads](#alleles-assembled-from-the-reads---assemble-alleles), written with `--assemble-alleles` |
 | `FILTER=noreads` | the site had no reads, so no genotype is called (`GT` is `./.`). Such a record is written only with `--genotype-snarls`, which also writes reference calls |
 | `FILTER=lowconf` | `GQN` is below `--min-confidence`, when that is above 0 |
+| `FILTER=nopanel` | no panel haplotype other than the reference spans the stretch of the reference the record starts in, so calls there rest on the reads alone. The stretches are those the graph's GBWT tag `reference_only` lists, as comma-separated `path:start-end`, 0-based and half-open along the named path, clipped to the called paths. Each stretch also gets a block record: POS its first base, REF that base, ALT `<*>`, QUAL `.`, `INFO/END` its last base, and only `GT`, missing at the region's ploidy. Without the tag there are no such records, filters or header lines |
 
 The per-site `GQ` is a difference of log-likelihoods, where the VCF specification's `GQ` is a
 posterior. On records that the linkage model moved (below), `GQ` comes from a posterior instead, so

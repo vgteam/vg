@@ -146,6 +146,7 @@ void MultiPassCaller::call(GraphCaller::RecurseType recurse_type,
              << " phases refused by the record they were rendered onto, and "
              << quality_declined.load() << " quality rewrites refused" << endl;
     }
+    write_no_panel_blocks();
     block_records.report();
 }
 
@@ -1009,6 +1010,18 @@ void MultiPassCaller::index_route_fragments() {
 }
 
 void MultiPassCaller::add_header_lines() {
+    if (no_panel.has_value()) {
+        output.add_info_line(
+            "##INFO=<ID=END,Number=1,Type=Integer,Description=\"The last base of the stretch a "
+            "block record covers\">");
+        output.add_filter_line(
+            "##FILTER=<ID=nopanel,Description=\"No panel haplotype other than the reference "
+            "spans this stretch of the reference, so calls here rest on the reads alone. The "
+            "block record of the stretch has a missing genotype\">");
+        output.add_alt_line(
+            "##ALT=<ID=*,Description=\"Any allele: the block record of a stretch with no panel "
+            "haplotype other than the reference\">");
+    }
     if (emit_phasing) {
         // FORMAT/PS is the VCF phase set, which phasing tools read. It is unrelated to INFO/PS,
         // vg's parent-snarl field; the two are in different namespaces, so both are legal, and
@@ -1720,6 +1733,39 @@ void MultiPassCaller::configure(const Settings& settings) {
     set_group_candidates(settings.group_candidates);
     set_show_progress(settings.show_progress);
     set_snarl_batching(settings.snarl_batch_window);
+    if (settings.reference_only.has_value()) {
+        set_reference_only(*settings.reference_only);
+    }
+}
+
+void MultiPassCaller::set_reference_only(const vector<ReferenceOnlyStretch>& stretches) {
+    no_panel.emplace(stretches, graph, ref_paths);
+    const NoPanelMarks* marks = &*no_panel;
+    output.set_record_edit([marks](vcflib::Variant& record) { marks->mark(record); });
+}
+
+void MultiPassCaller::write_no_panel_blocks() {
+    if (!no_panel.has_value()) {
+        return;
+    }
+    for (const NoPanelMarks::Block& block : no_panel->blocks()) {
+        const string name = graph.get_path_name(block.path);
+        const int ploidy = ploidy_regions.ploidy_at(name, (int64_t)block.along,
+                                                    (int64_t)ref_paths.offset_of(name),
+                                                    ref_paths.ploidy_of(name));
+        if (ploidy == 0) {
+            // The sample has no copy of the stretch, so it has no genotype to be missing.
+            continue;
+        }
+        const step_handle_t step = graph.get_step_at_position(block.path, block.along);
+        const handle_t handle = graph.get_handle_of_step(step);
+        const size_t into = block.along - graph.get_position_of_step(step);
+        const char ref = graph.get_base(handle, into);
+        const string line = block.contig + "\t" + std::to_string(block.first) + "\t.\t"
+                            + string(1, ref) + "\t<*>\t.\t" + NO_PANEL_FILTER + "\tEND="
+                            + std::to_string(block.last) + "\tGT\t" + no_call_gt_text(ploidy);
+        output.add_line(block.contig, (size_t)block.first, ".", line);
+    }
 }
 
 void MultiPassCaller::set_nested_calling(bool on) {
