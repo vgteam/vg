@@ -73,6 +73,49 @@ TEST_CASE("A strand's steps are cut into called paths", "[graph_out][mosaic]") {
     }
 }
 
+TEST_CASE("The called paths of a strand run to the ends of the reference path", "[graph_out]") {
+    // The reference 1 2 3 4 5 6; a site from 2 to 3 and one from 4 to 5.
+    bdsg::HashGraph graph;
+    const path_handle_t reference = graph.create_path_handle("chr1");
+    for (nid_t id = 1; id <= 6; ++id) {
+        const handle_t h = graph.create_handle("A", id);
+        if (id > 1) {
+            graph.create_edge(graph.get_handle(id - 1), h);
+        }
+        graph.append_step(reference, h);
+    }
+    auto ids = [](const CalledPath& path) {
+        vector<nid_t> out;
+        for (const CalledPath::Step& s : path.steps) {
+            out.push_back(gbwt::Node::id(s.node));
+        }
+        return out;
+    };
+
+    SECTION("One path of a strand takes both ends") {
+        vector<CalledPath> paths{CalledPath{"chr1", 0, 1, 1, {step(2), changed(3, "C"), step(4), step(5)}}};
+        run_to_reference_ends(graph, paths);
+        REQUIRE(ids(paths[0]) == vector<nid_t>{1, 2, 3, 4, 5, 6});
+        REQUIRE(paths[0].steps[2].changed);
+    }
+    SECTION("Of two paths of a strand, the first takes the start and the last the end") {
+        vector<CalledPath> paths{CalledPath{"chr1", 0, 1, 1, {step(2), step(3)}},
+                                 CalledPath{"chr1", 1, 1, 1, {step(2), step(3)}},
+                                 CalledPath{"chr1", 0, 9, 9, {step(4), step(5)}}};
+        run_to_reference_ends(graph, paths);
+        REQUIRE(ids(paths[0]) == vector<nid_t>{1, 2, 3});
+        REQUIRE(ids(paths[1]) == vector<nid_t>{1, 2, 3, 4, 5, 6});
+        REQUIRE(ids(paths[2]) == vector<nid_t>{4, 5, 6});
+    }
+    SECTION("A path end off the reference, or backward on it, is left alone") {
+        vector<CalledPath> paths{CalledPath{"chr1", 0, 1, 1, {step(5, true), step(4, true)}},
+                                 CalledPath{"chr2", 0, 1, 1, {step(2), step(3)}}};
+        run_to_reference_ends(graph, paths);
+        REQUIRE(ids(paths[0]) == vector<nid_t>{5, 4});
+        REQUIRE(ids(paths[1]) == vector<nid_t>{2, 3});
+    }
+}
+
 TEST_CASE("The bases between a site's bound nodes take what the bound steps add, not their changes",
           "[graph_out]") {
     // An insertion just after the start bound node, given with its step, as the splicer gives it.

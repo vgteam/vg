@@ -1679,7 +1679,10 @@ void MultiPassCaller::finalise_linkage_outputs() {
 }
 
 void MultiPassCaller::write_graph_out() {
-    const vector<CalledPath>& paths = mosaic_writer.called_paths();
+    // The mosaic runs from the first top-level site to the last; the strands are the reference
+    // beyond them.
+    vector<CalledPath>& paths = mosaic_writer.called_paths();
+    run_to_reference_ends(graph, paths);
     OutputGraph out(graph, paths, graph_out.split);
     cerr << "[vg call] graph-out: " << paths.size() << " called paths, " << out.new_nodes()
          << " new nodes, " << out.split_nodes() << " nodes split" << endl;

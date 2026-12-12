@@ -1329,8 +1329,9 @@ crosses such a site is reported as a difference.
 `--gaf-out FILE` writes the input alignments with the strand of each read. Each can be used
 alone. Both need a GBZ whose haplotypes are the panel and the phase (`--phased`); the run is refused
 where the graph already has the new sample. The strands are those the
-[mosaic](#called-alleles) gives, computed whether or not it is written, so its paths are the
-strands `mosaic_to_path.py` rebuilds from the mosaic. The graph used for calling does not change.
+[mosaic](#called-alleles) gives, computed whether or not it is written, so between a contig's
+first and last top-level sites its paths are the strands `mosaic_to_path.py` rebuilds from the
+mosaic; beyond them they are the reference (see "The called paths" below). The graph used for calling does not change.
 
 **The graph** is written as GFA, with the node IDs of the input graph. It has the components of the
 input graph that the called paths enter, with every path of the input GBZ in them as a W-line (a
@@ -1371,7 +1372,11 @@ site. The VCF's `PS` says which stretches belong together. A walk is cut:
   end bound node;
 - where the walk ends, as at a gap in the mosaic.
 
-The part of a walk with no phased top-level site is in no path.
+The part of a walk with no phased top-level site is in no path. The mosaic runs from a contig's
+first top-level site to its last, and the strands are the reference beyond them: the first path
+of each strand of a contig takes the steps of the contig's reference path before it, and the last
+path the steps after it, so the strands reach both ends of the reference. A path end whose node
+the reference path does not visit once, forward, is left where it is.
 
 **The GAF** (BGZF) has every record of `--gaf-reads`, in order. A read has a strand where the sum of
 its strand log-odds over its sites (see [read phasing](#from-the-reads)), in one phase set, is not

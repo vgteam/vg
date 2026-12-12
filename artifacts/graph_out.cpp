@@ -787,6 +787,62 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
     return counts;
 }
 
+void run_to_reference_ends(const PathHandleGraph& graph, vector<CalledPath>& paths) {
+    // The first and the last path of each strand of each contig.
+    map<pair<string, int>, pair<size_t, size_t>> ends;
+    for (size_t k = 0; k < paths.size(); ++k) {
+        auto [found, added] = ends.try_emplace(make_pair(paths[k].contig, paths[k].strand), k, k);
+        found->second.second = k;
+    }
+    for (const auto& [contig_strand, first_last] : ends) {
+        const string& contig = contig_strand.first;
+        if (!graph.has_path(contig)) {
+            continue;
+        }
+        const path_handle_t reference = graph.get_path_handle(contig);
+        // The step of the reference path on the node of a path's step, where the reference visits
+        // the node once and the path visits it forward.
+        auto reference_step = [&](const CalledPath::Step& step) -> optional<step_handle_t> {
+            if (gbwt::Node::is_reverse(step.node)) {
+                return std::nullopt;
+            }
+            optional<step_handle_t> found;
+            size_t visits = 0;
+            graph.for_each_step_on_handle(graph.get_handle(gbwt::Node::id(step.node)),
+                                          [&](const step_handle_t& on) {
+                                              if (graph.get_path_handle_of_step(on) == reference) {
+                                                  ++visits;
+                                                  found = on;
+                                              }
+                                          });
+            if (visits != 1 || graph.get_is_reverse(graph.get_handle_of_step(*found))) {
+                return std::nullopt;
+            }
+            return found;
+        };
+        auto as_step = [&](const step_handle_t& on) {
+            const handle_t handle = graph.get_handle_of_step(on);
+            return CalledPath::Step{
+                .node = gbwt::Node::encode(graph.get_id(handle), graph.get_is_reverse(handle))};
+        };
+        CalledPath& first = paths[first_last.first];
+        if (const optional<step_handle_t> at = reference_step(first.steps.front())) {
+            vector<CalledPath::Step> before;
+            for (step_handle_t on = graph.path_begin(reference); on != *at; on = graph.get_next_step(on)) {
+                before.push_back(as_step(on));
+            }
+            first.steps.insert(first.steps.begin(), before.begin(), before.end());
+        }
+        CalledPath& last = paths[first_last.second];
+        if (const optional<step_handle_t> at = reference_step(last.steps.back())) {
+            for (step_handle_t on = graph.get_next_step(*at); on != graph.path_end(reference);
+                 on = graph.get_next_step(on)) {
+                last.steps.push_back(as_step(on));
+            }
+        }
+    }
+}
+
 string bases_between_bounds(const vector<string>& steps, const string& start_node,
                             const string& end_node) {
     string bases;

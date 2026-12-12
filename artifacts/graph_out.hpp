@@ -186,6 +186,18 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
 string bases_between_bounds(const vector<string>& steps, const string& start_node,
                             const string& end_node);
 
+/**
+ * Run the called paths of each strand of each contig to the two ends of the contig's reference
+ * path: the first path of the strand takes the reference's steps before its first step, and the
+ * last takes those after its last step. The strand is the reference there, before the contig's
+ * first top-level site and after its last. A path end is left alone where its step is not on the
+ * reference path once, forward, or where `paths` names a contig that is not a path of `graph`.
+ *
+ * The paths of a strand of a contig must be in `paths` in reference order, as the mosaic gives
+ * them.
+ */
+void run_to_reference_ends(const PathHandleGraph& graph, vector<CalledPath>& paths);
+
 /// What each strand spells across one top-level site, or one run of flat records, between its
 /// start and end bound nodes (see `bases_between_bounds`), as the splicer spells it before the
 /// records are written.

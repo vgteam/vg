@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 230
+plan tests 232
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -318,6 +318,21 @@ vg paths -x x.gbz -A > rl_paths.gaf 2>/dev/null
 vg view -g x.gbz > rl_graph.gfa 2>/dev/null
 is $(python3 -B ../artifacts/scripts/mosaic_to_path.py --mosaic rl_mosaic.tsv --gaf rl_paths.gaf --gfa rl_graph.gfa --quiet >rl_expand.txt 2>&1; echo $?) "0" \
    "every thread in the mosaic expands to an exact path in the graph"
+# A panel with variants only in x:400-800: the called paths still run from the reference path's
+# first node to its last.
+gzip -dc small/x.vcf.gz | awk -F'\t' '/^#/ || ($2 >= 400 && $2 <= 800)' | bgzip > rl_mid.vcf.gz
+tabix -p vcf rl_mid.vcf.gz
+vg autoindex -r small/x.fa -v rl_mid.vcf.gz -w giraffe -p rl_mid 2>/dev/null
+vg convert rl_mid.giraffe.gbz -p > rl_mid.vg
+vg sim -x rl_mid.vg -P 1#0#x#0 -n 200 -a -s 23 > rl_mid.gam
+vg sim -x rl_mid.vg -P 1#1#x#0 -n 200 -a -s 23 >> rl_mid.gam
+vg call rl_mid.giraffe.gbz --read-likelihood --gam rl_mid.gam --phased -t 1 --graph-out rl_mid.gfa \
+    --graph-out-uncompressed --check-output > /dev/null 2> rl_mid.err
+ref_ends="$(vg paths -x rl_mid.giraffe.gbz -A -Q x 2>/dev/null | grep -v "^@" | cut -f6 | sed -E 's/^[<>]([0-9]+).*[<>]([0-9]+)$/\1 \2/' | head -1)"
+is "$(awk -F'\t' '$1 == "W" && $2 == "SAMPLE.vgcall" {w = $7; f = w; sub(/^[<>]/, "", f); sub(/[<>].*/, "", f);
+                                                       n = split(w, s, /[<>]/); print f, s[n]}' rl_mid.gfa | sort -u)" \
+   "$ref_ends" "the called paths run to both ends of the reference path"
+is "$(grep -c 'graph-out check: .* 0 FAILED' rl_mid.err)" "1" "and the output check passes"
 vg call x.gbz --read-likelihood --gam sim.gam --anchors-out rl_anchors.tsv -t 1 \
     > rl_anchors.vcf 2> rl_anchors.err
 is "$?" "0" "--anchors-out produces output"
@@ -432,7 +447,7 @@ rm -f x.vg x.gbz x.gbwt sim.gam x.pack call.vcf callg.vcf callz.vcf callg.6 call
       rl_default.vcf rl_nopanel.gbz rl_nopanel.vcf rl_nopanel_bad.gbz rl_nopanel_bad.err rl_marks_bad.err \
       rl_nopanel.marks rl_nopanel_marks.vcf \
       rl_nopanel_span.gbz rl_nopanel_span.vcf rl_nopanel_ploidy.bed rl_nopanel_ploidy.vcf \
-      rl_mosaic.tsv rl_paths.gaf rl_graph.gfa rl_expand.txt \
+      rl_mosaic.tsv rl_paths.gaf rl_graph.gfa rl_expand.txt rl_mid.* \
       rl_anchors.tsv rl_anchors.vcf rl_anchors.err rl_fill0.tsv rl_fill0.vcf rl_fill20.tsv \
       rl_fill20.vcf rl_fill20_t4.tsv rl_fill_alone.err rl_sorted.gam rl_sorted.gam.gai \
       rl_ix_0_1.* rl_ix_20_1.* rl_ix_20_4.* \
