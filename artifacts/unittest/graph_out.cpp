@@ -76,7 +76,8 @@ TEST_CASE("A strand's steps are cut into called paths", "[graph_out][mosaic]") {
 TEST_CASE("The called paths of a strand run to the ends of the reference path", "[graph_out]") {
     // The reference 1 2 3 4 5 6; a site from 2 to 3 and one from 4 to 5.
     bdsg::HashGraph graph;
-    const path_handle_t reference = graph.create_path_handle("chr1");
+    // Named as a haplotype, so the contig its records are on is not its name.
+    const path_handle_t reference = graph.create_path_handle("CHM13#0#chr1");
     for (nid_t id = 1; id <= 6; ++id) {
         const handle_t h = graph.create_handle("A", id);
         if (id > 1) {
@@ -92,9 +93,11 @@ TEST_CASE("The called paths of a strand run to the ends of the reference path", 
         return out;
     };
 
+    const ReferencePathTable ref_paths({"CHM13#0#chr1"}, {}, {});
+
     SECTION("One path of a strand takes both ends") {
         vector<CalledPath> paths{CalledPath{"chr1", 0, 1, 1, {step(2), changed(3, "C"), step(4), step(5)}}};
-        run_to_reference_ends(graph, paths);
+        REQUIRE(run_to_reference_ends(graph, ref_paths, paths) == 0);
         REQUIRE(ids(paths[0]) == vector<nid_t>{1, 2, 3, 4, 5, 6});
         REQUIRE(paths[0].steps[2].changed);
     }
@@ -102,17 +105,22 @@ TEST_CASE("The called paths of a strand run to the ends of the reference path", 
         vector<CalledPath> paths{CalledPath{"chr1", 0, 1, 1, {step(2), step(3)}},
                                  CalledPath{"chr1", 1, 1, 1, {step(2), step(3)}},
                                  CalledPath{"chr1", 0, 9, 9, {step(4), step(5)}}};
-        run_to_reference_ends(graph, paths);
+        REQUIRE(run_to_reference_ends(graph, ref_paths, paths) == 0);
         REQUIRE(ids(paths[0]) == vector<nid_t>{1, 2, 3});
         REQUIRE(ids(paths[1]) == vector<nid_t>{1, 2, 3, 4, 5, 6});
         REQUIRE(ids(paths[2]) == vector<nid_t>{4, 5, 6});
     }
-    SECTION("A path end off the reference, or backward on it, is left alone") {
+    SECTION("A path end off the reference, or backward on it, is left alone and counted") {
         vector<CalledPath> paths{CalledPath{"chr1", 0, 1, 1, {step(5, true), step(4, true)}},
                                  CalledPath{"chr2", 0, 1, 1, {step(2), step(3)}}};
-        run_to_reference_ends(graph, paths);
+        REQUIRE(run_to_reference_ends(graph, ref_paths, paths) == 4);
         REQUIRE(ids(paths[0]) == vector<nid_t>{5, 4});
         REQUIRE(ids(paths[1]) == vector<nid_t>{2, 3});
+    }
+    SECTION("Where the contig has no reference path, both ends are left alone and counted") {
+        vector<CalledPath> paths{CalledPath{"chr1", 0, 1, 1, {step(2), step(3)}}};
+        REQUIRE(run_to_reference_ends(graph, ReferencePathTable({"chr1"}, {}, {}), paths) == 2);
+        REQUIRE(ids(paths[0]) == vector<nid_t>{2, 3});
     }
 }
 

@@ -1375,8 +1375,11 @@ site. The VCF's `PS` says which stretches belong together. A walk is cut:
 The part of a walk with no phased top-level site is in no path. The mosaic runs from a contig's
 first top-level site to its last, and the strands are the reference beyond them: the first path
 of each strand of a contig takes the steps of the contig's reference path before it, and the last
-path the steps after it, so the strands reach both ends of the reference. A path end whose node
-the reference path does not visit once, forward, is left where it is.
+path the steps after it, so the strands reach both ends of the reference. The contig's reference
+path is the `-p` path whose records are on it, so `CHM13#0#chr20` for `chr20`. A path end whose
+node the reference path does not visit once, forward, or of a contig with no single such path, is
+left where it is, and the run reports the number of such ends as
+`[vg call] graph-out: N called path ends not run to the end of the reference path`.
 
 **The GAF** (BGZF) has every record of `--gaf-reads`, in order. A read has a strand where the sum of
 its strand log-odds over its sites (see [read phasing](#from-the-reads)), in one phase set, is not

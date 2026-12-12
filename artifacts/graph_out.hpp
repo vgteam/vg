@@ -24,6 +24,7 @@
 #include "../src/handle.hpp"
 #include "materialized_site.hpp"
 #include "mosaic_writer.hpp"
+#include "reference_path_table.hpp"
 
 namespace vg::multipass {
 
@@ -190,13 +191,18 @@ string bases_between_bounds(const vector<string>& steps, const string& start_nod
  * Run the called paths of each strand of each contig to the two ends of the contig's reference
  * path: the first path of the strand takes the reference's steps before its first step, and the
  * last takes those after its last step. The strand is the reference there, before the contig's
- * first top-level site and after its last. A path end is left alone where its step is not on the
- * reference path once, forward, or where `paths` names a contig that is not a path of `graph`.
+ * first top-level site and after its last. A contig's reference path is the path of `ref_paths`
+ * whose records are on the contig (`record_contig`), so `CHM13#0#chr1` for `chr1`. A path end is
+ * left alone where its step is not on the reference path once, forward, or where the contig has
+ * no reference path in `graph` or more than one.
  *
  * The paths of a strand of a contig must be in `paths` in reference order, as the mosaic gives
  * them.
+ *
+ * @return The number of path ends left alone.
  */
-void run_to_reference_ends(const PathHandleGraph& graph, vector<CalledPath>& paths);
+size_t run_to_reference_ends(const PathHandleGraph& graph, const ReferencePathTable& ref_paths,
+                             vector<CalledPath>& paths);
 
 /// What each strand spells across one top-level site, or one run of flat records, between its
 /// start and end bound nodes (see `bases_between_bounds`), as the splicer spells it before the

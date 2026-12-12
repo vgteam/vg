@@ -18,6 +18,7 @@
 
 #include "../src/alignment.hpp"
 #include "../src/utility.hpp"
+#include "vcf_record.hpp"
 
 namespace vg::multipass {
 
@@ -787,19 +788,31 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
     return counts;
 }
 
-void run_to_reference_ends(const PathHandleGraph& graph, vector<CalledPath>& paths) {
+size_t run_to_reference_ends(const PathHandleGraph& graph, const ReferencePathTable& ref_paths,
+                             vector<CalledPath>& paths) {
+    // The reference paths of each contig, named as the records name it.
+    map<string, vector<path_handle_t>> references;
+    graph.for_each_path_handle([&](const path_handle_t& path) {
+        const string name = graph.get_path_name(path);
+        if (ref_paths.contains(name)) {
+            references[record_contig(name).first].push_back(path);
+        }
+    });
     // The first and the last path of each strand of each contig.
     map<pair<string, int>, pair<size_t, size_t>> ends;
     for (size_t k = 0; k < paths.size(); ++k) {
         auto [found, added] = ends.try_emplace(make_pair(paths[k].contig, paths[k].strand), k, k);
         found->second.second = k;
     }
+    size_t not_extended = 0;
     for (const auto& [contig_strand, first_last] : ends) {
-        const string& contig = contig_strand.first;
-        if (!graph.has_path(contig)) {
+        const auto found = references.find(contig_strand.first);
+        if (found == references.end() || found->second.size() != 1) {
+            // No reference path, or more than one, so no single pair of ends.
+            not_extended += 2;
             continue;
         }
-        const path_handle_t reference = graph.get_path_handle(contig);
+        const path_handle_t reference = found->second.front();
         // The step of the reference path on the node of a path's step, where the reference visits
         // the node once and the path visits it forward.
         auto reference_step = [&](const CalledPath::Step& step) -> optional<step_handle_t> {
@@ -832,6 +845,8 @@ void run_to_reference_ends(const PathHandleGraph& graph, vector<CalledPath>& pat
                 before.push_back(as_step(on));
             }
             first.steps.insert(first.steps.begin(), before.begin(), before.end());
+        } else {
+            ++not_extended;
         }
         CalledPath& last = paths[first_last.second];
         if (const optional<step_handle_t> at = reference_step(last.steps.back())) {
@@ -839,8 +854,11 @@ void run_to_reference_ends(const PathHandleGraph& graph, vector<CalledPath>& pat
                  on = graph.get_next_step(on)) {
                 last.steps.push_back(as_step(on));
             }
+        } else {
+            ++not_extended;
         }
     }
+    return not_extended;
 }
 
 string bases_between_bounds(const vector<string>& steps, const string& start_node,

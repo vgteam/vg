@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 232
+plan tests 234
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -333,6 +333,22 @@ is "$(awk -F'\t' '$1 == "W" && $2 == "SAMPLE.vgcall" {w = $7; f = w; sub(/^[<>]/
                                                        n = split(w, s, /[<>]/); print f, s[n]}' rl_mid.gfa | sort -u)" \
    "$ref_ends" "the called paths run to both ends of the reference path"
 is "$(grep -c 'graph-out check: .* 0 FAILED' rl_mid.err)" "1" "and the output check passes"
+# The same graph with its reference path named as a haplotype, CHM13#0#x, whose records are on
+# contig x: the called paths still run to both ends of it.
+vg convert -f rl_mid.giraffe.gbz | awk -F'\t' -v OFS='\t' '$1 == "S" {len[$2] = length($3)}
+    $1 == "H" && $2 == "VN:Z:1.1" {$3 = "RS:Z:CHM13"}
+    $1 == "P" && $2 == "x" {n = split($3, s, ","); w = ""; b = 0
+        for (i = 1; i <= n; i++) {id = substr(s[i], 1, length(s[i]) - 1)
+            w = w (s[i] ~ /\+$/ ? ">" : "<") id; b += len[id]}
+        $0 = "W\tCHM13\t0\tx\t0\t" b "\t" w}
+    {print}' > rl_ren.gfa
+vg gbwt -G rl_ren.gfa --gbz-format -g rl_ren.gbz 2>/dev/null
+vg call rl_ren.gbz -p 'CHM13#0#x' --read-likelihood --gam rl_mid.gam --phased -t 1 \
+    --graph-out rl_ren.out.gfa --graph-out-uncompressed > /dev/null 2> rl_ren.err
+is "$(awk -F'\t' '$1 == "W" && $2 == "SAMPLE.vgcall" {w = $7; f = w; sub(/^[<>]/, "", f); sub(/[<>].*/, "", f);
+                                                       n = split(w, s, /[<>]/); print f, s[n]}' rl_ren.out.gfa | sort -u)" \
+   "$ref_ends" "the called paths run to both ends of a reference path not named as its contig"
+is "$(grep -c 'not run to the end of the reference path' rl_ren.err)" "0" "and no path end is reported left short"
 vg call x.gbz --read-likelihood --gam sim.gam --anchors-out rl_anchors.tsv -t 1 \
     > rl_anchors.vcf 2> rl_anchors.err
 is "$?" "0" "--anchors-out produces output"
@@ -447,7 +463,7 @@ rm -f x.vg x.gbz x.gbwt sim.gam x.pack call.vcf callg.vcf callz.vcf callg.6 call
       rl_default.vcf rl_nopanel.gbz rl_nopanel.vcf rl_nopanel_bad.gbz rl_nopanel_bad.err rl_marks_bad.err \
       rl_nopanel.marks rl_nopanel_marks.vcf \
       rl_nopanel_span.gbz rl_nopanel_span.vcf rl_nopanel_ploidy.bed rl_nopanel_ploidy.vcf \
-      rl_mosaic.tsv rl_paths.gaf rl_graph.gfa rl_expand.txt rl_mid.* \
+      rl_mosaic.tsv rl_paths.gaf rl_graph.gfa rl_expand.txt rl_mid.* rl_ren.* \
       rl_anchors.tsv rl_anchors.vcf rl_anchors.err rl_fill0.tsv rl_fill0.vcf rl_fill20.tsv \
       rl_fill20.vcf rl_fill20_t4.tsv rl_fill_alone.err rl_sorted.gam rl_sorted.gam.gai \
       rl_ix_0_1.* rl_ix_20_1.* rl_ix_20_4.* \

@@ -1682,10 +1682,16 @@ void MultiPassCaller::write_graph_out() {
     // The mosaic runs from the first top-level site to the last; the strands are the reference
     // beyond them.
     vector<CalledPath>& paths = mosaic_writer.called_paths();
-    run_to_reference_ends(graph, paths);
+    const size_t not_extended = run_to_reference_ends(graph, ref_paths, paths);
     OutputGraph out(graph, paths, graph_out.split);
     cerr << "[vg call] graph-out: " << paths.size() << " called paths, " << out.new_nodes()
          << " new nodes, " << out.split_nodes() << " nodes split" << endl;
+    if (not_extended > 0) {
+        // A strand's first or last path ends on a node the reference path does not visit once,
+        // forward, or its contig has no single reference path, so it stops short of the end.
+        cerr << "[vg call] graph-out: " << not_extended
+             << " called path ends not run to the end of the reference path" << endl;
+    }
     const bool check = graph_out.check;
     size_t compared = 0;
     const vector<string> failures =
