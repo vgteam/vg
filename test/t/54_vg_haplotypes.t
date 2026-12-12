@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 138
+plan tests 139
 
 # The test graph consists of two subgraphs of the HPRC Minigraph-Cactus v1.1 graph:
 # - GRCh38#chr6:31498145-31511124 (micb)
@@ -63,6 +63,14 @@ is $? 0 "sampling banning every panel sample"
 is "$(vg gbwt -Z ban_panel.gbz --tags | awk '$1 == "reference_only" {print $2}')" \
     "$(vg paths -E -x ban_panel.gbz | grep -v '^recombination' | LC_ALL=C sort | awk '{printf "%s%s:0-%s", (NR > 1 ? "," : ""), $1, $2}')" \
     "every reference path is reference-only over its whole length"
+BAN_ALL_BUT_ONE=$(vg gbwt -Z full.gbz -S --list-names | grep -v -e CHM13 -e GRCh38 -e HG00621 | sed 's/^/--ban-sample /')
+vg haplotypes -i full.hapl -k haplotype-sampling/HG003.kff --include-reference --diploid-sampling \
+    $BAN_ALL_BUT_ONE -g one_panel.gbz full.gbz
+vg haplotypes -i full.hapl -k haplotype-sampling/HG003.kff --include-reference --diploid-sampling \
+    --extra-fragments --badness 0.01 $BAN_ALL_BUT_ONE -g one_panel_extra.gbz full.gbz
+is "$(vg gbwt -Z one_panel.gbz --tags | grep -c '^reference_only'):$(vg gbwt -Z one_panel_extra.gbz --tags | grep -c '^reference_only')" "1:0" \
+    "extra fragments from the panel make subchains not reference-only"
+rm -f one_panel.gbz one_panel_extra.gbz
 
 # A panel haplotype (A) identical to the reference and another (B) differing by N bases
 printf 'H\tVN:Z:1.1\tRS:Z:CHM13\n' > refonly.gfa

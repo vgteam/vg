@@ -251,7 +251,8 @@ public:
     /// GBWT tag in the output listing the intervals where the sampled graph
     /// carries only reference sequence and no panel haplotype has that sequence
     /// across the interval. An interval comes from a subchain, or a chain
-    /// sampled as full haplotypes, where every selected sequence is spelled by
+    /// sampled as full haplotypes, where every selected sequence (extra
+    /// fragments included) is spelled by
     /// reference paths only: no path that is neither a named path nor from a
     /// banned sample follows the same walk. The value is comma-separated
     /// `path:start-end` entries, semiopen offsets on each included reference

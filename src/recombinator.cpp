@@ -3191,8 +3191,11 @@ Recombinator::Statistics Recombinator::generate_haplotypes(const Haplotypes::Top
                      << " with score " << selected_haplotypes[i].second << endl;
             }
 #endif
+            // Sequences written to the output in this subchain, extra fragments included.
+            std::vector<size_t> extended;
             if (parameters.diploid_sampling && selected_haplotypes.size() > 2) {
                 for (size_t i = 2; i < selected_haplotypes.size(); i++) {
+                    extended.push_back(selected_haplotypes[i].first);
                     gbwt::size_type sequence_id = subchain.sequences[selected_haplotypes[i].first].first;
                     gbwt::edge_type start;
                     if (subchain.has_start()) {
@@ -3245,7 +3248,6 @@ Recombinator::Statistics Recombinator::generate_haplotypes(const Haplotypes::Top
             // share a cache of the GBWT records of the subchain.
             gbwt::CachedGBWT cache(this->gbz.index);
             bool is_last_subchain = (subchain_id + 1 == chain.subchains.size());
-            std::vector<size_t> extended;
             for (size_t haplotype = 0; haplotype < haplotypes.size(); haplotype++) {
                 size_t selected = haplotype_to_selected[haplotype];
                 size_t seq_offset = selected_haplotypes[selected].first;
