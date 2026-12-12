@@ -809,8 +809,8 @@ TEST_CASE("A snarl the reads of a strand assemble to an insertion is filed with 
         optional<string> missing() const override {
             return std::nullopt;
         }
-        Contigs assemble(const string&, const string&, int, bool haplotypes,
-                         size_t) const override {
+        Contigs assemble(const string&, const string&, int, bool haplotypes, size_t,
+                         const std::atomic<bool>*) const override {
             ++runs;
             Contigs made;
             (haplotypes ? made.haplotypes[0] : made.primary).emplace_back("ctg1", contig);

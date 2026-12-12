@@ -668,6 +668,42 @@ TEST_CASE("Read phasing joins both flanks of an assembled site through it", "[as
     }
 }
 
+TEST_CASE("A stretch of reference is the path's bases from the first of some nodes to the last",
+          "[assembly_proposer]") {
+    // A path through nodes 1 to 5, of 1 to 5 bases, and node 6 beside it, from node 2 to node 4.
+    bdsg::HashGraph graph;
+    vector<handle_t> on_path;
+    for (const string bases : {"A", "CC", "GGG", "TTTT", "AAAAA"}) {
+        on_path.push_back(graph.create_handle(bases));
+    }
+    const handle_t beside = graph.create_handle("CCCCCC");
+    const path_handle_t path = graph.create_path_handle("ref");
+    for (size_t i = 0; i < on_path.size(); ++i) {
+        if (i > 0) {
+            graph.create_edge(on_path[i - 1], on_path[i]);
+        }
+        graph.append_step(path, on_path[i]);
+    }
+    graph.create_edge(on_path[1], beside);
+    graph.create_edge(beside, on_path[3]);
+    const bdsg::PositionOverlay positioned(&graph);
+    const path_handle_t ref = positioned.get_path_handle("ref");
+    auto stretch = [&](const unordered_set<nid_t>& nodes) {
+        return multipass::reference_stretch(positioned, ref, nodes);
+    };
+
+    SECTION("the path's nodes between the first and the last count, and a node off the path adds nothing") {
+        REQUIRE(stretch({2, 4, 6}) == "CCGGGTTTT");
+    }
+    SECTION("one node of the path is its own bases") {
+        REQUIRE(stretch({3}) == "GGG");
+    }
+    SECTION("nodes the path does not visit make no stretch") {
+        REQUIRE(stretch({6}).empty());
+        REQUIRE(stretch({}).empty());
+    }
+}
+
 TEST_CASE("An assembly's genome size is its bases over the coverage of the copies its reads cover",
           "[assembly_proposer]") {
     // 44x over both copies: a diploid region's 4.4 Mb of reads cover 100 kb.
@@ -703,7 +739,7 @@ TEST_CASE("hifiasm is given a genome size in kilobases, and none where it is 0",
     const FirstOnPath stand_in(bin);
     const string directory = temp_file::create_directory();
     auto arguments = [&directory](size_t genome_size) {
-        multipass::HifiasmAssembler().assemble(directory, "reads.fq", 4, true, genome_size);
+        multipass::HifiasmAssembler().assemble(directory, "reads.fq", 4, true, genome_size, nullptr);
         ifstream written(directory + "/arguments.txt");
         vector<string> lines;
         for (string line; getline(written, line);) {
@@ -718,6 +754,28 @@ TEST_CASE("hifiasm is given a genome size in kilobases, and none where it is 0",
     temp_file::remove(bin);
 }
 
-}
+TEST_CASE("A hifiasm run is well under way once its log says its first round of read correction "
+          "ended", "[assembly_proposer]") {
+    const string directory = temp_file::create_directory();
+    const multipass::HifiasmAssembler hifiasm;
+    SECTION("A run with no log yet is not") {
+        REQUIRE(!hifiasm.well_under_way(directory));
+    }
+    SECTION("A run still in its first round is not") {
+        ofstream(directory + "/hifiasm.log")
+            << "[M::ha_analyze_count] lowest: count[5] = 0\n"
+            << "[M::ha_pt_gen::12.564*3.28] ==> counted 1234 distinct minimizer k-mers\n";
+        REQUIRE(!hifiasm.well_under_way(directory));
+    }
+    SECTION("A run whose first round ended is") {
+        ofstream(directory + "/hifiasm.log")
+            << "[M::ha_analyze_count] lowest: count[5] = 0\n"
+            << "[M::ha_assemble::12.564*3.28@0.216GB] ==> corrected reads for round 1\n"
+            << "[M::ha_assemble] # bases: 29682035; # corrected bases: 130244\n";
+        REQUIRE(hifiasm.well_under_way(directory));
+    }
+    temp_file::remove(directory);
 }
 
+}
+}

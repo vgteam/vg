@@ -2,7 +2,6 @@
 #include <chrono>
 #include <thread>
 #include <tuple>
-#include <set>
 #include <deque>
 #include <system_error>
 #include <mutex>
@@ -32,6 +31,7 @@
 #include "external_program.hpp"
 #include "proposal_step.hpp"
 #include "read_strand_table.hpp"
+#include "repeat_content.hpp"
 #include "../src/utility.hpp"
 
 namespace vg::multipass {
@@ -104,7 +104,8 @@ struct AssemblyProposer::Window {
 };
 
 struct AssemblyProposer::Assembly {
-    /// The directory it runs in, and its contigs or why it failed.
+    /// The directory it runs in, and its contigs or why it failed. A copy of its run moved to the
+    /// lane runs in `lane` under it.
     string directory;
     ReadAssembler::Contigs result;
     /// The strand whose reads it assembles, or none where it assembles all of a unit's.
@@ -426,6 +427,43 @@ optional<string> HifiasmAssembler::missing() const {
     return string(program) + " on PATH";
 }
 
+bool HifiasmAssembler::well_under_way(const string& directory) const {
+    // hifiasm writes "==> corrected reads for round 1" to its log as its first round of read
+    // correction ends.
+    ifstream log(directory + "/hifiasm.log");
+    string line;
+    while (getline(log, line)) {
+        if (line.find("corrected reads for round 1") != string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+AssemblerDatasheet HifiasmAssembler::datasheet() const {
+    // Fitted to the runs of hifiasm 0.25.0-r726 on the 247 read sets of a whole-genome call of HG002
+    // (ONT reads at 44x) on CHM13, given no genome size. On the 199 read sets whose stretch of CHM13
+    // was known, a least-squares fit gives log CPU time = c + 1.24 log(read bases) + log(11) x (the
+    // repeated share of the stretch), with leave-one-out R2 0.86. It ranks the costly read sets
+    // apart from the rest, but cannot tell the costliest among them: chr19's centromere took two
+    // thirds of hifiasm's CPU time and was eleventh by predicted cost. 27 read sets had 1 Mb or more
+    // of high-copy bases in their stretch (the least of them 1.16 Mb; of the rest, the most had
+    // 0.24 Mb), and the 23 costliest read sets were among them. chr19's and chr11's centromeres and
+    // the long arm of chrY were the three costliest, and each of the other 24 took 8 CPU hours or
+    // less. A read set of 50 Mb of reads (100 MB of FASTQ) or less took half a minute at the median
+    // on four threads, and five minutes at the most.
+    static_assert(RepeatContent::kmer_length == 31 && RepeatContent::minimizer_window == 50
+                      && RepeatContent::repeated_places == 10
+                      && RepeatContent::high_copy_places == 100,
+                  "hifiasm's numbers were fitted to repeat content measured with these settings");
+    return AssemblerDatasheet{.cost_size_power = 1.24,
+                              .cost_repeat_factor = 11.0,
+                              .far_more_high_copy_bases = 1e6,
+                              .lane_after = std::chrono::minutes(10),
+                              .short_run_bases = 50e6,
+                              .short_run_wait = std::chrono::minutes(5)};
+}
+
 size_t assembly_genome_size(size_t bases, double coverage, int copies) {
     if (!(coverage > 0.0) || copies < 2) {
         return 0;
@@ -435,8 +473,8 @@ size_t assembly_genome_size(size_t bases, double coverage, int copies) {
 }
 
 ReadAssembler::Contigs HifiasmAssembler::assemble(const string& directory, const string& reads,
-                                                  int threads, bool haplotypes,
-                                                  size_t genome_size) const {
+                                                  int threads, bool haplotypes, size_t genome_size,
+                                                  const std::atomic<bool>* stop) const {
     Contigs contigs;
     vector<string> arguments = {program, "--ont", "-t", std::to_string(threads), "-f0"};
     if (genome_size > 0) {
@@ -450,9 +488,11 @@ ReadAssembler::Contigs HifiasmAssembler::assemble(const string& directory, const
     arguments.insert(arguments.end(), {"-o", "asm", reads});
     const ExternalProgramResult ran = run_program(ExternalProgram{
         .arguments = arguments,
-        .directory = directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log"});
+        .directory = directory, .stdout_file = "hifiasm.out", .stderr_file = "hifiasm.log",
+        .stop = stop});
     if (!ran.ok()) {
         contigs.error = ran.error;
+        contigs.stopped = ran.stopped;
         return contigs;
     }
     if (haplotypes) {
@@ -462,6 +502,40 @@ ReadAssembler::Contigs HifiasmAssembler::assemble(const string& directory, const
         contigs.primary = gfa_contigs(directory + "/asm.bp.p_ctg.gfa");
     }
     return contigs;
+}
+
+string reference_stretch(const PathPositionHandleGraph& graph, path_handle_t path,
+                         const unordered_set<nid_t>& nodes) {
+    // The first and the last step of the path on the nodes, each with where it starts on the path.
+    optional<pair<size_t, step_handle_t>> first;
+    optional<pair<size_t, step_handle_t>> last;
+    for (const nid_t id : nodes) {
+        graph.for_each_step_on_handle(graph.get_handle(id), [&](const step_handle_t& step) {
+            if (graph.get_path_handle_of_step(step) != path) {
+                return true;
+            }
+            const size_t start = graph.get_position_of_step(step);
+            if (!first || start < first->first) {
+                first.emplace(start, step);
+            }
+            if (!last || start > last->first) {
+                last.emplace(start, step);
+            }
+            return false;
+        });
+    }
+    string bases;
+    if (!first) {
+        return bases;
+    }
+    for (step_handle_t step = first->second; step != graph.path_end(path);
+         step = graph.get_next_step(step)) {
+        bases += graph.get_sequence(graph.get_handle_of_step(step));
+        if (step == last->second) {
+            break;
+        }
+    }
+    return bases;
 }
 
 /// Put `counts`' counts of strands (alleles, kept, dropped, refused, realign_failed) back to
@@ -1276,6 +1350,399 @@ static void run_on_kept_threads(size_t count, const function<void()>& work) {
     kept->changed.wait(lock, []() { return kept->running == 0; });
 }
 
+/// Return the report line on a run of an assembly that `job` starts, of the unit named
+/// `unit_name` with `footprint`.
+static string assembly_start_line(const string& unit_name, const AssemblyJobDispatcher::Job& job,
+                                  const WindowFootprint& footprint) {
+    const bool moved = job.kind == AssemblyJobDispatcher::Job::Kind::move_to_lane;
+    std::ostringstream line;
+    line << "[vg call] assembly unit " << unit_name
+         << (moved ? ": moved to the lane, on " : ": assembled on ") << job.threads << " threads";
+    if (moved) {
+        line << ", its run off the lane stopped";
+    } else if (job.lane) {
+        line << ", in the lane";
+    }
+    if (job.short_run) {
+        line << ", while a costlier assembly waits for threads";
+    }
+    line << " (reference span " << (size_t)footprint.span_bases << " bp, repeated "
+         << footprint.repeats.repeated << " bp, high-copy " << footprint.repeats.high_copy << " bp)";
+    return line.str();
+}
+
+WindowFootprint AssemblyProposer::footprint(const Parts& parts, const StagedSite& site,
+                                            const Unit& unit) const {
+    const PathPositionHandleGraph& graph = *parts.graph;
+    unordered_set<nid_t> nodes;
+    auto add = [&nodes](const optional<Window>& strand) {
+        if (strand) {
+            nodes.insert(strand->nodes.begin(), strand->nodes.end());
+        }
+    };
+    for (const array<optional<Window>, 2>& both : unit.windows) {
+        std::ranges::for_each(both, add);
+    }
+    if (unit.span) {
+        std::ranges::for_each(unit.span->windows, add);
+    }
+    WindowFootprint found;
+    for (const nid_t id : nodes) {
+        found.window_bases += (double)graph.get_length(graph.get_handle(id));
+    }
+    const string& path_name = site.reference.path_name;
+    if (graph.has_path(path_name)) {
+        const string bases = reference_stretch(graph, graph.get_path_handle(path_name), nodes);
+        found.span_bases = (double)bases.size();
+        found.repeats = RepeatContent::of(bases);
+    }
+    return found;
+}
+
+/**
+ * The crew of worker threads that runs the jobs of one call of `propose()`, in the order and on the
+ * threads that its dispatcher says.
+ *
+ * Each worker asks the dispatcher for a job, runs it with the lock let go, and then tells the
+ * dispatcher that it ended. A finish hands its runs of giraffe to the crew's queue and helps run
+ * them. It gives its threads back to the dispatcher as it first queues runs, and does not take them
+ * back. A worker runs a queued run of giraffe, on threads the dispatcher lends, before it asks for a
+ * job. Each unit's proposals and counts are kept apart and taken in the order of the units, whenever
+ * each unit ended. The units' report lines on their reads are written in the order of the units once
+ * all are written, and a finish writes its unit's other report lines as the unit ends.
+ */
+class AssemblyProposer::Crew {
+public:
+    /**
+     * Make a crew for `proposer` that runs the jobs of `units`, the units of `selected` made from
+     * `sites`, as `dispatcher` orders them. `build` makes each proposal's site.
+     */
+    Crew(const AssemblyProposer& proposer, const Parts& parts, const vector<StagedSite*>& sites,
+         const Selected& selected, const function<void(SiteProposals&)>& build,
+         const vector<Unit*>& units, AssemblyJobDispatcher&& dispatcher);
+
+    /// Run every job on `workers` worker threads, and return once every unit is finished. The
+    /// worker threads are made once and live until the process ends (`run_on_kept_threads`).
+    void run(size_t workers);
+
+    /// Add each unit's proposals to `proposed`, and what its jobs did to `counts`, in the order of
+    /// the units.
+    void take_results(vector<SiteProposals>& proposed, AssemblyCounts& counts);
+
+private:
+    using Job = AssemblyJobDispatcher::Job;
+    using Order = AssemblyJobDispatcher::Order;
+
+    /// What a job made: the bases of each assembly's reads, where it wrote a unit's reads, and the
+    /// contigs, where it ran an assembly.
+    struct JobResult {
+        vector<double> read_bases;
+        ReadAssembler::Contigs contigs;
+    };
+
+    /// What a unit's jobs made: its proposals, what its finish did, and its report lines on its
+    /// reads.
+    struct UnitResult {
+        vector<SiteProposals> proposed;
+        AssemblyCounts counts;
+        string reads_report;
+    };
+
+    /// The stop flags of a running assembly: its first run's, and its copy's, where it moved to the
+    /// lane.
+    struct StopFlags {
+        shared_ptr<std::atomic<bool>> first = make_shared<std::atomic<bool>>(false);
+        shared_ptr<std::atomic<bool>> copy;
+    };
+
+    /// A run of giraffe that a finish handed out: the run, the threads it asks for, and the count of
+    /// the finish's runs not yet ended.
+    struct QueuedRun {
+        RealignTask* task = nullptr;
+        int threads = 0;
+        size_t* left = nullptr;
+    };
+
+    /// Run queued runs of giraffe, and the jobs the dispatcher orders, until it says all are done.
+    void work();
+
+    /// Return the stop flag of the assembler run that `job` starts, or nothing for a job that runs
+    /// no assembler. A move to the lane sets the stop flag of the assembly's first run. The lock is
+    /// held.
+    shared_ptr<std::atomic<bool>> stop_flag_for(const Job& job);
+
+    /**
+     * Run `job` with the lock let go, holding `held` of the threads besides the lane's. Its
+     * assembler run, where it has one, stops once `stop` is true. A finish sets `held` to 0 as it
+     * gives its threads back.
+     *
+     * @return The bases of the reads of the unit's assemblies, where the job wrote them, and the
+     * run's contigs, where it ran an assembly.
+     */
+    JobResult run_job(const Job& job, int& held, const std::atomic<bool>* stop);
+
+    /// Tell the dispatcher that `job` ended, and keep what it made, `made`: the bases of a unit's
+    /// reads, or a run's contigs. The caller has given back the job's threads and holds the lock.
+    /// Return the report lines to write once the lock is let go, if any.
+    string job_ended(const Job& job, JobResult& made);
+
+    /// Queue `tasks`, the runs of giraffe of a finish that holds `held` threads, give the finish's
+    /// threads back to the dispatcher, and help run the queue until all of `tasks` have ended.
+    /// TODO: the rest of the finish runs on its job's threads, which the dispatcher counts as free
+    /// from then on. Should the finish take them back once its runs of giraffe end?
+    void run_giraffe(vector<RealignTask>& tasks, int& held);
+
+    /// Return whether the first queued run of giraffe can start: on the threads it asks for, or on
+    /// fewer that are free, since giraffe aligns a read the same way on any number. The lock is
+    /// held.
+    bool giraffe_can_start() const;
+
+    /// Run the first queued run of giraffe on this thread. The lock is held on entry and on return.
+    void run_first_giraffe(std::unique_lock<std::mutex>& lock);
+
+    const AssemblyProposer& proposer;
+    const Parts& parts;
+    const vector<StagedSite*>& sites;
+    const Selected& selected;
+    const function<void(SiteProposals&)>& build;
+    /// The units, by their index among the dispatcher's.
+    vector<Unit*> units;
+    /// The dispatcher that says which job starts next, and on how many threads.
+    AssemblyJobDispatcher dispatcher;
+    /// What each unit's jobs made, by unit.
+    vector<UnitResult> results;
+    /// How many units' reads are written.
+    size_t units_written = 0;
+    /// How many assemblies the written units' reads make.
+    size_t assemblies = 0;
+    /// The stop flags of each running assembly, by unit and assembly.
+    std::map<pair<size_t, int>, StopFlags> stop_flags;
+    /// The runs of giraffe handed out, in the order they were handed out.
+    std::deque<QueuedRun> queued;
+    /// Held while the dispatcher, the queue, the stop flags, the counts of units written and of
+    /// assemblies, or the units' report lines on their reads are used, and while the assemblies'
+    /// contigs are set.
+    std::mutex guard;
+    /// Signalled when a job or a run of giraffe ends, runs of giraffe are queued, or the lane
+    /// closes.
+    std::condition_variable changed;
+    /// Held while report lines are written, so that each unit's lines stay together.
+    std::mutex reporting;
+};
+
+AssemblyProposer::Crew::Crew(const AssemblyProposer& proposer, const Parts& parts,
+                             const vector<StagedSite*>& sites, const Selected& selected,
+                             const function<void(SiteProposals&)>& build,
+                             const vector<Unit*>& units, AssemblyJobDispatcher&& dispatcher)
+    : proposer(proposer), parts(parts), sites(sites), selected(selected), build(build),
+      units(units), dispatcher(std::move(dispatcher)), results(units.size()) {}
+
+void AssemblyProposer::Crew::run(size_t workers) {
+    run_on_kept_threads(workers, [this]() { work(); });
+}
+
+void AssemblyProposer::Crew::take_results(vector<SiteProposals>& proposed, AssemblyCounts& counts) {
+    counts.assemblies += assemblies;
+    for (UnitResult& result : results) {
+        counts += result.counts;
+        std::ranges::move(result.proposed, std::back_inserter(proposed));
+    }
+}
+
+void AssemblyProposer::Crew::work() {
+    std::unique_lock<std::mutex> lock(guard);
+    while (true) {
+        if (giraffe_can_start()) {
+            run_first_giraffe(lock);
+            continue;
+        }
+        const Order order = dispatcher.next(AssemblyJobDispatcher::Clock::now(), !queued.empty());
+        if (order.kind == Order::Kind::done) {
+            return;
+        }
+        if (order.kind == Order::Kind::lane_closed) {
+            changed.notify_all();
+            if (proposer.options.report) {
+                // The line is written with the lock let go, so that no other worker waits on it.
+                const int lane_threads = dispatcher.lane_threads();
+                lock.unlock();
+                {
+                    std::scoped_lock writing_lines(reporting);
+                    cerr << "[vg call] assembly: no unit left to assemble can use the lane, so its "
+                         << lane_threads << " threads go to the other jobs" << endl;
+                }
+                lock.lock();
+            }
+            continue;
+        }
+        if (order.kind == Order::Kind::wait) {
+            // A wait ends at least every half minute, to see an assembly that has run off the lane
+            // long enough to move to it.
+            changed.wait_for(lock, std::chrono::seconds(30));
+            continue;
+        }
+        const Job job = order.job;
+        const shared_ptr<std::atomic<bool>> stop = stop_flag_for(job);
+        // The report line on a run is made with the lock held, and written after it is let go.
+        string start_line;
+        if (stop && proposer.options.report) {
+            start_line = assembly_start_line(units[job.unit]->name, job, dispatcher.footprint(job.unit));
+        }
+        int held = job.held;
+        lock.unlock();
+        if (!start_line.empty()) {
+            std::scoped_lock writing_lines(reporting);
+            cerr << start_line << endl;
+        }
+        JobResult made = run_job(job, held, stop.get());
+        lock.lock();
+        dispatcher.release(job, held);
+        const string lines = job_ended(job, made);
+        changed.notify_all();
+        if (!lines.empty()) {
+            lock.unlock();
+            {
+                std::scoped_lock writing_lines(reporting);
+                cerr << lines;
+            }
+            lock.lock();
+        }
+    }
+}
+
+shared_ptr<std::atomic<bool>> AssemblyProposer::Crew::stop_flag_for(const Job& job) {
+    if (job.kind == Job::Kind::assemble) {
+        return stop_flags[{job.unit, job.assembly}].first;
+    }
+    if (job.kind == Job::Kind::move_to_lane) {
+        // The first run stops, and the copy's contigs are kept, unless the first run ends before it
+        // sees its flag.
+        StopFlags& flags = stop_flags.at({job.unit, job.assembly});
+        flags.copy = make_shared<std::atomic<bool>>(false);
+        flags.first->store(true);
+        return flags.copy;
+    }
+    return nullptr;
+}
+
+AssemblyProposer::Crew::JobResult AssemblyProposer::Crew::run_job(const Job& job, int& held,
+                                                                  const std::atomic<bool>* stop) {
+    // What the job runs on OpenMP, the placement of an allele and the indexes of an allele, takes
+    // the job's threads.
+    omp_set_num_threads(job.threads);
+    Unit& unit = *units[job.unit];
+    JobResult made;
+    if (job.kind == Job::Kind::write_reads) {
+        proposer.prepare(parts, sites, unit);
+        for (const Assembly& assembly : unit.assemblies) {
+            made.read_bases.push_back((double)assembly.bases);
+        }
+    } else if (job.kind == Job::Kind::finish) {
+        UnitResult& result = results[job.unit];
+        std::ostringstream report;
+        proposer.finish(parts, sites, unit, selected, result.proposed, build, result.counts, report,
+                        [this, &held](vector<RealignTask>& tasks) { run_giraffe(tasks, held); });
+        // The unit's windows and contigs are let go once its alleles are made.
+        unit = Unit();
+        // Each unit's report lines are written together, as the unit ends.
+        const string lines = report.str();
+        if (!lines.empty()) {
+            std::scoped_lock writing_lines(reporting);
+            cerr << lines;
+        }
+    } else {
+        // A copy moved to the lane runs in a directory of its own under the assembly's, on its
+        // reads.
+        const Assembly& assembly = unit.assemblies[job.assembly];
+        const bool copy = job.kind == Job::Kind::move_to_lane;
+        const string directory = copy ? assembly.directory + "/lane" : assembly.directory;
+        if (copy) {
+            std::error_code failed;
+            std::filesystem::create_directories(directory, failed);
+            if (failed) {
+                made.contigs.error = "could not make " + directory + ": " + failed.message();
+                return made;
+            }
+        }
+        made.contigs = proposer.assemble(assembly, directory, job.threads, stop);
+    }
+    return made;
+}
+
+string AssemblyProposer::Crew::job_ended(const Job& job, JobResult& made) {
+    Unit& unit = *units[job.unit];
+    string lines;
+    if (job.kind == Job::Kind::write_reads) {
+        dispatcher.reads_written(job.unit, made.read_bases);
+        assemblies += made.read_bases.size();
+        results[job.unit].reads_report = std::move(unit.report);
+        results[job.unit].counts.short_reads += unit.short_reads;
+        // The units' report lines on their reads are written once all are, in the order of the
+        // units.
+        if (++units_written == units.size()) {
+            for (const UnitResult& result : results) {
+                lines += result.reads_report;
+            }
+        }
+    } else if (job.kind == Job::Kind::finish) {
+        dispatcher.finish_ended(job.unit);
+    } else {
+        // The first run of the assembly to end without being stopped gives the contigs, and stops
+        // the other run where one still runs. The first run of an assembly moved to the lane can
+        // end before it sees its stop flag.
+        const AssemblyJobDispatcher::RunEnd end = dispatcher.run_ended(job, made.contigs.stopped);
+        const StopFlags& flags = stop_flags.at({job.unit, job.assembly});
+        if (end.contigs) {
+            unit.assemblies[job.assembly].result = std::move(made.contigs);
+        }
+        if (end.stop_other) {
+            (job.kind == Job::Kind::move_to_lane ? flags.first : flags.copy)->store(true);
+        }
+        if (end.last) {
+            stop_flags.erase({job.unit, job.assembly});
+        }
+    }
+    return lines;
+}
+
+void AssemblyProposer::Crew::run_giraffe(vector<RealignTask>& tasks, int& held) {
+    std::unique_lock<std::mutex> waiting(guard);
+    dispatcher.give_back(held);
+    held = 0;
+    size_t left = tasks.size();
+    for (RealignTask& task : tasks) {
+        queued.push_back(QueuedRun{&task,
+                                   std::min(dispatcher.threads(),
+                                            std::clamp((int)(task.reads / 125), assembler_threads,
+                                                       realign_threads)),
+                                   &left});
+    }
+    changed.notify_all();
+    while (left > 0) {
+        if (giraffe_can_start()) {
+            run_first_giraffe(waiting);
+        } else {
+            changed.wait(waiting);
+        }
+    }
+}
+
+bool AssemblyProposer::Crew::giraffe_can_start() const {
+    return !queued.empty() && dispatcher.can_lend(queued.front().threads);
+}
+
+void AssemblyProposer::Crew::run_first_giraffe(std::unique_lock<std::mutex>& lock) {
+    const QueuedRun one = queued.front();
+    queued.pop_front();
+    const int given = dispatcher.lend(one.threads);
+    lock.unlock();
+    one.task->run((size_t)given);
+    lock.lock();
+    dispatcher.give_back(given);
+    --*one.left;
+    changed.notify_all();
+}
+
 vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
                                                 const vector<StagedSite*>& sites,
                                                 Selection&& selection,
@@ -1284,304 +1751,33 @@ vector<SiteProposals> AssemblyProposer::propose(const Parts& parts,
     if (!selection.held) {
         return proposed;
     }
-    map<size_t, Unit>& units = selection.held->units;
     // Each unit's reads are written, assembled, and then its alleles are cut, placed and aligned,
-    // as many units at once as the threads allow.
-    vector<Unit*> to_prepare;
-    for (auto& [first, unit] : units) {
-        to_prepare.push_back(&unit);
+    // as many units at once as the threads allow, each job when and on the threads the dispatcher
+    // says.
+    vector<Unit*> units;
+    for (auto& [first, unit] : selection.held->units) {
+        units.push_back(&unit);
     }
-    const size_t unit_count = to_prepare.size();
-    const PathPositionHandleGraph& graph = *parts.graph;
-    // The bases of each unit's windows, which its reads cover about evenly, stand for the size of
-    // its reads until they are written. The reads are written the biggest window first, so that
-    // the reads that take longest to write, and the assemblies that take longest, start first.
-    vector<double> window_bases(unit_count, 0.0);
+    vector<WindowFootprint> footprints(units.size());
 #pragma omp parallel for schedule(dynamic, 1)
-    for (size_t u = 0; u < unit_count; ++u) {
-        unordered_set<nid_t> nodes;
-        for (const array<optional<Window>, 2>& both : to_prepare[u]->windows) {
-            for (const optional<Window>& strand : both) {
-                if (strand) {
-                    nodes.insert(strand->nodes.begin(), strand->nodes.end());
-                }
-            }
-        }
-        if (to_prepare[u]->span) {
-            for (const optional<Window>& across : to_prepare[u]->span->windows) {
-                if (across) {
-                    nodes.insert(across->nodes.begin(), across->nodes.end());
-                }
-            }
-        }
-        for (const nid_t id : nodes) {
-            window_bases[u] += (double)graph.get_length(graph.get_handle(id));
-        }
+    for (size_t u = 0; u < units.size(); ++u) {
+        footprints[u] = footprint(parts, *sites[units[u]->members.front()], *units[u]);
     }
-    vector<size_t> write_order(unit_count);
-    std::iota(write_order.begin(), write_order.end(), 0);
-    std::ranges::stable_sort(write_order, std::greater<>(),
-                             [&](size_t u) { return window_bases[u]; });
-    // The jobs: writing each unit's reads, on one thread, as many at once as
-    // `preparing_threads`, since each holds its unit's reads in memory; each of the unit's
-    // assemblies, which can start once its reads are written; and the unit's finish, which can
-    // start once its assemblies end. A job's weight is the square of the size of its reads: an
-    // assembly's time grows faster than its reads, and a finish aligns its unit's reads. A unit
-    // whose reads are not written yet weighs what its window bases would at the bytes of reads per
-    // window base of the units written so far.
-    struct Job {
-        /// The unit, by its index in `to_prepare`.
-        size_t unit = 0;
-        /// The unit's assembly it runs, or -1 for the unit's reads or its finish.
-        int assembly = -1;
-        /// Whether it writes the unit's reads.
-        bool writing = false;
-        int threads = 0;
-    };
-    vector<char> written(unit_count, 0);
-    vector<char> ended(unit_count, 0);
-    vector<double> unit_weight(unit_count, 0.0);
-    vector<size_t> assemblies_left(unit_count, 0);
-    vector<string> unit_reports(unit_count);
-    double written_bytes = 0.0;
-    double written_window_bases = 0.0;
-    auto weight_of = [&](size_t u) {
-        if (written[u]) {
-            return unit_weight[u];
-        }
-        const double bytes = written_window_bases > 0.0
-                                 ? window_bases[u] * written_bytes / written_window_bases
-                                 : 0.0;
-        return bytes * bytes;
-    };
-    // The weight of every unit, and of the units not yet finished.
-    auto all_weight = [&]() {
-        double total = 0.0;
-        for (size_t u = 0; u < unit_count; ++u) {
-            total += weight_of(u);
-        }
-        return total;
-    };
-    auto unended_weight = [&]() {
-        double total = 0.0;
-        for (size_t u = 0; u < unit_count; ++u) {
-            total += ended[u] ? 0.0 : weight_of(u);
-        }
-        return total;
-    };
-    // The assembler makes the same contigs on any number of threads, and giraffe the same
-    // alignments. So each assembly gets a share of the threads in proportion to its weight among
-    // all units', no fewer than `assembler_threads`, and each finish, as it starts, the same share
-    // by its weight among the units not yet finished, so that the finishes that end the step get
-    // the most.
     const int threads = std::max(omp_get_max_threads(), assembler_threads);
-    auto share = [&](double weight, double total) {
-        return total > 0.0 ? std::clamp((int)std::lround(threads * weight / total),
-                                        assembler_threads, threads)
-                           : assembler_threads;
-    };
-    // The assemblies whose reads are written, and the finishes ready to start, the largest first.
-    std::set<std::tuple<double, size_t, int>> ready_assemblies;
-    std::set<pair<double, size_t>> ready;
-    // The jobs start one at a time: the largest ready finish; otherwise the next unit's reads, while
-    // fewer than `preparing_threads` are being written; otherwise the largest assembly whose reads
-    // are written; each once its threads are free. The jobs after it wait for it, so that a job
-    // that needs many threads is not kept waiting by jobs that need few. A finish is the end of its
-    // unit's chain of jobs, so it goes first, and the runs of giraffe it hands out go before any
-    // job: it waits for them. Each unit's proposals and counts are kept apart and taken in the
-    // order of the units at the end, so they do not depend on when it ended, and the units' report
-    // lines on their reads are written once all are, in the order of the units.
-    vector<vector<SiteProposals>> unit_proposed(unit_count);
-    vector<AssemblyCounts> unit_counts(unit_count);
-    std::mutex guard;
-    std::mutex reporting;
-    std::condition_variable changed;
-    size_t next_write = 0;
-    size_t writing = 0;
-    size_t units_written = 0;
-    size_t units_ended = 0;
-    int free_threads = threads;
-    // The runs of giraffe handed out, in turn, each with its threads and the count of its
-    // finish's runs not yet ended.
-    struct Queued {
-        RealignTask* task = nullptr;
-        int threads = 0;
-        size_t* left = nullptr;
-    };
-    std::deque<Queued> queued;
-    // Whether the first run of giraffe handed out can start: on the threads it asks for, or on
-    // fewer that are free, no fewer than `assembler_threads`, since giraffe aligns a read the
-    // same way on any number.
-    auto queued_can_start = [&]() {
-        return !queued.empty()
-               && free_threads >= std::min(queued.front().threads, assembler_threads);
-    };
-    // Run the first run of giraffe handed out, on this thread. The lock is held on entry and on
-    // return.
-    auto run_queued = [&](std::unique_lock<std::mutex>& lock) {
-        const Queued one = queued.front();
-        queued.pop_front();
-        const int given = std::min(one.threads, free_threads);
-        free_threads -= given;
-        lock.unlock();
-        one.task->run((size_t)given);
-        lock.lock();
-        free_threads += given;
-        --*one.left;
-        changed.notify_all();
-    };
-    auto work = [&]() {
-        std::unique_lock<std::mutex> lock(guard);
-        while (true) {
-            if (!queued.empty()) {
-                if (queued_can_start()) {
-                    run_queued(lock);
-                } else {
-                    changed.wait(lock);
-                }
-                continue;
-            }
-            if (units_ended == unit_count) {
-                break;
-            }
-            Job job;
-            if (!ready.empty()) {
-                const size_t u = ready.begin()->second;
-                job = Job{u, -1, false,
-                          std::min(finish_threads, share(unit_weight[u], unended_weight()))};
-            } else if (next_write < unit_count && writing < (size_t)preparing_threads) {
-                job = Job{write_order[next_write], -1, true, 1};
-            } else if (!ready_assemblies.empty()) {
-                const auto& [negative, u, a] = *ready_assemblies.begin();
-                job = Job{u, a, false, share(-negative, all_weight())};
-            } else {
-                // The jobs left wait for reads being written, or for assemblies running.
-                changed.wait(lock);
-                continue;
-            }
-            if (job.threads > free_threads) {
-                changed.wait(lock);
-                continue;
-            }
-            if (job.writing) {
-                ++next_write;
-                ++writing;
-            } else if (job.assembly < 0) {
-                ready.erase(ready.begin());
-            } else {
-                ready_assemblies.erase(ready_assemblies.begin());
-            }
-            free_threads -= job.threads;
-            // The threads the job holds: a finish gives its threads to its runs of giraffe while
-            // it waits for them, and helps run them.
-            int held = job.threads;
-            auto run_tasks = [&](vector<RealignTask>& tasks) {
-                std::unique_lock<std::mutex> waiting(guard);
-                free_threads += held;
-                held = 0;
-                size_t left = tasks.size();
-                for (RealignTask& task : tasks) {
-                    queued.push_back(Queued{
-                        &task,
-                        std::min(threads, std::clamp((int)(task.reads / 125), assembler_threads,
-                                                     realign_threads)),
-                        &left});
-                }
-                changed.notify_all();
-                while (left > 0) {
-                    if (queued_can_start()) {
-                        run_queued(waiting);
-                    } else {
-                        changed.wait(waiting);
-                    }
-                }
-            };
-            lock.unlock();
-            // What the job runs on OpenMP, the placement of an allele and the indexes of an
-            // allele, takes the job's threads.
-            omp_set_num_threads(job.threads);
-            Unit& unit = *to_prepare[job.unit];
-            // The sizes of the reads of each of the unit's assemblies, once written.
-            vector<double> sizes;
-            if (job.writing) {
-                prepare(parts, sites, unit);
-                // The unit's jobs run one after another, so its counts are this job's alone.
-                unit_counts[job.unit].short_reads += unit.short_reads;
-                for (const Assembly& assembly : unit.assemblies) {
-                    double size = 0.0;
-                    std::error_code missing;
-                    for (const char* name : {"/reads.fq", "/reads.fa"}) {
-                        const uintmax_t bytes = std::filesystem::file_size(assembly.directory + name,
-                                                                           missing);
-                        if (!missing) {
-                            size = (double)bytes;
-                            break;
-                        }
-                    }
-                    sizes.push_back(size);
-                }
-            } else if (job.assembly >= 0) {
-                assemble(unit.assemblies[job.assembly], job.threads);
-            } else {
-                std::ostringstream report;
-                finish(parts, sites, unit, *selection.held, unit_proposed[job.unit], build,
-                       unit_counts[job.unit], report, run_tasks);
-                // The unit's windows and contigs are let go once its alleles are made.
-                unit = Unit();
-                // Each unit's report lines are written together, as the unit ends.
-                const string lines = report.str();
-                if (!lines.empty()) {
-                    std::scoped_lock writing_lines(reporting);
-                    cerr << lines;
-                }
-            }
-            lock.lock();
-            free_threads += held;
-            const size_t u = job.unit;
-            if (job.writing) {
-                --writing;
-                double bytes = 0.0;
-                for (size_t a = 0; a < sizes.size(); ++a) {
-                    bytes += sizes[a];
-                    unit_weight[u] += sizes[a] * sizes[a];
-                    ready_assemblies.emplace(-sizes[a] * sizes[a], u, (int)a);
-                }
-                written[u] = 1;
-                written_bytes += bytes;
-                written_window_bases += window_bases[u];
-                assemblies_left[u] = sizes.size();
-                counted.assemblies += sizes.size();
-                unit_reports[u] = std::move(unit.report);
-                if (assemblies_left[u] == 0) {
-                    ready.emplace(-unit_weight[u], u);
-                }
-                if (++units_written == unit_count) {
-                    std::scoped_lock writing_lines(reporting);
-                    for (const string& line : unit_reports) {
-                        cerr << line;
-                    }
-                }
-            } else if (job.assembly >= 0) {
-                if (--assemblies_left[u] == 0) {
-                    ready.emplace(-unit_weight[u], u);
-                }
-            } else {
-                ended[u] = 1;
-                ++units_ended;
-            }
-            changed.notify_all();
-        }
-    };
+    AssemblyJobDispatcher dispatcher(
+        footprints, options.assembler->datasheet(),
+        AssemblyJobDispatcher::Limits{.threads = threads, .least = assembler_threads,
+                                      .finish_most = finish_threads, .writers = preparing_threads},
+        [this, &units](size_t unit, int assembly) {
+            return options.assembler->well_under_way(units[unit]->assemblies[assembly].directory);
+        });
+    Crew crew(*this, parts, sites, *selection.held, build, units, std::move(dispatcher));
     // A worker runs one job at a time: as many as there are of the largest number of assemblies
     // and finishes the threads can hold at once, and of the units' reads written at once.
-    const size_t workers = std::max<size_t>(
-        1, std::min<size_t>(3 * unit_count,
-                            (size_t)(threads / assembler_threads + preparing_threads)));
-    run_on_kept_threads(workers, work);
-    for (size_t u = 0; u < to_prepare.size(); ++u) {
-        counted += unit_counts[u];
-        std::ranges::move(unit_proposed[u], std::back_inserter(proposed));
-    }
+    crew.run(std::max<size_t>(1, std::min<size_t>(3 * units.size(),
+                                                  (size_t)(threads / assembler_threads
+                                                           + preparing_threads))));
+    crew.take_results(proposed, counted);
     std::ranges::sort(proposed, {}, [](const SiteProposals& run) { return run.run.members.front(); });
     return proposed;
 }
@@ -1790,12 +1986,17 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
     }
 }
 
-void AssemblyProposer::assemble(Assembly& assembly, int threads) const {
+ReadAssembler::Contigs AssemblyProposer::assemble(const Assembly& assembly, const string& directory,
+                                                  int threads, const std::atomic<bool>* stop) const {
     const bool qualities = std::filesystem::exists(assembly.directory + "/reads.fq");
-    assembly.result = options.assembler->assemble(
-        assembly.directory, qualities ? "reads.fq" : "reads.fa", threads,
-        !assembly.strand.has_value(),
-        assembly_genome_size(assembly.bases, options.coverage, assembly.copies));
+    const string reads = qualities ? "reads.fq" : "reads.fa";
+    // A copy runs in a directory of its own, so it is given the path of the assembly's reads.
+    const string path = directory == assembly.directory
+                            ? reads
+                            : std::filesystem::absolute(assembly.directory + "/" + reads).string();
+    return options.assembler->assemble(
+        directory, path, threads, !assembly.strand.has_value(),
+        assembly_genome_size(assembly.bases, options.coverage, assembly.copies), stop);
 }
 
 vector<Alignment> AssemblyProposer::region_of(const Parts& parts,

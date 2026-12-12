@@ -7,6 +7,7 @@
  */
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <functional>
 #include <iostream>
@@ -22,6 +23,7 @@
 #include "allele_proposal.hpp"
 #include "allele_realign.hpp"
 #include "allele_splicer.hpp"
+#include "assembly_job_dispatcher.hpp"
 #include "contig_scaffold.hpp"
 #include "external_program.hpp"
 #include "proposal_parts.hpp"
@@ -34,7 +36,9 @@ using namespace std;
 /**
  * An assembler of a unit's reads, for the assembly proposer.
  *
- * It is given a directory holding a file of reads, and assembles them there.
+ * It is given a directory holding a file of reads, and assembles them there. It makes the same
+ * contigs from the same reads on any number of threads, so the proposer may give a run any share
+ * of the threads, and start a copy of a run on more.
  */
 class ReadAssembler {
 public:
@@ -49,6 +53,8 @@ public:
         vector<pair<string, string>> primary;
         /// Empty where the assembler ran, and otherwise what went wrong.
         string error;
+        /// Whether the assembler was ended because its stop flag became true.
+        bool stopped = false;
     };
 
     /// Return what the assembler needs to run and cannot find, or nothing where it has all.
@@ -59,10 +65,25 @@ public:
      * Give the contigs of the two haplotypes where `haplotypes`, and the primary contigs
      * otherwise. It is called from several threads at once, each in a directory of its own.
      * Where `genome_size` is not 0, it is the size of the genome the reads cover, which tells the
-     * assembler the reads' coverage.
+     * assembler the reads' coverage. Where `stop` points to a flag, the assembler is ended as soon
+     * as the flag becomes true, and the contigs say it was stopped. Only the program the assembler
+     * starts is ended, so a program on PATH that starts the real assembler must replace itself
+     * with it.
      */
     virtual Contigs assemble(const string& directory, const string& reads, int threads,
-                             bool haplotypes, size_t genome_size) const = 0;
+                             bool haplotypes, size_t genome_size,
+                             const std::atomic<bool>* stop) const = 0;
+
+    /**
+     * Return whether the assembler's run in `directory`, which may still be going, has done a
+     * quarter or more of its work. Such a run is left where it is, since a copy would start too far
+     * behind it. Return false where the assembler cannot tell. It is asked with the proposer's lock
+     * held, so it must answer quickly.
+     */
+    virtual bool well_under_way(const string& directory) const { return false; }
+
+    /// Return the assembler's datasheet, which the proposer plans its runs by.
+    virtual AssemblerDatasheet datasheet() const { return {}; }
 };
 
 /// The assembler hifiasm, found on PATH, run on ONT reads. Its haplotype contigs are those of
@@ -75,7 +96,16 @@ public:
     optional<string> missing() const override;
 
     Contigs assemble(const string& directory, const string& reads, int threads,
-                     bool haplotypes, size_t genome_size) const override;
+                     bool haplotypes, size_t genome_size,
+                     const std::atomic<bool>* stop) const override;
+
+    /// Return whether the run's log, `hifiasm.log`, says that the first of its three rounds of read
+    /// correction has ended. In runs of an hour or more, that is a quarter to half of the way
+    /// through.
+    bool well_under_way(const string& directory) const override;
+
+    /// Return its datasheet, fitted to its runs on the read sets of a whole-genome call.
+    AssemblerDatasheet datasheet() const override;
 };
 
 /// Return the genome size to give the assembler for reads of `bases` bases that cover `copies`
@@ -87,6 +117,13 @@ public:
 /// multi-copy sequence such as chrY's ampliconic arrays, whose reads then cannot find their
 /// overlaps. Left to itself on such reads, hifiasm takes a higher coverage, which keeps them.
 size_t assembly_genome_size(size_t bases, double coverage, int copies);
+
+/// Return the bases of `path` from its first step on any of `nodes` to its last, inclusive: the
+/// stretch of reference those nodes span, nodes the path visits between them included. Return no
+/// bases where the path visits none of `nodes`. Where the path visits a node more than once, one
+/// of its visits is taken.
+string reference_stretch(const PathPositionHandleGraph& graph, path_handle_t path,
+                         const unordered_set<nid_t>& nodes);
 
 /// The settings of the assembly proposer.
 struct AssemblyOptions {
@@ -411,15 +448,16 @@ void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
  *
  * Writing each unit's reads, the units' assemblies, and each unit's finish (its alleles built,
  * placed and kept, and its region's reads realigned) run as jobs, as many at once as the threads
- * allow: the units' reads are written a few units at once, the biggest window first, a unit is
- * assembled as soon as its reads are written, and finished as soon as its own assemblies end,
- * while other units are written, assembled or finished. Each assembly and finish runs on a share
- * of the threads by the square of the size of its reads, and a finish hands its reads'
- * realignment out as runs of giraffe that free threads take. A finish then makes its sites, with the caller's `build`, while other units run;
- * read consensus makes its sites on many threads at once in the same way. The assembler makes
- * the same contigs on any number of threads, and giraffe the same alignments, a site is
- * genotyped from its own reads whenever it is made, and the proposals are taken in the order of
- * the sites, so what is proposed does not depend on how the jobs ran.
+ * allow: a unit is assembled as soon as its reads are written, and finished as soon as its own
+ * assemblies end, while other units are written, assembled or finished. `AssemblyJobDispatcher`
+ * says which job starts next and on how many threads, planning the assembler's runs by its
+ * datasheet (`ReadAssembler::datasheet`), and a crew of worker threads runs the jobs. A finish
+ * hands its reads' realignment out as runs of giraffe that free threads take. A finish then makes
+ * its sites, with the caller's `build`, while other units run; read consensus makes its sites on
+ * many threads at once in the same way. The assembler makes the same contigs on any number of
+ * threads, and giraffe the same alignments, a site is genotyped from its own reads whenever it is
+ * made, and the proposals are taken in the order of the sites, so what is proposed does not depend
+ * on how the jobs ran.
  */
 class AssemblyProposer {
 public:
@@ -485,6 +523,8 @@ private:
     struct Span;
     /// A site or run given to the scaffolder, and what it made of it.
     struct Scaffolding;
+    /// The crew of worker threads that runs the jobs of one call of `propose()`.
+    class Crew;
 
     /// Keep in `selected` the top-level sites `top_level`, their bounds, the sites with no phase
     /// or call, the edit sites, and the bounds of the sites of its units.
@@ -551,12 +591,19 @@ private:
     double share_at(const Parts& parts, const AlleleSplicer& splicer, const StagedSite& site,
                     double (&shares)[2]) const;
 
+    /// Return the footprint on the reference of `unit`'s windows, whose sites are on the reference
+    /// path of `site`, its first, with the repeat content of the stretch of that path the windows
+    /// span. It changes nothing, so the units' footprints can be found at once.
+    WindowFootprint footprint(const Parts& parts, const StagedSite& site, const Unit& unit) const;
+
     /// Write the reads of `unit` to a directory of its own. It changes nothing but `unit`, so the
     /// units can be prepared at once.
     void prepare(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit) const;
 
-    /// Assemble the reads of `assembly`, one of a unit's, in its directory, on `threads` threads.
-    void assemble(Assembly& assembly, int threads) const;
+    /// Assemble the reads of `assembly`, one of a unit's, in `directory`, on `threads` threads,
+    /// and return its contigs; where `stop` is set, the assembler ends as soon as it becomes true.
+    ReadAssembler::Contigs assemble(const Assembly& assembly, const string& directory, int threads,
+                                    const std::atomic<bool>* stop) const;
 
     /// Build each site strand's allele of `unit` from its assembly, place it, keep it where it
     /// has a large indel, and align the region's reads to the site's kept alleles, with
