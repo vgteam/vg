@@ -504,12 +504,17 @@ using transition_iterator = std::function<void(const VectorView<Anchor>& to_chai
  *
  * Enumerates transitions under the max graph lookback bases, and filters them
  * by the max read lookback bases.
+ *
+ * If max_predecessors is not 0, each seed looks at sources nearest first in
+ * the graph and stops after that many in a row give it no transition with a
+ * smaller indel than the best so far.
  */
 transition_iterator zip_tree_transition_iterator(const std::vector<SnarlDistanceIndexClusterer::Seed>& seeds,
                                                  const ZipCodeTree& zip_code_tree,
                                                  size_t max_graph_lookback_bases,
                                                  size_t max_read_lookback_bases,
-                                                 bool alllow_overlaps);
+                                                 bool alllow_overlaps,
+                                                 size_t max_predecessors = 0);
 
 /**
  * Walk through the ziptree from left to right to find all seeds,
@@ -532,7 +537,8 @@ void generate_zip_tree_transitions(
     const std::vector<size_t>& seed_to_starting, 
     const std::vector<size_t>& seed_to_ending,
     std::vector<compact_transition>& forward_transitions,
-    std::vector<compact_transition>& reverse_transitions);
+    std::vector<compact_transition>& reverse_transitions,
+    size_t max_predecessors = 0);
 /**
  * Put transitions in order of their destination anchors' read starts, with
  * a counting sort on each destination's rank, in place.

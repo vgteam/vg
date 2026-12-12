@@ -421,6 +421,13 @@ static std::unique_ptr<GroupedOptionGroup> get_options() {
         "maximum distance to look back in the graph when chaining"
     );
     chaining_opts.add_range(
+        "max-chain-predecessors",
+        &MinimizerMapper::max_chain_predecessors,
+        MinimizerMapper::default_max_chain_predecessors,
+        "when chaining, stop looking at a seed's predecessors, nearest first, after this many in a row "
+        "give no smaller indel [0 = no cap]"
+    );
+    chaining_opts.add_range(
         "max-graph-lookback-bases-per-base",
         &MinimizerMapper::max_graph_lookback_bases_per_base,
         MinimizerMapper::default_max_graph_lookback_bases_per_base,

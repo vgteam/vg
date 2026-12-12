@@ -106,9 +106,11 @@ transition_iterator zip_tree_transition_iterator(const std::vector<SnarlDistance
                                                  const ZipCodeTree& zip_code_tree,
                                                  size_t max_graph_lookback_bases,
                                                  size_t max_read_lookback_bases,
-                                                 bool allow_seed_overlaps) {
+                                                 bool allow_seed_overlaps,
+                                                 size_t max_predecessors) {
     
-    return [&seeds, &zip_code_tree, max_graph_lookback_bases, max_read_lookback_bases, allow_seed_overlaps](
+    return [&seeds, &zip_code_tree, max_graph_lookback_bases, max_read_lookback_bases, allow_seed_overlaps,
+            max_predecessors](
         const VectorView<Anchor>& to_chain,
         size_t max_indel_bases,
         const transition_iteratee& callback
@@ -134,7 +136,7 @@ transition_iterator zip_tree_transition_iterator(const std::vector<SnarlDistance
         generate_zip_tree_transitions(seeds, zip_code_tree, max_graph_lookback_bases,
                                       max_read_lookback_bases, max_indel_bases, allow_seed_overlaps,
                                       to_chain, seed_to_starting, seed_to_ending,
-                                      forward_transitions, reverse_transitions);
+                                      forward_transitions, reverse_transitions, max_predecessors);
         // The anchor indexes are no longer needed.
         std::vector<size_t>().swap(seed_to_starting);
         std::vector<size_t>().swap(seed_to_ending);
@@ -275,7 +277,8 @@ void generate_zip_tree_transitions(
     const std::vector<size_t>& seed_to_starting, 
     const std::vector<size_t>& seed_to_ending,
     std::vector<compact_transition>& forward_transitions,
-    std::vector<compact_transition>& reverse_transitions) {
+    std::vector<compact_transition>& reverse_transitions,
+    size_t max_predecessors) {
 
     crash_unless(to_chain.size() < std::numeric_limits<uint32_t>::max());
     forward_transitions.clear();
@@ -314,8 +317,15 @@ void generate_zip_tree_transitions(
         std::cerr  << " at " << cur_pos << rev_string << std::endl;
 #endif
 
+        // With a predecessor cap, sources come nearest first in the graph, and
+        // we stop after max_predecessors in a row that give no transition with
+        // a smaller indel than the best so far.
+        size_t without_improvement = 0;
+        size_t best_indel = std::numeric_limits<size_t>::max();
         for (auto source = zip_code_tree.find_distances(seed_itr, max_graph_lookback_bases); 
              !source.done(); ++source) {
+            size_t forward_before = forward_transitions.size();
+            size_t reverse_before = reverse_transitions.size();
             // For each source seed right to left
             ZipCodeTree::seed_result_t source_seed = *source;
             for (const auto& cur_dest_anchor : dest_anchors) {
@@ -370,6 +380,26 @@ void generate_zip_tree_transitions(
                     // We have a transition between different orientations
                     // relative to the read. That shouldn't happen.
                     crash_unless(source_seed.is_reversed == cur_dest_anchor.first.is_reversed);
+                }
+            }
+            if (max_predecessors != 0) {
+                bool improved = false;
+                for (size_t i = forward_before; i < forward_transitions.size(); i++) {
+                    if (forward_transitions[i].indel_size < best_indel) {
+                        best_indel = forward_transitions[i].indel_size;
+                        improved = true;
+                    }
+                }
+                for (size_t i = reverse_before; i < reverse_transitions.size(); i++) {
+                    if (reverse_transitions[i].indel_size < best_indel) {
+                        best_indel = reverse_transitions[i].indel_size;
+                        improved = true;
+                    }
+                }
+                if (improved) {
+                    without_improvement = 0;
+                } else if (++without_improvement >= max_predecessors) {
+                    break;
                 }
             }
         }
