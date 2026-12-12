@@ -2,6 +2,7 @@
 #define VG_READ_PHASER_HPP_INCLUDED
 
 #include <functional>
+#include <ostream>
 #include <string>
 
 #include "read_phasing.hpp"
@@ -12,6 +13,24 @@
 namespace vg::multipass {
 
 using namespace std;
+
+/// The junctions of the assembled sites `report_assembled_junctions` reported: a heterozygous
+/// diploid site with assembled alleles has one at each of its two bounds.
+struct AssembledJunctions {
+    /// Junctions a read links across, and those no read links across.
+    size_t linked = 0;
+    size_t unlinked = 0;
+};
+
+/**
+ * Report, on `out`, each junction of each heterozygous diploid site of `staged` with assembled
+ * alleles: one line per bound, with the reads of `strands` that have evidence at the site and at
+ * the sites of its phase set outside the bound, with or against the phase the passes gave, and
+ * the site's reliability, whether it gives strands and its chain state. A junction no read links
+ * across is reported as such: the phase across it is not from reads. Nothing is changed.
+ */
+AssembledJunctions report_assembled_junctions(StagedSiteTable& staged, const PhaseTable& phases,
+                                              const ReadStrandTable& strands, ostream& out);
 
 /**
  * A phaser that orders the strands at heterozygous sites by the reads that span several sites.

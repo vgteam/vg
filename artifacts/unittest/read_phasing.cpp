@@ -13,6 +13,7 @@
 
 #include "../../src/unittest/catch.hpp"
 #include "../read_phasing.hpp"
+#include "../limit_counts.hpp"
 
 namespace vg {
 namespace unittest {
@@ -38,6 +39,19 @@ static PhaseSite site(size_t key, size_t pos, int which, size_t n_reads = 20,
         s.c.push_back(0.95f);
     }
     return s;
+}
+
+TEST_CASE("A panel error fit skipped for too few site pairs is counted", "[read_phasing][limits]") {
+    vector<PhaseSite> sites{site(1, 100, 0), site(2, 200, 0), site(3, 300, 0)};
+    ReadPhasingParams params;
+    ReadPhasingCounters counters;
+    clear_limit_counts();
+    read_phase_flips(sites, params, counters);
+    const LimitCount skipped = limit_count(Limit::phase_fit_pairs);
+    REQUIRE(skipped.times == 1);
+    REQUIRE(skipped.largest == counters.panel_pairs);
+    REQUIRE(skipped.limit == 200);
+    REQUIRE(limit_count(Limit::phase_fit_edge).times == 0);
 }
 
 TEST_CASE("read phasing leaves a chain the reads agree with alone", "[read_phasing]") {

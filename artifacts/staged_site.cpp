@@ -124,22 +124,6 @@ unordered_map<size_t, StagedSite*> StagedSiteTable::by_key() {
     return out;
 }
 
-void StagedSiteTable::for_each_parent_top_down(
-    const unordered_map<size_t, StagedSite*>& by_key,
-    const function<void(const StagedSite& parent, const vector<size_t>& children)>& visit) const {
-    vector<pair<size_t, size_t>> parents;
-    parents.reserve(children.size());
-    for (const auto& [parent_key, kids] : children) {
-        if (auto parent = by_key.find(parent_key); parent != by_key.end()) {
-            parents.emplace_back(parent->second->placement.level, parent_key);
-        }
-    }
-    std::ranges::sort(parents);
-    for (const auto& [level, parent_key] : parents) {
-        visit(*by_key.at(parent_key), children.at(parent_key));
-    }
-}
-
 vector<StagedSite*> StagedSiteTable::in_order(bool with_off_reference) {
     vector<StagedSite*> out;
     out.reserve(queued_count() + nested_sites.size());
@@ -149,7 +133,7 @@ vector<StagedSite*> StagedSiteTable::in_order(bool with_off_reference) {
         }
     }
     for (StagedSite& site : nested_sites) {
-        if (site.dropped || site.placement.reported_inline) {
+        if (site.dropped) {
             continue;
         }
         if (site.reference.no_reference && !with_off_reference) {
@@ -171,6 +155,43 @@ void StagedSiteTable::for_each(const function<void(StagedSite&)>& visit) {
     }
 }
 
+size_t StagedSiteTable::remove_with_nested(const unordered_set<size_t>& keys,
+                                           const function<void(const StagedSite&)>& removed) {
+    // The keys to remove: those given, and those of the nested sites under them.
+    unordered_set<size_t> doomed = keys;
+    vector<size_t> stack(keys.begin(), keys.end());
+    while (!stack.empty()) {
+        const size_t key = stack.back();
+        stack.pop_back();
+        if (const vector<size_t>* kids = children_of(key)) {
+            for (const size_t kid : *kids) {
+                if (doomed.insert(nested_sites[kid].record_key).second) {
+                    stack.push_back(nested_sites[kid].record_key);
+                }
+            }
+        }
+    }
+    size_t count = 0;
+    auto goes = [&](const StagedSite& site) {
+        if (!doomed.contains(site.record_key)) {
+            return false;
+        }
+        removed(site);
+        ++count;
+        return true;
+    };
+    for (auto& queue : queues) {
+        std::erase_if(queue, goes);
+    }
+    if (std::erase_if(nested_sites, goes) > 0) {
+        children.clear();
+        for (size_t i = 0; i < nested_sites.size(); ++i) {
+            children[nested_sites[i].placement.parent_record_key].push_back(i);
+        }
+    }
+    return count;
+}
+
 StagedSiteTable::HandOff StagedSiteTable::hand_off() {
     HandOff out;
     size_t next_queue = 0;
@@ -178,12 +199,8 @@ StagedSiteTable::HandOff StagedSiteTable::hand_off() {
         if (site.dropped) {
             continue;
         }
-        if (site.placement.reported_inline || site.reference.no_reference) {
-            if (site.placement.reported_inline) {
-                ++out.inline_unrendered;
-            } else {
-                ++out.no_ref_unrendered;
-            }
+        if (site.reference.no_reference) {
+            ++out.no_ref_unrendered;
             // Keep the site for its parent's record, which spells its chosen allele, and free its
             // scores and its kept panel alleles.
             site.set_call(nullptr, nullptr);

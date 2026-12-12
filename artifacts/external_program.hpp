@@ -1,0 +1,56 @@
+#ifndef VG_EXTERNAL_PROGRAM_HPP_INCLUDED
+#define VG_EXTERNAL_PROGRAM_HPP_INCLUDED
+
+/** \file
+ * Running another program from the caller: its arguments are passed as they are, with no shell,
+ * and what it writes goes to files.
+ */
+
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace vg {
+
+using namespace std;
+
+/// One run of another program.
+struct ExternalProgram {
+    /// The program and its arguments. The first is a path, or a name looked up on PATH where
+    /// it has no slash.
+    vector<string> arguments;
+    /// The directory the program runs in, or the caller's own where it is empty.
+    string directory;
+    /// The files its standard output and standard error are written to, replacing what they
+    /// held. They are relative to `directory`, unless they begin with a slash.
+    string stdout_file = "stdout.txt";
+    string stderr_file = "stderr.txt";
+    /// Variables set in the program's environment, each in place of any of the same name. The
+    /// program gets the rest of this process's environment as it is.
+    vector<pair<string, string>> environment;
+};
+
+/// How a run of another program ended.
+struct ExternalProgramResult {
+    /// Empty where the program exited with status 0, and otherwise what went wrong, naming the
+    /// program.
+    string error;
+
+    /// Return whether the program ran and exited with status 0.
+    bool ok() const { return error.empty(); }
+};
+
+/// Return the path that `program` names: itself where it has a slash, and otherwise the first
+/// executable file of that name in a directory of PATH. Return nothing where there is none.
+optional<string> find_program(const string& program);
+
+/// Return the path of the program this process is running, or nothing where it cannot be told.
+optional<string> own_executable();
+
+/// Run `program` and wait for it to end.
+ExternalProgramResult run_program(const ExternalProgram& program);
+
+}
+
+#endif

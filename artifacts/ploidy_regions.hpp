@@ -54,12 +54,35 @@ public:
 
     /// Return the names of the presets, sorted.
     static vector<string> preset_names();
+    /// Count, as a limit that fired, each of `ref_path_names` whose contig no interval names but
+    /// which an interval names with "chr" added or taken off: a likely naming mismatch, under
+    /// which the contig silently takes the fallback ploidy.
+    void count_misnamed(const vector<string>& ref_path_names) const;
+
+    /**
+     * Return how many of the contigs the intervals name match the contig of none of
+     * `ref_path_names` but would match one with "chr" added or taken off: a naming mismatch, under
+     * which those contigs silently take the fallback ploidy. Where any do, write one warning line
+     * to `out` that names `source`, how many, and up to five of them.
+     *
+     * A contig absent from the graph in every form is not warned of, since a whole-genome table
+     * passed to a run on a graph of one contig is expected to do nothing there.
+     */
+    size_t check_contigs(const vector<string>& ref_path_names, const string& source,
+                         ostream& out) const;
 
     /// Return the ploidy at a position on a reference path, or `fallback` where no interval covers
     /// it.
     ///
     /// `position` is a 0-based offset along the contig, as in the BED.
     int region_ploidy(const string& ref_path_name, size_t position, int fallback) const;
+
+    /// Return the first position after `position` on a reference path at which an interval starts
+    /// or ends, so that `region_ploidy` is the same from `position` up to it, or SIZE_MAX where
+    /// there is none.
+    ///
+    /// `position` is a 0-based offset along the contig, as in the BED.
+    size_t next_boundary(const string& ref_path_name, size_t position) const;
 
     /// Return the ploidy of a site, or `fallback` where no interval covers it.
     ///
@@ -78,6 +101,9 @@ private:
     };
     /// For each contig, its regions, sorted by start.
     unordered_map<string, vector<Region>> by_contig;
+
+    /// Return the regions of the contig of `ref_path_name`, or null where it has none.
+    const vector<Region>* regions_of(const string& ref_path_name) const;
 };
 
 }

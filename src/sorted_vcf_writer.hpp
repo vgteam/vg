@@ -45,7 +45,7 @@ public:
     struct BufferedRecordKey {
         string contig;
         size_t position = 0;
-        /// The ID column.
+        /// The ID column, or the name given to order the record by in its place.
         string id;
         /// The number of the difference block of its snarl that the record holds, or 0 for a
         /// record of a whole snarl. Two blocks of one snarl share an ID and can share a POS.
@@ -68,10 +68,31 @@ public:
      *
      * @param block The number of the difference block of its site that the record holds, or 0
      * for a record of a whole site. Two blocks of one site share an ID and can share a POS.
+     * @param order_id If not null, the name that orders the record among those at its POS in
+     * place of its ID, as for records numbered along one run that differ in ID.
      * @return false, without adding the record, if its line is longer than
      * `max_vcf_line_length`.
      */
-    bool add_variant(vcflib::Variant& var, size_t block = 0, bool hidden = false);
+    bool add_variant(vcflib::Variant& var, size_t block = 0, bool hidden = false,
+                     const string* order_id = nullptr);
+
+    /**
+     * Add a record given as its text, without its newline, placed at `position` on `contig` and
+     * ordered among the records there by `order_id`. Its sample columns are as the text gives
+     * them, and `set_record_edit` does not see it.
+     *
+     * @return false, without adding the record, if the line is longer than
+     * `max_vcf_line_length`.
+     */
+    bool add_line(const string& contig, size_t position, const string& order_id,
+                  const string& line);
+
+    /// Have `edit` change each record that `add_variant` adds, before it is kept as text, or
+    /// change none where `edit` is empty. A hidden record is not edited.
+    void set_record_edit(function<void(vcflib::Variant&)> edit);
+
+    /// Call `visit` on the text of each record added and not yet written, in no set order.
+    void for_each_line(const function<void(const string&)>& visit) const;
 
     /// A contig of the reference, for a ##contig line of the header.
     struct ReferenceContig {
@@ -96,6 +117,9 @@ public:
     /// Add one ##FILTER line, without its newline, to the header. The added FILTER lines follow
     /// the PASS line, in the order they were added.
     void add_filter_line(string line);
+    /// Add one ##ALT line, without its newline, to the header. The added ALT lines follow the
+    /// FILTER lines, in the order they were added.
+    void add_alt_line(string line);
 
     /**
      * Write the header, then the records, sorted, and empty the buffer. Call it once, after
@@ -146,8 +170,8 @@ private:
      * Return the text of the whole header, each line ending in a newline. If `keep_contigs`
      * is not null, only the contigs in it get ##contig lines.
      *
-     * The header starts with the fileformat line and the ##contig lines. The INFO, FORMAT and
-     * FILTER lines follow, grouped by type. Each group starts with the lines that the writer
+     * The header starts with the fileformat line and the ##contig lines. The INFO, FORMAT,
+     * FILTER and ALT lines follow, grouped by type. Each group starts with the lines that the writer
      * always writes, and then has the added lines. The ##SAMPLE lines and the column line come
      * last.
      */
@@ -203,6 +227,11 @@ private:
     vector<string> format_lines;
     /// The ##FILTER lines added to the header.
     vector<string> filter_lines;
+    /// The ##ALT lines added to the header.
+    vector<string> alt_lines;
+
+    /// The change made to each record `add_variant` adds, or empty for none.
+    function<void(vcflib::Variant&)> record_edit;
 
     /// The node translation that names nodes, or null to name them by ID.
     const NodeTranslation* node_translation = nullptr;

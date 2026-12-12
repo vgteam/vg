@@ -1,0 +1,601 @@
+#ifndef VG_ASSEMBLY_PROPOSER_HPP_INCLUDED
+#define VG_ASSEMBLY_PROPOSER_HPP_INCLUDED
+
+/** \file
+ * The proposer that assembles the reads of each strand of a top-level site that read consensus
+ * cannot take and whose reads disagree with the call.
+ */
+
+#include <array>
+#include <cstddef>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "allele_placement.hpp"
+#include "allele_proposal.hpp"
+#include "allele_realign.hpp"
+#include "allele_splicer.hpp"
+#include "contig_scaffold.hpp"
+#include "external_program.hpp"
+#include "proposal_parts.hpp"
+#include "region_marks.hpp"
+
+namespace vg::multipass {
+
+using namespace std;
+
+/**
+ * An assembler of a unit's reads, for the assembly proposer.
+ *
+ * It is given a directory holding a file of reads, and assembles them there.
+ */
+class ReadAssembler {
+public:
+    virtual ~ReadAssembler() = default;
+
+    /// What an assembly gives: its contigs, each a name and its bases, in the order the assembler
+    /// gives them, or why it failed.
+    struct Contigs {
+        /// Of an assembly of all of a unit's reads, the contigs of each of its two haplotypes.
+        array<vector<pair<string, string>>, 2> haplotypes;
+        /// Of an assembly of one strand's reads, its primary contigs.
+        vector<pair<string, string>> primary;
+        /// Empty where the assembler ran, and otherwise what went wrong.
+        string error;
+    };
+
+    /// Return what the assembler needs to run and cannot find, or nothing where it has all.
+    virtual optional<string> missing() const = 0;
+
+    /**
+     * Assemble the reads in the file `reads` in `directory`, working there, on `threads` threads.
+     * Give the contigs of the two haplotypes where `haplotypes`, and the primary contigs
+     * otherwise. It is called from several threads at once, each in a directory of its own.
+     */
+    virtual Contigs assemble(const string& directory, const string& reads, int threads,
+                             bool haplotypes) const = 0;
+};
+
+/// The assembler hifiasm, found on PATH, run on ONT reads. Its haplotype contigs are those of
+/// `asm.bp.hap1.p_ctg.gfa` and `asm.bp.hap2.p_ctg.gfa`, and its primary contigs those of
+/// `asm.bp.p_ctg.gfa`.
+class HifiasmAssembler : public ReadAssembler {
+public:
+    static constexpr const char* program = "hifiasm";
+
+    optional<string> missing() const override;
+
+    Contigs assemble(const string& directory, const string& reads, int threads,
+                     bool haplotypes) const override;
+};
+
+/// The settings of the assembly proposer.
+struct AssemblyOptions {
+    /// Whether the proposer runs.
+    bool enabled = false;
+    /// Whether each unit's reads, contigs and cuts are reported on stderr.
+    bool report = false;
+    /// Where each unit's assembler directory is kept, with its site strands' bases and its reads'
+    /// strands, instead of being removed; empty to remove it.
+    string keep_directory;
+    /// Whether each strand's reads are assembled apart, instead of all of a unit's reads
+    /// together.
+    bool per_strand = false;
+    /// The assembler of each unit's reads.
+    shared_ptr<const ReadAssembler> assembler = make_shared<HifiasmAssembler>();
+};
+
+/// What the assembly proposer did, for its report.
+struct AssemblyCounts {
+    /// Top-level sites given to the proposer, and those its reads select.
+    size_t sites = 0;
+    size_t selected = 0;
+    /// Groups of selected sites whose read windows overlap, each assembled once.
+    size_t units = 0;
+    /// Assemblies run: one per unit with reads, or, where each strand's reads are assembled apart,
+    /// one per strand of a unit with reads.
+    size_t assemblies = 0;
+    /// Haplotype contigs the assemblies gave.
+    size_t contigs = 0;
+    /// Units with an assembly that ran.
+    size_t units_assembled = 0;
+    /// Over the strands' alleles scaffolded and offered for proposal (see `count_joins`): the
+    /// pieces joined whole (`abut`), and those after called bases (`fill`), with all the called
+    /// bases the alleles take.
+    size_t abut_joins = 0;
+    size_t fill_joins = 0;
+    size_t fill_bases = 0;
+    /// Contigs of a unit used in none of its alleles offered for proposal, and their bases in a
+    /// 31-mer in none of them (see `note_left_out`).
+    size_t contigs_left_out = 0;
+    size_t left_out_bases = 0;
+    /// For each unit, a line on its contigs and whether a read spans the unit.
+    vector<string> unit_lines;
+    /// Site strands with an allele scaffolded from their assembly and placed on the called walk,
+    /// and those of them kept, at a site where a strand's allele has a large indel, and dropped.
+    size_t alleles = 0;
+    size_t kept = 0;
+    size_t dropped = 0;
+    /// Site strands with no allele: the assembler failed, no contig gives the allele a base, or
+    /// the allele could not be placed.
+    size_t refused = 0;
+    /// Sites whose reads could not be aligned to their kept alleles, which keep none.
+    size_t realign_failed = 0;
+    /// Units of two or more selected sites; those made one site across their run, the top-level
+    /// sites those runs hold, and the unselected top-level sites between the selected sites of
+    /// those runs (not those a growth adds beyond them).
+    size_t several = 0;
+    size_t merged = 0;
+    size_t run_sites = 0;
+    size_t between = 0;
+    /// Units of two or more selected sites left to their sites, by why (`SpanRefusal`).
+    array<size_t, 8> apart{};
+    /// Sites or runs whose bounds the scaffolder moved, made one site across the grown run, and
+    /// the top-level sites those runs hold.
+    size_t grown = 0;
+    size_t grown_sites = 0;
+    /// Bound moves that could not be made, by why (`SpanRefusal`): the site or run is scaffolded
+    /// again with its bounds where they were.
+    array<size_t, 8> growth_refused{};
+    /// Sides of a site or run whose candidate bound pairs stop at the bound of another site or run
+    /// the proposer assembles, and what the scaffolder counted: over the sites and runs whose
+    /// scaffold is used, each once, as first scaffolded (a unit's sites only where its run is not
+    /// made one site).
+    size_t candidates_stopped = 0;
+    ScaffoldCounters scaffolder;
+    /// Edit sites between the sites of the runs made one site that have a change called and no
+    /// phase. Each is removed with the run, and its change is in none of the strands' called
+    /// bases across the run, so it is written only where an assembled allele carries it.
+    size_t unphased_edits = 0;
+    /// Read records left out of a unit's reads for having too few bases on its window.
+    LimitCount short_reads;
+    /// Each selected site whose unit was assembled and which is not made again with an assembled
+    /// allele, as an `assembly_dropped` mark, with why: `refused` (no strand's allele placed),
+    /// `dropped` (no strand's allele kept), `realign_failed` (the reads could not be aligned to
+    /// those kept) or `not_made` (the site could not be made with them).
+    vector<RegionMark> unused;
+
+    /// Add `other`'s counts to these, and its unit lines after these'.
+    AssemblyCounts& operator+=(const AssemblyCounts& other);
+};
+
+/// Why the selected sites of a unit are not made one site across their run.
+enum class SpanRefusal {
+    /// They are not on one chain, in order, within the unit's window.
+    chain,
+    /// A top-level site with no phase or call lies between two of them.
+    uncalled,
+    /// Two sites of the run differ in their phase set, ploidy or placement.
+    phase,
+    /// A strand has a walk across some of the sites but not all, or none crosses the run.
+    walk,
+    /// The run keeps no allele.
+    none_kept,
+    /// The run's site could not be made.
+    not_made,
+    /// A strand's called bases across the run are not the guide's bases between the bounds its
+    /// allele was built for.
+    spelled,
+    /// A site of the run is already in a site made with an assembled allele.
+    claimed
+};
+
+/**
+ * Return the run of top-level sites from the first of `selected` to the last, in the order of
+ * their chain, with every site between them, or nothing, with `refusal` set, where there is
+ * none. Sites are indices: each has an end bound in `ends` and is named by its start bound in
+ * `starts`, as the chain reads them. From each selected site the walk goes from its end bound
+ * to the next site's start bound through nodes that every walk of the chain takes
+ * (`walk_to_next_site`, at most `max_bases` bases), and on across that site, until it comes to
+ * a selected site. It stops at a start bound in `uncalled`, a site with no call, and where the
+ * next start bound is not in `window`, the nodes of the unit's window.
+ */
+optional<SiteRun> chain_run(const HandleGraph& graph, const vector<handle_t>& ends,
+                            const unordered_map<handle_t, size_t>& starts,
+                            const unordered_set<handle_t>& uncalled,
+                            const vector<size_t>& selected, const unordered_set<nid_t>& window,
+                            size_t max_bases, SpanRefusal& refusal);
+
+/**
+ * Return the run that `chain_run` finds for `selected`, of `top_level`, where it can be one site:
+ * none of its members is in `claimed`, each is placed as the first is (`placed_alike`) and each
+ * two neighbours share a phase in `phases` (`same_phase`). Otherwise return nothing, with
+ * `refusal` set.
+ */
+optional<SiteRun> run_of(const HandleGraph& graph, const PhaseTable& phases,
+                         const vector<StagedSite*>& top_level, const vector<handle_t>& ends,
+                         const unordered_map<handle_t, size_t>& starts,
+                         const unordered_set<handle_t>& uncalled, const vector<size_t>& selected,
+                         const unordered_set<nid_t>& window, size_t max_bases,
+                         const unordered_set<size_t>& claimed, SpanRefusal& refusal);
+
+/// A place a bound of a run of top-level sites may move to: the site whose outer bound node it
+/// is, and the position of that node's end (before the run) or start (after it) on each strand's
+/// guide.
+struct BoundCandidate {
+    size_t site = 0;
+    ScaffoldBoundPair pair{};
+};
+
+/**
+ * Return the places the start bound (first) and the end bound (second) of the run of top-level
+ * sites from `head` to `tail` may move to, nearest first. Sites are indices, with start bounds
+ * `starts_of` and end bounds `ends_of` as their chain reads them, and are named by their start
+ * bound in `starts` and by their end bound read backwards in `flipped_ends`. From the run's end
+ * bound the chain is followed as `chain_run` follows it (`walk_to_next_site`, at most `max_bases`
+ * bases) to the next site, whose end bound node is the next place, and on; from its start bound,
+ * backwards, each site's start bound node. `position` gives a place's pair from its side (0
+ * before the run, 1 after it) and node, or nothing where a strand's guide does not reach the
+ * node. A side's list stops there, where the chain cannot be followed, and at a node `stops`
+ * holds, which adds one to `stopped`.
+ */
+array<vector<BoundCandidate>, 2> bound_candidates(
+        const HandleGraph& graph, const vector<handle_t>& starts_of, const vector<handle_t>& ends_of,
+        const unordered_map<handle_t, size_t>& starts,
+        const unordered_map<handle_t, size_t>& flipped_ends, size_t head, size_t tail,
+        size_t max_bases, const function<bool(const handle_t&)>& stops,
+        const function<optional<ScaffoldBoundPair>(int, const handle_t&)>& position,
+        size_t& stopped);
+
+/// The visits of one read to the steps of a walk, by step index, and the steps at which it has
+/// a large indel.
+struct ReadMarks {
+    vector<size_t> visited;
+    vector<size_t> events;
+};
+
+/**
+ * Return the share of the reads over one stretch of `window` bases of a walk whose steps have
+ * `step_lengths` bases that have a large indel there: in the stretch where most of `reads` have
+ * one, that number over the number of reads that visit a step of the stretch. Return 0 where no
+ * read has one.
+ */
+double local_share(const vector<size_t>& step_lengths, const vector<ReadMarks>& reads,
+                   size_t window);
+
+/// Return the steps of `aln`'s path, by mapping index, at which it has an insertion or a
+/// deletion of `LARGE_INDEL_MIN_LENGTH` bases or more, an unaligned end among them.
+vector<size_t> large_indel_mappings(const Alignment& aln);
+
+/// Return which strands of a site a read counts on when the site is selected: the strand the
+/// read strand table puts it on (`ReadStrandTable::read_strand_of`, `strand`), where that is in
+/// the site's phase set `phase_set`, and otherwise both. A strand the site has no window for
+/// (`has`) counts no read.
+array<bool, 2> read_sets_of(const optional<pair<int, size_t>>& strand, size_t phase_set,
+                            const array<bool, 2>& has);
+
+/// Return whether each strand's reads of a unit are assembled apart, where that is asked for
+/// (`per_strand`): where the unit, with the phase set `phase_set` and the strands `has`, does
+/// not have both strands with no phase set, in which case its reads cannot be told apart.
+bool assembled_apart(bool per_strand, size_t phase_set, const array<bool, 2>& has);
+
+/// Count the junctions of `allele` that join a piece whole (`abut`) and after called bases
+/// (`fill`), and its called bases, in `counts`.
+void count_joins(const ScaffoldedAllele& allele, AssemblyCounts& counts);
+
+/**
+ * Add to `counts.unit_lines` a line for each of `contigs` that none of `alleles`, the alleles of
+ * the unit `unit` offered for proposal, uses: its name, its length, and its bases in a 31-mer in
+ * none of them, in either orientation (see `bases_not_in`). Count each in `counts`.
+ */
+void note_left_out(const string& unit, const vector<ScaffoldContig>& contigs,
+                   const vector<ScaffoldedAllele>& alleles, AssemblyCounts& counts);
+
+/// Return the line that sums up the joins and the contigs left out counted in `counts`.
+string join_summary(const AssemblyCounts& counts);
+
+/// Return whether `placed` changes the walk by an insertion or deletion of
+/// `LARGE_INDEL_MIN_LENGTH` bases or more.
+bool has_large_change(const Placement& placed);
+
+/// Return which strands of a site, each with its allele's placement on its called walk where it
+/// has one, and whether the allele `differs` from the bases the strand is called as, get their
+/// allele proposed: where either placement has a large indel, each strand whose allele differs;
+/// otherwise neither. Read consensus no longer takes a site that is made again with an assembled
+/// allele, so the other strand needs its own.
+array<bool, 2> strands_to_propose(const array<optional<Placement>, 2>& placed,
+                                  const array<bool, 2>& differs);
+
+/// Visit the steps that strand `strand` takes after `from`, reading on the way `from` faces:
+/// along the reference path `path`, with the strand's allele of each edit site of `edits_on`
+/// on it, and along the strand's walk across each top-level site of `entered` that it enters,
+/// other than `left`. Visit each step's node, read the way the walk reads it, and its bases,
+/// until `visit` returns false or the path ends. Each node's bases carry the strand's changes at
+/// the edit sites on it, however the node is reached and read. A site the strand has no walk
+/// across is followed along
+/// the path; where `off_walk` is given, it is set before the first such step.
+void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
+             const unordered_map<handle_t, pair<const StagedSite*, bool>>& entered,
+             const unordered_map<nid_t, vector<const StagedSite*>>& edits_on, path_handle_t path,
+             handle_t from, int strand, const StagedSite* left,
+             const function<bool(handle_t, const string&)>& visit, bool* off_walk = nullptr);
+
+/**
+ * The proposer that builds a new allele for each strand of a top-level site by assembling the
+ * strand's reads.
+ *
+ * It is given the top-level sites that read consensus cannot take: too few reads span them, or
+ * a strand is called as more bases than the scorer aligns of a read.
+ *
+ * ## Which sites
+ *
+ * A read counts on the strands `read_sets_of` gives. A site is selected
+ * where, on either strand, enough of the strand's reads have a large indel or
+ * an unaligned end inside the site in one stretch of its called walk (`local_share`,
+ * `min_share`). The selected sites whose read windows (below) share a node are
+ * one unit, assembled once.
+ *
+ * ## A unit of several sites
+ *
+ * A unit of several sites is one site across its run (`chain_run`): the top-level sites from its
+ * first site to its last along their chain, with every one between, where they can be one site
+ * (`placed_alike`, `same_phase`) and each strand that crosses one of its sites crosses them all.
+ * A strand's window across the run is its walk from the first site's start bound to the last
+ * site's end bound, with its bases along the reference path and its walk across each site, the
+ * changes called at edit sites among them, the first site's window before it and the last's
+ * after it. The unit's reads are also those on that walk. The run is scaffolded, placed, kept and
+ * aligned to as one site, and is made, as a run, by the caller's `build`. Where the run cannot be
+ * formed, keeps no allele, or is not made, each site of the unit is proposed on its own, from the
+ * same contigs.
+ *
+ * ## The reads of a strand
+ *
+ * The window of a strand at a site is the nodes its walk takes from `flank` bases
+ * before the site's start bound ends to `flank` bases after its end bound starts, counted along
+ * that walk: along the reference path between top-level sites, and along the strand's walk
+ * across each. A unit's window is its sites' windows together.
+ *
+ * A read is taken where its one record has `min_window_bases` bases or more on the nodes of the
+ * unit's window, each node counted once with all its bases, whatever its strand. The reads the
+ * read source drops for their mapping quality alone (`SiteReadSource::for_each_read_below_floor`)
+ * are taken the same way where no record of theirs passes; they are assembled and scored
+ * nowhere. A read is written whole, with the bases its alignment leaves unaligned at either end.
+ *
+ * ## The allele
+ *
+ * The unit's reads are assembled once, by `AssemblyOptions::assembler`, hifiasm unless the
+ * options give another (`HifiasmAssembler`). Its haplotype contigs, both haplotypes' together,
+ * are laid along each site's two
+ * strands by `scaffold_alleles`, which gives each contig a strand and builds each strand's
+ * allele between the site's bounds from the contigs of that strand, with the strand's called
+ * bases filling where no contig reaches. Each strand's guide is its bases over the read window,
+ * as far as its called walk goes. The scaffolder may move a bound to one of the places
+ * `bound_candidates` gives, up to the bounds of the other selected sites; the site or run then
+ * grows to the sites the moved bounds are at, and is made one site across the grown run, as a
+ * unit's run is (`grow`). Where that cannot be done, it is scaffolded again with its bounds where
+ * they are. Where each strand's reads are assembled apart
+ * (`AssemblyOptions::per_strand`), a strand's reads are those `read_sets_of` puts on it, with
+ * the unit's phase set, and the primary contigs of each strand's assembly serve that strand; a read with no strand in that phase set, which includes every read below
+ * the mapping quality floor, goes to both strands' assemblies. A unit with both strands whose
+ * sites do not all share one phase set cannot have its reads told apart, and is assembled as
+ * if they were not asked apart, the scaffolder giving its contigs their strands. A site strand is refused where the assembler fails,
+ * where no contig gives its allele a base, or where the allele cannot be placed on the strand's
+ * called walk. Where either strand's allele changes its walk by a large indel
+ * (`has_large_change`), each strand's allele that differs from the bases the strand is called as
+ * (its steps' bases) is kept; where neither does, none is. A site that is not made again with a
+ * kept allele is left to read consensus as if it had not been given to the proposer.
+ *
+ * ## The region's reads
+ *
+ * The reads with a record on the site's nodes, which are the reads scored there, are aligned,
+ * each with its records on the nodes either strand's walk takes within
+ * `realign_flank` bases of the site, with giraffe, as another run of
+ * this program, to each kept allele with that many bases of the strand on either side
+ * (`realign_reads`), so that each read can be scored against a new allele by an alignment to it
+ * (`AlleleProposal::realigned`). Where that fails, the site keeps no new allele.
+ *
+ * ## How the work runs
+ *
+ * Writing each unit's reads, the units' assemblies, and each unit's finish (its alleles built,
+ * placed and kept, and its region's reads realigned) run as jobs, as many at once as the threads
+ * allow: the units' reads are written a few units at once, the biggest window first, a unit is
+ * assembled as soon as its reads are written, and finished as soon as its own assemblies end,
+ * while other units are written, assembled or finished. Each assembly and finish runs on a share
+ * of the threads by the square of the size of its reads, and a finish hands its reads'
+ * realignment out as runs of giraffe that free threads take. A finish then makes its sites, with the caller's `build`, while other units run;
+ * read consensus makes its sites on many threads at once in the same way. The assembler makes
+ * the same contigs on any number of threads, and giraffe the same alignments, a site is
+ * genotyped from its own reads whenever it is made, and the proposals are taken in the order of
+ * the sites, so what is proposed does not depend on how the jobs ran.
+ */
+class AssemblyProposer {
+public:
+    using Parts = ProposalParts;
+
+    /// Set the proposer's settings.
+    void set_options(const AssemblyOptions& new_options) { options = new_options; }
+
+    /// Return whether the proposer runs.
+    bool enabled() const { return options.enabled; }
+
+    /// Get what the proposer did.
+    const AssemblyCounts& counts() const { return counted; }
+
+    /// What a selection holds.
+    struct Selected;
+    /// The sites selected and their units, from `select` to `propose`.
+    class Selection {
+    public:
+        Selection();
+        Selection(Selection&&) noexcept;
+        Selection& operator=(Selection&&) noexcept;
+        ~Selection();
+
+    private:
+        friend class AssemblyProposer;
+        unique_ptr<Selected> held;
+    };
+
+    /**
+     * Select among `sites` those whose reads show a large indel, and group them into units. Find
+     * the run of each unit of several sites.
+     *
+     * @param top_level The top-level sites with a phase and a call, whose strand walks make up
+     * the strands' whole walks. `sites` are among them, in their order.
+     */
+    Selection select(const Parts& parts, const AlleleSplicer& splicer,
+                     const vector<StagedSite*>& top_level, const vector<StagedSite*>& sites);
+
+    /**
+     * Assemble the units of `selection`, made by `select` from `sites`, and propose the alleles
+     * kept. A unit with a run is proposed as one site across it; where the run keeps no allele or
+     * is not made, its sites are proposed one by one. `build` makes each proposal's site, as its
+     * unit is finished, and is called on several threads at once.
+     *
+     * @return The proposals of each run that keeps any and is made, and of each site that keeps
+     * any and is made, its members as indices in the `top_level` given to `select`.
+     */
+    vector<SiteProposals> propose(const Parts& parts, const vector<StagedSite*>& sites,
+                                  Selection&& selection,
+                                  const function<void(SiteProposals&)>& build);
+
+private:
+    /// The strands' walks across the top-level sites of a contig.
+    struct StrandWalks;
+    /// One strand's walk through and around a site.
+    struct Window;
+    /// The selected sites whose read windows share a node, from their reads to their alleles.
+    struct Unit;
+    /// An assembly of a unit's reads.
+    struct Assembly;
+    /// The run of a unit of several sites, made one site.
+    struct Span;
+    /// A site or run given to the scaffolder, and what it made of it.
+    struct Scaffolding;
+
+    /// Keep in `selected` the top-level sites `top_level`, their bounds, the sites with no phase
+    /// or call, the edit sites, and the bounds of the sites of its units.
+    void index_chains(const Parts& parts, const vector<StagedSite*>& top_level,
+                      Selected& selected) const;
+
+    /// Give each unit of several sites of `selected` its span where it has one, and count why
+    /// where it has none.
+    void find_spans(const Parts& parts, const AlleleSplicer& splicer, Selected& selected);
+
+    /// Return the span across `run`, of the top-level sites of `selected`, from the windows of its
+    /// first site `head_windows` and of its last `tail_windows`, holding the nodes of `windows`,
+    /// or nothing where a strand that crosses one of `windows` does not cross them all, or its
+    /// walk across the run is not the walk its sites and the junctions between them make.
+    unique_ptr<Span> make_span(const Parts& parts, const AlleleSplicer& splicer,
+                               const Selected& selected, const SiteRun& run,
+                               const array<optional<Window>, 2>& head_windows,
+                               const array<optional<Window>, 2>& tail_windows,
+                               const vector<const array<optional<Window>, 2>*>& windows) const;
+
+    /// Scaffold `contigs` along the guides of `windows`, those of the site or run `label` of the
+    /// top-level sites `members` of `selected`, with the bound pairs `bound_candidates` gives,
+    /// stopping at the bounds of the other sites selected.
+    Scaffolding scaffold(const Parts& parts, const Selected& selected,
+                         const vector<ScaffoldContig>& contigs, const string& label,
+                         const vector<size_t>& members,
+                         const array<optional<Window>, 2>& windows) const;
+
+    /// Propose the alleles `built` scaffolded for `span`, of `unit`, as one site across its run,
+    /// made by `build`, and add its proposals to `proposed`, what it did to `counts` and its
+    /// report lines to `report`. Return nothing where it is made, and otherwise why it is not,
+    /// its strands left uncounted.
+    optional<SpanRefusal> file_run(const Parts& parts, Unit& unit, const Span& span,
+                                   const ScaffoldResult& built,
+                                   vector<SiteProposals>& proposed,
+                                   const function<void(SiteProposals&)>& build,
+                                   AssemblyCounts& counts, ostream& report,
+                                   const function<void(vector<RealignTask>&)>& run_tasks) const;
+
+    /// Where the scaffolder moved a bound of `done`, a site or run of `unit` whose first and last
+    /// sites have the windows `head_windows` and `tail_windows` and whose sites have `windows`,
+    /// make one site across the run grown to the sites the moved bounds are at (`run_of`,
+    /// `make_span`, `file_run`), add its proposals to `proposed` and return its span. Where a
+    /// bound moved and that cannot be done, count why and scaffold `done` again with its bounds
+    /// where they are. Return nothing unless the grown site is made. What it did goes to
+    /// `counts`, and its report lines to `report`.
+    unique_ptr<Span> grow(const Parts& parts, Unit& unit, const Selected& selected,
+                          const vector<ScaffoldContig>& contigs, Scaffolding& done,
+                          const array<optional<Window>, 2>& head_windows,
+                          const array<optional<Window>, 2>& tail_windows,
+                          const vector<const array<optional<Window>, 2>*>& windows,
+                          vector<SiteProposals>& proposed,
+                          const function<void(SiteProposals&)>& build, AssemblyCounts& counts,
+                          ostream& report,
+                          const function<void(vector<RealignTask>&)>& run_tasks) const;
+
+    /// Return the window of strand `strand` at `site`, or nothing where the strand does not
+    /// cross the site.
+    optional<Window> window_of(const Parts& parts, const AlleleSplicer& splicer,
+                               const StrandWalks& walks, const StagedSite& site,
+                               int strand) const;
+
+    /// Return the larger of the two strands' `local_share` at `site`, from the reads on it.
+    double share_at(const Parts& parts, const AlleleSplicer& splicer, const StagedSite& site,
+                    double (&shares)[2]) const;
+
+    /// Write the reads of `unit` to a directory of its own. It changes nothing but `unit`, so the
+    /// units can be prepared at once.
+    void prepare(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit) const;
+
+    /// Assemble the reads of `assembly`, one of a unit's, in its directory, on `threads` threads.
+    void assemble(Assembly& assembly, int threads) const;
+
+    /// Build each site strand's allele of `unit` from its assembly, place it, keep it where it
+    /// has a large indel, and align the region's reads to the site's kept alleles, with
+    /// `run_tasks` running the runs of giraffe. Make the unit's run one site with `build` where
+    /// its strands keep an allele, and otherwise each site's proposals one site of its own. Add
+    /// those made to `proposed`, what it did to `counts`, and its report lines to `report`.
+    /// Units can be finished at once: `build` may be called on several threads at once, and
+    /// nothing else shared is changed.
+    void finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
+                const Selected& selected, vector<SiteProposals>& proposed,
+                const function<void(SiteProposals&)>& build, AssemblyCounts& counts,
+                ostream& report,
+                const function<void(vector<RealignTask>&)>& run_tasks) const;
+
+    /// Place each strand's allele of `built` on its called walk in `both`, from `start` to
+    /// `end`, keep those `strands_to_propose` keeps, align the reads scored at `scored` to them
+    /// in runs of giraffe that `run_tasks` runs, and return them as proposals for `record_key`.
+    /// `label` names the site in `report`; what it did goes to `counts`, and each allele
+    /// offered for proposal to `offered`.
+    /// Where none is returned and `why_none` is given, it is set to why, as `AssemblyCounts::unused`
+    /// names it.
+    vector<AlleleProposal> propose_strands(const Parts& parts, const string& unit_name,
+                                           const string& label, size_t record_key,
+                                           const vector<const StagedSite*>& scored,
+                                           const handle_t& start, const handle_t& end,
+                                           const array<optional<Window>, 2>& both,
+                                           const array<optional<ScaffoldedAllele>, 2>& built,
+                                           AssemblyCounts& counts,
+                                           vector<ScaffoldedAllele>& offered, ostream& report,
+                                           const function<void(vector<RealignTask>&)>& run_tasks,
+                                           string* why_none = nullptr) const;
+
+    /// Add to `counts.unused` the mark of `site`, whose assembly is not used, for `reason`.
+    void mark_unused(const Parts& parts, const StagedSite& site, const string& reason,
+                     AssemblyCounts& counts) const;
+
+    /// Return the records of the reads that can be scored at the sites `scored`, made one site,
+    /// against an allele aligned to with flanks from `windows`: every record on the nodes either
+    /// strand's walk takes within `realign_flank` bases of the site, of each read with a record
+    /// on the nodes of the sites' walks or the strands' walks across them.
+    vector<Alignment> region_of(const Parts& parts, const vector<const StagedSite*>& scored,
+                                const array<optional<Window>, 2>& windows) const;
+
+    /// Align `region`, the records of the reads of a site's region, to each of its proposals in
+    /// `proposals` with flanks from `windows`, in runs of giraffe that `run_tasks` runs, and set
+    /// their `realigned`. Remove the proposals where that fails, counting it in `counts`.
+    void realign(const Parts& parts, const array<optional<Window>, 2>& windows,
+                 const vector<Alignment>& region, vector<AlleleProposal>& proposals,
+                 AssemblyCounts& counts,
+                 const function<void(vector<RealignTask>&)>& run_tasks) const;
+
+    AssemblyOptions options;
+    AssemblyCounts counted;
+};
+
+}
+
+#endif

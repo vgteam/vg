@@ -1,4 +1,5 @@
 #include "regenotype.hpp"
+#include "limit_counts.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -132,6 +133,9 @@ double site_read_log_odds(double q0, double c) {
 
 void site_own_log_odds(const PhaseSite& site, bool flipped, unordered_map<uint64_t, double>& out) {
     out.clear();
+    if (!site.gives_strands) {
+        return;
+    }
     out.reserve(site.read_key.size() * 2);
     const double sign = flipped ? -1.0 : 1.0;
     for (size_t i = 0; i < site.read_key.size(); ++i) {
@@ -293,6 +297,7 @@ StrandCalibration fit_calibration(const vector<PhaseSite>& sites,
                                   const RegenotypeParams& params, RegenotypeCounters& counters) {
     const vector<StrandCheck> checks = collect_strand_checks(sites, flipped, lambda);
     if (checks.size() < params.fit_min_per_bin) {
+        count_limit(Limit::temper_checks, 0, checks.size(), params.fit_min_per_bin);
         counters.calibration = StrandCalibration{0.0, 1.0};
         return counters.calibration;
     }
@@ -302,12 +307,18 @@ StrandCalibration fit_calibration(const vector<PhaseSite>& sites,
     const double best_ceiling = min(1.0, params.ceiling);
     double best = 0.0;
     double best_cost = calibration_cost(bins, 0.0, best_ceiling);
+    int best_step = 0;
     for (int i = 1; i <= 200; ++i) {
         const double tau = i * 0.01;
         if (calibration_cost(bins, tau, best_ceiling) < best_cost) {
             best_cost = calibration_cost(bins, tau, best_ceiling);
             best = tau;
+            best_step = i;
         }
+    }
+    if (best_step == 200) {
+        // The temper is at the top of the grid searched, in hundredths.
+        count_limit(Limit::temper_cap, 0, 200, 200);
     }
     counters.fit_abs_lambda.clear();
     counters.fit_observed.clear();

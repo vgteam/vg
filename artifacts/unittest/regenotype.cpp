@@ -20,6 +20,7 @@
 #include "../anchor.hpp"
 #include "../read_strand_table.hpp"
 #include "../regenotype.hpp"
+#include "../limit_counts.hpp"
 
 namespace vg {
 namespace unittest {
@@ -67,6 +68,18 @@ static map<vector<int>, double> flat_gl() {
 static const RunCorrelationTable UNCORRELATED {};
 
 /// Return the strand model of `lambda` under `params`, with `calibration` and `correlations`.
+TEST_CASE("A temper fit skipped for too few strand checks is counted", "[regenotype][limits]") {
+    RegenotypeParams params;
+    RegenotypeCounters counters;
+    clear_limit_counts();
+    fit_calibration({}, {}, LambdaTable(), params, counters);
+    const LimitCount skipped = limit_count(Limit::temper_checks);
+    REQUIRE(skipped.times == 1);
+    REQUIRE(skipped.largest == 0);
+    REQUIRE(skipped.limit == params.fit_min_per_bin);
+    REQUIRE(limit_count(Limit::temper_cap).times == 0);
+}
+
 static StrandModel model(const LambdaTable& lambda, const RegenotypeParams& params,
                          StrandCalibration calibration = {1.0, 1.0},
                          const RunCorrelationTable& correlations = UNCORRELATED) {

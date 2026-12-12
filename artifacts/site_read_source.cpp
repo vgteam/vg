@@ -1,4 +1,6 @@
 #include "site_read_source.hpp"
+#include "limit_counts.hpp"
+#include "../src/utility.hpp"
 
 #include <algorithm>
 #include <array>
@@ -38,6 +40,20 @@ extern char** environ;
 namespace vg {
 
 using namespace std;
+
+vector<pair<nid_t, nid_t>> id_ranges(const unordered_set<nid_t>& ids) {
+    vector<nid_t> sorted(ids.begin(), ids.end());
+    std::ranges::sort(sorted);
+    vector<pair<nid_t, nid_t>> ranges;
+    for (const nid_t id : sorted) {
+        if (!ranges.empty() && ranges.back().second + 1 == id) {
+            ranges.back().second = id;
+        } else {
+            ranges.emplace_back(id, id);
+        }
+    }
+    return ranges;
+}
 
 namespace {
 
@@ -625,7 +641,14 @@ size_t WindowedSiteReadSource::window_of(nid_t id) const {
     return (size_t)(id / (nid_t)window_size);
 }
 
+/// Whether this thread is in `for_each_read_below_floor`.
+thread_local bool below_floor_fetch = false;
+
 bool WindowedSiteReadSource::passes_filter(const Alignment& aln) const {
+    if (below_floor_fetch) {
+        return !aln.is_secondary() && aln.mapping_quality() < filter.min_mapq
+               && aln.path().mapping_size() != 0;
+    }
     if (aln.is_secondary()) {
         ++counters.filtered;
         return false;
@@ -642,7 +665,9 @@ bool WindowedSiteReadSource::passes_filter(const Alignment& aln) const {
 }
 
 void WindowedSiteReadSource::count_fetched() const {
-    ++counters.fetched;
+    if (!below_floor_fetch) {
+        ++counters.fetched;
+    }
 }
 
 vector<pair<nid_t, nid_t>> WindowedSiteReadSource::merge_ranges(vector<pair<nid_t, nid_t>> ranges) {
@@ -713,12 +738,12 @@ void WindowedSiteReadSource::for_each_read(
     deliver(*entry, ranges, iteratee);
 }
 
-void WindowedSiteReadSource::for_each_read_uncounted(
+bool WindowedSiteReadSource::for_each_read_uncounted(
     const vector<pair<nid_t, nid_t>>& ranges,
     const function<void(const SiteRead&)>& iteratee) const {
 
     if (ranges.empty()) {
-        return;
+        return false;
     }
     nid_t min_id = ranges.front().first;
     nid_t max_id = ranges.front().second;
@@ -730,9 +755,26 @@ void WindowedSiteReadSource::for_each_read_uncounted(
         bool was_fetched = false;
         shared_ptr<const CacheEntry> entry = get_window(window_of(min_id), was_fetched, false);
         deliver(*entry, ranges, iteratee);
+        return entry->dropped_repeats > 0;
+    }
+    const vector<pair<nid_t, nid_t>> merged = merge_ranges(ranges);
+    return fetch_span_keyed(ranges, [&](Alignment& aln, uint64_t) {
+        if (touches(aln, merged)) {
+            SiteRead read;
+            read.aln = &aln;
+            iteratee(read);
+        }
+    }) > 0;
+}
+
+void WindowedSiteReadSource::for_each_read_below_floor(
+    const vector<pair<nid_t, nid_t>>& ranges,
+    const function<void(const SiteRead&)>& iteratee) const {
+    if (ranges.empty() || filter.min_mapq <= 0) {
         return;
     }
     const vector<pair<nid_t, nid_t>> merged = merge_ranges(ranges);
+    below_floor_fetch = true;
     fetch_span_keyed(ranges, [&](Alignment& aln, uint64_t) {
         if (touches(aln, merged)) {
             SiteRead read;
@@ -740,6 +782,7 @@ void WindowedSiteReadSource::for_each_read_uncounted(
             iteratee(read);
         }
     });
+    below_floor_fetch = false;
 }
 
 void WindowedSiteReadSource::deliver_wide(const vector<pair<nid_t, nid_t>>& ranges, nid_t min_id,
@@ -808,6 +851,9 @@ void WindowedSiteReadSource::deliver_wide(const vector<pair<nid_t, nid_t>>& rang
     counters.scanned += n_scanned;
     counters.delivered += sieve.delivered();
     if (!to_count.empty()) {
+        // Threads may count the same nodes of wide sites at once, and which do depends on timing,
+        // so the limits this count fires are dropped: only window counts report them.
+        HeldLimitCounts dropped_limits;
         vector<EditCandidate> counted = sieve.count_edits(*edit_graph, edit_params);
         record_span_edits(std::move(to_count), counted);
     }
@@ -866,7 +912,11 @@ WindowedSiteReadSource::get_window(size_t window, bool& was_fetched, bool counte
     }
     vector<EditCandidate> window_candidates;
     const bool count = counted && !edits_counted;
+    // Another thread may count the window at the same time, so the limits counting it fires are
+    // held, and kept only by the thread whose candidates are kept.
+    optional<HeldLimitCounts> window_limits;
     if (count) {
+        window_limits.emplace();
         window_candidates = count_window_edits(reads);
     }
 
@@ -879,7 +929,9 @@ WindowedSiteReadSource::get_window(size_t window, bool& was_fetched, bool counte
             starts.try_emplace(window, std::move(tallies));
         }
         if (count) {
-            edits.try_emplace(window, std::move(window_candidates));
+            if (edits.try_emplace(window, std::move(window_candidates)).second) {
+                window_limits->keep();
+            }
         }
         if (found_entry) {
             return found_entry;
@@ -912,6 +964,11 @@ WindowedSiteReadSource::load_claimed_window(size_t window) const {
         cache.release_claim(window);
         throw;
     }
+}
+
+bool WindowedSiteReadSource::examined(nid_t id) const {
+    std::scoped_lock guard(cache_mutex);
+    return starts.contains(window_of(id)) || in_ranges(id, span_counted);
 }
 
 bool WindowedSiteReadSource::summarized(size_t window) const {
@@ -1026,9 +1083,15 @@ const vector<EditCandidate>& WindowedSiteReadSource::window_edits(size_t window)
             return found->second;
         }
     }
+    // As in `get_window`, the limits counted are kept only with the candidates.
+    HeldLimitCounts window_limits;
     vector<EditCandidate> counted = count_window_edits(*entry);
     std::scoped_lock guard(cache_mutex);
-    return edits.try_emplace(window, std::move(counted)).first->second;
+    const auto [kept, added] = edits.try_emplace(window, std::move(counted));
+    if (added) {
+        window_limits.keep();
+    }
+    return kept->second;
 }
 
 void WindowedSiteReadSource::hold_reads(const EditCallBar& bar) const {
@@ -1750,6 +1813,9 @@ TabixGafSiteReadSource::ThreadState& TabixGafSiteReadSource::thread_state() cons
         if (state.file == nullptr) {
             throw runtime_error("could not open " + gaf_filename + " for reading");
         }
+        // Keep the blocks the thread decompressed, since neighbouring and overlapping fetches,
+        // as the read-consensus step makes, read many of the same blocks again.
+        bgzf_set_cache_size(hts_get_bgzfp(state.file), BLOCK_CACHE_BYTES);
     }
     return state;
 }
@@ -1768,7 +1834,7 @@ void TabixGafSiteReadSource::for_each_record_in_run(
     // at least the run's first, including a record on a single node.
     hts_itr_t* itr = hts_itr_query(index->idx, 0, max<nid_t>(0, run.first - 1), run.second + 1,
                                    gaf_readrec);
-    ++queries;
+    queries += below_floor_fetch ? 0 : 1;
     if (itr == nullptr) {
         throw runtime_error("the tabix index of " + gaf_filename + " cannot be queried for "
                             "node IDs " + to_string(run.first) + "-" + to_string(run.second));
@@ -1814,7 +1880,7 @@ size_t TabixGafSiteReadSource::fetch_span_keyed(
             }
             count_fetched();
             if (!seen.insert(name_and_start(*aln)).second) {
-                ++duplicates_dropped;
+                duplicates_dropped += below_floor_fetch ? 0 : 1;
                 ++fetch_dropped;
                 return;
             }
@@ -1865,11 +1931,14 @@ size_t TabixGafSiteReadSource::fetch_span_keyed(
                               gathered[i].offset);
             }
         }
-        read_us += fetch_read_us;
-        parse_us += parser.parse_time_us();
-        gaf_bytes += fetch_bytes;
-        skipped += parser.skipped_count();
-        unparsed += parser.unparsed_count();
+        // A fetch of the reads below the floor counts nothing.
+        if (!below_floor_fetch) {
+            read_us += fetch_read_us;
+            parse_us += parser.parse_time_us();
+            gaf_bytes += fetch_bytes;
+            skipped += parser.skipped_count();
+            unparsed += parser.unparsed_count();
+        }
     } catch (const std::exception& e) {
         cerr << "error[vg::TabixGafSiteReadSource] " << e.what() << endl;
         exit(EXIT_FAILURE);
@@ -2315,7 +2384,7 @@ void GafBaseSiteReadSource::query(Process& process, nid_t first, nid_t last, uin
         throw runtime_error(binary + " batch stopped before a query for " + where + " (" +
                             strerror(errno) + ")" + (errors.empty() ? "" : ": " + errors));
     }
-    ++queries;
+    queries += below_floor_fetch ? 0 : 1;
 
     size_t lines = 0;
     size_t bytes = 0;
@@ -2338,7 +2407,7 @@ void GafBaseSiteReadSource::query(Process& process, nid_t first, nid_t last, uin
     }
     wait_time_us += waited;
 
-    if (query_log != nullptr) {
+    if (query_log != nullptr && !below_floor_fetch) {
         double total_s = micros_since(started) / 1e6;
         struct timeval now;
         gettimeofday(&now, nullptr);
@@ -2385,7 +2454,7 @@ size_t GafBaseSiteReadSource::fetch_span_keyed(
             }
             count_fetched();
             if (!seen.insert(name_and_start(*aln)).second) {
-                ++duplicates_dropped;
+                duplicates_dropped += below_floor_fetch ? 0 : 1;
                 ++fetch_dropped;
                 return;
             }
@@ -2452,10 +2521,13 @@ size_t GafBaseSiteReadSource::fetch_span_keyed(
                               gathered[i].key);
             }
         }
-        wait_us += fetch_wait_us;
-        parse_us += parser.parse_time_us();
-        gaf_bytes += fetch_bytes;
-        skipped += parser.skipped_count();
+        // A fetch of the reads below the floor counts nothing.
+        if (!below_floor_fetch) {
+            wait_us += fetch_wait_us;
+            parse_us += parser.parse_time_us();
+            gaf_bytes += fetch_bytes;
+            skipped += parser.skipped_count();
+        }
     } catch (const std::exception& e) {
         cerr << "error[vg::GafBaseSiteReadSource] " << e.what() << endl;
         exit(EXIT_FAILURE);
@@ -2510,6 +2582,193 @@ GafBaseSiteReadSource::QueryTotals GafBaseSiteReadSource::get_query_totals() con
     totals.child_max_rss = child_max_rss;
     totals.child_rss_sum = child_rss_sum;
     return totals;
+}
+
+// The default --read-window, in node IDs, of each read source that fetches reads by node-ID
+// window. The window size changes the order in which a site sees its reads, and so the last
+// digits of likelihoods summed over them.
+
+/// A GAM index query is a seek in an open file, so its window is narrow, to avoid fetching reads
+/// that no site needs.
+const size_t DEFAULT_GAM_INDEX_WINDOW = 256;
+/// A GAF-Base query decodes whole blocks of alignments in a gaf-base process, so its window is
+/// wide, to serve many sites per query. It is also much wider than the node-ID span of a long read,
+/// so that few reads cross a window boundary and are fetched twice.
+const size_t DEFAULT_GAF_BASE_WINDOW = 16384;
+/// An indexed GAF query is a seek, but its window is as wide as that of GAF-Base, so that the two
+/// fetch the same windows, and few long reads cross a window boundary and are decoded twice.
+const size_t DEFAULT_GAF_INDEX_WINDOW = 16384;
+
+size_t default_read_window(const ReadInputOptions& reads) {
+    if (!reads.gaf_base.empty()) {
+        return DEFAULT_GAF_BASE_WINDOW;
+    }
+    if (!reads.gaf_index.empty()) {
+        return DEFAULT_GAF_INDEX_WINDOW;
+    }
+    if (!reads.gam_index.empty()) {
+        return DEFAULT_GAM_INDEX_WINDOW;
+    }
+    return 0;
+}
+
+unique_ptr<SiteReadSource> open_site_read_source(const PathHandleGraph& graph,
+                                                 const ReadInputOptions& reads,
+                                                 const SiteReadFilter& read_filter,
+                                                 bool show_progress, const Logger& logger) {
+    // Each windowed source keeps four windows per thread, in one cache that all threads share.
+    const size_t cached_windows = 4 * (size_t)vg::get_thread_count();
+    if (!reads.gaf_base.empty()) {
+        // Extra arguments for each gaf-base process, such as the sizes of its caches, separated by
+        // spaces. They come from an environment variable until the right settings are known.
+        vector<string> batch_arguments;
+        if (const char* extra = getenv("VG_GAFBASE_BATCH_ARGS"); extra != nullptr) {
+            istringstream words(extra);
+            for (string word; words >> word;) {
+                batch_arguments.push_back(word);
+            }
+        }
+        unique_ptr<GafBaseSiteReadSource> gaf_base_source;
+        // Check the setup now, so that a missing binary or unreadable database is reported as a
+        // user error rather than as a crash.
+        try {
+            gaf_base_source = make_unique<GafBaseSiteReadSource>(graph, reads.gaf_base, read_filter,
+                                                                 reads.window_size, cached_windows,
+                                                                 reads.gaf_base_binary,
+                                                                 batch_arguments);
+            gaf_base_source->check_setup();
+        } catch (const std::exception& e) {
+            logger.error() << e.what() << endl;
+        }
+        if (show_progress) {
+            string extra;
+            for (const string& argument : batch_arguments) {
+                extra += " " + argument;
+            }
+            logger.info() << "Using GAF-Base " << reads.gaf_base << " via '"
+                          << reads.gaf_base_binary << " batch" << extra << "', one process per thread"
+                          << endl;
+            logger.info() << "GAF-Base: database opened by gaf-base "
+                          << (gaf_base_source->immutable_database()
+                              ? "as a SQLite immutable URI, without file locking"
+                              : "as a plain path, with SQLite file locking (VG_GAFBASE_LOCKING=1)")
+                          << endl;
+        }
+        return gaf_base_source;
+    }
+    if (!reads.gaf_index.empty()) {
+        unique_ptr<SiteReadSource> source;
+        try {
+            source = make_unique<TabixGafSiteReadSource>(graph, reads.gaf, reads.gaf_index,
+                                                         read_filter, reads.window_size,
+                                                         cached_windows);
+        } catch (const std::exception& e) {
+            logger.error() << e.what() << endl;
+        }
+        if (show_progress) {
+            logger.info() << "Using indexed GAF " << reads.gaf
+                          << " with index " << reads.gaf_index << endl;
+        }
+        return source;
+    }
+    if (!reads.gam_index.empty()) {
+        auto source = make_unique<IndexedGamSiteReadSource>(reads.gam, reads.gam_index, read_filter,
+                                                            reads.window_size, cached_windows);
+        if (show_progress) {
+            logger.info() << "Using indexed GAM " << reads.gam
+                          << " with index " << reads.gam_index << endl;
+        }
+        return source;
+    }
+    auto in_memory_source = make_unique<InMemorySiteReadSource>();
+    if (!reads.gam.empty()) {
+        in_memory_source->load_gam(reads.gam, read_filter);
+    } else {
+        in_memory_source->load_gaf(graph, reads.gaf, read_filter);
+    }
+    if (show_progress) {
+        logger.info() << "Loaded " << in_memory_source->get_read_count()
+                      << " reads (" << in_memory_source->get_filtered_count()
+                      << " filtered out)" << endl;
+    }
+    return in_memory_source;
+}
+
+void log_windowed_read_source_stats(const Logger& logger,
+                                    const WindowedSiteReadSource& windowed, bool off_panel) {
+    const WindowedSiteReadSource::FetchStats stats = windowed.fetch_stats();
+    const size_t hits = stats.cache_hits;
+    const size_t misses = stats.cache_misses;
+    const size_t total = hits + misses;
+    const auto* gaf_base = dynamic_cast<const GafBaseSiteReadSource*>(&windowed);
+    const auto* tabix_gaf = dynamic_cast<const TabixGafSiteReadSource*>(&windowed);
+    const char* label = "Indexed GAM: ";
+    if (gaf_base != nullptr) {
+        label = "GAF-Base: ";
+    } else if (tabix_gaf != nullptr) {
+        label = "Indexed GAF: ";
+    }
+    logger.info() << label
+                  << stats.fetched << " reads fetched, "
+                  << hits << "/" << total << " site queries served from cache"
+                  << (total > 0 ? " (" + std::to_string((int)(100.0 * hits / total)) + "%)" : "")
+                  << endl;
+    // Reads examined by site queries, against reads delivered to sites.
+    const size_t seen = stats.scanned;
+    const size_t used = stats.delivered;
+    logger.info() << label
+                  << seen << " read candidates examined, " << used << " delivered"
+                  << (seen > 0 ? " (" + std::to_string((int)(100.0 * used / seen)) + "%)" : "")
+                  << endl;
+    // A site across a few windows is served from those windows. A wider one is fetched uncached,
+    // by its exact node ranges.
+    logger.info() << label
+                  << stats.wide_from_windows << " site queries across windows "
+                  << "answered from the cached windows" << endl;
+    logger.info() << label
+                  << stats.straddles << " site queries too wide for a "
+                  << "window, fetched uncached over " << stats.straddle_wanted
+                  << " node IDs (spanning " << stats.straddle_nodes << ")"
+                  << endl;
+    logger.info() << label
+                  << stats.whole_fetches << " windows fetched whole, holding "
+                  << stats.whole_fetch_reads << " reads" << endl;
+    if (off_panel) {
+        logger.info() << label << stats.refetches
+                      << " of the whole fetches were of a window the cache had dropped, and "
+                      << stats.edit_fetches
+                      << " only to count a window's off-panel candidates; "
+                      << stats.held_queries
+                      << " site and read-start queries were answered from reads held for edit sites"
+                      << endl;
+    }
+    if (gaf_base != nullptr) {
+        auto totals = gaf_base->get_query_totals();
+        logger.info() << "GAF-Base: " << totals.processes << " gaf-base processes answered "
+                      << totals.queries << " queries; " << gaf_base->get_skipped_count()
+                      << " records lay between a fetch's ranges without touching its nodes; "
+                      << gaf_base->get_duplicate_count() << " duplicate reads dropped" << endl;
+        // Where the time went. The processes' CPU and memory are known once they have stopped.
+        constexpr double GIB = 1024.0 * 1024.0 * 1024.0;
+        logger.info() << "GAF-Base: threads waited " << totals.wait_s / 3600 << " h for answers and "
+                      << "spent " << totals.parse_s / 3600 << " h parsing their "
+                      << totals.gaf_bytes / 1e9 << " GB of GAF; the processes used "
+                      << totals.child_user_s / 3600 << " h of CPU in their own code and "
+                      << totals.child_system_s / 3600 << " h in the kernel, and at most "
+                      << totals.child_max_rss / GIB << " GiB of memory each ("
+                      << totals.child_rss_sum / GIB << " GiB added up)" << endl;
+    }
+    if (tabix_gaf != nullptr) {
+        logger.info() << "Indexed GAF: " << tabix_gaf->get_query_count() << " index lookups; "
+                      << tabix_gaf->get_skipped_count() << " records overlapped a fetch's node "
+                      << "interval without touching its nodes; "
+                      << tabix_gaf->get_duplicate_count() << " duplicate reads dropped" << endl;
+        logger.info() << "Indexed GAF: of those records, " << tabix_gaf->get_unparsed_count()
+                      << " were dropped from their path text without being parsed; threads spent "
+                      << tabix_gaf->get_read_seconds() / 3600 << " h reading "
+                      << tabix_gaf->get_gaf_bytes() / 1e9 << " GB of GAF through the index and "
+                      << tabix_gaf->get_parse_seconds() / 3600 << " h parsing it" << endl;
+    }
 }
 
 }

@@ -73,47 +73,6 @@ bool symbolically_equal(const HandleGraph& graph, const Traversal& a, const Trav
                         const multipass::SiteChildren& children);
 
 /**
- * One difference between two symbolic alleles, as a half-open step range on each side.
- *
- * Either range may be empty. An empty ref range is an insertion, and an empty alt range a
- * deletion.
- */
-struct DiffBlock {
-    int ref_begin = 0;
-    int ref_end = 0;
-    int alt_begin = 0;
-    int alt_end = 0;
-
-    bool operator==(const DiffBlock& o) const = default;
-
-    /// Print the block in a readable form.
-    friend ostream& operator<<(ostream& out, const DiffBlock& block) {
-        return out << "[ref " << block.ref_begin << "," << block.ref_end << " alt "
-                   << block.alt_begin << "," << block.alt_end << "]";
-    }
-};
-
-/**
- * Align two symbolic alleles and return the blocks where they differ, in reference order.
- *
- * The steps between blocks match on both sides, so no blocks means the two alleles take the same
- * route. The alignment minimises edit distance with substitutions at cost 1, so that a replacement
- * is one block. With insertions and deletions only, [a,b] against [b,b] would have a second
- * minimal alignment, giving two blocks around a spurious match. Ties are broken the same way every
- * time, preferring a match, then a substitution, then a deletion, then an insertion, since the
- * result decides how many records a site writes.
- *
- * The dynamic program runs inside Ukkonen's band, in O((|ref| + |alt|) x D) time and O(|ref| x D)
- * space, where D is the edit distance.
- *
- * @param out_alt_before_ref If not null, filled with |ref| + 1 entries. Entry i is the number of
- * alt steps consumed before reference step i, not counting any inserted at boundary i. It turns a
- * reference step range into the alt step range aligned with it.
- */
-vector<DiffBlock> symbolic_diff(const SymbolicAllele& ref, const SymbolicAllele& alt,
-                                vector<int>* out_alt_before_ref = nullptr);
-
-/**
  * Group the walks through a site that differ only inside child chains.
  *
  * Two walks share a group when they have the same symbolic allele over `children`, the child chains

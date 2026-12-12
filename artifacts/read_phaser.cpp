@@ -45,9 +45,22 @@ static bool pair_evidence(const StagedSite& rec, const LinkageCollector::PhaseCa
     if (site.read_key.empty()) {
         return false;
     }
+    // Only a het the reads establish on their own gives its reads strands: under the direct pass's
+    // likelihoods, before any strand tilt or linkage, no genotype may beat the called het. A het
+    // with reads on one allele would otherwise put them all on one strand, and so make the het
+    // likelier at its neighbours too. Its reads still order it.
+    const map<vector<int>, double>& lls =
+        score->uncorrected_lls != nullptr ? *score->uncorrected_lls : score->genotype_lls;
+    const auto het = lls.find(vector<int> {min(pc.trav_first, pc.trav_second),
+                                           max(pc.trav_first, pc.trav_second)});
+    site.gives_strands = het != lls.end()
+                         && std::ranges::none_of(lls, [&](const auto& g) {
+                                return g.second > het->second;
+                            });
     site.record_key = rec.record_key;
     site.position = pc.position;
     site.panel_ordered = !pc.order_arbitrary;
+    site.assembled = rec.has_assembled_alleles();
     return true;
 }
 
@@ -98,9 +111,7 @@ void ReadPhaser::collect_sites(
 /**
  * List the phased sites of `staged` that are not dropped, with their parents and levels.
  *
- * A chain that an enclosing record spells inline (`reported_inline`) is included. It still has
- * anchors read from its strand, and the strands of its children depend on its own. A dropped
- * chain is left out, since the sample carries neither it nor anything inside it.
+ * A dropped chain is left out, since the sample carries neither it nor anything inside it.
  */
 static vector<PhaseTable::NestedLink> nested_links(
     StagedSiteTable& staged, const unordered_map<size_t, size_t>& phase_index) {
@@ -112,6 +123,132 @@ static vector<PhaseTable::NestedLink> nested_links(
         }
     });
     return links;
+}
+
+/// The reads at one junction whose strand at the site agrees with their strand at the sites
+/// outside it, in the phase the passes gave, and those whose strand does not.
+struct JunctionReads {
+    size_t with = 0;
+    size_t against = 0;
+};
+
+/**
+ * Count the reads of the site `site` that have evidence there and at a site of `sites` in its
+ * phase set on one side of it (`before`, or after, by position, other than those `inside` it). A
+ * read takes the strand its probability of slot 0 favours, in the phase the passes gave (the
+ * collected order, reversed at `flips`), and is with the passes where its strand at the site is
+ * its strand at the most of those outside sites.
+ */
+static JunctionReads junction_reads(const vector<PhaseSite>& sites, const PhaseSite* site,
+                                    bool before, const unordered_set<size_t>& flips,
+                                    const function<bool(size_t)>& inside) {
+    JunctionReads counted;
+    if (site == nullptr) {
+        return counted;
+    }
+    auto strand = [&](const PhaseSite& at, size_t i) {
+        return at.q0[i] == 0.5f ? -1 : ((at.q0[i] > 0.5f ? 0 : 1) ^ (int)flips.contains(at.record_key));
+    };
+    unordered_map<uint64_t, int> own;
+    for (size_t i = 0; i < site->read_key.size(); ++i) {
+        if (const int s = strand(*site, i); s >= 0) {
+            own[site->read_key[i]] = s;
+        }
+    }
+    // Each read's votes outside: how many sites put it on strand 0 and on strand 1.
+    unordered_map<uint64_t, array<size_t, 2>> outside;
+    for (const PhaseSite& other : sites) {
+        if (other.phase_set != site->phase_set || &other == site || inside(other.record_key)
+            || (before ? other.position >= site->position : other.position <= site->position)) {
+            continue;
+        }
+        for (size_t i = 0; i < other.read_key.size(); ++i) {
+            const int s = strand(other, i);
+            if (s >= 0 && own.contains(other.read_key[i])) {
+                ++outside[other.read_key[i]][s];
+            }
+        }
+    }
+    for (const auto& [read, votes] : outside) {
+        const int majority = votes[0] > votes[1] ? 0 : votes[1] > votes[0] ? 1 : -1;
+        if (majority >= 0) {
+            (majority == own.at(read) ? counted.with : counted.against) += 1;
+        }
+    }
+    return counted;
+}
+
+AssembledJunctions report_assembled_junctions(StagedSiteTable& staged, const PhaseTable& phases,
+                                              const ReadStrandTable& strands, ostream& out) {
+    AssembledJunctions counts;
+    vector<const StagedSite*> assembled;
+    unordered_map<size_t, size_t> parent_of;
+    staged.for_each([&](StagedSite& site) {
+        parent_of[site.record_key] = site.placement.parent_record_key;
+        if (!site.dropped && site.has_assembled_alleles()) {
+            assembled.push_back(&site);
+        }
+    });
+    if (assembled.empty()) {
+        return counts;
+    }
+    unordered_map<size_t, const PhaseSite*> evidence;
+    for (const PhaseSite& ps : strands.sites()) {
+        evidence[ps.record_key] = &ps;
+    }
+    const unordered_map<size_t, size_t> phase_index = phases.index();
+    for (const StagedSite* site : assembled) {
+        // Only a heterozygous diploid site has a phase to join to its flanks.
+        const auto at = phase_index.find(site->record_key);
+        if (at == phase_index.end()) {
+            continue;
+        }
+        const LinkageCollector::PhaseCall& own = phases.calls()[at->second];
+        if (own.ploidy != 2 || own.trav_first < 0 || own.trav_first == own.trav_second) {
+            continue;
+        }
+        // Whether a record is the site or lies inside it.
+        auto inside = [&](size_t key) {
+            for (size_t up_from = key, steps = 0; steps < parent_of.size(); ++steps) {
+                if (up_from == site->record_key) {
+                    return true;
+                }
+                const auto up = parent_of.find(up_from);
+                if (up == parent_of.end() || up->second == up_from) {
+                    return false;
+                }
+                up_from = up->second;
+            }
+            return false;
+        };
+        const auto found = evidence.find(site->record_key);
+        const PhaseSite* ps = found == evidence.end() ? nullptr : found->second;
+        for (const bool start_bound : {true, false}) {
+            const JunctionReads reads =
+                junction_reads(strands.sites(), ps, start_bound, strands.flips(), inside);
+            const bool linked = reads.with + reads.against > 0;
+            ++(linked ? counts.linked : counts.unlinked);
+            out << "[vg call] assembly unit site " << site->id << " "
+                << (start_bound ? "left" : "right") << " junction: reads: ";
+            if (ps != nullptr) {
+                out << reads.with << " with, " << reads.against
+                    << " against the passes' phase (site reliability " << ps->reliability
+                    << (ps->gives_strands ? ", gives strands, " : ", gives no strands, ")
+                    << (ps->chain_state == PhaseSite::ON_CHAIN ? "on the chain"
+                        : ps->chain_state == PhaseSite::INCOHERENT
+                            ? "removed from the chain as incoherent"
+                            : "off the chain")
+                    << ")";
+            } else {
+                out << "none, the site has no read phasing evidence";
+            }
+            if (!linked) {
+                out << "; no read links this junction; the phase across it is not from reads";
+            }
+            out << endl;
+        }
+    }
+    return counts;
 }
 
 void ReadPhaser::phase(

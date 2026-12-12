@@ -18,6 +18,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <vg/vg.pb.h>
@@ -28,12 +29,16 @@
 #include "../src/handle.hpp"
 #include "off_panel.hpp"
 #include "../src/stream_index.hpp"
+#include "../src/log.hpp"
 
 namespace vg {
 
 using namespace std;
 
 struct GafRecordScan;
+
+/// Return `ids` as runs of consecutive IDs, in ascending order: the ranges a read query takes.
+vector<pair<nid_t, nid_t>> id_ranges(const unordered_set<nid_t>& ids);
 
 /**
  * The rule for which reads count as evidence.
@@ -105,9 +110,22 @@ public:
     /// A query made after the sites are genotyped uses this, so that the off-panel candidates
     /// reported are the ones the sites were genotyped with. The default calls `for_each_read`,
     /// which suits a source that counts nothing as it fetches. Must be safe to call concurrently.
-    virtual void for_each_read_uncounted(const vector<pair<nid_t, nid_t>>& ranges,
+    ///
+    /// @return Whether the fetch left out a read for having the name and start of an earlier
+    /// one, so that a fetch of fewer nodes could deliver a read this one did not. The default
+    /// says no.
+    virtual bool for_each_read_uncounted(const vector<pair<nid_t, nid_t>>& ranges,
                                          const function<void(const SiteRead&)>& iteratee) const {
         for_each_read(ranges, iteratee);
+        return false;
+    }
+
+    /// Call `iteratee` with each read touching the given ranges that the filter drops for its
+    /// mapping quality alone, each with a distinct name and start, without caching or counting
+    /// them. A source that drops such reads as it loads them has none to give. Must be safe to
+    /// call concurrently.
+    virtual void for_each_read_below_floor(const vector<pair<nid_t, nid_t>>& /*ranges*/,
+                                           const function<void(const SiteRead&)>& /*iteratee*/) const {
     }
 
     /// Visits the reads of one window that touch the given ranges, each once, as `for_each_read`
@@ -316,8 +334,12 @@ public:
     /// A query inside one window gets the window from the cache, or fetches and caches it
     /// unsummarized, as a wide site's fetch does. A query over several windows is fetched by its
     /// ranges, and its reads come without an index of their mappings.
-    void for_each_read_uncounted(const vector<pair<nid_t, nid_t>>& ranges,
+    bool for_each_read_uncounted(const vector<pair<nid_t, nid_t>>& ranges,
                                  const function<void(const SiteRead&)>& iteratee) const final;
+
+    /// Fetched by the ranges, as a query over several windows is.
+    void for_each_read_below_floor(const vector<pair<nid_t, nid_t>>& ranges,
+                                   const function<void(const SiteRead&)>& iteratee) const final;
 
     /// Call `observer` with each window this source fetches whole, once it is cached.
     void set_window_observer(WindowObserver observer) const final;
@@ -344,6 +366,9 @@ public:
                                  const function<void(const EditCandidate&)>& iteratee) const final;
     /// Return whether the two nodes lie in one window.
     bool fetched_together(nid_t a, nid_t b) const final;
+    /// Return whether the reads on the node have been examined: its window's read starts are
+    /// tallied, or a wide site's fetch counted it. Fetches that count nothing do not examine.
+    bool examined(nid_t id) const;
     vector<EditCandidate> counted_edit_candidates() const final;
     void hold_reads(const EditCallBar& bar) const final;
     void release_reads() const final;
@@ -455,12 +480,13 @@ protected:
     virtual void fetch_span(const vector<pair<nid_t, nid_t>>& ranges,
                             const function<void(Alignment&)>& iteratee) const = 0;
 
-    /// Apply the filter to a read, counting a rejection.
+    /// Apply the filter to a read, counting a rejection. Within `for_each_read_below_floor`, pass
+    /// only the reads the filter drops for their mapping quality alone, counting nothing.
     ///
     /// Subclasses call this on each candidate read before handing it to fetch_span's iteratee.
     bool passes_filter(const Alignment& aln) const;
 
-    /// Count a read as fetched.
+    /// Count a read as fetched; within `for_each_read_below_floor`, count nothing.
     ///
     /// This is separate from passes_filter so a subclass can decide the order in which it filters
     /// and counts.
@@ -1100,6 +1126,11 @@ private:
         htsFile* file = nullptr;
     };
 
+    /// The most bytes of decompressed blocks each thread's handle keeps: 64 MiB for each
+    /// thread, so 4 GiB with 64 threads. On chr20 with 6 threads it saves about 68 CPU seconds
+    /// of a call with --read-consensus and flat records.
+    static constexpr int BLOCK_CACHE_BYTES = 64 << 20;
+
     /// Return this thread's state, opening its handle on first use.
     ThreadState& thread_state() const;
 
@@ -1127,6 +1158,57 @@ private:
     mutable atomic<uint64_t> parse_us{0};
     mutable atomic<size_t> gaf_bytes{0};
 };
+
+/// The reads given to the read-likelihood genotyper, and how to fetch them. A file name is empty
+/// when the file was not given.
+struct ReadInputOptions {
+    /// Reads in GAM (--gam).
+    string gam;
+    /// The index of the GAM (--gam-index).
+    string gam_index;
+    /// Reads in GAF (--gaf-reads).
+    string gaf;
+    /// The tabix index of the sorted GAF (--gaf-index).
+    string gaf_index;
+    /// A GAF-Base database of reads (--gaf-base).
+    string gaf_base;
+    /// The gaf-base program, which answers GAF-Base queries (--gaf-base-binary).
+    string gaf_base_binary = "gaf-base";
+    /// The width, in node IDs, of the windows that reads are fetched by (--read-window), or 0 for
+    /// the default of the read source.
+    size_t window_size = 0;
+
+    /// Get the name of the file the reads come from.
+    const string& reads_file() const {
+        if (!gaf_base.empty()) {
+            return gaf_base;
+        }
+        if (!gaf.empty()) {
+            return gaf;
+        }
+        return gam;
+    }
+};
+
+/// Return the default --read-window of the read source that `reads` selects, or 0 for a source
+/// that loads every read at once.
+size_t default_read_window(const ReadInputOptions& reads);
+
+/**
+ * Open the read source that `reads` selects.
+ *
+ * GAF-Base, an indexed GAF and an indexed GAM fetch reads as the sites need them, in windows of
+ * `reads.window_size` node IDs. Otherwise every read is loaded into memory now. A source that
+ * cannot be set up is a user error, which exits.
+ */
+unique_ptr<SiteReadSource> open_site_read_source(const PathHandleGraph& graph,
+                                                 const ReadInputOptions& reads,
+                                                 const SiteReadFilter& read_filter,
+                                                 bool show_progress, const Logger& logger);
+
+/// Log how the fetches and the cache of a windowed read source performed.
+void log_windowed_read_source_stats(const Logger& logger,
+                                    const WindowedSiteReadSource& windowed, bool off_panel);
 
 }
 

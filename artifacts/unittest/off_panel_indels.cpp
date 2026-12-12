@@ -5,6 +5,7 @@
 /// under, which does not depend on where the aligner put it or on which window counts it, and the
 /// classes a read falls into for an indel of 50 bases or more, which is matched loosely.
 
+#include <algorithm>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -13,6 +14,7 @@
 
 #include "../../src/unittest/catch.hpp"
 #include "../../src/alignment.hpp"
+#include "../limit_counts.hpp"
 #include "../off_panel.hpp"
 #include "../site_values.hpp"
 
@@ -222,6 +224,105 @@ TEST_CASE("An indel is counted under its left-aligned anchor, whichever window c
         REQUIRE(site.alleles.step_sequences(graph, 1) == StepSequences{"CGTCAA", "AAGTCCG"});
         REQUIRE(site.alleles.sequence(graph, 1)
                 == "CGTCAAAAGTCCG");
+    }
+}
+
+TEST_CASE("The floors of off-panel counting are counted where they set evidence aside",
+          "[off_panel][limits]") {
+    bdsg::HashGraph graph;
+    make_run_graph(graph);
+    // The reads of the test above: three fragments delete one A, one reads the REF, and one
+    // deletes two A.
+    vector<Alignment> reads;
+    reads.push_back(run_read("a", {{{7, 7, ""}}, {{1, 1, ""}, {1, 0, ""}, {5, 5, ""}},
+                                   {{5, 5, ""}}}));
+    reads.push_back(run_read("b", {{{4, 4, ""}, {1, 0, ""}, {2, 2, ""}}, {{7, 7, ""}},
+                                   {{5, 5, ""}}}));
+    reads.push_back(run_read("c", {{{6, 6, ""}, {1, 0, ""}}, {{7, 7, ""}}, {{5, 5, ""}}}));
+    reads.push_back(run_read("d", {{{7, 7, ""}}, {{7, 7, ""}}, {{5, 5, ""}}}));
+    reads.push_back(run_read("e", {{{5, 5, ""}, {2, 0, ""}}, {{7, 7, ""}}, {{5, 5, ""}}}));
+    auto count = [&](const vector<Alignment>& counted, const EditCountParams& params) {
+        clear_limit_counts();
+        return count_edits(
+            graph,
+            [&](const function<void(const Alignment&)>& visit) {
+                for (const Alignment& aln : counted) {
+                    visit(aln);
+                }
+            },
+            [](nid_t) { return true; }, params);
+    };
+    EditCountParams params;
+    params.min_fraction = 0.0;
+
+    SECTION("reads below the mapping quality floor") {
+        params.min_mapq = 61;
+        REQUIRE(count(reads, params).empty());
+        const LimitCount below = limit_count(Limit::offpanel_mapq);
+        REQUIRE(below.times == reads.size());
+        REQUIRE(below.largest == 60);
+        REQUIRE(below.limit == 61);
+    }
+    SECTION("a read below the mapping quality floor is counted only where its start is owned") {
+        params.min_mapq = 61;
+        const nid_t start = reads[0].path().mapping(0).position().node_id();
+        clear_limit_counts();
+        count_edits(
+            graph,
+            [&](const function<void(const Alignment&)>& visit) {
+                for (const Alignment& aln : reads) {
+                    visit(aln);
+                }
+            },
+            [&](nid_t id) { return id != start; }, params);
+        const size_t elsewhere = std::ranges::count_if(reads, [&](const Alignment& aln) {
+            return aln.path().mapping(0).position().node_id() != start;
+        });
+        REQUIRE(elsewhere < reads.size());
+        REQUIRE(limit_count(Limit::offpanel_mapq).times == elsewhere);
+    }
+    SECTION("bases below the quality floor") {
+        vector<Alignment> with_quality = reads;
+        with_quality[3].set_quality(string(with_quality[3].sequence().size(), (char)10));
+        count(with_quality, params);
+        const LimitCount low = limit_count(Limit::offpanel_base_quality);
+        REQUIRE(low.times == 1);
+        REQUIRE(low.amount == with_quality[3].sequence().size());
+        REQUIRE(limit_count(Limit::offpanel_mapq).times == 0);
+        // The other four carry no qualities, so the floor cannot test them.
+        REQUIRE(limit_count(Limit::offpanel_no_base_quality).times == reads.size() - 1);
+    }
+    SECTION("an indel longer than the longest counted") {
+        params.max_indel_length = 1;
+        count(reads, params);
+        const LimitCount longer = limit_count(Limit::offpanel_indel_length);
+        REQUIRE(longer.times == 1);
+        REQUIRE(longer.largest == 2);
+        REQUIRE(longer.limit == 1);
+    }
+    SECTION("a candidate below the share floor") {
+        params.min_fraction = 0.9;
+        REQUIRE(count(reads, params).empty());
+        // Three of five fragments carry the deletion of one A.
+        const LimitCount share = limit_count(Limit::offpanel_share);
+        REQUIRE(share.times == 1);
+        REQUIRE(share.largest == 600);
+        REQUIRE(share.limit == 900);
+    }
+    SECTION("substitutions carried by too few fragments") {
+        // Four fragments change the T at node 2 offset 3: three to G, which makes the position
+        // recur, and one to C, which is too few.
+        vector<Alignment> changed;
+        for (const string& alt : {"G", "G", "G", "C"}) {
+            changed.push_back(run_read("s" + std::to_string(changed.size()),
+                                       {{{7, 7, ""}}, {{3, 3, ""}, {1, 1, alt}, {3, 3, ""}},
+                                        {{5, 5, ""}}}));
+        }
+        REQUIRE(count(changed, params).size() == 1);
+        const LimitCount few = limit_count(Limit::offpanel_fragments);
+        REQUIRE(few.times == 1);
+        REQUIRE(few.largest == 1);
+        REQUIRE(few.limit == 3);
     }
 }
 

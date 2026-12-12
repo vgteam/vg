@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../../src/unittest/catch.hpp"
+#include "../limit_counts.hpp"
 #include "../linkage_model.hpp"
 
 namespace vg {
@@ -377,6 +378,62 @@ static CompactSite biallelic_compact(float ln_het) {
     cs.site_ploidy = 2;
     cs.ok = true;
     return cs;
+}
+
+TEST_CASE("Sites and entries past the linkage model's narrow types are counted",
+          "[linkage_model][limits]") {
+    SECTION("a site with more than 127 alleles is left out") {
+        const size_t haplotypes = 130;
+        LinkageCollector c(LinkageModel::Params(), haplotypes);
+        vector<int> panel(haplotypes);
+        for (size_t h = 0; h < haplotypes; ++h) {
+            panel[h] = (int)h;
+        }
+        clear_limit_counts();
+        record_dense(c, "chr1", 100, haplotypes, {0.0}, panel, 0, 0, 1, 1.0);
+        const LimitCount left_out = limit_count(Limit::linkage_alleles);
+        REQUIRE(left_out.times == 1);
+        REQUIRE(left_out.largest == haplotypes);
+        REQUIRE(left_out.limit == 127);
+    }
+    SECTION("a VCF allele past 126 is counted as stored") {
+        EntryTable table(1);
+        EntryTable::Entry e;
+        e.record_key = 7;
+        e.contig = table.contig_id("chr1");
+        CompactSite cs;
+        cs.space = {1, 2};
+        cs.gls = {0.0f, -1.0f, -2.0f};
+        cs.ci = 0;
+        cs.cj = 1;
+        cs.site_ploidy = 2;
+        cs.ok = true;
+        vector<int> to_allele(3, 0);
+        to_allele[1] = 200;
+        clear_limit_counts();
+        table.add(e, cs, {1}, to_allele);
+        const LimitCount allele = limit_count(Limit::linkage_vcf_allele);
+        REQUIRE(allele.times == 1);
+        REQUIRE(allele.largest == 200);
+        // Rendering the record again counts the same slot once; a slot newly past 126 counts.
+        table.set_vcf_alleles(table[0], to_allele);
+        REQUIRE(limit_count(Limit::linkage_vcf_allele).times == 1);
+        to_allele[2] = 300;
+        table.set_vcf_alleles(table[0], to_allele);
+        table.set_vcf_alleles(table[0], to_allele);
+        REQUIRE(limit_count(Limit::linkage_vcf_allele).times == 2);
+        REQUIRE(limit_count(Limit::linkage_vcf_allele).largest == 300);
+    }
+    SECTION("an offset past 32 bits or a traversal past 65,535 stops the run") {
+        // Either would name another site's slices or another traversal.
+        REQUIRE(narrow_field_error("chr1:100", numeric_limits<uint32_t>::max(), 65535).empty());
+        REQUIRE(narrow_field_error("chr1:100", (size_t)numeric_limits<uint32_t>::max() + 1, -1)
+                == "the linkage model's arena offset 4294967296 at site chr1:100 passes its "
+                   "32-bit limit of 4294967295");
+        REQUIRE(narrow_field_error("chr1:100", 0, 70000)
+                == "traversal 70000 at site chr1:100 passes the linkage model's 16-bit limit of "
+                   "65535");
+    }
 }
 
 TEST_CASE("An entry table finds each key's live entry and keeps every slice in place",

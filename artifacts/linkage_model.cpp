@@ -1,4 +1,6 @@
 #include "linkage_model.hpp"
+#include "limit_counts.hpp"
+#include "../src/log.hpp"
 
 #include <map>
 #include <set>
@@ -1467,9 +1469,46 @@ void EntryTable::add(Entry e, const CompactSite& cs, const vector<int>& haplotyp
     entries.push_back(e);
 }
 
+string narrow_field_error(const string& site, size_t offset, int trav) {
+    if (offset > numeric_limits<uint32_t>::max()) {
+        return "the linkage model's arena offset " + std::to_string(offset) + " at site " + site
+               + " passes its 32-bit limit of " + std::to_string(numeric_limits<uint32_t>::max());
+    }
+    if (trav > numeric_limits<uint16_t>::max()) {
+        return "traversal " + std::to_string(trav) + " at site " + site
+               + " passes the linkage model's 16-bit limit of "
+               + std::to_string(numeric_limits<uint16_t>::max());
+    }
+    return "";
+}
+
+/// Stop the run at an offset past what an entry's 32-bit field holds, or a traversal past what a
+/// 16-bit arena holds.
+void EntryTable::check_narrow(const Entry& e, size_t offset, int trav) const {
+    if (offset > numeric_limits<uint32_t>::max() || trav > numeric_limits<uint16_t>::max()) {
+        const string site = (e.contig < contig_names.size() ? contig_names[e.contig] : "?") + ":"
+                            + std::to_string(e.position);
+        logging::error("vg call") << narrow_field_error(site, offset, trav) << endl;
+    }
+}
+
+void EntryTable::store_vcf_allele(size_t at, int allele) {
+    const bool too_large = allele >= 127;
+    allele_arena[at] = allele >= 0 && !too_large ? (int8_t)allele : (int8_t)-1;
+    // A slot is counted once, however often its record is rendered.
+    if (too_large && !allele_counted[at]) {
+        allele_counted[at] = true;
+        count_limit(Limit::linkage_vcf_allele, 0, (size_t)allele, 126);
+    }
+}
+
 void EntryTable::append_site_data(Entry& e, const CompactSite& cs,
                                   const vector<int>& haplotype_traversal,
                                   const vector<int>& traversal_to_allele) {
+    // The offsets stored are the slices' starts.
+    check_narrow(e, std::max({gl_arena.size(), hap_arena.size(), trav_arena.size(),
+                              allele_arena.size()}),
+                 -1);
     e.gl_offset = (uint32_t)gl_arena.size();
     for (float v : cs.gls) {
         gl_arena.push_back(v);
@@ -1486,7 +1525,10 @@ void EntryTable::append_site_data(Entry& e, const CompactSite& cs,
         trav_arena.push_back((uint16_t)trav);
         const int allele =
             (size_t)trav < traversal_to_allele.size() ? traversal_to_allele[trav] : -1;
-        allele_arena.push_back(allele >= 0 && allele < 127 ? (int8_t)allele : (int8_t)-1);
+        check_narrow(e, 0, trav);
+        allele_arena.push_back(-1);
+        allele_counted.push_back(false);
+        store_vcf_allele(allele_arena.size() - 1, allele);
     }
     e.num_alleles = (uint16_t)cs.space.size();
 }
@@ -1527,7 +1569,7 @@ void EntryTable::set_vcf_alleles(const Entry& e, const vector<int>& traversal_to
         }
         const size_t trav = trav_arena[at_trav];
         const int allele = trav < traversal_to_allele.size() ? traversal_to_allele[trav] : -1;
-        allele_arena[at_allele] = allele >= 0 && allele < 127 ? (int8_t)allele : (int8_t)-1;
+        store_vcf_allele(at_allele, allele);
     }
 }
 
@@ -1614,6 +1656,9 @@ CompactSite LinkageCollector::compact_site(
         int called_trav_i, int called_trav_j, size_t ploidy) const {
     CompactSite cs;
     cs.space = compact_allele_space(haplotype_traversal, called_trav_i, called_trav_j);
+    if (cs.space.size() > 127) {
+        count_limit(Limit::linkage_alleles, 0, cs.space.size(), 127);
+    }
     if (cs.space.empty() || cs.space.size() > 127) {
         return cs;
     }

@@ -1,6 +1,7 @@
 #ifndef VG_PANEL_LOOKUP_HPP_INCLUDED
 #define VG_PANEL_LOOKUP_HPP_INCLUDED
 
+#include <map>
 #include <vector>
 
 #include <gbwt/cached_gbwt.h>
@@ -83,6 +84,34 @@ private:
     /// is more than a fixed span of node IDs from here.
     mutable vector<nid_t> cache_origin;
 };
+
+/// Count the haplotypes of the HAPLOTYPE-sense paths of a graph.
+///
+/// A haplotype is a sample name and haplotype number, so a haplotype stored as several paths
+/// counts once. The count bounds the number of non-reference alleles that haplotype-based allele
+/// enumeration can offer at a site.
+size_t count_panel_haplotypes(const PathHandleGraph& graph);
+
+/// A haplotype of the panel: a GBWT sample number and a phase.
+using PanelHaplotype = pair<size_t, size_t>;
+
+/**
+ * Number the haplotypes of the panel in a GBWT, and give each GBWT sequence the number of its
+ * haplotype.
+ *
+ * A haplotype may be stored as several paths, one per contig or fragment, each with a sequence per
+ * orientation. They all get the number of the haplotype, so a haplotype counts once. The sequences
+ * of paths left out of the panel get LinkageModel::NO_HAPLOTYPE.
+ *
+ * @param sequence_to_haplotype Filled with the haplotype number of each GBWT sequence.
+ * @return The number of each haplotype.
+ */
+map<PanelHaplotype, size_t> number_panel_haplotypes(const gbwt::GBWT& gbwt_index,
+                                                    vector<size_t>& sequence_to_haplotype);
+
+/// Return the name of each panel haplotype, as "sample#phase", by its number.
+vector<string> panel_haplotype_names(const gbwt::Metadata& meta,
+                                     const map<PanelHaplotype, size_t>& hap_index);
 
 }
 

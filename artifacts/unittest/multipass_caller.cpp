@@ -96,8 +96,10 @@ static string call_vcf(const PathPositionHandleGraph& graph,
     MultiPassCaller caller(graph, genotyper, decomposition, output, "sample", traversal_finder,
                            ReferencePathTable({"ref"}, {0}, {2}), false,
                            make_pair((size_t)0, numeric_limits<size_t>::max()));
-    caller.set_nested_calling(true);
-    caller.set_group_candidates(group_candidates);
+    MultiPassCaller::Settings settings;
+    settings.nested_calling = true;
+    settings.group_candidates = group_candidates;
+    caller.configure(settings);
     caller.add_header_lines();
     genotyper.add_header_lines(output);
     caller.call(GraphCaller::RecurseOnFail, []() {});
@@ -117,6 +119,104 @@ static vector<string> records_of(const string& text) {
         }
     }
     return records;
+}
+
+TEST_CASE("Stretches of a reference path whose reads were never examined are counted",
+          "[multipass_caller][limits]") {
+    bdsg::HashGraph graph;
+    const path_handle_t path = graph.create_path_handle("ref");
+    for (nid_t id = 1; id <= 6; ++id) {
+        graph.append_step(path, graph.create_handle(string((size_t)id, 'A'), id));
+    }
+    // Nodes 2 and 3 form one stretch, and node 6 one at the path's end.
+    const LimitCount found = multipass::unexamined_stretches(
+        graph, path, [](nid_t id) { return id == 1 || id == 4 || id == 5; });
+    REQUIRE(found.times == 2);
+    REQUIRE(found.amount == 2 + 3 + 6);
+    REQUIRE(found.largest == 6);
+    const LimitCount none =
+        multipass::unexamined_stretches(graph, path, [](nid_t) { return true; });
+    REQUIRE(none.times == 0);
+}
+
+TEST_CASE("The reference_only tag parses into stretches, and a malformed one is refused",
+          "[multipass_caller][no_panel]") {
+    const vector<multipass::ReferenceOnlyStretch> stretches =
+        multipass::parse_reference_only("CHM13#0#chr14:262075-14156064,ref:0-5");
+    REQUIRE(stretches.size() == 2);
+    REQUIRE(stretches[0].path == "CHM13#0#chr14");
+    REQUIRE(stretches[0].start == 262075);
+    REQUIRE(stretches[0].end == 14156064);
+    REQUIRE(stretches[1].path == "ref");
+    REQUIRE(multipass::parse_reference_only("").empty());
+    for (const string& bad : {"ref", "ref:5", "ref:5-5", "ref:6-5", "ref:a-9", ":1-2", "ref:1-2,",
+                              "ref:-1-2"}) {
+        REQUIRE_THROWS_AS(multipass::parse_reference_only(bad), std::invalid_argument);
+    }
+}
+
+TEST_CASE("Stretches with no panel haplotype are clipped to the called paths and mark records",
+          "[multipass_caller][no_panel]") {
+    bdsg::HashGraph base;
+    // A path of five 4-base nodes: bases 0-19 along it, which a subrange places at 100-119.
+    const path_handle_t path = base.create_path_handle("ref[100]");
+    handle_t previous;
+    for (nid_t id = 1; id <= 5; ++id) {
+        const handle_t handle = base.create_handle("ACGT", id);
+        if (id > 1) {
+            base.create_edge(previous, handle);
+        }
+        base.append_step(path, handle);
+        previous = handle;
+    }
+    bdsg::PositionOverlay graph(&base);
+    const multipass::ReferencePathTable ref_paths({"ref[100]"}, {1000}, {2});
+    // Base-path offsets 90-105 clip to the path's bases 0-5; 110-112 are bases 10-11; the stretch
+    // on another path is dropped.
+    const multipass::NoPanelMarks marks(
+        multipass::parse_reference_only("ref:90-106,ref:110-112,other:0-50"), graph, ref_paths);
+    REQUIRE(marks.blocks().size() == 2);
+    // POS adds 1, the subrange start and the path's offset.
+    REQUIRE(marks.blocks()[0].contig == "ref");
+    REQUIRE(marks.blocks()[0].along == 0);
+    REQUIRE(marks.blocks()[0].first == 1101);
+    REQUIRE(marks.blocks()[0].last == 1106);
+    REQUIRE(marks.blocks()[1].along == 10);
+    REQUIRE(marks.blocks()[1].first == 1111);
+    REQUIRE(marks.blocks()[1].last == 1112);
+
+    REQUIRE(marks.covers("ref", 1101, 1101));
+    REQUIRE(marks.covers("ref", 1106, 1106));
+    REQUIRE(!marks.covers("ref", 1107, 1107));
+    REQUIRE(!marks.covers("ref", 1100, 1100));
+    REQUIRE(!marks.covers("other", 1101, 1101));
+    // A span overlaps a block where any of its bases lies in one.
+    REQUIRE(marks.covers("ref", 1095, 1101));
+    REQUIRE(marks.covers("ref", 1100, 1120));
+    REQUIRE(marks.covers("ref", 1108, 1111));
+    REQUIRE(!marks.covers("ref", 1107, 1110));
+    REQUIRE(!marks.covers("ref", 1113, 1200));
+
+    vcflib::Variant record;
+    record.sequenceName = "ref";
+    record.position = 1105;
+    record.ref = "A";
+    record.filter = "PASS";
+    marks.mark(record);
+    REQUIRE(record.filter == "nopanel");
+    record.filter = "lowconf";
+    marks.mark(record);
+    REQUIRE(record.filter == "lowconf;nopanel");
+    marks.mark(record);
+    REQUIRE(record.filter == "lowconf;nopanel");
+    record.position = 1107;
+    record.filter = "PASS";
+    marks.mark(record);
+    REQUIRE(record.filter == "PASS");
+    // A record that starts before a block and runs into it is marked.
+    record.ref = "ACGTA";
+    marks.mark(record);
+    REQUIRE(record.filter == "nopanel");
 }
 
 TEST_CASE("MultiPassCaller writes the same records on both implementations",
