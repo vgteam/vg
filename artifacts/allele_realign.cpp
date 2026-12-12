@@ -61,10 +61,14 @@ static bool run_giraffe(const RealignParams& params, size_t threads, const strin
                         const string& reads_file, size_t reads,
                         vector<optional<Alignment>>& aligned, string& error) {
     const string output = reads_file.substr(0, reads_file.find('.')) + ".gam";
-    ExternalProgram giraffe{.arguments = {params.vg, "giraffe", "-Z", "allele.gbz", "-d",
-                                          "allele.dist", "-m", "allele.min", "-z",
-                                          "allele.zipcodes", "-t", to_string(threads),
-                                          "-f", reads_file, "-o", "gam", "-b", "r10"},
+    vector<string> arguments{params.vg, "giraffe", "-Z", "allele.gbz", "-d", "allele.dist", "-m",
+                             "allele.min", "-z", "allele.zipcodes", "-t", to_string(threads),
+                             "-f", reads_file, "-o", "gam", "-b", "r10"};
+    if (params.max_chain_predecessors > 0) {
+        arguments.insert(arguments.end(), {"--max-chain-predecessors",
+                                           to_string(params.max_chain_predecessors)});
+    }
+    ExternalProgram giraffe{.arguments = std::move(arguments),
                             .directory = directory,
                             .stdout_file = output,
                             .stderr_file = output + ".err",

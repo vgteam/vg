@@ -37,6 +37,8 @@ struct RealignParams {
     /// Run every task of the list, at once or not, and return once each has run. Without it,
     /// each runs in turn on `threads` threads.
     function<void(vector<RealignTask>& tasks)> run_tasks;
+    /// giraffe's `--max-chain-predecessors`, or 0 to leave it unset.
+    size_t max_chain_predecessors = 0;
 };
 
 /// The reads of a region aligned to each of several alleles.

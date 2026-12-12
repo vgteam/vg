@@ -420,6 +420,9 @@ void help_call(char** argv) {
          << "                            two copies, off-panel variants left out; none" << endl
          << "                            where fewer than "
          << multipass::AssemblyOptions().min_depth_sites << " are]" << endl
+         << "      --assemble-chain-predecessors N" << endl
+         << "                            pass --max-chain-predecessors N to the giraffe" << endl
+         << "                            runs that align reads to assembled alleles [0]" << endl
          << "  read scoring:" << endl
          << "      --gap-open N          gap-open penalty for scoring reads [6]" << endl
          << "      --gap-extend N        gap-extension penalty for scoring reads [1]" << endl
@@ -763,6 +766,7 @@ constexpr int OPT_ASSEMBLE_KEEP = 1139;
 constexpr int OPT_ASSEMBLE_PER_STRAND = 1140;
 constexpr int OPT_MARKS_OUT = 1141;
 constexpr int OPT_BASE_COVERAGE = 1142;
+constexpr int OPT_ASSEMBLE_CHAIN_PREDECESSORS = 1143;
 constexpr int OPT_GRAPH_OUT = 1134;
 constexpr int OPT_GAF_OUT = 1135;
 constexpr int OPT_GRAPH_OUT_SPLIT = 1136;
@@ -930,6 +934,8 @@ static map<string, OptionGroup> call_option_groups() {
             {"assemble-keep", required_argument, nullptr, OPT_ASSEMBLE_KEEP},
             {"assemble-per-strand", no_argument, nullptr, OPT_ASSEMBLE_PER_STRAND},
             {"base-coverage", required_argument, nullptr, OPT_BASE_COVERAGE},
+            {"assemble-chain-predecessors", required_argument, nullptr,
+             OPT_ASSEMBLE_CHAIN_PREDECESSORS},
         }}},
         // Re-genotyping needs read phasing, so it is off without it, even where a preset turned it
         // on.
@@ -1155,6 +1161,9 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         opts.assembly.coverage = coverage;
         break;
     }
+    case OPT_ASSEMBLE_CHAIN_PREDECESSORS:
+        opts.assembly.chain_predecessors = std::stoul(optarg);
+        break;
     case OPT_BOTTOM_UP:
         opts.bottom_up = true;
         break;

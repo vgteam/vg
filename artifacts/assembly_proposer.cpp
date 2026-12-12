@@ -2756,7 +2756,8 @@ void AssemblyProposer::realign(const Parts& parts, const array<optional<Window>,
     RealignParams params{.vg = own_executable().value_or("vg"),
                          .threads = (size_t)std::max(1, omp_get_max_threads()),
                          .batch_reads = realign_batch,
-                         .run_tasks = run_tasks};
+                         .run_tasks = run_tasks,
+                         .max_chain_predecessors = options.chain_predecessors};
     Realigned aligned = realign_reads(targets, region, params);
     if (!aligned.error.empty()) {
         // Without the reads aligned to them, the new alleles cannot be scored as the design
