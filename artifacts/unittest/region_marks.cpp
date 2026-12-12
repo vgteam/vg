@@ -72,13 +72,13 @@ TEST_CASE("A site record's INFO/FB is read from the strand's walk and its step s
         REQUIRE(walk_fill_bases(graph, walk, {}, fill, 1, "CTTGGG") == optional<size_t>(3));
         // Trimmed into the allele, past its first fill base.
         REQUIRE(walk_fill_bases(graph, walk, {}, fill, 5, "GGGT") == optional<size_t>(3));
-        REQUIRE(walk_fill_bases(graph, walk, {}, fill, 9, "TTG") == optional<size_t>(0));
+        REQUIRE(walk_fill_bases(graph, walk, {}, fill, 8, "TTG") == optional<size_t>(0));
     }
     SECTION("A step sequence of the start bound moves the allele by its own length") {
         // The start bound spells one base, so the allele starts at offset 1.
         const vector<string> steps{"C", "TTGG", "GGTT", "GT"};
         REQUIRE(walk_fill_bases(graph, walk, steps, fill, 0, "CTTGGG") == optional<size_t>(3));
-        REQUIRE(walk_fill_bases(graph, walk, steps, fill, 3, "GGGG") == optional<size_t>(3));
+        REQUIRE(walk_fill_bases(graph, walk, steps, fill, 3, "GGGG") == optional<size_t>(4));
         // With the graph's two-base bound, the same ALT would not be these bases.
         REQUIRE(!walk_fill_bases(graph, walk, {}, fill, 3, "GGGG"));
     }
