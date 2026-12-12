@@ -217,6 +217,16 @@ namespace vg {
         /// DP matrix
         IntType* insert_row;
         
+        /// The matrices are stored column-major and keep only the rows
+        /// (diagonals) that fall inside the DP matrix in some column: rows
+        /// row_lo to row_lo + stride - 1.
+        int64_t row_lo = 0;
+        int64_t stride = 0;
+        /// Index in the matrices of rectangularized band row i and column j
+        inline int64_t cell(int64_t i, int64_t j) const {
+            return j * stride + (i - row_lo);
+        }
+        
         /// Debugging function
         void print_matrix(const HandleGraph& graph, matrix_t which_mat);
         /// Debugging function
