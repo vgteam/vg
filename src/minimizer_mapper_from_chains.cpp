@@ -1820,12 +1820,12 @@ unordered_set<size_t> MinimizerMapper::add_supplementary_chains(std::vector<algo
         std::vector<Candidate> candidates = dp[i - 1];
 
         // Option 2: append this chain to each compatible solution.
-        if (chains[chain_idx].chain_score > this->supplementary_transition_penalty) {
+        if (chains[chain_idx].chain_score > this->supplementary_join_penalty) {
             for (const Candidate& previous : dp[predecessor[i - 1]]) {
                 Candidate next = previous;
 
                 if (!next.indices.empty()) {
-                    next.score -= this->supplementary_transition_penalty;
+                    next.score -= this->supplementary_join_penalty;
                 }
 
                 next.score += chains[chain_idx].chain_score;

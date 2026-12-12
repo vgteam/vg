@@ -523,6 +523,10 @@ class MinimizerMapper : public AlignerClient {
     static constexpr size_t default_supplementary_transition_penalty = 250;
     size_t supplementary_transition_penalty = default_supplementary_transition_penalty;
 
+    /// For long read chaining mode only, what penalty is applied to joining chains between ziptrees?
+    static constexpr size_t default_supplementary_join_penalty = 500;
+    size_t supplementary_join_penalty = default_supplementary_join_penalty;
+
     /// Apply this sample name
     string sample_name;
     /// Apply this read group name
