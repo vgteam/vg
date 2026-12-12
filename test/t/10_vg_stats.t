@@ -63,7 +63,7 @@ vg index graphs/atgc.vg -x atgc.xg
 is "$(vg stats -F atgc.xg)" "format: XG" "vg stats -F detects format of xg graph"
 vg convert graphs/atgc.vg -f > atgc.gfa
 is "$(vg stats -F atgc.gfa)" "format: GFA" "vg stats -F detects format of GFA graph"
-is "$(vg stats -F tiny/tiny.gfaz)" "format: GFA" "vg stats -F classifies GFAZ input on the GFA graph path"
+is "$(vg stats -F tiny/tiny.gfaz)" "format: GFAZ" "vg stats -F reports GFAZ input read in place"
 is "$(vg stats -z tiny/tiny.gfaz)" "$(vg stats -z tiny/tiny.gfa)" "basic stats agree between GFA and GFAZ"
 rm -f  atgc.vg atgc.hg atgc.pg atgc.xg atgc.gfa
 vg autoindex -v tiny/tiny.vcf.gz -r tiny/tiny.fa -w giraffe -p tiny
