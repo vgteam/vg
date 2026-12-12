@@ -16,8 +16,9 @@ namespace vg::multipass {
 
 using namespace std;
 
-/// The GBWT tag that lists the stretches of the reference over which the graph holds no panel
-/// haplotype other than the reference.
+/// The GBWT tag that lists the stretches of the reference over which the sampled graph carries
+/// only reference sequence and no panel haplotype has that sequence across the stretch. A panel
+/// haplotype may be present there but left out of the sample, or differ from the reference.
 constexpr const char* REFERENCE_ONLY_TAG = "reference_only";
 
 /// The FILTER of a record in such a stretch, and of the block record of the stretch.
@@ -41,8 +42,9 @@ vector<ReferenceOnlyStretch> parse_reference_only(const string& value);
 
 /**
  * The stretches of the `reference_only` tag that lie on the reference paths being called,
- * placed on the VCF's contigs. Over each, every sampled haplotype follows the reference, so a
- * call there rests on the reads alone.
+ * placed on the VCF's contigs. Over each, the sampled graph carries only reference sequence and no
+ * panel haplotype has that sequence across it, so the panel gives no support there and a call
+ * rests on the reads alone.
  *
  * A stretch names a path by its name, which may carry a subrange; its offsets are along that
  * path. It is clipped to each called path of the same base path, and placed as that path's
@@ -73,11 +75,12 @@ public:
     /// The blocks, sorted by contig and POS.
     const vector<Block>& blocks() const { return placed; }
 
-    /// Return whether a record at `position` (1-based) on `contig` lies in a block.
-    bool covers(const string& contig, int64_t position) const;
+    /// Return whether any of the bases `first` to `last` (1-based, inclusive) on `contig` lies in
+    /// a block.
+    bool covers(const string& contig, int64_t first, int64_t last) const;
 
-    /// Add the FILTER `nopanel` to a record that lies in a block: in place of PASS or a missing
-    /// FILTER, or after its other filters.
+    /// Add the FILTER `nopanel` to a record whose reference span, POS to POS + length of REF - 1,
+    /// overlaps a block: in place of PASS or a missing FILTER, or after its other filters.
     void mark(vcflib::Variant& record) const;
 
 private:

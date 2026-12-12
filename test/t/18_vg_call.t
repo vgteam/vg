@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 220
+plan tests 225
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -256,14 +256,36 @@ is "$(grep -v '^#' rl_nopanel.vcf | grep -c '<\*>')" "1" "a tagged stretch gets 
 is "$(grep -v '^#' rl_nopanel.vcf | awk -F'\t' '$5 == "<*>" {print $1, $2, $3, $4, $6, $7, $8, $9, $10}')" \
    "x 101 . T . nopanel END=300 GT ./." \
    "the block record starts at the stretch's first base, ends at its last, and has no genotype"
-is "$(grep -v '^#' rl_nopanel.vcf | awk -F'\t' '$5 != "<*>" && $2 >= 101 && $2 <= 300 && $7 != "nopanel"' | wc -l | tr -d ' ')" "0" \
+# A record is in the stretch where its reference span, POS to POS + length of REF - 1, overlaps it.
+in_stretch='$2 + length($4) - 1 >= 101 && $2 <= 300'
+is "$(grep -v '^#' rl_nopanel.vcf | awk -F'\t' "\$5 != \"<*>\" && $in_stretch" | wc -l | awk '{print ($1 > 0)}')" "1" \
+   "the stretch holds records"
+is "$(grep -v '^#' rl_nopanel.vcf | awk -F'\t' "\$5 != \"<*>\" && $in_stretch && \$7 != \"nopanel\"" | wc -l | tr -d ' ')" "0" \
    "every record in the stretch has FILTER nopanel"
-is "$(grep -v '^#' rl_nopanel.vcf | awk -F'\t' '$5 != "<*>" && $2 >= 101 && $2 <= 300' | wc -l | tr -d ' ')" \
-   "$(grep -v '^#' rl_default.vcf | awk -F'\t' '$2 >= 101 && $2 <= 300' | wc -l | tr -d ' ')" \
+is "$(grep -v '^#' rl_default.vcf | awk -F'\t' "$in_stretch" | wc -l | awk '{print ($1 > 0)}')" "1" \
+   "the stretch holds records without the tag"
+is "$(grep -v '^#' rl_nopanel.vcf | awk -F'\t' "\$5 != \"<*>\" && $in_stretch" | wc -l | tr -d ' ')" \
+   "$(grep -v '^#' rl_default.vcf | awk -F'\t' "$in_stretch" | wc -l | tr -d ' ')" \
    "and there are as many as without the tag"
-is "$(diff <(grep -v '^#' rl_default.vcf | awk -F'\t' '$2 < 101 || $2 > 300') \
-           <(grep -v '^#' rl_nopanel.vcf | awk -F'\t' '$2 < 101 || $2 > 300') | wc -l | tr -d ' ')" "0" \
+is "$(diff <(grep -v '^#' rl_default.vcf | awk -F'\t' "!($in_stretch)") \
+           <(grep -v '^#' rl_nopanel.vcf | awk -F'\t' "!($in_stretch)") | wc -l | tr -d ' ')" "0" \
    "records outside the stretch are unchanged"
+# A stretch that starts at the second base of a record's REF marks that record too.
+span_record="$(grep -v '^#' rl_default.vcf | awk -F'\t' 'length($4) > 1 {print $2, $4; exit}')"
+is "$(echo "$span_record" | wc -w | tr -d ' ')" "2" "the fixture has a record with a REF of more than one base"
+span_pos="${span_record%% *}"
+span_ref="${span_record##* }"
+vg gbwt -Z x.gbz --set-tag reference_only=x:${span_pos}-$((span_pos + 1)) --gbz-format -g rl_nopanel_span.gbz 2>/dev/null
+vg call rl_nopanel_span.gbz --read-likelihood --gam sim.gam 2>/dev/null > rl_nopanel_span.vcf
+is "$(grep -v '^#' rl_nopanel_span.vcf | awk -F'\t' -v pos="$span_pos" -v ref="$span_ref" '$2 == pos && $4 == ref {print $7}')" \
+   "nopanel" "a record that starts before a stretch and runs into it has FILTER nopanel"
+# A stretch is split into one block record per run of constant ploidy, and a run of ploidy 0 gets
+# none.
+printf 'x\t150\t200\t1\nx\t250\t300\t0\n' > rl_nopanel_ploidy.bed
+vg call rl_nopanel.gbz --read-likelihood --gam sim.gam --ploidy-bed rl_nopanel_ploidy.bed 2>/dev/null > rl_nopanel_ploidy.vcf
+is "$(grep -v '^#' rl_nopanel_ploidy.vcf | awk -F'\t' '$5 == "<*>" {printf "%s %s %s;", $2, $8, $10}')" \
+   "101 END=150 ./.;151 END=200 .;201 END=250 ./.;" \
+   "a stretch gets one block record per run of constant ploidy, none at ploidy 0"
 is "$(grep -c '^##FILTER=<ID=nopanel\|^##INFO=<ID=END,\|^##ALT=<ID=\*,' rl_nopanel.vcf)" "3" \
    "the tag adds the FILTER, END and ALT header lines"
 is "$(grep -c 'nopanel\|^##ALT\|ID=END' rl_default.vcf)" "0" "without the tag there are no marks"
@@ -391,6 +413,7 @@ rm -f x.vg x.gbz x.gbwt sim.gam x.pack call.vcf callg.vcf callz.vcf callg.6 call
       callrl_nopack.vcf callrl_nopack_z.vcf rl_autoz_full.vcf rl_autoz.vcf rl_explicit_z.vcf rl_noflag_full.vcf noinput_err.txt \
       rl_t1.vcf rl_t4.vcf rl_link_off.vcf rl_link_default.vcf \
       rl_default.vcf rl_nopanel.gbz rl_nopanel.vcf rl_nopanel_bad.gbz rl_nopanel_bad.err \
+      rl_nopanel_span.gbz rl_nopanel_span.vcf rl_nopanel_ploidy.bed rl_nopanel_ploidy.vcf \
       rl_mosaic.tsv rl_paths.gaf rl_graph.gfa rl_expand.txt \
       rl_anchors.tsv rl_anchors.vcf rl_anchors.err rl_fill0.tsv rl_fill0.vcf rl_fill20.tsv \
       rl_fill20.vcf rl_fill20_t4.tsv rl_fill_alone.err rl_sorted.gam rl_sorted.gam.gai \

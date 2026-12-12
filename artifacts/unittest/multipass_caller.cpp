@@ -185,15 +185,22 @@ TEST_CASE("Stretches with no panel haplotype are clipped to the called paths and
     REQUIRE(marks.blocks()[1].first == 1111);
     REQUIRE(marks.blocks()[1].last == 1112);
 
-    REQUIRE(marks.covers("ref", 1101));
-    REQUIRE(marks.covers("ref", 1106));
-    REQUIRE(!marks.covers("ref", 1107));
-    REQUIRE(!marks.covers("ref", 1100));
-    REQUIRE(!marks.covers("other", 1101));
+    REQUIRE(marks.covers("ref", 1101, 1101));
+    REQUIRE(marks.covers("ref", 1106, 1106));
+    REQUIRE(!marks.covers("ref", 1107, 1107));
+    REQUIRE(!marks.covers("ref", 1100, 1100));
+    REQUIRE(!marks.covers("other", 1101, 1101));
+    // A span overlaps a block where any of its bases lies in one.
+    REQUIRE(marks.covers("ref", 1095, 1101));
+    REQUIRE(marks.covers("ref", 1100, 1120));
+    REQUIRE(marks.covers("ref", 1108, 1111));
+    REQUIRE(!marks.covers("ref", 1107, 1110));
+    REQUIRE(!marks.covers("ref", 1113, 1200));
 
     vcflib::Variant record;
     record.sequenceName = "ref";
     record.position = 1105;
+    record.ref = "A";
     record.filter = "PASS";
     marks.mark(record);
     REQUIRE(record.filter == "nopanel");
@@ -206,6 +213,10 @@ TEST_CASE("Stretches with no panel haplotype are clipped to the called paths and
     record.filter = "PASS";
     marks.mark(record);
     REQUIRE(record.filter == "PASS");
+    // A record that starts before a block and runs into it is marked.
+    record.ref = "ACGTA";
+    marks.mark(record);
+    REQUIRE(record.filter == "nopanel");
 }
 
 TEST_CASE("MultiPassCaller writes the same records on both implementations",

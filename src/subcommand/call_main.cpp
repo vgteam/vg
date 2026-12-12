@@ -3082,7 +3082,7 @@ int main_call(int argc, char** argv) {
     }
 
     // The read-likelihood caller marks the stretches of the reference that the GBZ's haplotypes
-    // tag as having no panel haplotype other than the reference.
+    // tag as carrying only reference sequence, with no panel haplotype having it.
     if (multipass_caller != nullptr && loaded.gbz_graph != nullptr
         && loaded.gbz_graph->gbz.index.tags.contains(multipass::REFERENCE_ONLY_TAG)) {
         const string value = loaded.gbz_graph->gbz.index.tags.get(multipass::REFERENCE_ONLY_TAG);

@@ -239,12 +239,13 @@ private:
     void set_ploidy_regions(PloidyRegions regions) { ploidy_regions = std::move(regions); }
 
     /**
-     * Mark the stretches of the called reference paths over which the graph holds no panel
-     * haplotype other than the reference (see `NoPanelMarks`).
+     * Mark the stretches of the called reference paths over which the sampled graph carries only
+     * reference sequence and no panel haplotype has that sequence across the stretch (see
+     * `NoPanelMarks`).
      *
-     * Each gets a block record with FILTER `nopanel` and a missing genotype, and every other
-     * record that starts in one gets FILTER `nopanel`. Call it after `set_ploidy_regions`, whose
-     * ploidy the block's genotype has.
+     * Each run of constant ploidy in a stretch gets a block record with FILTER `nopanel` and a
+     * missing genotype at that ploidy, except a run of ploidy 0, which gets none. Every other
+     * record whose reference span overlaps a stretch gets FILTER `nopanel`.
      */
     void set_reference_only(const vector<ReferenceOnlyStretch>& stretches);
 
@@ -654,7 +655,8 @@ private:
     /// The ploidy of regions, in place of the ploidy of their contigs.
     PloidyRegions ploidy_regions;
 
-    /// The stretches with no panel haplotype other than the reference, if the graph lists them.
+    /// The stretches with only reference sequence in the sampled graph and no panel haplotype
+    /// having it, if the graph lists them.
     optional<NoPanelMarks> no_panel;
 
     /// Whether to genotype the child chains of each genotyped site, and write a called traversal

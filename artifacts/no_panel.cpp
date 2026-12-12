@@ -110,22 +110,24 @@ NoPanelMarks::NoPanelMarks(const vector<ReferenceOnlyStretch>& stretches,
     }
 }
 
-bool NoPanelMarks::covers(const string& contig, int64_t position) const {
+bool NoPanelMarks::covers(const string& contig, int64_t first, int64_t last) const {
     const auto found = by_contig.find(contig);
     if (found == by_contig.end()) {
         return false;
     }
-    // The last span that starts at or before the position is the only one that can hold it.
+    // The spans are sorted and do not overlap, so their ends are sorted too: the first span that
+    // ends at or after `first` is the only one that can start by `last` and still reach `first`.
     const vector<pair<int64_t, int64_t>>& spans = found->second;
-    auto it = std::upper_bound(spans.begin(), spans.end(), position,
-                               [](int64_t pos, const pair<int64_t, int64_t>& span) {
-                                   return pos < span.first;
+    auto it = std::lower_bound(spans.begin(), spans.end(), first,
+                               [](const pair<int64_t, int64_t>& span, int64_t pos) {
+                                   return span.second < pos;
                                });
-    return it != spans.begin() && position <= std::prev(it)->second;
+    return it != spans.end() && it->first <= last;
 }
 
 void NoPanelMarks::mark(vcflib::Variant& record) const {
-    if (!covers(record.sequenceName, record.position)) {
+    const int64_t last = record.position + std::max<int64_t>((int64_t)record.ref.size(), 1) - 1;
+    if (!covers(record.sequenceName, record.position, last)) {
         return;
     }
     if (record.filter.empty() || record.filter == "." || record.filter == "PASS") {

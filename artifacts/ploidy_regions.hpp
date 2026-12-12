@@ -77,6 +77,13 @@ public:
     /// `position` is a 0-based offset along the contig, as in the BED.
     int region_ploidy(const string& ref_path_name, size_t position, int fallback) const;
 
+    /// Return the first position after `position` on a reference path at which an interval starts
+    /// or ends, so that `region_ploidy` is the same from `position` up to it, or SIZE_MAX where
+    /// there is none.
+    ///
+    /// `position` is a 0-based offset along the contig, as in the BED.
+    size_t next_boundary(const string& ref_path_name, size_t position) const;
+
     /// Return the ploidy of a site, or `fallback` where no interval covers it.
     ///
     /// `interval_start` is where the first boundary node of the site begins along `ref_path_name`,
@@ -94,6 +101,9 @@ private:
     };
     /// For each contig, its regions, sorted by start.
     unordered_map<string, vector<Region>> by_contig;
+
+    /// Return the regions of the contig of `ref_path_name`, or null where it has none.
+    const vector<Region>* regions_of(const string& ref_path_name) const;
 };
 
 }

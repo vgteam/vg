@@ -303,10 +303,9 @@ size_t PloidyRegions::check_contigs(const vector<string>& ref_path_names, const 
     return misnamed.size();
 }
 
-int PloidyRegions::region_ploidy(const string& ref_path_name, size_t position,
-                                 int fallback) const {
+const vector<PloidyRegions::Region>* PloidyRegions::regions_of(const string& ref_path_name) const {
     if (by_contig.empty()) {
-        return fallback;
+        return nullptr;
     }
     // Match on the contig as the VCF names it, so that a BED written against the output works.
     string contig = Paths::strip_subrange(ref_path_name);
@@ -314,10 +313,16 @@ int PloidyRegions::region_ploidy(const string& ref_path_name, size_t position,
         contig = locus;
     }
     auto found = by_contig.find(contig);
-    if (found == by_contig.end()) {
+    return found == by_contig.end() ? nullptr : &found->second;
+}
+
+int PloidyRegions::region_ploidy(const string& ref_path_name, size_t position,
+                                 int fallback) const {
+    const vector<Region>* found = regions_of(ref_path_name);
+    if (found == nullptr) {
         return fallback;
     }
-    const vector<Region>& regions = found->second;
+    const vector<Region>& regions = *found;
     // Find the first region that starts after the position. The regions do not overlap, so only
     // the region before it can cover the position.
     auto it = std::ranges::upper_bound(regions, position, std::less<>{}, &Region::start);
@@ -326,6 +331,20 @@ int PloidyRegions::region_ploidy(const string& ref_path_name, size_t position,
     }
     --it;
     return (position >= it->start && position < it->end) ? it->ploidy : fallback;
+}
+
+size_t PloidyRegions::next_boundary(const string& ref_path_name, size_t position) const {
+    const vector<Region>* regions = regions_of(ref_path_name);
+    if (regions == nullptr) {
+        return SIZE_MAX;
+    }
+    // The first region that ends after the position either holds it, and changes the ploidy at
+    // its end, or starts after it. The regions do not overlap, so their ends are sorted too.
+    auto it = std::ranges::upper_bound(*regions, position, std::less<>{}, &Region::end);
+    if (it == regions->end()) {
+        return SIZE_MAX;
+    }
+    return it->start > position ? it->start : it->end;
 }
 
 int PloidyRegions::ploidy_at(const string& ref_path_name, int64_t interval_start,
