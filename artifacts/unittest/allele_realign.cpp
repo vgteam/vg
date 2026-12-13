@@ -104,9 +104,10 @@ TEST_CASE("Reads aligned in runs of a few, in any order, are aligned as in one r
     }
     const Realigned whole = realign_reads(alleles, reads, RealignParams{.vg = vg});
     REQUIRE(whole.error.empty());
-    // Runs of two reads, run last first, each on one thread.
+    // Runs of at least two reads, as many as eight runs at once ask for, run last first, each on
+    // one thread.
     size_t runs = 0;
-    RealignParams params{.vg = vg, .batch_reads = 2};
+    RealignParams params{.vg = vg, .batch_reads = 2, .runs_at_once = 8};
     params.run_tasks = [&](vector<RealignTask>& tasks) {
         runs = tasks.size();
         for (auto task = tasks.rbegin(); task != tasks.rend(); ++task) {
@@ -115,8 +116,8 @@ TEST_CASE("Reads aligned in runs of a few, in any order, are aligned as in one r
     };
     const Realigned batched = realign_reads(alleles, reads, params);
     REQUIRE(batched.error.empty());
-    // Two alleles aligned to, each in four runs.
-    REQUIRE(runs == 8);
+    // Two alleles aligned to, each in three runs: no more, so that each has two reads.
+    REQUIRE(runs == 6);
     REQUIRE(batched.by_allele.size() == alleles.size());
     for (size_t a = 0; a < alleles.size(); ++a) {
         REQUIRE(batched.by_allele[a].size() == whole.by_allele[a].size());

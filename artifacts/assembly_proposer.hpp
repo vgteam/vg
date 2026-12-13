@@ -619,7 +619,7 @@ private:
                                    vector<SiteProposals>& proposed,
                                    const function<void(SiteProposals&)>& build,
                                    AssemblyCounts& counts, ostream& report,
-                                   const function<void(vector<RealignTask>&)>& run_tasks) const;
+                                   const RealignRunner& run_tasks) const;
 
     /// Where the scaffolder moved a bound of `done`, a site or run of `unit` whose first and last
     /// sites have the windows `head_windows` and `tail_windows` and whose sites have `windows`,
@@ -636,7 +636,7 @@ private:
                           vector<SiteProposals>& proposed,
                           const function<void(SiteProposals&)>& build, AssemblyCounts& counts,
                           ostream& report,
-                          const function<void(vector<RealignTask>&)>& run_tasks) const;
+                          const RealignRunner& run_tasks) const;
 
     /// Return the window of strand `strand` at `site`, or nothing where the strand does not
     /// cross the site.
@@ -681,7 +681,7 @@ private:
                 const Selected& selected, vector<SiteProposals>& proposed,
                 const function<void(SiteProposals&)>& build, AssemblyCounts& counts,
                 ostream& report,
-                const function<void(vector<RealignTask>&)>& run_tasks) const;
+                const RealignRunner& run_tasks) const;
 
     /// Place each strand's allele of `built` on its called walk in `both`, from `start` to
     /// `end`, keep those `strands_to_propose` keeps, align the reads scored at `scored` to them
@@ -698,7 +698,7 @@ private:
                                            const array<optional<ScaffoldedAllele>, 2>& built,
                                            AssemblyCounts& counts,
                                            vector<ScaffoldedAllele>& offered, ostream& report,
-                                           const function<void(vector<RealignTask>&)>& run_tasks,
+                                           const RealignRunner& run_tasks,
                                            string* why_none = nullptr) const;
 
     /// Add to `counts.unused` the mark of `site`, whose assembly is not used, for `reason`.
@@ -718,7 +718,7 @@ private:
     void realign(const Parts& parts, const array<optional<Window>, 2>& windows,
                  const vector<Alignment>& region, vector<AlleleProposal>& proposals,
                  AssemblyCounts& counts,
-                 const function<void(vector<RealignTask>&)>& run_tasks) const;
+                 const RealignRunner& run_tasks) const;
 
     AssemblyOptions options;
     AssemblyCounts counted;
