@@ -3,6 +3,7 @@
 /// Unit tests for the assembly proposer's selection signal and its test of a placed allele.
 
 #include "../../src/unittest/catch.hpp"
+#include "../../src/utility.hpp"
 #include "../assembly_proposer.hpp"
 #include "../off_panel.hpp"
 #include "../phase_table.hpp"
@@ -11,9 +12,14 @@
 #include "../regenotype.hpp"
 #include "support/staged_nested_sites.hpp"
 
+#include <sys/stat.h>
+
 #include <bdsg/hash_graph.hpp>
 #include <bdsg/overlays/path_position_overlays.hpp>
 
+#include <cstdlib>
+#include <fstream>
+#include <limits>
 #include <map>
 #include <random>
 #include <sstream>
@@ -662,6 +668,281 @@ TEST_CASE("Read phasing joins both flanks of an assembled site through it", "[as
     }
 }
 
-}
+TEST_CASE("A stretch of reference is the path's bases from the first of some nodes to the last",
+          "[assembly_proposer]") {
+    // A path through nodes 1 to 5, of 1 to 5 bases, and node 6 beside it, from node 2 to node 4.
+    bdsg::HashGraph graph;
+    vector<handle_t> on_path;
+    for (const string bases : {"A", "CC", "GGG", "TTTT", "AAAAA"}) {
+        on_path.push_back(graph.create_handle(bases));
+    }
+    const handle_t beside = graph.create_handle("CCCCCC");
+    const path_handle_t path = graph.create_path_handle("ref");
+    for (size_t i = 0; i < on_path.size(); ++i) {
+        if (i > 0) {
+            graph.create_edge(on_path[i - 1], on_path[i]);
+        }
+        graph.append_step(path, on_path[i]);
+    }
+    graph.create_edge(on_path[1], beside);
+    graph.create_edge(beside, on_path[3]);
+    const bdsg::PositionOverlay positioned(&graph);
+    const path_handle_t ref = positioned.get_path_handle("ref");
+    auto stretch = [&](const unordered_set<nid_t>& nodes) {
+        return multipass::reference_stretch(positioned, ref, nodes);
+    };
+
+    SECTION("the path's nodes between the first and the last count, and a node off the path adds nothing") {
+        REQUIRE(stretch({2, 4, 6}) == "CCGGGTTTT");
+    }
+    SECTION("one node of the path is its own bases") {
+        REQUIRE(stretch({3}) == "GGG");
+    }
+    SECTION("nodes the path does not visit make no stretch") {
+        REQUIRE(stretch({6}).empty());
+        REQUIRE(stretch({}).empty());
+    }
 }
 
+namespace {
+
+/// A top-level site of snarl `net`, called at two copies, with `reads` reads in its genotyping
+/// matrix.
+StagedSite called_site(const net_handle_t& net, size_t reads) {
+    StagedSite site;
+    site.net = net;
+    site.genotype = {0, 1};
+    site.ploidy = 2;
+    auto score = make_unique<SiteScore>();
+    score->n_reads = reads;
+    site.set_score(std::move(score));
+    return site;
+}
+
+/// A table of staged sites, and the overlay that has their snarls and edit sites, for the tests
+/// of `two_copy_read_depth`.
+struct DepthSites {
+    StagedNestedSites fixture;
+    /// The snarl from node 1 to node 8, which the sites are staged at.
+    net_handle_t snarl;
+    StagedSiteTable table;
+
+    DepthSites() : snarl(find_snarl(fixture.overlay, fixture.nested.graph, 1, 8)) {
+        table.start(1);
+    }
+
+    /// Stage `site` as a top-level site.
+    void add(StagedSite&& site) {
+        table.add_top_level(std::move(site));
+    }
+
+    /// Stage `site` as a nested site, and gather the nested sites into the list that the table's
+    /// walk visits (`gather_nested`).
+    void add_nested(StagedSite&& site) {
+        table.add_nested(std::move(site));
+        table.gather_nested();
+    }
+
+    /// Return the read depth of the staged sites.
+    ReadDepth depth() {
+        return two_copy_read_depth(table, fixture.overlay);
+    }
+};
+
+}
+
+TEST_CASE("A sample's read depth is the median read count of its top-level sites called at two "
+          "copies",
+          "[assembly_proposer]") {
+    DepthSites staged;
+
+    SECTION("an odd number of sites gives the middle read count") {
+        for (const size_t reads : {50, 40, 44}) {
+            staged.add(called_site(staged.snarl, reads));
+        }
+        const ReadDepth depth = staged.depth();
+        REQUIRE(depth.sites == 3);
+        REQUIRE(depth.median == 44.0);
+    }
+    SECTION("sites with the same read count each count") {
+        // Of 40, 40 and 50 the median is 40; of the read counts each taken once, it would be 45.
+        for (const size_t reads : {50, 40, 40}) {
+            staged.add(called_site(staged.snarl, reads));
+        }
+        const ReadDepth depth = staged.depth();
+        REQUIRE(depth.sites == 3);
+        REQUIRE(depth.median == 40.0);
+    }
+    SECTION("an even number of sites gives the mean of the two middle read counts") {
+        for (const size_t reads : {50, 40, 44, 47}) {
+            staged.add(called_site(staged.snarl, reads));
+        }
+        const ReadDepth depth = staged.depth();
+        REQUIRE(depth.sites == 4);
+        REQUIRE(depth.median == 45.5);
+    }
+    SECTION("no site gives a read depth of 0") {
+        const ReadDepth depth = staged.depth();
+        REQUIRE(depth.sites == 0);
+        REQUIRE(depth.median == 0.0);
+    }
+}
+
+TEST_CASE("A sample's read depth counts only top-level sites called at two copies with reads and "
+          "leaves out edit sites",
+          "[assembly_proposer]") {
+    // Each section stages one site to leave out beside one site that counts, with 40 reads. A
+    // left-out site that has reads has 90, so counting it would also move the median.
+    DepthSites staged;
+    staged.add(called_site(staged.snarl, 40));
+    StagedSite left_out = called_site(staged.snarl, 90);
+
+    SECTION("a site called at one copy") {
+        left_out.genotype = {1};
+        left_out.ploidy = 1;
+        staged.add(std::move(left_out));
+    }
+    SECTION("a nested site") {
+        left_out.placement.level = 1;
+        staged.add_nested(std::move(left_out));
+    }
+    SECTION("an edit site") {
+        left_out.net = staged.fixture.overlay.add_edit(staged.fixture.nested.handle(1), 1,
+                                                       staged.fixture.nested.handle(1), 2);
+        staged.add(std::move(left_out));
+    }
+    SECTION("a site with no genotype") {
+        left_out.genotype.clear();
+        staged.add(std::move(left_out));
+    }
+    SECTION("a site with no read-likelihood score") {
+        StagedSite unscored;
+        unscored.net = staged.snarl;
+        unscored.genotype = {0, 1};
+        unscored.ploidy = 2;
+        staged.add(std::move(unscored));
+    }
+    SECTION("a site with no reads") {
+        left_out.score->n_reads = 0;
+        staged.add(std::move(left_out));
+    }
+    const ReadDepth depth = staged.depth();
+    REQUIRE(depth.sites == 1);
+    REQUIRE(depth.median == 40.0);
+}
+
+TEST_CASE("The coverage of a call's assemblies is the one given, even 0, or else the read depth "
+          "measured at its sites",
+          "[assembly_proposer]") {
+    // The read depth measured here: 44 from 3 sites.
+    size_t measured = 0;
+    auto measure = [&measured]() {
+        ++measured;
+        return ReadDepth{.median = 44.0, .sites = 3};
+    };
+
+    SECTION("a coverage of 0 gives no genome size, and nothing is measured") {
+        const AssemblyCoverage none = assembly_coverage(0.0, measure, 3);
+        REQUIRE(none.coverage == 0.0);
+        REQUIRE(!none.measured.has_value());
+        REQUIRE(measured == 0);
+    }
+    SECTION("a given coverage is taken, and nothing is measured") {
+        const AssemblyCoverage given = assembly_coverage(30.0, measure, 3);
+        REQUIRE(given.coverage == 30.0);
+        REQUIRE(!given.measured.has_value());
+        REQUIRE(measured == 0);
+    }
+    SECTION("with no coverage given, the read depth is measured and taken") {
+        const AssemblyCoverage taken = assembly_coverage(std::nullopt, measure, 3);
+        REQUIRE(measured == 1);
+        REQUIRE(taken.coverage == 44.0);
+        REQUIRE(taken.measured.has_value());
+        REQUIRE(taken.measured->sites == 3);
+    }
+}
+
+TEST_CASE("A read depth measured at too few sites gives no genome size", "[assembly_proposer]") {
+    const AssemblyCoverage too_few = assembly_coverage(
+        std::nullopt, []() { return ReadDepth{.median = 44.0, .sites = 3}; }, 4);
+    REQUIRE(too_few.coverage == 0.0);
+    // The read depth is kept, so that it can be reported.
+    REQUIRE(too_few.measured.has_value());
+    REQUIRE(too_few.measured->sites == 3);
+}
+
+TEST_CASE("An assembly's genome size is its bases over the coverage of the copies its reads cover",
+          "[assembly_proposer]") {
+    // 44x over both copies: a diploid region's 4.4 Mb of reads cover 100 kb.
+    REQUIRE(multipass::assembly_genome_size(4400000, 44.0, 2) == 100000);
+    // Reads of one copy get none: the assembler finds their coverage itself.
+    REQUIRE(multipass::assembly_genome_size(2200000, 44.0, 1) == 0);
+    // No coverage given, or none that makes sense: the assembler finds it.
+    REQUIRE(multipass::assembly_genome_size(4400000, 0.0, 2) == 0);
+    REQUIRE(multipass::assembly_genome_size(4400000, -44.0, 2) == 0);
+    REQUIRE(multipass::assembly_genome_size(4400000, std::numeric_limits<double>::quiet_NaN(), 2) == 0);
+}
+
+/// Puts a directory first on PATH, and puts PATH back however the test ends.
+struct FirstOnPath {
+    string path = getenv("PATH") != nullptr ? getenv("PATH") : "";
+
+    explicit FirstOnPath(const string& directory) {
+        setenv("PATH", (directory + ":" + path).c_str(), 1);
+    }
+    FirstOnPath(const FirstOnPath&) = delete;
+    FirstOnPath& operator=(const FirstOnPath&) = delete;
+    ~FirstOnPath() { setenv("PATH", path.c_str(), 1); }
+};
+
+TEST_CASE("hifiasm is given a genome size in kilobases, and none where it is 0", "[assembly_proposer]") {
+    // A stand-in hifiasm on PATH writes its arguments, one to a line.
+    const string bin = temp_file::create_directory();
+    {
+        ofstream script(bin + "/hifiasm");
+        script << "#!/bin/sh\nprintf '%s\\n' \"$@\" > arguments.txt\n";
+    }
+    chmod((bin + "/hifiasm").c_str(), 0700);
+    const FirstOnPath stand_in(bin);
+    const string directory = temp_file::create_directory();
+    auto arguments = [&directory](size_t genome_size) {
+        multipass::HifiasmAssembler().assemble(directory, "reads.fq", 4, true, genome_size, nullptr);
+        ifstream written(directory + "/arguments.txt");
+        vector<string> lines;
+        for (string line; getline(written, line);) {
+            lines.push_back(line);
+        }
+        return lines;
+    };
+    REQUIRE(arguments(100000)
+            == vector<string>{"--ont", "-t", "4", "-f0", "--hg-size", "100.000k", "-o", "asm", "reads.fq"});
+    REQUIRE(arguments(0) == vector<string>{"--ont", "-t", "4", "-f0", "-o", "asm", "reads.fq"});
+    temp_file::remove(directory);
+    temp_file::remove(bin);
+}
+
+TEST_CASE("A hifiasm run is well under way once its log says its first round of read correction "
+          "ended", "[assembly_proposer]") {
+    const string directory = temp_file::create_directory();
+    const multipass::HifiasmAssembler hifiasm;
+    SECTION("A run with no log yet is not") {
+        REQUIRE(!hifiasm.well_under_way(directory));
+    }
+    SECTION("A run still in its first round is not") {
+        ofstream(directory + "/hifiasm.log")
+            << "[M::ha_analyze_count] lowest: count[5] = 0\n"
+            << "[M::ha_pt_gen::12.564*3.28] ==> counted 1234 distinct minimizer k-mers\n";
+        REQUIRE(!hifiasm.well_under_way(directory));
+    }
+    SECTION("A run whose first round ended is") {
+        ofstream(directory + "/hifiasm.log")
+            << "[M::ha_analyze_count] lowest: count[5] = 0\n"
+            << "[M::ha_assemble::12.564*3.28@0.216GB] ==> corrected reads for round 1\n"
+            << "[M::ha_assemble] # bases: 29682035; # corrected bases: 130244\n";
+        REQUIRE(hifiasm.well_under_way(directory));
+    }
+    temp_file::remove(directory);
+}
+
+}
+}

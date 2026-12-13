@@ -6,6 +6,7 @@
  * and what it writes goes to files.
  */
 
+#include <atomic>
 #include <optional>
 #include <string>
 #include <utility>
@@ -29,6 +30,10 @@ struct ExternalProgram {
     /// Variables set in the program's environment, each in place of any of the same name. The
     /// program gets the rest of this process's environment as it is.
     vector<pair<string, string>> environment;
+    /// Where this points to a flag, the program is ended as soon as the flag becomes true, or not
+    /// started where it already is, and the run says it was stopped. Only the program started is
+    /// ended, so a script that starts another program must replace itself with it.
+    const std::atomic<bool>* stop = nullptr;
 };
 
 /// How a run of another program ended.
@@ -36,6 +41,8 @@ struct ExternalProgramResult {
     /// Empty where the program exited with status 0, and otherwise what went wrong, naming the
     /// program.
     string error;
+    /// Whether the program was ended because its stop flag became true.
+    bool stopped = false;
 
     /// Return whether the program ran and exited with status 0.
     bool ok() const { return error.empty(); }

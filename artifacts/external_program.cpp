@@ -1,4 +1,7 @@
 #include <algorithm>
+#include <chrono>
+#include <csignal>
+#include <thread>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -69,6 +72,66 @@ optional<string> own_executable() {
                                                        : optional<string>(path);
 }
 
+/// How a wait for a program ended.
+enum class ProgramEnd {
+    /// The program ended, and its status is known.
+    ended,
+    /// The program was killed because its stop flag became true.
+    stopped,
+    /// The program could not be waited for.
+    lost
+};
+
+/// Wait for the program `child` to end, and put its wait status in `status`. Where `stop` points
+/// to a flag, look every tenth of a second for the program's end and for the flag, and kill the
+/// program once the flag is true. Return how the wait ended. Where the program could not be waited
+/// for, put the error number of the failed wait in `wait_error`, before anything else can change
+/// `errno`.
+static ProgramEnd wait_for_end(pid_t child, int& status, const std::atomic<bool>* stop,
+                               int& wait_error) {
+    bool killed = false;
+    while (stop != nullptr && !killed) {
+        if (const pid_t ended = waitpid(child, &status, WNOHANG); ended == child) {
+            return ProgramEnd::ended;
+        } else if (ended < 0 && errno != EINTR) {
+            wait_error = errno;
+            return ProgramEnd::lost;
+        }
+        if (stop->load()) {
+            kill(child, SIGKILL);
+            killed = true;
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    }
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno != EINTR) {
+            wait_error = errno;
+            return ProgramEnd::lost;
+        }
+        // A signal came before the program ended: wait again.
+    }
+    // A program that ended on its own just before the kill keeps its own status.
+    return killed && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL ? ProgramEnd::stopped
+                                                                        : ProgramEnd::ended;
+}
+
+/// Return what went wrong with the program `name`, which ended with wait status `status` and wrote
+/// its standard error to `stderr_file`, or nothing where it exited with status 0.
+static string status_error(const string& name, int status, const string& stderr_file) {
+    if (WIFEXITED(status)) {
+        if (WEXITSTATUS(status) == 0) {
+            return "";
+        }
+        return name + ": exited with status " + to_string(WEXITSTATUS(status))
+               + " (its standard error is in " + stderr_file + ")";
+    }
+    if (WIFSIGNALED(status)) {
+        return name + ": killed by signal " + to_string(WTERMSIG(status));
+    }
+    return name + ": ended without an exit status";
+}
+
 ExternalProgramResult run_program(const ExternalProgram& program) {
     ExternalProgramResult result;
     const string name = program.arguments.empty() ? string("(no program)")
@@ -77,6 +140,11 @@ ExternalProgramResult run_program(const ExternalProgram& program) {
                                                             : find_program(name);
     if (!path) {
         result.error = name + ": program not found";
+        return result;
+    }
+    if (program.stop != nullptr && program.stop->load()) {
+        result.stopped = true;
+        result.error = name + ": stopped";
         return result;
     }
     vector<char*> argv;
@@ -133,18 +201,18 @@ ExternalProgramResult run_program(const ExternalProgram& program) {
         return result;
     }
     int status = 0;
-    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+    int wait_error = 0;
+    const ProgramEnd end = wait_for_end(child, status, program.stop, wait_error);
+    if (end == ProgramEnd::stopped) {
+        result.stopped = true;
+        result.error = name + ": stopped";
+        return result;
     }
-    if (WIFEXITED(status)) {
-        if (WEXITSTATUS(status) != 0) {
-            result.error = name + ": exited with status " + to_string(WEXITSTATUS(status))
-                           + " (its standard error is in " + program.stderr_file + ")";
-        }
-    } else if (WIFSIGNALED(status)) {
-        result.error = name + ": killed by signal " + to_string(WTERMSIG(status));
-    } else {
-        result.error = name + ": ended without an exit status";
+    if (end == ProgramEnd::lost) {
+        result.error = name + ": could not wait for it to end: " + strerror(wait_error);
+        return result;
     }
+    result.error = status_error(name, status, program.stderr_file);
     return result;
 }
 
