@@ -1796,14 +1796,19 @@ TabixGafSiteReadSource::TabixGafSiteReadSource(const HandleGraph& graph,
 }
 
 TabixGafSiteReadSource::~TabixGafSiteReadSource() {
-    threads.for_each([](const ThreadState& state) {
-        if (state.file != nullptr) {
-            hts_close(state.file);
-        }
-    });
+    close_handles();
     if (index != nullptr) {
         tbx_destroy(index);
     }
+}
+
+void TabixGafSiteReadSource::close_handles() {
+    threads.for_each([](ThreadState& state) {
+        if (state.file != nullptr) {
+            hts_close(state.file);
+            state.file = nullptr;
+        }
+    });
 }
 
 TabixGafSiteReadSource::ThreadState& TabixGafSiteReadSource::thread_state() const {

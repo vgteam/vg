@@ -3314,6 +3314,10 @@ int main_call(int argc, char** argv) {
                     logger.info() << "Freed the read cache: " << freed << " reads" << endl;
                 }
             }
+            // Each thread's handle on an indexed GAF keeps blocks it decompressed.
+            if (auto* indexed_gaf = dynamic_cast<TabixGafSiteReadSource*>(genotyper.read_source.get())) {
+                indexed_gaf->close_handles();
+            }
             // The gaf-base processes hold caches of their own, and no more reads are needed.
             if (auto* gaf_base = dynamic_cast<GafBaseSiteReadSource*>(genotyper.read_source.get())) {
                 gaf_base->stop_processes();

@@ -1076,6 +1076,13 @@ public:
 
     ~TabixGafSiteReadSource() override;
 
+    /// Close every thread's handle on the GAF, freeing the decompressed blocks it keeps.
+    ///
+    /// Each handle keeps up to `BLOCK_CACHE_BYTES` of blocks, so call this once no more reads are
+    /// needed for a while. A thread's next fetch opens its handle again. Must not run while a
+    /// thread fetches.
+    void close_handles();
+
     /// Return how many index lookups were made.
     ///
     /// A fetch makes one per group of nearby node IDs it asks for.
@@ -1131,7 +1138,7 @@ private:
     /// of a call with --read-consensus and flat records.
     static constexpr int BLOCK_CACHE_BYTES = 64 << 20;
 
-    /// Return this thread's state, opening its handle on first use.
+    /// Return this thread's state, opening its handle if it has none.
     ThreadState& thread_state() const;
 
     /// Read the records the index returns for one run of node IDs, handing each to `visit` with
