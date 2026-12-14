@@ -131,6 +131,7 @@ Public Attributes</h2></td></tr>
 <tr class="memitem:aabdc7d7fb2de98df48fcf1c8757c1de3"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1SnarlDistanceIndexClusterer_1_1SnarlTreeNodeProblem.html#aabdc7d7fb2de98df48fcf1c8757c1de3">chain_component_start</a> = 0</td></tr>
 <tr class="separator:aabdc7d7fb2de98df48fcf1c8757c1de3"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:abaf783676e94e3827f49b82101aa0fdb"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1SnarlDistanceIndexClusterer_1_1SnarlTreeNodeProblem.html#abaf783676e94e3827f49b82101aa0fdb">chain_component_end</a> = 0</td></tr>
+<tr class="memdesc:abaf783676e94e3827f49b82101aa0fdb"><td class="mdescLeft">&#160;</td><td class="mdescRight">Which component is the end of this node/snarl/chain in?  <a href="structvg_1_1SnarlDistanceIndexClusterer_1_1SnarlTreeNodeProblem.html#abaf783676e94e3827f49b82101aa0fdb">More...</a><br /></td></tr>
 <tr class="separator:abaf783676e94e3827f49b82101aa0fdb"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a3374b357e0bc3bc98bd131d7dc0a3209"><td class="memItemLeft" align="right" valign="top">size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1SnarlDistanceIndexClusterer_1_1SnarlTreeNodeProblem.html#a3374b357e0bc3bc98bd131d7dc0a3209">loop_left</a> = std::numeric_limits&lt;size_t&gt;::max()</td></tr>
 <tr class="separator:a3374b357e0bc3bc98bd131d7dc0a3209"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -310,6 +311,13 @@ Public Attributes</h2></td></tr>
   </tr>
 </table>
 </div><div class="memdoc">
+<p>Set the values needed to look upwards from a non-trivial chain.</p>
+<p>These include:</p><ul>
+<li>node_length</li>
+<li>chain_component_end</li>
+<li>is_reversed_in_parent</li>
+</ul>
+<p>If you want to use any of these for a non-trivial chain, this function needs to have been called first. </p>
 
 </div>
 </div>
@@ -352,6 +360,8 @@ Public Attributes</h2></td></tr>
       </table>
 </div><div class="memdoc">
 
+<p>Which component is the end of this node/snarl/chain in? </p>
+
 </div>
 </div>
 <a id="aabdc7d7fb2de98df48fcf1c8757c1de3"></a>
@@ -365,6 +375,7 @@ Public Attributes</h2></td></tr>
         </tr>
       </table>
 </div><div class="memdoc">
+<p>Which component is the start of this node/snarl/chain in? For nodes and snarls, this refers to components of the parent chain. For chains, it refers to components of the chain itself. </p>
 
 </div>
 </div>
