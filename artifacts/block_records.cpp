@@ -1227,12 +1227,14 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
                                   const function<bool(vcflib::Variant&, size_t)>& add_line,
                                   const StrandFill* fill) const {
     const FlatRun& run = *flat.run;
-    // Each record starts as a copy of the site record and replaces its alleles and their walks,
-    // which at a large site are millions of bases, so the copies are made without them.
+    // Each record replaces the site's alleles, their walks in AT and vcflib's map from each ALT to
+    // its index. At a large site these hold millions of bases, so the copy starts without them.
+    // `BlockCutter::block_record` rebuilds the map from the record's alleles.
     SiteRecord bare = record;
     bare.variant.ref.clear();
     std::ranges::fill(bare.variant.alt, string());
     std::ranges::fill(bare.variant.alleles, string());
+    bare.variant.altAlleleIndexes.clear();
     bare.variant.info.erase("AT");
     vector<vcflib::Variant> built;
     // The index in the run's records of each record, or none for a record on a fragment.
