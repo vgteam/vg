@@ -101,7 +101,11 @@ LD_LIB_FLAGS := -lvcflib -lwfa2 -ltabixpp -lgssw -lssw -lsublinearLS -lpthread -
 # We omit Boost Program Options for now; we find it in a platform-dependent way.
 # By default it has no suffix
 BOOST_SUFFIX=""
-# We define some more libraries to link against at the end, in static linking mode if possible, so we can use faster non-PIC code. These have both .so/.dylib and .a versions available.
+# On Linux, bin/vg links these libraries statically, for faster code. libbdsg.a
+# is built without -fPIC for this reason. lib/libvg.so and the unit test
+# binaries take the .so where there is one, because code built without -fPIC
+# cannot go into a shared library. On a Mac, every product takes the .dylib if
+# there is one, and the .a otherwise.
 LD_STATIC_LIB_FLAGS := -lbdsg -lvgio -lhandlegraph -lsdsl -lhts -ldeflate -lz -lbz2 -llzma
 # Some of our static libraries depend on libraries that may not always be avilable in static form.
 LD_STATIC_LIB_DEPS := -lpthread -lm
@@ -237,6 +241,9 @@ ifeq ($(shell uname -s),Darwin)
     # We don't actually do any static linking on Mac, so we leave this empty.
     START_STATIC =
     END_STATIC =
+    # Mac code is always position-independent, so libvg.dylib can link the
+    # static libbdsg, and vg needs no shared one.
+    LIBBDSG_SHARED = OFF
 
     # We need to use special flags to let us rename libraries.
     # See <https://github.com/Homebrew/legacy-homebrew/issues/20233>
@@ -285,6 +292,9 @@ else
     START_STATIC = -Wl,-Bstatic
     # Note that END_STATIC is only safe to use in a mostly-dynamic build, and has to appear or we will try to statically link secret trailing libraries.
     END_STATIC = -Wl,-Bdynamic
+    # libvg.so cannot link libbdsg.a, which is built without -fPIC, so build a
+    # shared libbdsg too.
+    LIBBDSG_SHARED = ON
 
     # We don't need any flags because we don't need to rename libraries with install_name_tool
     LD_RENAMEABLE_FLAGS =
@@ -529,6 +539,9 @@ LIB_DEPS += $(LIB_DIR)/libdeflate.a
 LIB_DEPS += $(LIB_DIR)/libvgio.a
 LIB_DEPS += $(LIB_DIR)/libhandlegraph.a
 LIB_DEPS += $(LIB_DIR)/libbdsg.a
+ifeq ($(LIBBDSG_SHARED),ON)
+    LIB_DEPS += $(LIB_DIR)/libbdsg.$(SHARED_SUFFIX)
+endif
 LIB_DEPS += $(LIB_DIR)/libxg.a
 LIB_DEPS += $(LIB_DIR)/libgfaz_core.a
 LIB_DEPS += $(LIB_DIR)/libgfaz_compress.a
@@ -1064,11 +1077,12 @@ $(LIB_DIR)/libsublinearLS.a: $(LINLS_DIR)/src/*.cpp $(LINLS_DIR)/src/*.hpp $(LIB
 	cd $(LINLS_DIR) && $(MAKE) clean && CFLAGS="-fPIC $(filter-out -Werror=return-type,$(CFLAGS))" CXXFLAGS="-fPIC $(filter-out -Werror=return-type,$(CXXFLAGS))" INCLUDE_FLAGS="-I$(CWD)/$(INC_DIR)" $(MAKE) libs $(FILTER)
 	cd $(LINLS_DIR) && cp lib/libsublinearLS.a $(CWD)/$(LIB_DIR)/ && mkdir -p $(CWD)/$(INC_DIR)/sublinearLS && cp src/*.hpp $(CWD)/$(INC_DIR)/sublinearLS/
 
-$(LIB_DIR)/libbdsg.a: $(LIB_DIR)/libhandlegraph.a $(LIB_DIR)/libsdsl.a $(LIB_DIR)/libdivsufsort.a $(LIB_DIR)/libdivsufsort64.a $(INC_DIR)/BooPHF.h $(INC_DIR)/sparsepp/spp.h $(INC_DIR)/dynamic/dynamic.hpp $(INC_DIR)/mio/mmap.hpp $(LIBBDSG_DIR)/CMakeLists.txt $(LIBBDSG_DIR)/bdsg/src/*.cpp $(LIBBDSG_DIR)/bdsg/include/bdsg/*.hpp $(LIBBDSG_DIR)/bdsg/include/bdsg/internal/*.hpp $(LIBBDSG_DIR)/bdsg/include/bdsg/overlays/*.hpp
-	rm -f $(CWD)/$(LIB_DIR)/libbdsg.a
+# This rule makes libbdsg.a and, if LIBBDSG_SHARED is ON, the shared libbdsg, in one run.
+$(LIB_DIR)/libbdsg%a $(LIB_DIR)/libbdsg%$(SHARED_SUFFIX): $(LIB_DIR)/libhandlegraph.a $(LIB_DIR)/libsdsl.a $(LIB_DIR)/libdivsufsort.a $(LIB_DIR)/libdivsufsort64.a $(INC_DIR)/BooPHF.h $(INC_DIR)/sparsepp/spp.h $(INC_DIR)/dynamic/dynamic.hpp $(INC_DIR)/mio/mmap.hpp $(LIBBDSG_DIR)/CMakeLists.txt $(LIBBDSG_DIR)/bdsg/src/*.cpp $(LIBBDSG_DIR)/bdsg/include/bdsg/*.hpp $(LIBBDSG_DIR)/bdsg/include/bdsg/internal/*.hpp $(LIBBDSG_DIR)/bdsg/include/bdsg/overlays/*.hpp
+	rm -f $(CWD)/$(LIB_DIR)/libbdsg.a $(CWD)/$(LIB_DIR)/libbdsg.$(SHARED_SUFFIX)
 	rm -Rf $(CWD)/$(INC_DIR)/bdsg
 	cd $(LIBBDSG_DIR) && rm -Rf build-vg
-	export CXXFLAGS="$(CXXFLAGS)" && export LDFLAGS="$(LD_LIB_DIR_FLAGS) $(LDFLAGS)" && cd $(LIBBDSG_DIR) && mkdir -p build-vg && cd build-vg && PKG_CONFIG_PATH=$(CWD)/$(LIB_DIR)/pkgconfig:$(PKG_CONFIG_PATH) cmake -DCMAKE_C_COMPILER="$(CC)" -DCMAKE_CXX_COMPILER="$(CXX)" -DCMAKE_VERBOSE_MAKEFILE=ON -DCMAKE_PREFIX_PATH="$(CWD);/usr;$(OMP_PREFIXES)" -DCMAKE_INSTALL_PREFIX=$(CWD) -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBRARY=OFF -DBUILD_STATIC_LIBRARY=ON -DBUILD_PYTHON_BINDINGS=OFF -DRUN_DOXYGEN=OFF -DUSE_BUNDLED_DEPENDENCIES=OFF .. $(FILTER)
+	export CXXFLAGS="$(CXXFLAGS)" && export LDFLAGS="$(LD_LIB_DIR_FLAGS) $(LDFLAGS)" && cd $(LIBBDSG_DIR) && mkdir -p build-vg && cd build-vg && PKG_CONFIG_PATH=$(CWD)/$(LIB_DIR)/pkgconfig:$(PKG_CONFIG_PATH) cmake -DCMAKE_C_COMPILER="$(CC)" -DCMAKE_CXX_COMPILER="$(CXX)" -DCMAKE_VERBOSE_MAKEFILE=ON -DCMAKE_PREFIX_PATH="$(CWD);/usr;$(OMP_PREFIXES)" -DCMAKE_INSTALL_PREFIX=$(CWD) -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBRARY=$(LIBBDSG_SHARED) -DBUILD_STATIC_LIBRARY=ON -DBUILD_PYTHON_BINDINGS=OFF -DRUN_DOXYGEN=OFF -DUSE_BUNDLED_DEPENDENCIES=OFF .. $(FILTER)
 	export CXXFLAGS="$(CXXFLAGS)" && export LDFLAGS="$(LD_LIB_DIR_FLAGS) $(LDFLAGS)" && cd $(LIBBDSG_DIR)/build-vg && VERBOSE=1 $(MAKE) $(FILTER) && $(MAKE) install
 
 $(INC_DIR)/mio/mmap.hpp: $(MIO_DIR)/include/mio/*
