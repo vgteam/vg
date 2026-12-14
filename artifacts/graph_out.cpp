@@ -334,7 +334,8 @@ vector<char> first_of_each(const vector<pair<gbwt::node_type, gbwt::node_type>>&
     return first;
 }
 
-/// How many nodes, or edges, the text of one task holds.
+/// How many nodes or edges the text of one task holds, and how many handles one task searches
+/// for edges.
 constexpr size_t GFA_LINES_PER_TASK = (size_t)1 << 14;
 
 }
@@ -396,16 +397,66 @@ void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<
     // The edges: the input graph's, between the pieces of a cut node, and those the called paths
     // take, each once. A GFA reader finds the graph's components from them.
     vector<pair<gbwt::node_type, gbwt::node_type>> edges;
-    graph.for_each_edge([&](const edge_t& edge) {
-        if (!is_kept(graph.get_id(edge.first))) {
-            return;
+    {
+        // Collect the input graph's edges in the order the graph lists its nodes, each from the
+        // handle of its lesser node ID; the L-lines are written in this order. To do it on
+        // threads, the handles are listed first, each block of them is searched on a thread of its
+        // own, and the blocks are joined in order.
+        vector<handle_t> handles;
+        handles.reserve(graph.get_node_count());
+        graph.for_each_handle([&](const handle_t& handle) { handles.push_back(handle); });
+        const size_t blocks = handles.size() / GFA_LINES_PER_TASK + 1;
+        vector<vector<pair<gbwt::node_type, gbwt::node_type>>> block_edges(blocks);
+#pragma omp parallel for schedule(dynamic, 1)
+        for (size_t b = 0; b < blocks; ++b) {
+            auto add = [this, &is_kept, &block_edges, b](const edge_t& edge) {
+                if (!is_kept(graph.get_id(edge.first))) {
+                    return;
+                }
+                vector<gbwt::node_type> from;
+                vector<gbwt::node_type> to;
+                translate(gbwt::Node::encode(graph.get_id(edge.first), graph.get_is_reverse(edge.first)), from);
+                translate(gbwt::Node::encode(graph.get_id(edge.second), graph.get_is_reverse(edge.second)), to);
+                block_edges[b].emplace_back(from.back(), to.front());
+            };
+            const size_t end = std::min(handles.size(), (b + 1) * GFA_LINES_PER_TASK);
+            for (size_t k = b * GFA_LINES_PER_TASK; k < end; ++k) {
+                const handle_t handle = handles[k];
+                const nid_t id = graph.get_id(handle);
+                // Take each edge once, from the node with the lesser ID, and a self-loop from one
+                // side only.
+                graph.follow_edges(handle, false, [this, &add, handle, id](const handle_t& next) {
+                    if (id <= graph.get_id(next)) {
+                        add(graph.edge_handle(handle, next));
+                    }
+                });
+                graph.follow_edges(handle, true, [this, &add, handle, id](const handle_t& prev) {
+                    if (id < graph.get_id(prev)
+                        || (id == graph.get_id(prev) && graph.get_is_reverse(prev))) {
+                        add(graph.edge_handle(prev, handle));
+                    }
+                });
+            }
         }
-        vector<gbwt::node_type> from;
-        vector<gbwt::node_type> to;
-        translate(gbwt::Node::encode(graph.get_id(edge.first), graph.get_is_reverse(edge.first)), from);
-        translate(gbwt::Node::encode(graph.get_id(edge.second), graph.get_is_reverse(edge.second)), to);
-        edges.emplace_back(from.back(), to.front());
-    });
+        vector<handle_t>().swap(handles);
+        // Reserve room for the edges between the pieces of cut nodes and along the called paths
+        // too.
+        size_t total = 0;
+        for (const auto& block : block_edges) {
+            total += block.size();
+        }
+        for (const auto& [id, pieces] : pieces_of) {
+            total += pieces.empty() ? 0 : pieces.size() - 1;
+        }
+        for (const vector<gbwt::node_type>& walk : path_walks) {
+            total += walk.empty() ? 0 : walk.size() - 1;
+        }
+        edges.reserve(total);
+        for (auto& block : block_edges) {
+            edges.insert(edges.end(), block.begin(), block.end());
+            vector<pair<gbwt::node_type, gbwt::node_type>>().swap(block);
+        }
+    }
     for (const auto& [id, pieces] : pieces_of) {
         for (size_t k = 1; k < pieces.size(); ++k) {
             edges.emplace_back(gbwt::Node::encode(pieces[k - 1], false), gbwt::Node::encode(pieces[k], false));
