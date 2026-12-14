@@ -2616,8 +2616,13 @@ unique_ptr<SiteReadSource> open_site_read_source(const PathHandleGraph& graph,
                                                  const ReadInputOptions& reads,
                                                  const SiteReadFilter& read_filter,
                                                  bool show_progress, const Logger& logger) {
-    // Each windowed source keeps four windows per thread, in one cache that all threads share.
-    const size_t cached_windows = 4 * (size_t)vg::get_thread_count();
+    // Each windowed source caches whole windows of reads, in one cache that all threads share. A
+    // larger cache fetches fewer windows again, but holds more reads in memory. A GAF-Base source
+    // keeps four windows per thread until one per thread is measured with it; each window it
+    // fetches again costs a query to the thread's gaf-base process. An indexed GAM source also
+    // keeps four, since its windows are narrow and hold few reads.
+    const size_t threads = (size_t)vg::get_thread_count();
+    const size_t cached_windows = 4 * threads;
     if (!reads.gaf_base.empty()) {
         // Extra arguments for each gaf-base process, such as the sizes of its caches, separated by
         // spaces. They come from an environment variable until the right settings are known.
@@ -2657,11 +2662,16 @@ unique_ptr<SiteReadSource> open_site_read_source(const PathHandleGraph& graph,
         return gaf_base_source;
     }
     if (!reads.gaf_index.empty()) {
+        // The top-level sites are called in batches, one per window (see `SiteScheduler`), so each
+        // thread works through one window at a time. An indexed GAF source therefore keeps one
+        // window per thread. It keeps at least as many windows as one wide site's reads can come
+        // from, so that one wide site's windows fit in the cache.
+        const size_t gaf_cached_windows = std::max(threads, WIDE_QUERY_MAX_WINDOWS);
         unique_ptr<SiteReadSource> source;
         try {
             source = make_unique<TabixGafSiteReadSource>(graph, reads.gaf, reads.gaf_index,
                                                          read_filter, reads.window_size,
-                                                         cached_windows);
+                                                         gaf_cached_windows);
         } catch (const std::exception& e) {
             logger.error() << e.what() << endl;
         }
