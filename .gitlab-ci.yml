@@ -172,6 +172,9 @@ oldest-supported-compiler-job:
     - grep "will need GCC version ${COMPILER_VERSION}" README.md
     - make get-deps
     - make -j${THREADS}
+    # This job runs no other tests, so it has time to check that lib/libvg.so
+    # and a unit test binary link.
+    - make -j${THREADS} test-unittest-binary
   after_script: []
   variables:
     VG_FULL_TRACEBACK: "1"
