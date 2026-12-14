@@ -463,10 +463,14 @@ vector<MultiPassCaller::FlatRunPlan> MultiPassCaller::flat_runs(
         }
     }
     // The snarl after each snarl in its run, with the nodes and the edit sites between them.
+    // Find each snarl's candidate next snarl, `next_found`, on all threads. A snarl follows at most
+    // one other: the first in `roots` order that found it and passed every check. So, on one
+    // thread and in that order, each snarl takes its candidate unless an earlier one took it.
     vector<size_t> next(roots.size(), none);
-    vector<char> follows(roots.size(), 0);
+    vector<size_t> next_found(roots.size(), none);
     vector<vector<handle_t>> nodes_after(roots.size());
     vector<vector<size_t>> edits_after(roots.size());
+#pragma omp parallel for schedule(dynamic, 1024)
     for (size_t i = 0; i < roots.size(); ++i) {
         if (sites.is_edit(roots[i]->net) || !shares(i)) {
             continue;
@@ -485,8 +489,7 @@ vector<MultiPassCaller::FlatRunPlan> MultiPassCaller::flat_runs(
                     return true;
                 },
                 nodes, bases)
-            || !shares(found) || !same_phase(i, found) || follows[found]
-            || !path_follows(i, found, nodes)) {
+            || !shares(found) || !same_phase(i, found) || !path_follows(i, found, nodes)) {
             continue;
         }
         // Every edit site in the nodes between the two has to be in the run, with all its nodes
@@ -514,10 +517,22 @@ vector<MultiPassCaller::FlatRunPlan> MultiPassCaller::flat_runs(
         if (!all_in) {
             continue;
         }
-        next[i] = found;
-        follows[found] = 1;
+        next_found[i] = found;
         nodes_after[i] = std::move(nodes);
         edits_after[i] = std::move(edits);
+    }
+    vector<char> follows(roots.size(), 0);
+    for (size_t i = 0; i < roots.size(); ++i) {
+        if (next_found[i] == none) {
+            continue;
+        }
+        if (follows[next_found[i]]) {
+            vector<handle_t>().swap(nodes_after[i]);
+            vector<size_t>().swap(edits_after[i]);
+            continue;
+        }
+        next[i] = next_found[i];
+        follows[next_found[i]] = 1;
     }
 
     vector<FlatRunPlan> runs;
