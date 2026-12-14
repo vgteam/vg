@@ -113,14 +113,16 @@ optional<StringAlignment> align_global(const string& first, const string& second
 
 /**
  * Align all of `first` to all of `second` at the least cost among the alignments that stay
- * inside a region guided by `corners`.
+ * inside a region guided by each of `guides`.
  *
- * Each corner is a number of bases of `first` and of `second` that the alignment is expected to
- * pass near, in order. The first cell and the last are corners too, and a corner is moved forward
- * where it would go back from the one before. The region is, for each two corners that follow
- * each other, the band of the rows from the one to the other and of the diagonals from the one's
- * to the other's, each widened by `margin`. So a stretch whose two strings have about the same
- * length is a band about one diagonal, and only a stretch with a long gap is wide. As in
+ * A guide is a list of corners, each a number of bases of `first` and of `second` that an
+ * alignment is expected to pass near, in order. The first cell and the last are corners of every
+ * guide, and a corner is moved forward where it would go back from the one before. A guide's
+ * region is, for each two of its corners that follow each other, the band of the rows from the
+ * one to the other and of the diagonals from the one's to the other's, each widened by `margin`.
+ * So a stretch whose two strings have about the same length is a band about one diagonal, and
+ * only a stretch with a long gap is wide. The region holds each guide's region and, in each row,
+ * the cells between them; with no guides it is the region of a guide of no corners. As in
  * `align_global`, the bases the two share at their starts and at their ends are matched first,
  * and the corners are taken in what lies between. The aligner keeps a byte for each cell of the
  * region.
@@ -128,7 +130,7 @@ optional<StringAlignment> align_global(const string& first, const string& second
  * @return Nothing if the region has more cells than `params.max_cells`.
  */
 optional<StringAlignment> align_guided(const string& first, const string& second,
-                                       const vector<pair<size_t, size_t>>& corners,
+                                       const vector<vector<pair<size_t, size_t>>>& guides,
                                        size_t margin, const StringAlignerParams& params);
 
 /**

@@ -261,7 +261,7 @@ TEST_CASE("The guided aligner finds the least cost inside its region", "[string_
         // With corners at the ends of the insertion, a narrow margin finds the same cost.
         const size_t at = left.size() + 30;
         const optional<StringAlignment> guided = align_guided(
-            reference, strand, {{at, at}, {at, at + inserted.size()}}, 32, params);
+            reference, strand, {{{at, at}, {at, at + inserted.size()}}}, 32, params);
         REQUIRE(guided);
         REQUIRE(guided->cost == best->cost);
         unittest::require_spells(reference, strand, guided->runs);
@@ -321,7 +321,7 @@ TEST_CASE("The guided aligner aligns whatever its corners", "[string_aligner]") 
     for (const auto& corners : guides) {
         for (const size_t margin : {size_t(0), size_t(8), size_t(512)}) {
             const optional<StringAlignment> guided =
-                align_guided(first, second, corners, margin, params);
+                align_guided(first, second, {corners}, margin, params);
             REQUIRE(guided);
             unittest::require_spells(first, second, guided->runs);
             REQUIRE(unittest::alignment_cost(guided->runs, params) == guided->cost);

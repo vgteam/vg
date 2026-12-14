@@ -342,7 +342,26 @@ TEST_CASE("Flat records of a run of two sites are cut from one alignment of each
     }
 }
 
-TEST_CASE("A flat run's strand is aligned in the region its anchors guide", "[flat_records]") {
+TEST_CASE("A flat run's guide follows the strand's walk over each site's bound nodes",
+          "[flat_records]") {
+    bdsg::HashGraph graph;
+    const handle_t a = graph.create_handle("ACGTA", 1);
+    const handle_t b = graph.create_handle("C", 2);
+    const handle_t c = graph.create_handle("GGGGG", 3);
+    const handle_t d = graph.create_handle("T", 4);
+    // Two sites, a to c and c to d, sharing node c. The strand's step on c carries 991 bases a
+    // change put there, so the second site's first base is that much further along the strand.
+    SpelledWalk walk{{a, b, c, d}, {0, 5, 6, 6 + 5 + 991, 6 + 5 + 991 + 1}};
+    const vector<GuideSite> sites{{5, 5, a, c}, {11, 10, c, d}};
+    REQUIRE(flat_guide(walk, sites)
+            == vector<pair<size_t, size_t>>{{5, 5}, {5, 6}, {11, 1002}, {10, 1002}});
+    // A site the walk does not cross ends the guide.
+    SpelledWalk around{{a, b, d}, {0, 5, 6, 7}};
+    REQUIRE(flat_guide(around, sites) == vector<pair<size_t, size_t>>{});
+}
+
+TEST_CASE("A flat run's strand is aligned in the region its guide and its anchors give",
+          "[flat_records]") {
     std::mt19937 generator(29);
     auto random_bases = [&](size_t length) {
         string bases;
@@ -351,23 +370,61 @@ TEST_CASE("A flat run's strand is aligned in the region its anchors guide", "[fl
         }
         return bases;
     };
-    // A strand with an insertion of 400 bases and, further on, a deletion of 400. It has the
-    // reference's length, but its alignment runs 400 diagonals off the one its two ends are on,
-    // further than the margin a region is widened by.
-    const string reference = random_bases(3000);
-    const string strand = reference.substr(0, 500) + random_bases(400)
-                          + reference.substr(500, 1500) + reference.substr(2400);
-    auto anchors = [](size_t, const string&, const string&) {
-        return vector<FlatAnchor>{{0, 0, 500}, {500, 900, 1500}, {2400, 2400, 600}};
-    };
     BlockRecordWriter writer;
     FlatRefusal refused{};
-    const shared_ptr<FlatRun> run = writer.align_flat(reference, {strand}, refused, anchors);
-    REQUIRE(run);
-    const vector<FlatDifference>& differences = run->strands[0].differences;
-    REQUIRE(differences.size() == 2);
-    REQUIRE(differences[0].alt.size() == differences[0].ref_end - differences[0].ref_begin + 400);
-    REQUIRE(differences[1].ref_end - differences[1].ref_begin == differences[1].alt.size() + 400);
+    SECTION("Anchors hold an alignment that runs off the diagonal of the guide") {
+        // A strand with an insertion of 400 bases and, further on, a deletion of 400. It has
+        // the reference's length, but its alignment runs 400 diagonals off the one its guide,
+        // the ends of one site, is on, further than the margin a region is widened by.
+        const string reference = random_bases(3000);
+        const string strand = reference.substr(0, 500) + random_bases(400)
+                              + reference.substr(500, 1500) + reference.substr(2400);
+        auto anchors = [](size_t, const string&, const string&) {
+            return vector<FlatAnchor>{{0, 0, 500}, {500, 900, 1500}, {2400, 2400, 600}};
+        };
+        const shared_ptr<FlatRun> run =
+            writer.align_flat(reference, {strand}, refused, {{{1, 1}, {2999, 2999}}}, anchors);
+        REQUIRE(run);
+        const vector<FlatDifference>& differences = run->strands[0].differences;
+        REQUIRE(differences.size() == 2);
+        REQUIRE(differences[0].alt.size()
+                == differences[0].ref_end - differences[0].ref_begin + 400);
+        REQUIRE(differences[1].ref_end - differences[1].ref_begin
+                == differences[1].alt.size() + 400);
+    }
+    SECTION("The guide holds an alignment cheaper than the one the anchors follow") {
+        // A tandem copy of 1000 bases, P, whose next copy Q differs from it at 30 bases. The
+        // strand has one more copy of P. The anchors, as a walk might give them, take the
+        // strand's second P along Q, with 30 mismatches, and its Q as inserted after it; held
+        // near them, its alignment cannot reach the diagonal of a copy of P inserted by P.
+        const string left = random_bases(300);
+        const string p = random_bases(1000);
+        string q = p;
+        for (size_t k = 0; k < 30; ++k) {
+            // Between the bases 300 to 350 and 600 to 650 that Q shares with P, where the
+            // anchors lie.
+            const size_t at = 360 + k * 8;
+            q[at] = q[at] == 'A' ? 'C' : 'A';
+        }
+        const string right = random_bases(300);
+        const string reference = left + p + q + right;
+        // A base near each end of the strand differs, so that the alignment is not only of
+        // what lies between the bases the two share at their ends.
+        string strand = left + p + p + q + right;
+        strand[10] = strand[10] == 'A' ? 'C' : 'A';
+        strand[3590] = strand[3590] == 'A' ? 'C' : 'A';
+        auto anchors = [](size_t, const string&, const string&) {
+            return vector<FlatAnchor>{{0, 0, 10},         {11, 11, 1289},     {1600, 1600, 50},
+                                      {1900, 1900, 50},   {2300, 3300, 290},  {2591, 3591, 9}};
+        };
+        const shared_ptr<FlatRun> run = writer.align_flat(
+            reference, {strand}, refused, {{{300, 300}, {2300, 3300}}}, anchors);
+        REQUIRE(run);
+        const vector<FlatDifference>& differences = run->strands[0].differences;
+        REQUIRE(differences.size() == 3);
+        REQUIRE(differences[1].ref_end - differences[1].ref_begin + 1000
+                == differences[1].alt.size());
+    }
 }
 
 TEST_CASE("A strand the flat aligner gives up on is aligned between its anchors",
@@ -386,7 +443,7 @@ TEST_CASE("A strand the flat aligner gives up on is aligned between its anchors"
         return vector<FlatAnchor>{{0, 0, 4}, {8, 9, 4}};
     };
     const shared_ptr<FlatRun> run =
-        writer.align_flat(reference, {"AAAATTTTTGGGGTT"}, refused, anchors);
+        writer.align_flat(reference, {"AAAATTTTTGGGGTT"}, refused, {}, anchors);
     REQUIRE(run);
     const vector<FlatDifference>& differences = run->strands[0].differences;
     REQUIRE(differences.size() == 2);

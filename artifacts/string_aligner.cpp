@@ -499,7 +499,7 @@ optional<StringAlignment> align_global(const string& first, const string& second
 }
 
 optional<StringAlignment> align_guided(const string& first, const string& second,
-                                       const vector<pair<size_t, size_t>>& corners,
+                                       const vector<vector<pair<size_t, size_t>>>& guides,
                                        size_t margin, const StringAlignerParams& params) {
     // As `align_global` does, match the bases the two share at their starts and then at their
     // ends, and align only what lies between.
@@ -523,30 +523,34 @@ optional<StringAlignment> align_guided(const string& first, const string& second
         add_run(result.runs, AlignmentOp::Match, suffix);
         return result;
     }
-    // The corners in what lies between, from its first cell to its last, never going back in
-    // either string.
-    vector<pair<size_t, size_t>> at{{0, 0}};
-    for (const auto& [i, j] : corners) {
-        at.emplace_back(std::clamp(i > prefix ? i - prefix : 0, at.back().first, n),
-                        std::clamp(j > prefix ? j - prefix : 0, at.back().second, m));
-    }
-    at.emplace_back(n, m);
-    // Each row's cells are the columns that the bands of the corners hold in it. The band of two
-    // corners that follow each other holds the rows from the one to the other, and the diagonals
-    // from the one's to the other's, each widened by `margin`. The bands of the corners a row is
-    // in meet, so its cells are one interval.
+    // Each row's cells are the columns that the bands of each guide's corners hold in it, and
+    // those between. The band of two corners that follow each other holds the rows from the one
+    // to the other, and the diagonals from the one's to the other's, each widened by `margin`.
     vector<size_t> lo(n + 1, m);
     vector<size_t> hi(n + 1, 0);
-    for (size_t e = 0; e + 1 < at.size(); ++e) {
-        const int64_t from = (int64_t)at[e].second - (int64_t)at[e].first;
-        const int64_t to = (int64_t)at[e + 1].second - (int64_t)at[e + 1].first;
-        const int64_t low = std::min(from, to) - (int64_t)margin;
-        const int64_t high = std::max(from, to) + (int64_t)margin;
-        const size_t top = at[e].first > margin ? at[e].first - margin : 0;
-        const size_t bottom = std::min(n, at[e + 1].first + margin);
-        for (size_t i = top; i <= bottom; ++i) {
-            lo[i] = std::min(lo[i], (size_t)std::clamp<int64_t>((int64_t)i + low, 0, (int64_t)m));
-            hi[i] = std::max(hi[i], (size_t)std::clamp<int64_t>((int64_t)i + high, 0, (int64_t)m));
+    const vector<vector<pair<size_t, size_t>>> unguided(1);
+    for (const vector<pair<size_t, size_t>>& corners : guides.empty() ? unguided : guides) {
+        // The corners in what lies between, from its first cell to its last, never going back in
+        // either string.
+        vector<pair<size_t, size_t>> at{{0, 0}};
+        for (const auto& [i, j] : corners) {
+            at.emplace_back(std::clamp(i > prefix ? i - prefix : 0, at.back().first, n),
+                            std::clamp(j > prefix ? j - prefix : 0, at.back().second, m));
+        }
+        at.emplace_back(n, m);
+        for (size_t e = 0; e + 1 < at.size(); ++e) {
+            const int64_t from = (int64_t)at[e].second - (int64_t)at[e].first;
+            const int64_t to = (int64_t)at[e + 1].second - (int64_t)at[e + 1].first;
+            const int64_t low = std::min(from, to) - (int64_t)margin;
+            const int64_t high = std::max(from, to) + (int64_t)margin;
+            const size_t top = at[e].first > margin ? at[e].first - margin : 0;
+            const size_t bottom = std::min(n, at[e + 1].first + margin);
+            for (size_t i = top; i <= bottom; ++i) {
+                lo[i] = std::min(lo[i], (size_t)std::clamp<int64_t>((int64_t)i + low, 0,
+                                                                    (int64_t)m));
+                hi[i] = std::max(hi[i], (size_t)std::clamp<int64_t>((int64_t)i + high, 0,
+                                                                    (int64_t)m));
+            }
         }
     }
     // Where each row's cells start in the trace.

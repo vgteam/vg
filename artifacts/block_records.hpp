@@ -266,6 +266,25 @@ struct FlatCounters {
     std::array<std::atomic<size_t>, (size_t)FlatRefusal::Count> run_refuse{};
 };
 
+/// A site of a flat run as the guide of a strand's alignment sees it (see `flat_guide`).
+struct GuideSite {
+    /// The offsets in the run's reference of the first and of the last base between the
+    /// site's bound nodes.
+    size_t first;
+    size_t last;
+    /// The site's start and end nodes, as the run reads them.
+    handle_t start;
+    handle_t end;
+};
+
+/**
+ * Return the corners that guide a strand's alignment to a flat run's reference (see
+ * `align_guided`). The strand, which `walk` spells, reaches the first base between each of
+ * `sites`' bound nodes after its step on the start node, and the last before its step on the
+ * end node, whatever bases those steps spell. The corners stop at a site the walk does not cross.
+ */
+vector<pair<size_t, size_t>> flat_guide(const SpelledWalk& walk, const vector<GuideSite>& sites);
+
 /// Return the allele of each field of the GT text `gt`, or -1 for ".".
 inline vector<int> gt_alleles(const string& gt) {
     vector<int> alleles;
@@ -322,19 +341,19 @@ public:
      */
     void route_flat(const HandleGraph& graph, FlatRun& run) const;
 
-    /// The cells by which the region a strand's anchors guide its alignment to a flat run's
-    /// reference in is widened on each side (see `align_guided`).
+    /// The cells by which the region a strand's guide and anchors give its alignment to a flat
+    /// run's reference in is widened on each side (see `align_guided`).
     static constexpr size_t FLAT_GUIDE_MARGIN = 256;
 
     /**
      * Align each strand of a run of sites to the run's reference `reference`.
      *
      * `strands` gives the sequence of each strand of the run, in the order of the phase. Each
-     * strand is aligned by itself. Where `anchors` is given and returns anchors for the strand,
-     * from its index and sequence and the reference, it is aligned at the least cost inside the
-     * region they guide: through the first base of each anchor and the base after its last,
-     * widened by `FLAT_GUIDE_MARGIN` (see `align_guided`). Otherwise it is aligned at the least
-     * cost (see `align_global`). Its gaps are then moved as far left as they go without leaving
+     * strand is aligned by itself, at the least cost inside the region that its corners in
+     * `guides` and its anchors guide, widened by `FLAT_GUIDE_MARGIN` (see `align_guided`): the
+     * anchors that `anchors` returns, where it is given, from the strand's index and sequence and
+     * the reference, guide it through the first base of each anchor and the base after its last.
+     * A strand with neither is aligned at the least cost (see `align_global`). Its gaps are then moved as far left as they go without leaving
      * the first base of the run. An alignment that does not fit the aligner's cells is made again
      * with up to `flat_wide_cells`, at most `FLAT_WIDE_AT_ONCE` such alignments at a time, since
      * the aligner keeps a byte for each cell. Where that does not fit either and `anchors` is
@@ -347,6 +366,7 @@ public:
      */
     shared_ptr<FlatRun> align_flat(
         string reference, vector<string> strands, FlatRefusal& refused,
+        const vector<vector<pair<size_t, size_t>>>& guides = {},
         const function<vector<FlatAnchor>(size_t, const string&, const string&)>& anchors = {},
         bool anchored = false) const;
 

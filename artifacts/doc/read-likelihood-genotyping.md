@@ -846,18 +846,23 @@ each nested site spelled by the allele that strand carries there, at every depth
 the edit sites between the sites, and the nodes between the sites. The run's **reference** is the
 same with every site at its reference allele, which is the reference path through the run. vg
 aligns each strand's sequence to the reference by itself, end to end, at the least cost inside a
-region the strand's anchors guide: 40 for a mismatch, and for a gap of $L$ bases the lesser of $78 + 7L$ and
-$162 + 3L$. These are the scores that minimap2 aligns two assemblies of one species with (its
+region that the run's sites and the strand's anchors guide: 40 for a mismatch, and for a gap of $L$
+bases the lesser of $78 + 7L$ and $162 + 3L$. These are the scores that minimap2 aligns two assemblies of one species with (its
 `asm5` preset), as costs of an end-to-end alignment, so that the records are cut as an
 assembly-to-reference alignment cuts them. The bases the two share at their starts and at their
-ends are matched first. The strand's **anchors** are the steps of its walk that spell their nodes'
-bases and that the reference walk visits in the same order, as many as there can be. In what lies
-between, the strand is expected to pass through the first base of each anchor and the base after
-its last. The region is, for each two such points that follow each other, the reference bases from
-the one to the other and the alignment diagonals from the one's to the other's, each widened by 256
-on either side. So only a stretch where the walks part and their lengths differ is wide, and
-the region follows the strand's walk wherever its changes lie. A strand with no anchors is aligned
-at the least cost with no region. vg then moves each gap as far left as it goes within the run.
+ends are matched first. In what lies between, two guides give the region. The first is the run's
+sites: the strand is expected to reach the first and the last base between each site's bound nodes
+where the strand's walk does, after its step on the site's start node and before its step on the
+site's end node. The second is the strand's **anchors**: the steps of its walk that spell their
+nodes' bases and that the reference walk visits in the same order, as many as there can be; the
+strand is expected to pass through the first base of each anchor and the base after its last. Each
+guide's region is, for each two of its points that follow each other, the reference bases from the
+one to the other and the alignment diagonals from the one's to the other's, each widened by 256 on
+either side; the region holds both, and in each reference base the diagonals between them. The
+sites' region lets a change sit wherever it costs least within a site, where the strand's walk may
+have placed it badly in a repeat; the anchors' region holds a site whose changes take the strand
+far off the diagonal of its two ends, which the sites' region alone would split into pairs of long
+gaps. vg then moves each gap as far left as it goes within the run.
 
 Each maximal run of alignment columns that are not matches is a **difference**, and the records are
 cut from the differences:
@@ -1668,7 +1673,7 @@ holds it.
 | `banded` and `band`, in `score_by_optimal_pairing` | `artifacts/allele_likelihood.cpp` | the grid size, in read visits times allele visits, above which optimal pairing is restricted to a band, and the band's half-width in allele visits |
 | `AlleleLikelihoodParams::sequence_allele_max_bases`, `sequence_allele_max_alignments` | `artifacts/allele_likelihood.hpp` | the most bases of a read between a snarl's bounds that are aligned, and the most alignments of a read to an allele at one snarl, at a snarl with an [allele built from the reads](#alleles-built-from-the-reads---read-consensus) |
 | `ReadConsensusParams::min_reads`, `max_reads`, `max_rounds`, `max_medoid` | `artifacts/read_consensus.hpp` | for a consensus of reads: the fewest and the most reads it is built from, the most times they are aligned to it, and the most inserted strings compared to choose the bases of an insertion |
-| `BlockRecordWriter::FLAT_GUIDE_MARGIN` | `artifacts/block_records.hpp` | the cells by which the region a [flat run](#flat-records)'s strand's anchors guide its alignment is widened on each side |
+| `BlockRecordWriter::FLAT_GUIDE_MARGIN` | `artifacts/block_records.hpp` | the cells by which the region a [flat run](#flat-records)'s sites and strand's anchors guide its alignment is widened on each side |
 | `ReadConsensusOptions::run_max_junction` | `artifacts/read_consensus_step.hpp` | for a [run](#runs-of-neighbouring-snarls): the most bases in a junction, and between two seeds that follow each other |
 | `max_yens_traversals` | `src/subcommand/call_main.cpp` | the most candidate alleles support enumeration keeps |
 | the difference limit in `LinkageModel::run_length_site` | `artifacts/linkage_model.cpp` | the largest homopolymer length difference to which `--hp-prior` applies |
