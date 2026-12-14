@@ -850,7 +850,7 @@ region that the run's sites and the strand's anchors guide: 40 for a mismatch, a
 bases the lesser of $78 + 7L$ and $162 + 3L$. These are the scores that minimap2 aligns two assemblies of one species with (its
 `asm5` preset), as costs of an end-to-end alignment, so that the records are cut as an
 assembly-to-reference alignment cuts them. The bases the two share at their starts and at their
-ends are matched first. In what lies between, two guides give the region. The first is the run's
+ends are matched first. In what lies between, two guides give the region, or the first alone for a strand with no anchors. The first is the run's
 sites: the strand is expected to reach the first and the last base between each site's bound nodes
 where the strand's walk does, after its step on the site's start node and before its step on the
 site's end node. The second is the strand's **anchors**: the steps of its walk that spell their
