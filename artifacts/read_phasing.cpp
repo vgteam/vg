@@ -2,6 +2,7 @@
 #include "limit_counts.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -953,33 +954,52 @@ void fit_panel_errors(const vector<pair<size_t, bool>>& pairs, ReadPhasingCounte
         count_limit(Limit::phase_fit_pairs, 0, pairs.size(), PANEL_FIT_MIN_PAIRS);
         return;
     }
+    // The grid's rates, and for each flip rate the correlation that flips at that rate leave
+    // between the panel's order of two sites and the reads'.
+    constexpr int SWITCH_STEPS = 141;
+    constexpr int FLIP_STEPS = 31;
+    std::array<double, SWITCH_STEPS> switch_rates;
+    for (int s = 0; s < SWITCH_STEPS; ++s) {
+        switch_rates[s] = std::pow(10.0, -9.0 + s / 20.0);
+    }
+    std::array<double, FLIP_STEPS> flip_rates;
+    std::array<double, FLIP_STEPS> kept;
+    for (int f = 0; f < FLIP_STEPS; ++f) {
+        flip_rates[f] = std::pow(10.0, -4.0 + f / 10.0);
+        kept[f] = (1.0 - 2.0 * flip_rates[f]) * (1.0 - 2.0 * flip_rates[f]);
+    }
+    // The log-likelihood at each grid point. One thread sums all the points of a switch rate,
+    // each over the pairs in order, so the totals do not depend on the number of threads.
+    vector<double> totals((size_t)SWITCH_STEPS * FLIP_STEPS);
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int s = 0; s < SWITCH_STEPS; ++s) {
+        std::array<double, FLIP_STEPS> sums{};
+        for (const auto& [distance, reversed] : pairs) {
+            const double decay = std::exp(-2.0 * switch_rates[s] * (double)distance);
+            for (int f = 0; f < FLIP_STEPS; ++f) {
+                const double c = kept[f] * decay;
+                sums[f] += std::log((reversed ? 1.0 - c : 1.0 + c) / 2.0);
+            }
+        }
+        std::ranges::copy(sums, totals.begin() + (size_t)s * FLIP_STEPS);
+    }
+    // The first grid point with the highest log-likelihood, in the order of the switch rates and
+    // then of the flip rates.
     double best = -std::numeric_limits<double>::infinity();
     // The grid point fitted, to tell a fit at the grid's edge.
     int best_s = 0;
     int best_f = 0;
-    vector<double> decay(pairs.size());
-    for (int s = 0; s <= 140; ++s) {
-        const double switch_rate = std::pow(10.0, -9.0 + s / 20.0);
-        for (size_t i = 0; i < pairs.size(); ++i) {
-            decay[i] = std::exp(-2.0 * switch_rate * (double)pairs[i].first);
-        }
-        for (int f = 0; f <= 30; ++f) {
-            const double flip_rate = std::pow(10.0, -4.0 + f / 10.0);
-            const double kept = (1.0 - 2.0 * flip_rate) * (1.0 - 2.0 * flip_rate);
-            double total = 0.0;
-            for (size_t i = 0; i < pairs.size(); ++i) {
-                const double c = kept * decay[i];
-                total += std::log((pairs[i].second ? 1.0 - c : 1.0 + c) / 2.0);
-            }
-            if (total > best) {
+    for (int s = 0; s < SWITCH_STEPS; ++s) {
+        for (int f = 0; f < FLIP_STEPS; ++f) {
+            if (const double total = totals[(size_t)s * FLIP_STEPS + f]; total > best) {
                 best = total;
-                counters.panel = PanelErrorModel{switch_rate, flip_rate, true};
+                counters.panel = PanelErrorModel{switch_rates[s], flip_rates[f], true};
                 best_s = s;
                 best_f = f;
             }
         }
     }
-    if (best_s == 0 || best_s == 140 || best_f == 0 || best_f == 30) {
+    if (best_s == 0 || best_s == SWITCH_STEPS - 1 || best_f == 0 || best_f == FLIP_STEPS - 1) {
         count_limit(Limit::phase_fit_edge, 0, 0, 0);
     }
 }
