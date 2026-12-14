@@ -502,6 +502,13 @@ private:
     bool align_flat_run(const FlatRunPlan& plan, FlatRefusal& refused) const;
 
     /**
+     * Estimate, in bases, the work of aligning the strands of `plan`. Count the junctions between
+     * its sites and each site's longest allele: its walk's bases, less those its changes remove,
+     * plus those they add.
+     */
+    size_t flat_run_bases(const FlatRunPlan& plan) const;
+
+    /**
      * Return the site that writes each record of `run`, the flat run of `plan`, with the
      * offset in the run's reference of the first base of the site's reference allele.
      *

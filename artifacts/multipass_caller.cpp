@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <limits>
+#include <numeric>
 
 #include <omp.h>
 
@@ -564,6 +565,37 @@ vector<MultiPassCaller::FlatRunPlan> MultiPassCaller::flat_runs(
     return runs;
 }
 
+size_t MultiPassCaller::flat_run_bases(const FlatRunPlan& plan) const {
+    size_t bases = 0;
+    for (size_t m = 0; m < plan.sites.size(); ++m) {
+        if (m > 0) {
+            for (const handle_t& step : plan.junctions[m - 1]) {
+                bases += graph.get_length(step);
+            }
+        }
+        const CandidateAlleles& alleles = plan.sites[m]->alleles;
+        size_t longest = 0;
+        for (size_t a = 0; a < alleles.walks.size(); ++a) {
+            size_t length = 0;
+            for (const handle_t& step : alleles.walks[a]) {
+                length += graph.get_length(step);
+            }
+            if (a < alleles.edits.size()) {
+                size_t added = 0;
+                size_t removed = 0;
+                for (const AlleleEdit& edit : alleles.edits[a]) {
+                    added += edit.added.size();
+                    removed += edit.removed;
+                }
+                length = length - std::min(length, removed) + added;
+            }
+            longest = std::max(longest, length);
+        }
+        bases += longest;
+    }
+    return bases;
+}
+
 bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refused) const {
     // The walk the run's reference spells, and the offset in it of each site's first base.
     Traversal along;
@@ -833,11 +865,23 @@ void MultiPassCaller::plan_flat_records() {
         can[i] = can_flatten(*roots[i]);
     }
     const vector<FlatRunPlan> runs = flat_runs(roots, can);
+    // Align the runs longest first, so that a long run does not start last and keep one thread
+    // busy after the others have finished.
+    vector<size_t> run_bases(runs.size());
+#pragma omp parallel for schedule(dynamic, 1024)
+    for (size_t r = 0; r < runs.size(); ++r) {
+        run_bases[r] = flat_run_bases(runs[r]);
+    }
+    vector<size_t> longest_first(runs.size());
+    std::iota(longest_first.begin(), longest_first.end(), 0);
+    std::ranges::stable_sort(longest_first, std::greater<>(),
+                             [&run_bases](size_t r) { return run_bases[r]; });
     // The sites under the sites of each run that is written, and the edit sites between them.
     vector<vector<size_t>> under(runs.size());
     vector<vector<size_t>> between(runs.size());
 #pragma omp parallel for schedule(dynamic, 1)
-    for (size_t r = 0; r < runs.size(); ++r) {
+    for (size_t k = 0; k < longest_first.size(); ++k) {
+        const size_t r = longest_first[k];
         auto write = [&](const FlatRunPlan& plan) {
             FlatRefusal refused{};
             if (!align_flat_run(plan, refused)) {
