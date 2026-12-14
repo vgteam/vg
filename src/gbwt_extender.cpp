@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
 #include <queue>
 #include <set>
 
@@ -1422,6 +1423,127 @@ struct WFAPoint {
 //------------------------------------------------------------------------------
 
 /*
+    WFAPointTable stores the points of one wavefront type at one WFANode, keyed by
+    (score, diagonal), in an open-addressing table that is much faster to probe
+    than a general hash map; most probes from WFATree::find_pos() miss.
+
+    The only place that iterates over points (WFATree::trim(), and only when
+    no full-length alignment is found) breaks ties by iteration order. That
+    order is the order of the hash_map that used to store the points, so we
+    remember the order in which keys first appeared and rebuild that map on
+    demand by repeating the same insertions.
+*/
+class WFAPointTable {
+public:
+    using key_type = WFAPoint::key_type;
+    using value_type = WFAPoint::value_type;
+
+    // Returns the stored value, or nullptr if there is none.
+    const value_type* find(int32_t score, int32_t diagonal) const {
+        if (this->count == 0 || score < this->min_score || score > this->max_score) {
+            return nullptr;
+        }
+        uint64_t key = pack(score, diagonal);
+        size_t mask = this->slots.size() - 1;
+        for (size_t i = slot_for(key) & mask; ; i = (i + 1) & mask) {
+            const Slot& slot = this->slots[i];
+            if (slot.key == key) {
+                return &slot.value;
+            }
+            if (slot.key == EMPTY) {
+                return nullptr;
+            }
+        }
+    }
+
+    // Stores or overwrites the value.
+    void set(int32_t score, int32_t diagonal, const value_type& value) {
+        if ((this->count + 1) * 2 > this->slots.size()) {
+            this->grow();
+        }
+        uint64_t key = pack(score, diagonal);
+        size_t mask = this->slots.size() - 1;
+        for (size_t i = slot_for(key) & mask; ; i = (i + 1) & mask) {
+            Slot& slot = this->slots[i];
+            if (slot.key == key) {
+                slot.value = value;
+                return;
+            }
+            if (slot.key == EMPTY) {
+                slot.key = key;
+                slot.value = value;
+                this->count++;
+                this->first_seen.push_back(key);
+                this->min_score = std::min(this->min_score, score);
+                this->max_score = std::max(this->max_score, score);
+                return;
+            }
+        }
+    }
+
+    // Calls iteratee(key, value) for every point, in the iteration order of a
+    // hash_map<key_type, value_type> that was given the same keys in the same
+    // order (find, then emplace_hint for a new key).
+    template<typename Iteratee>
+    void for_each_in_hash_map_order(const Iteratee& iteratee) const {
+        hash_map<key_type, value_type> points;
+        for (uint64_t key : this->first_seen) {
+            key_type unpacked = unpack(key);
+            auto iter = points.find(unpacked);
+            points.emplace_hint(iter, unpacked, *this->find(unpacked.first, unpacked.second));
+        }
+        for (auto& entry : points) {
+            iteratee(entry.first, entry.second);
+        }
+    }
+
+private:
+    // Scores are never negative, so no real key has all bits set.
+    constexpr static uint64_t EMPTY = std::numeric_limits<uint64_t>::max();
+
+    struct Slot {
+        uint64_t key = EMPTY;
+        value_type value;
+    };
+
+    std::vector<Slot> slots;
+    std::vector<uint64_t> first_seen;
+    size_t count = 0;
+    int32_t min_score = std::numeric_limits<int32_t>::max();
+    int32_t max_score = std::numeric_limits<int32_t>::min();
+
+    static uint64_t pack(int32_t score, int32_t diagonal) {
+        return (uint64_t(uint32_t(score)) << 32) | uint64_t(uint32_t(diagonal));
+    }
+
+    static key_type unpack(uint64_t key) {
+        return key_type(int32_t(uint32_t(key >> 32)), int32_t(uint32_t(key)));
+    }
+
+    static size_t slot_for(uint64_t key) {
+        key *= 0x9E3779B97F4A7C15ull;
+        return size_t(key ^ (key >> 29));
+    }
+
+    void grow() {
+        std::vector<Slot> old;
+        old.swap(this->slots);
+        this->slots.resize(old.empty() ? 16 : old.size() * 2);
+        size_t mask = this->slots.size() - 1;
+        for (const Slot& slot : old) {
+            if (slot.key == EMPTY) {
+                continue;
+            }
+            size_t i = slot_for(slot.key) & mask;
+            while (this->slots[i].key != EMPTY) {
+                i = (i + 1) & mask;
+            }
+            this->slots[i] = slot;
+        }
+    }
+};
+
+/*
     WFANode corresponds to a path in a graph and a set of haplotypes that follow
     the path. We store the path itself, the GBWT search state at the end of the
     path, and the concatenation of node sequences. We additionally store links
@@ -1458,7 +1580,7 @@ struct WFANode {
     constexpr static size_t DELETIONS = 2;  // characters in the graph but not in the sequence
 
     // Points on the wavefronts are indexed by score, diagonal.
-    std::array<hash_map<WFAPoint::key_type, WFAPoint::value_type>, 3> wavefronts;
+    std::array<WFAPointTable, 3> wavefronts;
 
     WFANode(const gbwtgraph::CachedGBWTGraph& graph, const gbwt::SearchState& state, pos_t target, std::uint32_t parent) :
         parent(parent), target_offset(std::numeric_limits<std::uint32_t>::max()), dead_end(false)
@@ -1495,17 +1617,12 @@ struct WFANode {
     // Returns the position for the given score and diagonal with the given path,
     // or an empty position if it does not exist.
     MatchPos find_pos(size_t type, int32_t score, int32_t diagonal, const MatchPos::PathList& path) const {
-        WFAPoint::key_type key { score, diagonal };
-        auto& points = this->wavefronts[type];
-        // Find the item with the same score and diagonal
-        auto iter = points.find(key);
-        if (iter == points.end()) {
+        const WFAPoint::value_type* value = this->wavefronts[type].find(score, diagonal);
+        if (value == nullptr) {
             // Nothing is stored for this score and diagonal
             return MatchPos();
         }
-        // Otherwise, something is stored for this score and diagonal. Reconstitute it.
-        WFAPoint point = WFAPoint::from_key_value(key, iter->second);
-        return point.pos(path);
+        return MatchPos(value->first, value->second, path);
     }
 
     // Update the WFA matrix with the given alignment position.
@@ -1516,17 +1633,7 @@ struct WFANode {
     // Update the WFA matrix with the given offsets.
     void update(size_t type, int32_t score, int32_t diagonal, uint32_t seq_offset, uint32_t node_offset) {
         // TODO: Make the WFAPoint and then split it up with its methods instead?
-        WFAPoint::key_type key { score, diagonal };
-        WFAPoint::value_type value { seq_offset, node_offset };
-        auto& points = this->wavefronts[type];
-        auto iter = points.find(key);
-        if (iter == points.end()) {
-            // This is a new score and diagonal
-            points.emplace_hint(iter, key, value);
-        } else {
-            // This score and diagonal already exists, so overwrite the value
-            iter->second = value;
-        }
+        this->wavefronts[type].set(score, diagonal, WFAPoint::value_type(seq_offset, node_offset));
     }
 
     // Advances the position to the first non-match at or after the current position.
@@ -1851,11 +1958,11 @@ public:
         this->candidate_node = 0;
         std::int32_t best_score = 0;
         for (std::uint32_t node = 0; node < this->size(); node++) {
-            for (auto& point_entry : this->nodes[node].wavefronts[WFANode::MATCHES]) {
-                // Scan all stored points on the node.
-                // TODO: Does iteration order matter?
-                // Convert map entries to points.
-                WFAPoint point = WFAPoint::from_map_entry(point_entry);
+            // Scan all stored points on the node. Ties go to the first in
+            // the iteration order, so keep the hash_map order.
+            this->nodes[node].wavefronts[WFANode::MATCHES].for_each_in_hash_map_order(
+                [&](const WFAPoint::key_type& key, const WFAPoint::value_type& value) {
+                WFAPoint point = WFAPoint::from_key_value(key, value);
                 std::int32_t alignment_score = point.alignment_score(aligner);
                 if (alignment_score > best_score) {
                     // This is a new winner
@@ -1863,7 +1970,7 @@ public:
                     this->candidate_node = node;
                     best_score = alignment_score;
                 }
-            }
+            });
         }
     }
 

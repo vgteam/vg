@@ -62,8 +62,9 @@ static constexpr int preparing_threads = 8;
 /// alleles and their indexes, gains little from more, and its realignment is handed out as runs
 /// of giraffe, which take threads of their own.
 static constexpr int finish_threads = 16;
-/// The most reads in one run of giraffe, and the most threads a run asks for: one thread for
-/// each 125 of its reads, and no fewer than `assembler_threads`.
+/// The fewest reads in a run of giraffe where an allele's reads are split into several runs so
+/// that more can go at once, and the most threads a run asks for: one thread for each 125 of its
+/// reads, and no fewer than `assembler_threads`.
 static constexpr size_t realign_batch = 1000;
 static constexpr int realign_threads = 8;
 
@@ -1670,7 +1671,13 @@ AssemblyProposer::Crew::JobResult AssemblyProposer::Crew::run_job(const Job& job
         UnitResult& result = results[job.unit];
         std::ostringstream report;
         proposer.finish(parts, sites, unit, selected, result.proposed, build, result.counts, report,
-                        [this, &held](vector<RealignTask>& tasks) { run_giraffe(tasks, held); });
+                        // As many runs of giraffe can go at once as there are threads for runs
+                        // that ask for the most.
+                        RealignRunner{[this, &held](vector<RealignTask>& tasks) {
+                                          run_giraffe(tasks, held);
+                                      },
+                                      (size_t)std::max(1, (dispatcher.threads() + realign_threads
+                                                           - 1) / realign_threads)});
         // The unit's windows and contigs are let go once its alleles are made.
         unit = Unit();
         // Each unit's report lines are written together, as the unit ends.
@@ -2199,7 +2206,7 @@ optional<SpanRefusal> AssemblyProposer::file_run(
         const Parts& parts, Unit& unit, const Span& span, const ScaffoldResult& built,
         vector<SiteProposals>& proposed, const function<void(SiteProposals&)>& build,
         AssemblyCounts& counts, ostream& report,
-        const function<void(vector<RealignTask>&)>& run_tasks) const {
+        const RealignRunner& run_tasks) const {
     const PathPositionHandleGraph& graph = *parts.graph;
     const StagedSite& first = *span.sites.front();
     SiteProposals run{.run = span.run, .edits_between = span.edits_between};
@@ -2269,7 +2276,7 @@ unique_ptr<AssemblyProposer::Span> AssemblyProposer::grow(
         const vector<const array<optional<Window>, 2>*>& windows,
         vector<SiteProposals>& proposed, const function<void(SiteProposals&)>& build,
         AssemblyCounts& counts, ostream& report,
-        const function<void(vector<RealignTask>&)>& run_tasks) const {
+        const RealignRunner& run_tasks) const {
     const ScaffoldResult& result = done.result;
     if (!result.moves[0] && !result.moves[1]) {
         return nullptr;
@@ -2419,7 +2426,7 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
                               const Selected& selected, vector<SiteProposals>& proposed,
                               const function<void(SiteProposals&)>& build, AssemblyCounts& counts,
                               ostream& report,
-                              const function<void(vector<RealignTask>&)>& run_tasks) const {
+                              const RealignRunner& run_tasks) const {
     // The haplotype contigs of an assembly of all the unit's reads, or the primary contigs of
     // each strand's, which serve that strand.
     vector<ScaffoldContig> contigs;
@@ -2619,7 +2626,7 @@ vector<AlleleProposal> AssemblyProposer::propose_strands(
         const array<optional<Window>, 2>& both,
         const array<optional<ScaffoldedAllele>, 2>& scaffolded, AssemblyCounts& counts,
         vector<ScaffoldedAllele>& offered, ostream& report,
-        const function<void(vector<RealignTask>&)>& run_tasks, string* why_none) const {
+        const RealignRunner& run_tasks, string* why_none) const {
     const PathPositionHandleGraph& graph = *parts.graph;
     vector<AlleleProposal> proposals;
     // Each strand's allele and where it is placed on the strand's called walk.
@@ -2740,7 +2747,7 @@ void AssemblyProposer::mark_unused(const Parts& parts, const StagedSite& site,
 void AssemblyProposer::realign(const Parts& parts, const array<optional<Window>, 2>& windows,
                                const vector<Alignment>& region,
                                vector<AlleleProposal>& proposals, AssemblyCounts& counts,
-                               const function<void(vector<RealignTask>&)>& run_tasks) const {
+                               const RealignRunner& run_tasks) const {
     vector<string> targets;
     vector<shared_ptr<RealignedReads>> realigned;
     for (auto proposal = proposals.begin(); proposal != proposals.end(); ++proposal) {
@@ -2756,7 +2763,9 @@ void AssemblyProposer::realign(const Parts& parts, const array<optional<Window>,
     RealignParams params{.vg = own_executable().value_or("vg"),
                          .threads = (size_t)std::max(1, omp_get_max_threads()),
                          .batch_reads = realign_batch,
-                         .run_tasks = run_tasks};
+                         .runs_at_once = run_tasks.at_once,
+                         .run_tasks = run_tasks.run,
+                         .max_chain_predecessors = options.chain_predecessors};
     Realigned aligned = realign_reads(targets, region, params);
     if (!aligned.error.empty()) {
         // Without the reads aligned to them, the new alleles cannot be scored as the design

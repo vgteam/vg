@@ -177,6 +177,10 @@ struct AssemblyOptions {
     /// Whether each strand's reads are assembled apart, instead of all of a unit's reads
     /// together.
     bool per_strand = false;
+    /// The `--max-chain-predecessors` of giraffe when it aligns reads to assembled alleles, or 0
+    /// for no cap. Megabase satellite alleles give a seed thousands of predecessors in reach;
+    /// 300 keeps the chains that decide a call.
+    size_t chain_predecessors = 300;
     /// The assembler of each unit's reads.
     shared_ptr<const ReadAssembler> assembler = make_shared<HifiasmAssembler>();
     /// How many times the sample's reads cover the two copies of a diploid region, together. Each
@@ -616,7 +620,7 @@ private:
                                    vector<SiteProposals>& proposed,
                                    const function<void(SiteProposals&)>& build,
                                    AssemblyCounts& counts, ostream& report,
-                                   const function<void(vector<RealignTask>&)>& run_tasks) const;
+                                   const RealignRunner& run_tasks) const;
 
     /// Where the scaffolder moved a bound of `done`, a site or run of `unit` whose first and last
     /// sites have the windows `head_windows` and `tail_windows` and whose sites have `windows`,
@@ -633,7 +637,7 @@ private:
                           vector<SiteProposals>& proposed,
                           const function<void(SiteProposals&)>& build, AssemblyCounts& counts,
                           ostream& report,
-                          const function<void(vector<RealignTask>&)>& run_tasks) const;
+                          const RealignRunner& run_tasks) const;
 
     /// Return the window of strand `strand` at `site`, or nothing where the strand does not
     /// cross the site.
@@ -678,7 +682,7 @@ private:
                 const Selected& selected, vector<SiteProposals>& proposed,
                 const function<void(SiteProposals&)>& build, AssemblyCounts& counts,
                 ostream& report,
-                const function<void(vector<RealignTask>&)>& run_tasks) const;
+                const RealignRunner& run_tasks) const;
 
     /// Place each strand's allele of `built` on its called walk in `both`, from `start` to
     /// `end`, keep those `strands_to_propose` keeps, align the reads scored at `scored` to them
@@ -695,7 +699,7 @@ private:
                                            const array<optional<ScaffoldedAllele>, 2>& built,
                                            AssemblyCounts& counts,
                                            vector<ScaffoldedAllele>& offered, ostream& report,
-                                           const function<void(vector<RealignTask>&)>& run_tasks,
+                                           const RealignRunner& run_tasks,
                                            string* why_none = nullptr) const;
 
     /// Add to `counts.unused` the mark of `site`, whose assembly is not used, for `reason`.
@@ -715,7 +719,7 @@ private:
     void realign(const Parts& parts, const array<optional<Window>, 2>& windows,
                  const vector<Alignment>& region, vector<AlleleProposal>& proposals,
                  AssemblyCounts& counts,
-                 const function<void(vector<RealignTask>&)>& run_tasks) const;
+                 const RealignRunner& run_tasks) const;
 
     AssemblyOptions options;
     AssemblyCounts counted;

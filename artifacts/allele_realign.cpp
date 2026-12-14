@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <mutex>
 
 #include <vg/io/stream.hpp>
 
@@ -26,21 +28,18 @@ void write_read(ostream& out, const string& name, const string& sequence, const 
     out << '\n';
 }
 
-/// Write the reads numbered `begin` to `end` in `order` of `reads` to a file in `directory`, the
-/// read numbered `k` under the name `k`: as FASTQ where every read has qualities, and as FASTA
-/// otherwise. Return the file's name in `directory`, or nothing where it could not be written.
-static optional<string> write_reads(const string& directory, const vector<Alignment>& reads,
-                                    const vector<size_t>& order, size_t begin, size_t end) {
-    const bool qualities = std::ranges::all_of(reads, [](const Alignment& read) {
-        return read.quality().size() == read.sequence().size() && !read.sequence().empty();
-    });
-    const string name = "reads_" + to_string(begin) + (qualities ? ".fq" : ".fa");
-    std::ofstream out(directory + "/" + name);
+/// Write the reads numbered `begin` to `end` in `order` of `reads` to the file `path`, the read
+/// numbered `k` under the name `k`: as FASTQ where `qualities`, and as FASTA otherwise. Return
+/// whether it was written.
+static bool write_reads(const string& path, const vector<Alignment>& reads,
+                        const vector<size_t>& order, size_t begin, size_t end, bool qualities) {
+    std::ofstream out(path);
     for (size_t k = begin; k < end; ++k) {
         const Alignment& read = reads[order[k]];
         write_read(out, to_string(k), read.sequence(), read.quality(), qualities);
     }
-    return out.good() ? optional<string>(name) : std::nullopt;
+    out.close();
+    return !out.fail();
 }
 
 /// Return the allocator settings giraffe runs with: transparent huge pages for its memory, before
@@ -53,18 +52,22 @@ static string giraffe_malloc_conf() {
     return own != nullptr && *own != '\0' ? string("thp:always,") + own : string("thp:always");
 }
 
-/// Align the reads in `reads_file`, each named by its number, to the allele whose graph and
-/// indexes are in `directory`, with giraffe on `threads` threads, and put each read's alignment
-/// in `aligned` by its number, where it has one. Runs on other reads of the same directory can
-/// run at once. Return false where giraffe fails, with `error` saying why.
+/// Align the reads in the file `reads_file`, each named by its number, to the allele whose graph
+/// and indexes are in `directory`, with giraffe on `threads` threads writing to `output` there,
+/// and put each read's alignment in `aligned` by its number, where it has one. Runs on other reads
+/// of the same directory can run at once. Return false where giraffe fails, with `error` saying
+/// why.
 static bool run_giraffe(const RealignParams& params, size_t threads, const string& directory,
-                        const string& reads_file, size_t reads,
+                        const string& reads_file, const string& output, size_t reads,
                         vector<optional<Alignment>>& aligned, string& error) {
-    const string output = reads_file.substr(0, reads_file.find('.')) + ".gam";
-    ExternalProgram giraffe{.arguments = {params.vg, "giraffe", "-Z", "allele.gbz", "-d",
-                                          "allele.dist", "-m", "allele.min", "-z",
-                                          "allele.zipcodes", "-t", to_string(threads),
-                                          "-f", reads_file, "-o", "gam", "-b", "r10"},
+    vector<string> arguments{params.vg, "giraffe", "-Z", "allele.gbz", "-d", "allele.dist", "-m",
+                             "allele.min", "-z", "allele.zipcodes", "-t", to_string(threads),
+                             "-f", reads_file, "-o", "gam", "-b", "r10"};
+    if (params.max_chain_predecessors > 0) {
+        arguments.insert(arguments.end(), {"--max-chain-predecessors",
+                                           to_string(params.max_chain_predecessors)});
+    }
+    ExternalProgram giraffe{.arguments = std::move(arguments),
                             .directory = directory,
                             .stdout_file = output,
                             .stderr_file = output + ".err",
@@ -154,9 +157,34 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
             build_indexes(params, target.directory, alleles[a], target.error);
         }
     }
-    // The runs of giraffe: each allele's reads in batches.
-    const size_t batch = params.batch_reads > 0 ? params.batch_reads
-                                                 : std::max<size_t>(order.size(), 1);
+    // The runs of giraffe. Each run loads its allele's indexes again and starts on few reads at a
+    // time, so an allele's reads are split only as far as it takes for the alleles' runs to fill
+    // the runs that can go at once, and into runs of no fewer than `params.batch_reads` reads.
+    // Every allele takes the same runs of reads, written once, in the first allele's directory,
+    // by the first run to need them.
+    size_t runs = 1;
+    if (params.batch_reads > 0 && !targets.empty()) {
+        const size_t wanted = (std::max<size_t>(params.runs_at_once, 1) + targets.size() - 1)
+                              / targets.size();
+        runs = std::clamp<size_t>(order.size() / params.batch_reads, 1, wanted);
+    }
+    const bool qualities = std::ranges::all_of(reads, [](const Alignment& read) {
+        return read.quality().size() == read.sequence().size() && !read.sequence().empty();
+    });
+    // For each run of reads: its first read, its file, and whether the file was written.
+    struct ReadsFile {
+        size_t begin = 0;
+        size_t end = 0;
+        string name;
+        std::once_flag once;
+        bool written = false;
+    };
+    vector<ReadsFile> files(runs);
+    for (size_t r = 0; r < runs; ++r) {
+        files[r].begin = order.size() * r / runs;
+        files[r].end = order.size() * (r + 1) / runs;
+        files[r].name = "reads_" + to_string(files[r].begin) + (qualities ? ".fq" : ".fa");
+    }
     vector<RealignTask> tasks;
     vector<string> errors;
     vector<pair<size_t, size_t>> task_of;
@@ -164,24 +192,31 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
         if (!targets[t].error.empty()) {
             continue;
         }
-        for (size_t begin = 0; begin < order.size(); begin += batch) {
-            task_of.emplace_back(t, begin);
+        for (size_t r = 0; r < runs; ++r) {
+            task_of.emplace_back(t, r);
         }
     }
     errors.resize(task_of.size());
+    // giraffe runs in each allele's directory, so it is given the reads by their whole path.
+    const string reads_directory =
+        targets.empty() ? string()
+                        : std::filesystem::absolute(targets.front().directory).string();
     for (size_t i = 0; i < task_of.size(); ++i) {
-        const auto [t, begin] = task_of[i];
-        const size_t end = std::min(order.size(), begin + batch);
-        tasks.push_back(RealignTask{end - begin, [&, i, t, begin, end](size_t threads) {
+        const auto [t, r] = task_of[i];
+        tasks.push_back(RealignTask{files[r].end - files[r].begin, [&, i, t, r](size_t threads) {
             Target& target = targets[t];
-            const optional<string> reads_file =
-                write_reads(target.directory, reads, order, begin, end);
-            if (!reads_file) {
-                errors[i] = "could not write the reads in " + target.directory;
+            ReadsFile& file = files[r];
+            const string path = reads_directory + "/" + file.name;
+            std::call_once(file.once, [&]() {
+                file.written = write_reads(path, reads, order, file.begin, file.end, qualities);
+            });
+            if (!file.written) {
+                errors[i] = "could not write the reads in " + reads_directory;
                 return;
             }
-            run_giraffe(params, threads, target.directory, *reads_file, order.size(),
-                        target.aligned, errors[i]);
+            run_giraffe(params, threads, target.directory, path,
+                        "reads_" + to_string(file.begin) + ".gam", order.size(), target.aligned,
+                        errors[i]);
         }});
     }
     if (params.run_tasks) {
