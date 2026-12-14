@@ -14,6 +14,7 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -1051,7 +1052,8 @@ vector<AnchorWriter::Anchor> AnchorWriter::take_sorted() {
     all.reserve(anchor_count());
     for (auto& q : queues) {
         std::ranges::move(q, back_inserter(all));
-        q.clear();
+        // Give back the queue's storage too, which `clear` would keep.
+        vector<Anchor>().swap(q);
     }
     // Sort the reads within each anchor by read name, so that the file does not depend on thread
     // scheduling.
@@ -1065,8 +1067,20 @@ vector<AnchorWriter::Anchor> AnchorWriter::take_sorted() {
             return x.offset < y.offset;
         });
     }
-    parallel_sort(all.begin(), all.end(), file_order_before);
-    return all;
+    // Sort the anchors' indices and then move each anchor to its place, rather than sort the
+    // anchors themselves: the library's parallel sort copies the elements it sorts, and a copy of
+    // an anchor copies all its read rows.
+    vector<size_t> order(all.size());
+    std::iota(order.begin(), order.end(), 0);
+    parallel_sort(order.begin(), order.end(), [&all](size_t a, size_t b) {
+        return file_order_before(all[a], all[b]);
+    });
+    vector<Anchor> sorted;
+    sorted.reserve(all.size());
+    for (const size_t i : order) {
+        sorted.push_back(std::move(all[i]));
+    }
+    return sorted;
 }
 
 /**
