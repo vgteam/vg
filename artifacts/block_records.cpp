@@ -583,28 +583,6 @@ void FlatRun::cut_differences() {
     }
 }
 
-vector<pair<size_t, size_t>> flat_guide(const SpelledWalk& walk, const vector<GuideSite>& sites) {
-    vector<pair<size_t, size_t>> corners;
-    size_t j = 0;
-    auto step_on = [&](const handle_t& node) {
-        while (j < walk.steps.size() && walk.steps[j] != node) {
-            ++j;
-        }
-        return j;
-    };
-    for (const GuideSite& site : sites) {
-        const size_t first = step_on(site.start);
-        j = std::min(first + 1, walk.steps.size());
-        const size_t last = step_on(site.end);
-        if (last == walk.steps.size()) {
-            break;
-        }
-        corners.emplace_back(site.first, walk.starts[first + 1]);
-        corners.emplace_back(site.last, walk.starts[last]);
-    }
-    return corners;
-}
-
 vector<AlignmentRun> BlockRecordWriter::align_anchored(const string& reference,
                                                        const string& sequence,
                                                        const vector<FlatAnchor>& anchors) const {
@@ -643,24 +621,33 @@ vector<AlignmentRun> BlockRecordWriter::align_anchored(const string& reference,
 
 shared_ptr<FlatRun> BlockRecordWriter::align_flat(
     string reference, vector<string> strands, FlatRefusal& refused,
-    const vector<vector<pair<size_t, size_t>>>& guides,
     const function<vector<FlatAnchor>(size_t, const string&, const string&)>& anchors,
     bool anchored) const {
     auto run = std::make_shared<FlatRun>();
     run->reference = std::move(reference);
-    // Align a strand with `params`, inside the region its guide gives where it has one.
-    auto align = [&](size_t s, const string& sequence, const StringAlignerParams& params) {
-        return s < guides.size()
-                   ? align_guided(run->reference, sequence, guides[s], FLAT_GUIDE_MARGIN, params)
-                   : align_global(run->reference, sequence, params);
-    };
     for (size_t s = 0; s < strands.size(); ++s) {
         FlatStrand strand{std::move(strands[s]), {}};
         if (!run->strands.empty() && run->strands.front().sequence == strand.sequence) {
             strand.differences = run->strands.front().differences;
         } else if (strand.sequence != run->reference) {
-            optional<StringAlignment> aligned =
-                anchored ? std::nullopt : align(s, strand.sequence, flat_aligner);
+            const vector<FlatAnchor> found =
+                anchors ? anchors(s, run->reference, strand.sequence) : vector<FlatAnchor>{};
+            // The strand's alignment is expected to pass through the first base of each anchor
+            // and the base after its last.
+            vector<pair<size_t, size_t>> corners;
+            for (const FlatAnchor& anchor : found) {
+                corners.emplace_back(anchor.reference, anchor.strand);
+                corners.emplace_back(anchor.reference + anchor.length,
+                                     anchor.strand + anchor.length);
+            }
+            // Align the strand with `params`, inside the region its anchors guide where it has
+            // any.
+            auto align = [&](const StringAlignerParams& params) {
+                return found.empty() ? align_global(run->reference, strand.sequence, params)
+                                     : align_guided(run->reference, strand.sequence, corners,
+                                                    FLAT_GUIDE_MARGIN, params);
+            };
+            optional<StringAlignment> aligned = anchored ? std::nullopt : align(flat_aligner);
             if (!aligned && !anchored && flat_wide_cells > flat_aligner.max_cells) {
                 StringAlignerParams wide = flat_aligner;
                 wide.max_cells = flat_wide_cells;
@@ -681,12 +668,11 @@ shared_ptr<FlatRun> BlockRecordWriter::align_flat(
                         writer.flat_wide_ended.notify_one();
                     }
                 } turn{*this};
-                aligned = align(s, strand.sequence, wide);
+                aligned = align(wide);
             }
             if (!aligned && anchors) {
-                aligned = StringAlignment{
-                    0, align_anchored(run->reference, strand.sequence,
-                                      anchors(s, run->reference, strand.sequence))};
+                aligned =
+                    StringAlignment{0, align_anchored(run->reference, strand.sequence, found)};
             }
             if (!aligned) {
                 refused = FlatRefusal::AlignerLimit;
@@ -1051,7 +1037,7 @@ void BlockRecordWriter::route_flat(const HandleGraph& graph, FlatRun& run) const
             return found;
         };
         FlatRefusal refused{};
-        shared_ptr<FlatRun> cut = align_flat(std::move(reference), std::move(strands), refused, {}, anchors, true);
+        shared_ptr<FlatRun> cut = align_flat(std::move(reference), std::move(strands), refused, anchors, true);
         if (!cut) {
             ++flat_counters.route_refused;
             return;

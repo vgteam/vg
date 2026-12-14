@@ -617,22 +617,6 @@ bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refus
     for (size_t k = 1; k < along.size(); ++k) {
         step_start[k] = step_start[k - 1] + graph.get_length(along[k - 1]);
     }
-    // Guide each strand's alignment by where its walk crosses each site's bound nodes.
-    vector<GuideSite> guide_sites;
-    for (size_t m = 0; m < plan.sites.size(); ++m) {
-        const Traversal& bounds = plan.sites[m]->alleles.walks[plan.sites[m]->alleles.ref_allele];
-        size_t length = 0;
-        for (const handle_t& step : bounds) {
-            length += graph.get_length(step);
-        }
-        guide_sites.push_back(GuideSite{origins[m] + graph.get_length(bounds.front()),
-                                        origins[m] + length - graph.get_length(bounds.back()),
-                                        bounds.front(), bounds.back()});
-    }
-    vector<vector<pair<size_t, size_t>>> guides;
-    for (int strand = 0; strand < (int)ploidy; ++strand) {
-        guides.push_back(flat_guide(walks[strand], guide_sites));
-    }
     vector<size_t> reference_lengths;
     for (const handle_t& step : along) {
         reference_lengths.push_back(graph.get_length(step));
@@ -684,7 +668,7 @@ bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refus
         return anchors;
     };
     const shared_ptr<FlatRun> run = block_records.align_flat(
-        std::move(reference), std::move(strands), refused, guides, anchors_of);
+        std::move(reference), std::move(strands), refused, anchors_of);
     if (!run) {
         return false;
     }
