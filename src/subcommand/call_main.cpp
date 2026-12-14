@@ -422,7 +422,9 @@ void help_call(char** argv) {
          << multipass::AssemblyOptions().min_depth_sites << " are]" << endl
          << "      --assemble-chain-predecessors N" << endl
          << "                            pass --max-chain-predecessors N to the giraffe" << endl
-         << "                            runs that align reads to assembled alleles [0]" << endl
+         << "                            runs that align reads to assembled alleles;" << endl
+         << "                            0 for no cap ["
+         << multipass::AssemblyOptions().chain_predecessors << "]" << endl
          << "  read scoring:" << endl
          << "      --gap-open N          gap-open penalty for scoring reads [6]" << endl
          << "      --gap-extend N        gap-extension penalty for scoring reads [1]" << endl

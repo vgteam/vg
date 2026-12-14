@@ -178,8 +178,9 @@ struct AssemblyOptions {
     /// together.
     bool per_strand = false;
     /// The `--max-chain-predecessors` of giraffe when it aligns reads to assembled alleles, or 0
-    /// for no cap.
-    size_t chain_predecessors = 0;
+    /// for no cap. Megabase satellite alleles give a seed thousands of predecessors in reach;
+    /// 300 keeps the chains that decide a call.
+    size_t chain_predecessors = 300;
     /// The assembler of each unit's reads.
     shared_ptr<const ReadAssembler> assembler = make_shared<HifiasmAssembler>();
     /// How many times the sample's reads cover the two copies of a diploid region, together. Each
