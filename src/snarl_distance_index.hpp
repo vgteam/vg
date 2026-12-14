@@ -15,6 +15,14 @@ using namespace sdsl;
 using namespace handlegraph;
 using namespace bdsg;
 
+/// Snarl size limit: number of children at which we switch over from dense
+/// distance matrices to hub labeling.
+///
+/// This gives OK build speed and diminishing returns for index size according
+/// to "Hub labeling makes exact distance calculation practical for large human
+/// pangenome graphs": https://doi.org/10.64898/2026.11.05.764665 
+constexpr size_t DEFAULT_SNARL_LIMIT = 500;
+
 //TODO: If anyone ever remakes the distance index, it would be really helpful for the multicomponent chains to know the lengths of each component
 
 /// Minimum distance taking a pos instead of id/orientation/offset
@@ -33,14 +41,14 @@ size_t maximum_distance(const SnarlDistanceIndex& distance_index, pos_t pos1, po
 /// Fill in the index
 /// size_limit is a limit on the number of nodes in a snarl, after which the index won't store pairwise distances
 void fill_in_distance_index(SnarlDistanceIndex* distance_index, const HandleGraph* graph, const HandleGraphSnarlFinder* snarl_finder, 
-                            size_t size_limit = 50000, bool only_top_level_chain_distances = false, bool silence_warnings=true);
+                            size_t size_limit = DEFAULT_SNARL_LIMIT, bool only_top_level_chain_distances = false, bool silence_warnings=true);
 
 /// Fill in the index using an IntegratedSnarlFinder with the given extra node
 /// weights. Each weakly connected component of the graph gets its own snarl
 /// finder and temporary index, and the components are processed in parallel.
 void fill_in_distance_index_by_component(SnarlDistanceIndex* distance_index, const HandleGraph* graph,
                                          const std::unordered_map<nid_t, size_t>& extra_node_weight = {},
-                                         size_t size_limit = 50000, bool only_top_level_chain_distances = false,
+                                         size_t size_limit = DEFAULT_SNARL_LIMIT, bool only_top_level_chain_distances = false,
                                          bool silence_warnings = true);
 
 /// Fill in the temporary snarl record with distances
