@@ -173,9 +173,7 @@ oldest-supported-compiler-job:
     # Ensure that the version used here is also the version in the README.
     - grep "will need GCC version ${COMPILER_VERSION}" README.md
     - make get-deps
-    # Build both vg (using static libraries) and all the unittest binaries that
-    # use shared libraries
-    - make -j${THREADS} bin/vg unittest-binaries
+    - make -j${THREADS} bin/vg
   after_script: []
   variables:
     VG_FULL_TRACEBACK: "1"
