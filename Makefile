@@ -601,7 +601,7 @@ DEPS += $(INC_DIR)/mio/mmap.hpp
 DEPS += $(INC_DIR)/atomic_queue.h
 DEPS += $(LIB_DIR)/cleaned_old_elfutils_v004
 
-.PHONY: clean clean-tests get-deps deps lint test test-unittest-binary set-path objs static static-docker docs man version
+.PHONY: clean clean-tests get-deps deps lint test unittest-binaries set-path objs static static-docker docs man version
 
 # Aggregate all libvg deps, and exe deps other than libvg
 LIBVG_DEPS = $(OBJ) $(ARTIFACTS_OBJ) $(ALGORITHMS_OBJ) $(IO_OBJ) $(DEP_OBJ) $(DEPS)
@@ -684,10 +684,8 @@ test: lint $(BIN_DIR)/$(EXE) $(LIB_DIR)/libvg.a test/build_graph $(BIN_DIR)/shuf
 	# But still supply vg on the PATH. Hope it knows where its own libraries are.
 	CFLAGS= CXXFLAGS= CPPFLAGS= LDFLAGS= INCLUDE_FLAGS= LIBRARY_PATH= LD_LIBRARY_PATH= DYLD_LIBRARY_PATH= DYLD_FALLBACK_LIBRARY_PATH= LD_INCLUDE_PATH= CC= CXX= CXX_STANDARD= PATH=$(CWD)/bin:$(PATH) doc/test-docs.sh
 
-# Build and run one unit test binary, so that CI sees when lib/libvg.so or a
-# unit test binary stops linking.
-test-unittest-binary: $(UNITTEST_BIN_DIR)/packed_graph
-	$(UNITTEST_BIN_DIR)/packed_graph
+# Allow building all the unittest binaries
+unittest-binaries: $(UNITTEST_EXE)
 
 # Somebody has been polluting the test directory with temporary files that are not deleted after the tests.
 # To make git status more useful, we delete everything that looks like a temporary file.
