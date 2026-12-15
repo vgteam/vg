@@ -425,6 +425,13 @@ void help_call(char** argv) {
          << "                            runs that align reads to assembled alleles;" << endl
          << "                            0 for no cap ["
          << multipass::AssemblyOptions().chain_predecessors << "]" << endl
+         << "      --assemble-no-realign" << endl
+         << "                            do not align reads to assembled alleles (no" << endl
+         << "                            giraffe runs): each strand of an assembled site" << endl
+         << "                            is called as its assembled allele, or as before" << endl
+         << "                            where it keeps none, and AD, GQ, GQI, GQN, GP" << endl
+         << "                            and GL are left missing there; not with" << endl
+         << "                            --gaf-out" << endl
          << "  read scoring:" << endl
          << "      --gap-open N          gap-open penalty for scoring reads [6]" << endl
          << "      --gap-extend N        gap-extension penalty for scoring reads [1]" << endl
@@ -769,6 +776,7 @@ constexpr int OPT_ASSEMBLE_PER_STRAND = 1140;
 constexpr int OPT_MARKS_OUT = 1141;
 constexpr int OPT_BASE_COVERAGE = 1142;
 constexpr int OPT_ASSEMBLE_CHAIN_PREDECESSORS = 1143;
+constexpr int OPT_ASSEMBLE_NO_REALIGN = 1144;
 constexpr int OPT_GRAPH_OUT = 1134;
 constexpr int OPT_GAF_OUT = 1135;
 constexpr int OPT_GRAPH_OUT_SPLIT = 1136;
@@ -938,6 +946,7 @@ static map<string, OptionGroup> call_option_groups() {
             {"base-coverage", required_argument, nullptr, OPT_BASE_COVERAGE},
             {"assemble-chain-predecessors", required_argument, nullptr,
              OPT_ASSEMBLE_CHAIN_PREDECESSORS},
+            {"assemble-no-realign", no_argument, nullptr, OPT_ASSEMBLE_NO_REALIGN},
         }}},
         // Re-genotyping needs read phasing, so it is off without it, even where a preset turned it
         // on.
@@ -1165,6 +1174,9 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
     }
     case OPT_ASSEMBLE_CHAIN_PREDECESSORS:
         opts.assembly.chain_predecessors = std::stoul(optarg);
+        break;
+    case OPT_ASSEMBLE_NO_REALIGN:
+        opts.assembly.no_realign = true;
         break;
     case OPT_BOTTOM_UP:
         opts.bottom_up = true;
@@ -2365,6 +2377,11 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
         // Each read goes to the strand read phasing gives it.
         logger.error() << "--assemble-alleles needs --read-phasing, which gives each read its strand"
                        << endl;
+    }
+    if (opts.assembly.no_realign && !opts.gaf_out.empty()) {
+        // The GAF moves each read of a rebuilt allele onto it by its alignment to the allele.
+        logger.error() << "--assemble-no-realign cannot be used with --gaf-out, which writes the "
+                       << "reads aligned to the assembled alleles" << endl;
     }
     if (opts.assembly.enabled) {
         if (const optional<string> missing = opts.assembly.assembler->missing()) {

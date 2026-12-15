@@ -171,10 +171,12 @@ private:
     /// Make the one site that `proposed.run`, of `sites`, becomes, with what each strand is
     /// called as across the run and each proposal as its alleles, and genotype it, into
     /// `proposed.site`. Count how each proposal is entered. Leave it without a site if no
-    /// proposal is a new allele, or the site could not be genotyped.
+    /// proposal is a new allele, or the site could not be genotyped. With `pin`, an assembled
+    /// site's genotype is then set, each strand taking its proposal, or what it is called as
+    /// where it has none, and its score is pinned to it (`ReadLikelihoodCallInfo::pinned`).
     static void build_site(const Parts& parts, const AlleleSplicer& splicer,
                            const vector<StagedSite*>& sites, const StringAlignerParams& aligner,
-                           SiteProposals& proposed);
+                           SiteProposals& proposed, bool pin = false);
 
     /**
      * File the site of each of `proposed` in place of its run's first member, in the order of

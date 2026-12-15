@@ -129,7 +129,8 @@ bool edits_between(const HandleGraph& graph, const PhaseTable& phases,
 
 void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
                               const vector<StagedSite*>& sites,
-                              const StringAlignerParams& aligner, SiteProposals& proposed) {
+                              const StringAlignerParams& aligner, SiteProposals& proposed,
+                              bool pin) {
     const HandleGraph& graph = *parts.graph;
     const SiteRun& run = proposed.run;
     const StagedSite& first = *sites[run.members.front()];
@@ -150,17 +151,25 @@ void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
     across.walks.push_back(*base);
     across.ref_allele = all_reference ? 0 : -1;
     interiors.push_back(*base_bases);
+    // The allele index of each of `interiors`, or -1 where it could not be added.
+    vector<int> allele_of{0};
+    // The bases each strand is called as, and then those of its proposal.
+    optional<string> strand_bases[2];
     // Add `allele` unless an allele spells its bases: as its walk with its changes, and as a
     // sequence allele where it has no walk. Count how each proposal is entered.
     // The fill of each proposal entered, in the order of their alleles.
     vector<AlleleFill> fills;
     auto enter = [&](const AlleleProposal& allele, bool proposal) {
+        if (allele.strand >= 0 && allele.strand < 2) {
+            strand_bases[allele.strand] = allele.allele;
+        }
         if (std::ranges::find(interiors, allele.allele) != interiors.end()) {
             return;
         }
         if (proposal) {
             fills.push_back(allele.fill);
         }
+        allele_of.push_back((int)across.walks.size());
         if (allele.walk) {
             const size_t index = across.walks.size();
             across.walks.push_back(*allele.walk);
@@ -172,8 +181,8 @@ void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
                 across.realigned.resize(index + 1);
                 across.realigned[index] = allele.realigned;
             }
-        } else {
-            add_sequence_allele(graph, across, allele.allele);
+        } else if (!add_sequence_allele(graph, across, allele.allele)) {
+            allele_of.back() = -1;
         }
         if (proposal) {
             ++(allele.walk ? proposed.threaded : proposed.unspelled);
@@ -251,6 +260,35 @@ void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
         if (assembled) {
             proposed.site->assembled_fill = std::move(fills);
         }
+    }
+    if (proposed.site && assembled && pin && proposed.site->score != nullptr) {
+        // Each strand is called as the allele that spells its bases. Where a strand's cannot be
+        // found, the site keeps the genotype its reads chose.
+        vector<int> genotype;
+        for (int strand = 0; strand < proposed.site->ploidy && strand < 2; ++strand) {
+            const auto found = strand_bases[strand]
+                                   ? std::ranges::find(interiors, *strand_bases[strand])
+                                   : interiors.end();
+            if (found == interiors.end() || allele_of[found - interiors.begin()] < 0) {
+                return;
+            }
+            genotype.push_back(allele_of[found - interiors.begin()]);
+        }
+        if (genotype.size() != (size_t)proposed.site->ploidy) {
+            return;
+        }
+        // The score keeps that genotype alone, at the likelihood the reads gave it, so that the
+        // linkage model chooses it; its qualities are not written.
+        SiteScore& score = *proposed.site->score;
+        vector<int> sorted = genotype;
+        std::ranges::sort(sorted);
+        const auto had = score.genotype_lls.find(sorted);
+        const double ll = had != score.genotype_lls.end() ? had->second : 0.0;
+        score.genotype_lls = {{sorted, ll}};
+        score.alt_ploidy_info.reset();
+        score.alt_ploidy_best.clear();
+        score.pinned = true;
+        proposed.site->genotype = std::move(genotype);
     }
 }
 
@@ -399,7 +437,7 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
             }
         };
         auto build = [&](SiteProposals& one) {
-            build_site(parts, splicer, dispatched.top_level, aligner, one);
+            build_site(parts, splicer, dispatched.top_level, aligner, one, !assembly.realigns());
             let_go(one);
         };
         Selection selected = select(parts, splicer, consensus, assembly, nullptr, &dispatched);

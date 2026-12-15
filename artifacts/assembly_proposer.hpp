@@ -181,6 +181,10 @@ struct AssemblyOptions {
     /// for no cap. Megabase satellite alleles give a seed thousands of predecessors in reach;
     /// 300 keeps the chains that decide a call.
     size_t chain_predecessors = 300;
+    /// Whether the reads are not aligned to the assembled alleles. Each strand of an assembled
+    /// site is then called as its kept allele, or as what it was called as where it keeps none,
+    /// rather than by its reads' scores.
+    bool no_realign = false;
     /// The assembler of each unit's reads.
     shared_ptr<const ReadAssembler> assembler = make_shared<HifiasmAssembler>();
     /// How many times the sample's reads cover the two copies of a diploid region, together. Each
@@ -523,6 +527,9 @@ public:
 
     /// Return whether the proposer runs.
     bool enabled() const { return options.enabled; }
+
+    /// Get whether the reads are aligned to the assembled alleles.
+    bool realigns() const { return !options.no_realign; }
 
     /// Get what the proposer did.
     const AssemblyCounts& counts() const { return counted; }

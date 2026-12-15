@@ -75,6 +75,10 @@ public:
         size_t n_reads = 0;
         /// The ploidy this site was genotyped at.
         int ploidy = 2;
+        /// Whether the genotype was set rather than chosen by the reads' scores, which then do not
+        /// measure it: `genotype_lls` holds that genotype alone, and AD, GQ, GQI, GQN and GP are
+        /// written as missing.
+        bool pinned = false;
 
         /// The ln likelihood of every genotype scored, by the sorted multiset of its allele
         /// indices. Without groups it is ln P(reads | G). Where groups of the alleles choose the

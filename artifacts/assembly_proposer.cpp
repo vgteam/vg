@@ -2716,7 +2716,7 @@ vector<AlleleProposal> AssemblyProposer::propose_strands(
                                            .walk = both[strand]->walk,
                                            .edits = std::move(placements[strand]->edits)});
     }
-    if (!proposals.empty()) {
+    if (!proposals.empty() && !options.no_realign) {
         realign(parts, both, region_of(parts, scored, both), proposals, counts, run_tasks);
     }
     if (proposals.empty() && why_none != nullptr) {

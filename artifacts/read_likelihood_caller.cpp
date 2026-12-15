@@ -686,7 +686,7 @@ void ReadLikelihoodSnarlCaller::write_vcf_fields(const vector<int>& site_to_scor
         if (k >= 0 && (size_t)k < info->allele_support.size()) {
             v = lround(info->allele_support[k]);
         }
-        variant.samples[sample_name]["AD"].push_back(std::to_string(v));
+        variant.samples[sample_name]["AD"].push_back(info->pinned ? "." : std::to_string(v));
     }
 
     // Leave GL out if a written allele was not scored. Also leave it out for a genotype with a
@@ -703,16 +703,21 @@ void ReadLikelihoodSnarlCaller::write_vcf_fields(const vector<int>& site_to_scor
         }
     }
 
-    add_format(variant, sample_name, "GQ", printed_quality(info->gq));
+    // A pinned genotype has no quality from the reads, so these are missing.
+    const string missing = ".";
+    add_format(variant, sample_name, "GQ", info->pinned ? missing : printed_quality(info->gq));
     // GQI is the gap the site's own likelihoods gave, before either discount. Re-genotyping
     // recomputes GQ, but not GQI.
-    add_format(variant, sample_name, "GQI", printed_quality(info->gq_undiscounted));
+    add_format(variant, sample_name, "GQI",
+               info->pinned ? missing : printed_quality(info->gq_undiscounted));
     // GQN is a fraction rather than a phred score, or "." where there was no gap to normalise.
     add_format(variant, sample_name, "GQN",
-               info->gq_fraction < 0.0 ? string(".") : fixed_decimal(info->gq_fraction, 3));
+               info->pinned || info->gq_fraction < 0.0 ? missing
+                                                       : fixed_decimal(info->gq_fraction, 3));
     // GP is in natural log, unlike GL, which the VCF specification puts in log10. The header says
     // so.
-    add_format(variant, sample_name, "GP", std::to_string(info->posterior));
+    add_format(variant, sample_name, "GP",
+               info->pinned ? missing : std::to_string(info->posterior));
 
     variant.quality = written_quality(*info, site_to_scored, genotype);
 
@@ -721,7 +726,7 @@ void ReadLikelihoodSnarlCaller::write_vcf_fields(const vector<int>& site_to_scor
     variant.filter = "PASS";
     if (info->n_reads == 0) {
         variant.filter = "noreads";
-    } else if (min_confidence > 0.0 && info->gq_fraction >= 0.0
+    } else if (min_confidence > 0.0 && !info->pinned && info->gq_fraction >= 0.0
                && info->gq_fraction < min_confidence) {
         variant.filter = "lowconf";
     }

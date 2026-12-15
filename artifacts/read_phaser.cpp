@@ -53,7 +53,8 @@ static bool pair_evidence(const StagedSite& rec, const LinkageCollector::PhaseCa
         score->uncorrected_lls != nullptr ? *score->uncorrected_lls : score->genotype_lls;
     const auto het = lls.find(vector<int> {min(pc.trav_first, pc.trav_second),
                                            max(pc.trav_first, pc.trav_second)});
-    site.gives_strands = het != lls.end()
+    // A pinned genotype is not one the reads established.
+    site.gives_strands = !score->pinned && het != lls.end()
                          && std::ranges::none_of(lls, [&](const auto& g) {
                                 return g.second > het->second;
                             });
