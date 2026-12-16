@@ -557,6 +557,7 @@ bool GraphAlignedAlleleLikelihoodCalculator::get_read_steps(
         step.read_offset = read_offset;
         step.read_length = (size_t)mapping_to_length(mapping);
         step.mapping = &mapping;
+        step.mapping_index = i;
         steps_out.push_back(step);
 
         if (!boundary_nodes.contains(node_id)) {
@@ -2434,12 +2435,15 @@ optional<double> GraphAlignedAlleleLikelihoodCalculator::sequence_nats(
 const Alignment* GraphAlignedAlleleLikelihoodCalculator::orient_read(
     const SiteRead& read, const unordered_set<nid_t>& site_nodes,
     const unordered_set<nid_t>& boundary_nodes, const SiteAlleles& alleles,
-    vector<ReadStep>& read_steps, Alignment& flipped) const {
+    vector<ReadStep>& read_steps, Alignment& flipped, vector<ReadStep>* own_steps) const {
     if (!get_read_steps(read, site_nodes, boundary_nodes, read_steps)) {
         return nullptr;
     }
     if (!read_is_reverse_of_alleles(read_steps, alleles.orientations)) {
         return read.aln;
+    }
+    if (own_steps != nullptr) {
+        std::swap(*own_steps, read_steps);
     }
     // Flip only the stretch of the read inside the site.
     function<int64_t(nid_t)> node_length = [&](nid_t node_id) {
@@ -2516,13 +2520,6 @@ vector<size_t> GraphAlignedAlleleLikelihoodCalculator::shift_equivalent_classes(
         return a;
     };
     const Path& path = aln.path();
-    auto index_of = [&](const Mapping* mapping) {
-        int64_t i = 0;
-        while (i < path.mapping_size() && &path.mapping((int)i) != mapping) {
-            ++i;
-        }
-        return i;
-    };
     // The bounds in the read's direction.
     const nid_t entry = flipped ? pieces.end : pieces.start;
     const nid_t exit = flipped ? pieces.start : pieces.end;
@@ -2598,18 +2595,18 @@ vector<size_t> GraphAlignedAlleleLikelihoodCalculator::shift_equivalent_classes(
         // a read with deletions there tells apart alleles that differ beyond its bases.
         const size_t after = std::max(
             aln.sequence().size() - (steps.front().read_offset + steps.front().read_length),
-            covered(index_of(steps.front().mapping) + 1, 1));
+            covered(steps.front().mapping_index + 1, 1));
         const int64_t beyond = steps.back().node_id == exit
-                                   ? index_of(steps.back().mapping) + 1
+                                   ? steps.back().mapping_index + 1
                                    : path.mapping_size();
         join(pieces.after_entry[strand], pieces.entry_known[strand], beyond, 1, after);
     }
     if (steps.back().node_id == exit) {
         // The read before the exit bound, likewise, last base first.
         const size_t before = std::max(steps.back().read_offset,
-                                       covered(index_of(steps.back().mapping) - 1, -1));
+                                       covered(steps.back().mapping_index - 1, -1));
         const int64_t beyond = steps.front().node_id == entry
-                                   ? index_of(steps.front().mapping) - 1
+                                   ? steps.front().mapping_index - 1
                                    : -1;
         join(pieces.before_exit_reversed[strand], pieces.exit_known[strand], beyond, -1, before);
     }
@@ -3105,6 +3102,8 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
     }
 
     vector<ReadStep> read_steps;
+    // A flipped read's visits in its own alignment.
+    vector<ReadStep> own_steps;
     SequenceAlleles sequences(graph, site, plain_scorer);
     if (sequences.aligned) {
         // Count the alignments the reads that span the snarl need, and do not offer the
@@ -3226,7 +3225,7 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
     visit_reads(ranges, [&](const SiteRead& read) {
         Alignment flipped;
         const Alignment* scored_aln = orient_read(read, site_nodes, boundary_nodes, alleles,
-                                                  read_steps, flipped);
+                                                  read_steps, flipped, &own_steps);
         if (scored_aln == nullptr) {
             return;
         }
@@ -3235,10 +3234,6 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
         vector<size_t> classes;
         if (end_pieces) {
             const bool reversed = scored_aln != read.aln;
-            vector<ReadStep> own_steps;
-            if (reversed) {
-                get_read_steps(read, site_nodes, boundary_nodes, own_steps);
-            }
             classes = shift_equivalent_classes(*read.aln, reversed ? own_steps : read_steps,
                                                reversed, *end_pieces);
         }

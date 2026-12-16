@@ -876,6 +876,8 @@ protected:
         /// The number of read bases this mapping consumes.
         size_t read_length;
         const Mapping* mapping;
+        /// The index of `mapping` in the path of the alignment the step was taken from.
+        int64_t mapping_index;
     };
 
     /// A record of how the alleles of a site inside nodes change the one walk they all take.
@@ -938,11 +940,14 @@ protected:
      *
      * @param read_steps Gets the read's visits inside the site, in that direction.
      * @param flipped Holds the flipped alignment of a read that needs flipping.
+     * @param own_steps If given, gets the read's visits in its own alignment when the read is
+     * flipped, and is left alone otherwise.
      */
     const Alignment* orient_read(const SiteRead& read, const unordered_set<nid_t>& site_nodes,
                                  const unordered_set<nid_t>& boundary_nodes,
                                  const SiteAlleles& alleles, vector<ReadStep>& read_steps,
-                                 Alignment& flipped) const;
+                                 Alignment& flipped,
+                                 vector<ReadStep>* own_steps = nullptr) const;
 
     /**
      * Score the read's own edits on a node the read and the allele share.
