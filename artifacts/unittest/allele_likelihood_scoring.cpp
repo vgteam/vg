@@ -26,6 +26,7 @@
 #include "../site_values.hpp"
 #include "../../src/snarls.hpp"
 #include "../../src/utility.hpp"
+#include "../../src/alignment.hpp"
 
 namespace vg {
 namespace unittest {
@@ -995,6 +996,127 @@ TEST_CASE("The depth rate does not depend on the node numbering",
         auto spread_ids = rate_under_numbering(renumbered, false, false);
         REQUIRE(dense_ids.first != Approx(spread_ids.first));
     }
+}
+
+
+/// A repeat site: (AC)4 or (AC)5 between GTT and GTT, with its bounds inside the repeat.
+///
+///   1 (GTTACAC) --- 2 (AC) --- 3 (ACACGTT)    and the edge 1 -> 3
+///
+/// Allele 0 is (1,3), with four AC copies, and allele 1 is (1,2,3), with five. With `third`,
+/// allele 2 is (1,4,3), where node 4 (AG) breaks the repeat.
+struct RepeatSite {
+    bdsg::HashGraph graph;
+    Snarl snarl;
+    vector<SnarlTraversal> traversals;
+    unique_ptr<SnarlManager> manager;
+
+    explicit RepeatSite(bool third) {
+        handle_t h1 = graph.create_handle("GTTACAC", 1);
+        handle_t h2 = graph.create_handle("AC", 2);
+        handle_t h3 = graph.create_handle("ACACGTT", 3);
+        graph.create_edge(h1, h2);
+        graph.create_edge(h2, h3);
+        graph.create_edge(h1, h3);
+        vector<vector<nid_t>> alleles{{1, 3}, {1, 2, 3}};
+        if (third) {
+            handle_t h4 = graph.create_handle("AG", 4);
+            graph.create_edge(h1, h4);
+            graph.create_edge(h4, h3);
+            alleles.push_back({1, 4, 3});
+        }
+        snarl.mutable_start()->set_node_id(1);
+        snarl.mutable_end()->set_node_id(3);
+        snarl.set_type(ULTRABUBBLE);
+        snarl.set_start_end_reachable(true);
+        vector<Snarl> snarls{snarl};
+        manager.reset(new SnarlManager(snarls.begin(), snarls.end()));
+        for (const vector<nid_t>& allele : alleles) {
+            SnarlTraversal& walk = traversals.emplace_back();
+            for (nid_t id : allele) {
+                walk.add_visit()->set_node_id(id);
+            }
+        }
+    }
+};
+
+/// Build an all-match forward alignment over (node, offset, length) pieces.
+static Alignment make_piece_alignment(const HandleGraph& graph, const string& name,
+                                      const vector<tuple<nid_t, size_t, size_t>>& pieces) {
+    Alignment aln;
+    aln.set_name(name);
+    string seq;
+    for (const auto& [id, offset, length] : pieces) {
+        Mapping* m = aln.mutable_path()->add_mapping();
+        m->mutable_position()->set_node_id(id);
+        m->mutable_position()->set_offset(offset);
+        Edit* e = m->add_edit();
+        e->set_from_length(length);
+        e->set_to_length(length);
+        seq += graph.get_sequence(graph.get_handle(id)).substr(offset, length);
+    }
+    aln.set_sequence(seq);
+    aln.set_quality(string(seq.size(), (char)30));
+    aln.set_mapping_quality(60);
+    return aln;
+}
+
+TEST_CASE("A read ending inside a repeat scores the same against both repeat lengths",
+          "[allele_likelihood][scoring]") {
+    // A read is evidence only through bases whose placement every allele determines. A read
+    // that enters the site through a bound and ends inside the repeat would, under the other
+    // repeat length, end a copy earlier or later in the tract, with the same bases, so it cannot
+    // tell the two apart. A read that covers the whole tract and a flank base can. The third
+    // allele keeps the reads informative, so that their rows are kept.
+    RepeatSite site(true);
+    const function<int64_t(nid_t)> node_length = [&](nid_t id) {
+        return (int64_t)site.graph.get_length(site.graph.get_handle(id));
+    };
+    // GTTACAC ACAC: enters through node 1 and ends inside the tract, on allele 0's walk.
+    Alignment tail = make_piece_alignment(site.graph, "tail", {{1, 0, 7}, {3, 0, 4}});
+    // AC AC ACACGTT: starts inside the tract and leaves through node 3, on allele 1's walk.
+    Alignment head = make_piece_alignment(site.graph, "head", {{1, 5, 2}, {2, 0, 2}, {3, 0, 7}});
+    // Both span the tract with a flank base on each side.
+    Alignment four = make_piece_alignment(site.graph, "four", {{1, 0, 7}, {3, 0, 7}});
+    Alignment five = make_piece_alignment(site.graph, "five", {{1, 0, 7}, {2, 0, 2}, {3, 0, 7}});
+    vector<Alignment> reads{tail, head, four, five,
+                            reverse_complement_alignment(tail, node_length),
+                            reverse_complement_alignment(head, node_length)};
+
+    AlleleReadLikelihoods matrix = score_site(site, reads);
+    REQUIRE(matrix.num_reads() == reads.size());
+
+    SECTION("the reads ending or starting in the tract score the same against both lengths, "
+            "on either strand") {
+        for (size_t r : {0, 1, 4, 5}) {
+            REQUIRE(matrix.rel(r, 0) == matrix.rel(r, 1));
+            REQUIRE(matrix.rel(r, 0) == 1.0);
+            REQUIRE(matrix.rel(r, 2) < 0.5);
+        }
+    }
+    SECTION("the spanning reads keep their scores") {
+        // Each fits its own length best. The other length costs it a two-base gap, and the
+        // broken repeat a two-base gap or a mismatch.
+        const vector<vector<double>> expected{{1.0, 6.2316963546388447e-05, 6.2316963546388447e-05},
+                                              {3.9180071299598564e-06, 1.0, 0.00099116816708847994}};
+        for (size_t r : {2, 3}) {
+            for (size_t a = 0; a < 3; ++a) {
+                REQUIRE(matrix.rel(r, a) == Approx(expected[r - 2][a]).epsilon(1e-9));
+            }
+        }
+    }
+}
+
+TEST_CASE("A read inside a repeat on both sides is dropped as non-informative",
+          "[allele_likelihood][scoring]") {
+    // ACAC ACAC: starts and ends inside the tract, so no allele places it differently. A read
+    // that ends inside the tract at a site with only the two lengths is dropped too.
+    RepeatSite site(false);
+    Alignment inside = make_piece_alignment(site.graph, "inside", {{1, 3, 4}, {3, 0, 4}});
+    REQUIRE(score_site(site, {inside}).num_reads() == 0);
+    Alignment tail = make_piece_alignment(site.graph, "tail", {{1, 0, 7}, {3, 0, 4}});
+    Alignment four = make_piece_alignment(site.graph, "four", {{1, 0, 7}, {3, 0, 7}});
+    REQUIRE(score_site(site, {tail, four}).num_reads() == 1);
 }
 
 }

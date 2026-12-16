@@ -1026,6 +1026,30 @@ protected:
                                      const EditAlignmentScorer& read_scorer,
                                      double& nat_adjust) const;
 
+    /// The bases of each allele that a read placed through one of the site's bounds is compared
+    /// on, in the read's direction (see `shift_equivalent_classes`).
+    struct EndPieces;
+
+    /**
+     * Group the alleles that the read cannot tell apart by its bases past a bound.
+     *
+     * A read that enters the site through one bound places all its bases before that bound
+     * the same way under every allele. Its bases after it are the allele's bases past the
+     * bound followed by the graph sequence along the read's own path beyond the site, with the
+     * read's end free. Two alleles whose such sequences agree over as many bases as the read has
+     * there explain the read's bases identically, so they belong to one class. The same holds
+     * for the bases before the bound a read leaves through. A read with bases outside the shared
+     * region on both sides, as one spanning a repeat tract, joins no two alleles that differ.
+     *
+     * @param aln The read's own alignment, in its own direction.
+     * @param steps The read's visits to the site in that alignment.
+     * @param flipped Whether the read runs against the alleles' direction.
+     * @param pieces Each allele's bases past the site's bounds.
+     * @return For each allele, the least index of its class.
+     */
+    vector<size_t> shift_equivalent_classes(const Alignment& aln, const vector<ReadStep>& steps,
+                                            bool flipped, const EndPieces& pieces) const;
+
     /// Return the mismapping probability e_r of a read, before clamping.
     double mismap_probability(const Alignment& aln) const;
 
