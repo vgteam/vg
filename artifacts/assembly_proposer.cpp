@@ -32,6 +32,7 @@
 #include "proposal_step.hpp"
 #include "read_strand_table.hpp"
 #include "repeat_content.hpp"
+#include "../src/snarls.hpp"
 #include "../src/statistics.hpp"
 #include "../src/utility.hpp"
 
@@ -135,6 +136,8 @@ struct AssemblyProposer::Unit {
     /// The records left out of the unit's reads for having fewer than `min_window_bases` bases
     /// on its window.
     LimitCount short_reads;
+    /// The nodes its reads are taken on beyond its windows' (`unit_read_nodes`).
+    size_t site_nodes = 0;
     /// The unit's name for its report and kept directory: its first site's id, made safe for a
     /// file name.
     string name;
@@ -527,6 +530,16 @@ AssemblyCoverage assembly_coverage(const optional<double>& given,
     const ReadDepth depth = measure();
     return AssemblyCoverage{.coverage = depth.sites >= min_sites ? depth.median : 0.0,
                             .measured = depth};
+}
+
+unordered_set<nid_t> unit_read_nodes(const HandleGraph& graph,
+                                     const vector<pair<handle_t, handle_t>>& site_bounds,
+                                     unordered_set<nid_t> window) {
+    for (const auto& [start, end] : site_bounds) {
+        const unordered_set<nid_t> inside = site_contents(graph, start, end, true).first;
+        window.insert(inside.begin(), inside.end());
+    }
+    return window;
 }
 
 string reference_stretch(const PathPositionHandleGraph& graph, path_handle_t path,
@@ -1883,6 +1896,28 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
             }
         }
     }
+    // Every node of the unit's sites, and of the sites its run crosses, whatever walk is called
+    // there: a read placed on any of them is the unit's.
+    size_t window_nodes = in_window.size();
+    if (!options.walk_reads) {
+        vector<pair<handle_t, handle_t>> site_bounds;
+        auto add = [&](const StagedSite& site) {
+            if (!parts.sites->is_edit(site.net)) {
+                site_bounds.emplace_back(parts.sites->get_site_start(site.net),
+                                         parts.sites->get_site_end(site.net));
+            }
+        };
+        for (const size_t member : unit.members) {
+            add(*sites[member]);
+        }
+        if (unit.span) {
+            for (const StagedSite* site : unit.span->sites) {
+                add(*site);
+            }
+        }
+        in_window = unit_read_nodes(graph, site_bounds, std::move(in_window));
+    }
+    unit.site_nodes = in_window.size() - window_nodes;
     const vector<pair<nid_t, nid_t>> ranges = id_ranges(in_window);
     map<string, TakenRead> taken;
     // The reads the mapping quality floor drops, which are assembled and scored nowhere.
@@ -1960,7 +1995,7 @@ void AssemblyProposer::prepare(const Parts& parts, const vector<StagedSite*>& si
                  << " sites, reads " << lengths.size() << " bases " << bases << " N50 "
                  << n50_of(lengths) << " strand0 " << labelled[0] << " strand1 " << labelled[1]
                  << " unlabelled " << unlabelled << " discarded-several " << several
-                 << " below-floor " << added << '\n';
+                 << " below-floor " << added << " site-nodes " << unit.site_nodes << '\n';
             unit.report = line.str();
         }
     }

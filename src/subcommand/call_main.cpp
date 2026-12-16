@@ -777,6 +777,8 @@ constexpr int OPT_MARKS_OUT = 1141;
 constexpr int OPT_BASE_COVERAGE = 1142;
 constexpr int OPT_ASSEMBLE_CHAIN_PREDECESSORS = 1143;
 constexpr int OPT_ASSEMBLE_NO_REALIGN = 1144;
+// Not in the help: for comparing read selection only.
+constexpr int OPT_ASSEMBLE_WALK_READS = 1145;
 constexpr int OPT_GRAPH_OUT = 1134;
 constexpr int OPT_GAF_OUT = 1135;
 constexpr int OPT_GRAPH_OUT_SPLIT = 1136;
@@ -947,6 +949,7 @@ static map<string, OptionGroup> call_option_groups() {
             {"assemble-chain-predecessors", required_argument, nullptr,
              OPT_ASSEMBLE_CHAIN_PREDECESSORS},
             {"assemble-no-realign", no_argument, nullptr, OPT_ASSEMBLE_NO_REALIGN},
+            {"assemble-walk-reads", no_argument, nullptr, OPT_ASSEMBLE_WALK_READS},
         }}},
         // Re-genotyping needs read phasing, so it is off without it, even where a preset turned it
         // on.
@@ -1177,6 +1180,9 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_ASSEMBLE_NO_REALIGN:
         opts.assembly.no_realign = true;
+        break;
+    case OPT_ASSEMBLE_WALK_READS:
+        opts.assembly.walk_reads = true;
         break;
     case OPT_BOTTOM_UP:
         opts.bottom_up = true;

@@ -157,6 +157,20 @@ struct AssemblyCoverage {
 AssemblyCoverage assembly_coverage(const optional<double>& given,
                                    const function<ReadDepth()>& measure, size_t min_sites);
 
+/**
+ * Return the nodes a unit's reads are taken on: `window`, which holds the nodes of its strands'
+ * windows, and every node of each site whose bounds are in `site_bounds`, each a site's start
+ * bound read into it and its end bound read out of it.
+ *
+ * A site's nodes are all the nodes reached from its bounds without crossing them, by edges either
+ * way (`site_contents`): the nodes of its nested sites, of branches that no called walk or
+ * reference path takes, and of tips, such as a haplotype that starts inside it, are all in it. So
+ * a read placed anywhere in a site is the site's, whichever walks are called there.
+ */
+unordered_set<nid_t> unit_read_nodes(const HandleGraph& graph,
+                                     const vector<pair<handle_t, handle_t>>& site_bounds,
+                                     unordered_set<nid_t> window);
+
 /// Return the bases of `path` from its first step on any of `nodes` to its last, inclusive: the
 /// stretch of reference those nodes span, nodes the path visits between them included. Return no
 /// bases where the path visits none of `nodes`. Where the path visits a node more than once, one
@@ -185,6 +199,11 @@ struct AssemblyOptions {
     /// site is then called as its kept allele, or as what it was called as where it keeps none,
     /// rather than by its reads' scores.
     bool no_realign = false;
+    /// Whether a unit's reads are only those on its strands' windows: the nodes each strand's
+    /// called walk takes across its sites, and the reference path's between and beside them. By
+    /// default a unit also takes the reads on every node of its sites (`unit_read_nodes`),
+    /// whatever walk is called there. Kept for comparing the two; not for use.
+    bool walk_reads = false;
     /// The assembler of each unit's reads.
     shared_ptr<const ReadAssembler> assembler = make_shared<HifiasmAssembler>();
     /// How many times the sample's reads cover the two copies of a diploid region, together. Each

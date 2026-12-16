@@ -233,6 +233,39 @@ TEST_CASE("A strand's bases on a node carry its edits whichever way the node is 
     }
 }
 
+TEST_CASE("A unit's reads are taken on every node of its sites, not only its called walks",
+          "[assembly_proposer]") {
+    // A site from 1 to 4 with two branches, 2 and 3; the called walk takes 2. A branch off the
+    // walk, 6, leaves 2 and rejoins at the end bound; a tip, 5, has no edge in and runs into 3,
+    // as a haplotype that starts inside the site does. Node 7 is outside the site, past 4.
+    bdsg::HashGraph graph;
+    std::map<nid_t, handle_t> node;
+    for (nid_t id = 1; id <= 7; ++id) {
+        node[id] = graph.create_handle("ACGT", id);
+    }
+    graph.create_edge(node[1], node[2]);
+    graph.create_edge(node[1], node[3]);
+    graph.create_edge(node[2], node[4]);
+    graph.create_edge(node[3], node[4]);
+    graph.create_edge(node[2], node[6]);
+    graph.create_edge(node[6], node[4]);
+    graph.create_edge(node[5], graph.flip(node[3]));
+    graph.create_edge(node[4], node[7]);
+    const unordered_set<nid_t> window{1, 2, 4, 7};
+    SECTION("The site's branches, its tips and its bounds are all taken, with the window") {
+        const unordered_set<nid_t> nodes = unit_read_nodes(graph, {{node[1], node[4]}}, window);
+        REQUIRE(nodes == unordered_set<nid_t>{1, 2, 3, 4, 5, 6, 7});
+    }
+    SECTION("A site read the other way round has the same nodes") {
+        const unordered_set<nid_t> nodes = unit_read_nodes(
+            graph, {{graph.flip(node[4]), graph.flip(node[1])}}, unordered_set<nid_t>{});
+        REQUIRE(nodes == unordered_set<nid_t>{1, 2, 3, 4, 5, 6});
+    }
+    SECTION("With no site, the window is the nodes") {
+        REQUIRE(unit_read_nodes(graph, {}, window) == window);
+    }
+}
+
 TEST_CASE("A read goes to the read set of its strand, or to both", "[assembly_proposer]") {
     const array<bool, 2> diploid{true, true};
     SECTION("A read placed in the unit's phase set goes to its strand's set") {
