@@ -78,8 +78,8 @@ vector<vector<SnarlDistanceIndexClusterer::Cluster>> SnarlDistanceIndexClusterer
     //Actually cluster the seeds
     auto union_finds = cluster_seeds_internal(seed_cache_pointers, read_distance_limit, fragment_distance_limit);
 
-    vector<structures::FlatUnionFind>* read_union_finds = &std::get<0>(union_finds);
-    structures::FlatUnionFind* fragment_union_find = &std::get<1>(union_finds);
+    vector<structures::FastUnionFind>* read_union_finds = &std::get<0>(union_finds);
+    structures::FastUnionFind* fragment_union_find = &std::get<1>(union_finds);
 
     std::vector<std::vector<Cluster>> result (all_seeds.size());
     size_t seed_count = 0;
@@ -163,7 +163,7 @@ void SnarlDistanceIndexClusterer::fill_in_payloads(vector<vector<SeedCache>*>& a
     }
 }
 
-tuple<vector<structures::FlatUnionFind>, structures::FlatUnionFind> SnarlDistanceIndexClusterer::cluster_seeds_internal (
+tuple<vector<structures::FastUnionFind>, structures::FastUnionFind> SnarlDistanceIndexClusterer::cluster_seeds_internal (
               vector<vector<SeedCache>*>& all_seeds, 
               size_t read_distance_limit, size_t fragment_distance_limit) const {
     /* Given a vector of seeds and a limit, find a clustering of seeds where

@@ -7,7 +7,7 @@
 #include "hash_map.hpp"
 #include "small_bitset.hpp"
 #include <structures/union_find.hpp>
-#include <structures/flat_union_find.hpp>
+#include <structures/fast_union_find.hpp>
 
 
 namespace vg{
@@ -181,7 +181,7 @@ class SnarlDistanceIndexClusterer {
 
         //Actual clustering function that takes a vector of pointers to seeds
         //fragment_distance_limit defaults to 0, meaning that we don't cluster by fragment
-        tuple<vector<structures::FlatUnionFind>, structures::FlatUnionFind> cluster_seeds_internal (
+        tuple<vector<structures::FastUnionFind>, structures::FastUnionFind> cluster_seeds_internal (
                 vector<vector<SeedCache>*>& all_seeds,
                 size_t read_distance_limit, size_t fragment_distance_limit=0) const;
 
@@ -412,12 +412,12 @@ class SnarlDistanceIndexClusterer {
             //////////Data structures to hold clustering information
 
             //Structure to hold the clustering of the seeds
-            vector<structures::FlatUnionFind> read_union_find;
+            vector<structures::FastUnionFind> read_union_find;
             //The indices of seeds in the union find are the indices if you appended each of
             //the vectors of seeds for the fragment (i.e. if a seed in the second read is
             //at index x in the second vector of seeds, then its index in fragment_union_find
             //is x + the length of the first vector of seeds)
-            structures::FlatUnionFind fragment_union_find;
+            structures::FastUnionFind fragment_union_find;
 
 
 
