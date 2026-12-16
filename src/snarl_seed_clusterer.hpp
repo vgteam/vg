@@ -101,11 +101,14 @@ class SnarlDistanceIndexClusterer {
             }
         };
 
-        /// Seed information used for clustering
-        // Corresponds to one seed and stores the minimizer payload and distance information
-        // that gets updated during clustering
-        // TODO: This will copy information from the seed, since we need per-seed information anyways
-        // and some of it needs to be mutable, it's simpler than keeping around two collections of Seeds
+        /// Seed information used for clustering.
+        ///
+        /// Corresponds to a single seed, and stores the minimizer payload and
+        /// distance information that gets updated during clustering
+        ///
+        /// TODO: This will copy information from the seed. Since we need
+        /// per-seed information anyway and some of it needs to be mutable,
+        /// it's simpler than keeping around two collections of Seeds
         struct SeedCache{
             const Seed* seed;
 
@@ -182,8 +185,16 @@ class SnarlDistanceIndexClusterer {
                 vector<vector<SeedCache>*>& all_seeds,
                 size_t read_distance_limit, size_t fragment_distance_limit=0) const;
 
-        //Fill in the payload of every seed cache from its seed's zipcode.
-        //Throws if a seed has no zipcode.
+        /// Re-pack zipcode information into all SeedCache payloads.
+        ///
+        /// Takes seeds organized by read.
+        ///
+        /// Expects the seed pointer fields to be set.
+        ///
+        /// Throws if a seed has no zipcode.
+        ///
+        /// TODO: Are we really sure it's faster to re-pack the zipcodes and
+        /// not store the unpacked ones?
         void fill_in_payloads(vector<vector<SeedCache>*>& all_seeds) const;
 
         const SnarlDistanceIndex& distance_index;

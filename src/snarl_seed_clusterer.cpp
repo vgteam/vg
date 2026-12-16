@@ -68,11 +68,11 @@ vector<vector<SnarlDistanceIndexClusterer::Cluster>> SnarlDistanceIndexClusterer
             all_seed_caches[read_num][i].seed = &(all_seeds[read_num][i]);
         }
     }
+    // TODO: Stop making extra vectors of pointers and just pass around a reference to the real storage.
     vector<vector<SeedCache>*> seed_cache_pointers;
-
     seed_cache_pointers.reserve(all_seed_caches.size());
-
     for (vector<SeedCache>& v : all_seed_caches) seed_cache_pointers.push_back(&v);
+    
     fill_in_payloads(seed_cache_pointers);
 
     //Actually cluster the seeds
@@ -119,51 +119,45 @@ vector<vector<SnarlDistanceIndexClusterer::Cluster>> SnarlDistanceIndexClusterer
 
 
 void SnarlDistanceIndexClusterer::fill_in_payloads(vector<vector<SeedCache>*>& all_seeds) const {
+    // Count up all the seeds to process
     size_t seed_count = 0;
-    for (size_t read_num = 0 ; read_num < all_seeds.size() ; read_num++) {
-        seed_count += all_seeds[read_num]->size();
+    for (auto& read_seeds : all_seeds) {
+        seed_count += some_seeds.size();
     }
 
-    // The first seed on each node, as read number and index, so that a later
-    // seed on the node with the same zipcode can copy its payload instead of
-    // computing it.
+    // This maps from node to pair of (read number, seed index) for the first
+    // seed on that node.
+    //
+    // We can use this to copy the payload information when there are multiple
+    // seeds on a node, instead of rebuilding it. (Note that the zipcodes for
+    // different seeds on the same node are always identical.)
     hash_map<nid_t, pair<size_t, size_t>> first_seeds;
     first_seeds.reserve(seed_count);
 
-    // The net handle that get_payload_from_zipcode() stores for each connected
-    // component number the first time it sees the component, so that it does
-    // not look it up in the distance index again. An entry never changes once
-    // set. Which kind of net handle it holds depends on the zipcode that saw
-    // the component first.
+    // Net handle cache to accelerate payload packing
     hash_map<size_t, net_handle_t> component_to_net_handle;
 
-    // Fill in the payloads in seed order. A payload can depend on which seed
-    // first put its component into component_to_net_handle, so this order
-    // keeps every payload the same as computing each seed's payload in turn.
     for (size_t read_num = 0 ; read_num < all_seeds.size() ; read_num++) {
         for (size_t i = 0 ; i < all_seeds[read_num]->size() ; i++) {
+            // Fill in the payload for each SeedCache.
             SeedCache& seed_cache = all_seeds[read_num]->at(i);
             const Seed& seed = *seed_cache.seed;
             if (seed.zipcode.byte_count() == 0) {
                 throw std::runtime_error("error: snarl seed clusterer requires zipcodes in its seeds");
             }
             nid_t node = id(seed.pos);
-            auto inserted = first_seeds.emplace(node, make_pair(read_num, i));
-            if (inserted.second) {
-                // This is the first seed on its node.
+            // TODO: We should benchmark find/emplace_hint (which avoids a pair
+            // construction for the value but requires making an end iterator)
+            // against normal emplace() and checking the returned bool.
+            auto entry_and_added = first_seeds.emplace(node, make_pair(read_num, i));
+            if (entry_and_added.second) {
+                // This is the first seed on its node (and we just recorded that).
                 seed_cache.payload = seed.zipcode.get_payload_from_zipcode(node, distance_index, &component_to_net_handle);
-                continue;
-            }
-            const pair<size_t, size_t>& first_seed = inserted.first->second;
-            const SeedCache& source_cache = all_seeds[first_seed.first]->at(first_seed.second);
-            if (source_cache.seed->zipcode == seed.zipcode) {
-                // The first seed on this node came earlier in this loop with
-                // the same zipcode, and entries in component_to_net_handle
-                // never change once set, so computing the payload again would
-                // give that seed's payload.
-                seed_cache.payload = source_cache.payload;
             } else {
-                seed_cache.payload = seed.zipcode.get_payload_from_zipcode(node, distance_index, &component_to_net_handle);
+                // We already did a seed on this node, so we have the payload
+                // for the node's zipcode already packed.
+                const pair<size_t, size_t>& first_seed = entry_and_added.first->second
+                seed_cache.payload = all_seeds[first_seed.first]->at(first_seed.second).payload;
             }
         }
     }
