@@ -65,7 +65,7 @@ static constexpr int finish_threads = 16;
 /// The fewest reads in a run of giraffe where an allele's reads are split into several runs so
 /// that more can go at once, and the most threads a run asks for: one thread for each 125 of its
 /// reads, and no fewer than `assembler_threads`.
-static constexpr size_t realign_batch = 1000;
+static constexpr size_t realign_batch = 300;
 static constexpr int realign_threads = 8;
 
 struct AssemblyProposer::StrandWalks {
