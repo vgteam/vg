@@ -806,12 +806,13 @@ TEST_CASE("An allele with step sequences is scored against them, though it share
         // The SNP costs each read one mismatch against the other allele, either way round.
         REQUIRE(matrix.rel(0, 1) == Approx(matrix.rel(1, 0)));
 
-        // Without the step sequences the two alleles are one, and no read tells them apart.
+        // Without the step sequences the two alleles spell the same, so no read tells them
+        // apart, and every read is dropped as non-informative.
         AlleleReadLikelihoods walks_only =
             calculator.compute(
                 materialized_of(site.graph, site.snarl,
                     CandidateAlleles{walks, 0}), {}, 2);
-        REQUIRE(walks_only.rel(1, 0) == Approx(walks_only.rel(1, 1)));
+        REQUIRE(walks_only.num_reads() == 0);
     }
 }
 
