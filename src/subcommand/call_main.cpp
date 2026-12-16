@@ -420,8 +420,8 @@ void help_call(char** argv) {
          << "                            two copies, off-panel variants left out; none" << endl
          << "                            where fewer than "
          << multipass::AssemblyOptions().min_depth_sites << " are]" << endl
-         << "      --assemble-chain-predecessors N" << endl
-         << "                            pass --max-chain-predecessors N to the giraffe" << endl
+         << "      --assemble-chain-predecessors" << endl
+         << "                            N: pass --max-chain-predecessors N to the giraffe" << endl
          << "                            runs that align reads to assembled alleles;" << endl
          << "                            0 for no cap ["
          << multipass::AssemblyOptions().chain_predecessors << "]" << endl
@@ -944,8 +944,7 @@ static map<string, OptionGroup> call_option_groups() {
             {"assemble-keep", required_argument, nullptr, OPT_ASSEMBLE_KEEP},
             {"assemble-per-strand", no_argument, nullptr, OPT_ASSEMBLE_PER_STRAND},
             {"base-coverage", required_argument, nullptr, OPT_BASE_COVERAGE},
-            {"assemble-chain-predecessors", required_argument, nullptr,
-             OPT_ASSEMBLE_CHAIN_PREDECESSORS},
+            {"assemble-chain-predecessors", required_argument, nullptr, OPT_ASSEMBLE_CHAIN_PREDECESSORS},
             {"assemble-no-realign", no_argument, nullptr, OPT_ASSEMBLE_NO_REALIGN},
         }}},
         // Re-genotyping needs read phasing, so it is off without it, even where a preset turned it
