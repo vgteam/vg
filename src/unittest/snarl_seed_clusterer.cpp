@@ -1530,7 +1530,7 @@ namespace unittest {
             REQUIRE( paired_clusters[0][0].fragment != paired_clusters[1][0].fragment);
             REQUIRE( paired_clusters[0][0].fragment != paired_clusters[1][1].fragment);
             REQUIRE( paired_clusters[1][0].fragment == paired_clusters[1][1].fragment);
-            // A read's clusters come out in order of their first seeds.
+            // Make sure clusters are sorted by first seed
             REQUIRE( paired_clusters[1][0].seeds.front() < paired_clusters[1][1].seeds.front());
 
         }
