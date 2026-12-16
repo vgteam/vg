@@ -380,9 +380,9 @@ public:
     /// Each strand's `A` rows are written after its `H` rows, from `exact`.
     ContigRowWriter(std::span<const PhaseCall> sites, const PanelLookup& panel,
                     size_t reference_hap, const MosaicParams& params, MosaicCounters& counters,
-                    ostream& out, const ExactInputs* exact)
+                    ostream& out, const ExactInputs* exact, int only_strand = -1)
         : sites(sites), walk(panel), reference_hap(reference_hap), params(params),
-          counters(counters), out(out), exact(exact) {}
+          counters(counters), out(out), exact(exact), only_strand(only_strand) {}
 
     /// Write the rows of every strand of the contig.
     void write();
@@ -552,6 +552,9 @@ private:
     ostream& out;
     /// What the `A` rows are written from.
     const ExactInputs* exact;
+    /// The one strand to write, or -1 for each of the contig's strands. A strand's rows depend
+    /// only on its own sites, so the strands can be written by writers of their own.
+    int only_strand;
     /// The current strand's walk, as its `H` rows spell it.
     RowVisits visits;
     size_t total_rows = 0;
@@ -576,6 +579,9 @@ private:
 void ContigRowWriter::write() {
     const int strands = strand_count();
     for (strand = 0; strand < strands; ++strand) {
+        if (only_strand >= 0 && strand != only_strand) {
+            continue;
+        }
         pending_from_node = -1;
         carry = gbwt::ENDMARKER;
         fragment = 0;
@@ -1540,39 +1546,47 @@ void MosaicWriter::write(const vector<PhaseCall>& phasing, const PanelLookup& pa
     for (const auto& [first, past] : contig_ranges(*genotyped)) {
         genotyped_of_contig.emplace((*genotyped)[first].contig, make_pair(first, past));
     }
-    vector<string> rows(contigs.size());
-    vector<size_t> segments(contigs.size(), 0);
-    vector<size_t> unexplained(contigs.size(), 0);
-    vector<vector<CalledPath>> called(params.called_paths ? contigs.size() : 0);
+    // Each strand of each contig is written by a writer of its own, since a strand's rows depend
+    // only on its own sites: a contig of one strand leaves its second writer nothing to write.
+    // The buffers are written out contig by contig, each contig's first strand first, as one
+    // writer for both strands writes them.
+    constexpr size_t STRANDS = 2;
+    const size_t tasks = contigs.size() * STRANDS;
+    vector<string> rows(tasks);
+    vector<size_t> segments(tasks, 0);
+    vector<size_t> unexplained(tasks, 0);
+    vector<vector<CalledPath>> called(params.called_paths ? tasks : 0);
 #pragma omp parallel for schedule(dynamic, 1)
-    for (size_t k = 0; k < order.size(); ++k) {
-        const size_t c = order[k];
+    for (size_t k = 0; k < tasks; ++k) {
+        const size_t c = order[k / STRANDS];
+        const int strand = (int)(k % STRANDS);
+        const size_t task = c * STRANDS + strand;
         ostringstream contig_rows;
         ExactInputs exact;
         const auto [first, past] = genotyped_of_contig.at(phasing[contigs[c].first].contig);
         exact.genotyped = std::span<const PhaseCall>(*genotyped).subspan(first, past - first);
         exact.alleles = &alleles;
         exact.graph = graph;
-        exact.called = params.called_paths ? &called[c] : nullptr;
+        exact.called = params.called_paths ? &called[task] : nullptr;
         exact.unphased = &unphased;
         ContigRowWriter writer(
             std::span<const PhaseCall>(phasing).subspan(contigs[c].first,
                                                         contigs[c].second - contigs[c].first),
             panel, reference_hap, params, counters, contig_rows,
-            &exact);
+            &exact, strand);
         writer.write();
-        rows[c] = contig_rows.str();
-        segments[c] = writer.rows_written();
-        unexplained[c] = writer.unexplained_rows();
+        rows[task] = contig_rows.str();
+        segments[task] = writer.rows_written();
+        unexplained[task] = writer.unexplained_rows();
     }
     size_t total_segments = 0;
     size_t unexplained_segments = 0;
-    for (size_t c = 0; c < contigs.size(); ++c) {
-        out << rows[c];
-        total_segments += segments[c];
-        unexplained_segments += unexplained[c];
+    for (size_t task = 0; task < tasks; ++task) {
+        out << rows[task];
+        total_segments += segments[task];
+        unexplained_segments += unexplained[task];
         if (params.called_paths) {
-            std::ranges::move(called[c], std::back_inserter(paths));
+            std::ranges::move(called[task], std::back_inserter(paths));
         }
     }
     cerr << "[vg call] mosaic: " << total_segments << " segments over " << phasing.size()
