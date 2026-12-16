@@ -2695,8 +2695,11 @@ unique_ptr<SiteReadSource> open_site_read_source(const PathHandleGraph& graph,
                                                  const ReadInputOptions& reads,
                                                  const SiteReadFilter& read_filter,
                                                  bool show_progress, const Logger& logger) {
-    // Each windowed source keeps four windows per thread, in one cache that all threads share.
-    const size_t cached_windows = 4 * (size_t)vg::get_thread_count();
+    // Each windowed source keeps two windows per thread, and no fewer than 24, in one cache that
+    // all threads share. A window of ONT reads holds about 60-70 MB, so four windows per thread
+    // held 29 GB on chr20 at 28 threads; two hold 21 GB, and refetch 36 more of its 528 windows.
+    // Which windows are cached changes no read a site is given.
+    const size_t cached_windows = std::max<size_t>(2 * (size_t)vg::get_thread_count(), 24);
     if (!reads.gaf_base.empty()) {
         // Extra arguments for each gaf-base process, such as the sizes of its caches, separated by
         // spaces. They come from an environment variable until the right settings are known.
