@@ -1244,5 +1244,28 @@ TEST_CASE("A read with a deletion past a bound is compared over the graph bases 
     }
 }
 
+TEST_CASE("A read inside the site's interior is scored without tying alleles",
+          "[allele_likelihood][scoring]") {
+    // A read that neither enters nor leaves through a bound places no bases past one, so no
+    // alleles are tied for it. It is placed only on the alleles through the nodes it visits,
+    // even where its bases would fit another allele's: AC is in every allele's repeat.
+    RepeatSite site(true);
+    Alignment on_two = make_piece_alignment(site.graph, "on_two", {{2, 0, 2}});
+    Alignment on_four = make_piece_alignment(site.graph, "on_four", {{4, 0, 2}});
+    AlleleReadLikelihoods matrix = score_site(site, {on_two, on_four});
+    REQUIRE(matrix.num_reads() == 2);
+    // Each fits only the allele through its node, and the others next to not at all.
+    const vector<size_t> own{1, 2};
+    for (size_t r = 0; r < 2; ++r) {
+        for (size_t a = 0; a < 3; ++a) {
+            if (a == own[r]) {
+                REQUIRE(matrix.rel(r, a) == 1.0);
+            } else {
+                REQUIRE(matrix.rel(r, a) < 1e-6);
+            }
+        }
+    }
+}
+
 }
 }
