@@ -810,12 +810,16 @@ TEST_CASE("An allele with step sequences is scored against them, though it share
         REQUIRE(matrix.rel(0, 1) == Approx(matrix.rel(1, 0)));
 
         // Without the step sequences the two alleles spell the same, so no read tells them
-        // apart, and every read is dropped as non-informative.
+        // apart. Every read keeps its row, with one score for both alleles.
         AlleleReadLikelihoods walks_only =
             calculator.compute(
                 materialized_of(site.graph, site.snarl,
                     CandidateAlleles{walks, 0}), {}, 2);
-        REQUIRE(walks_only.num_reads() == 0);
+        REQUIRE(walks_only.num_reads() == 2);
+        for (size_t r = 0; r < 2; ++r) {
+            REQUIRE(walks_only.rel(r, 0) == 1.0);
+            REQUIRE(walks_only.rel(r, 1) == 1.0);
+        }
     }
 }
 
@@ -1071,7 +1075,7 @@ TEST_CASE("A read ending inside a repeat scores the same against both repeat len
     // that enters the site through a bound and ends inside the repeat would, under the other
     // repeat length, end a copy earlier or later in the tract, with the same bases, so it cannot
     // tell the two apart. A read that covers the whole tract and a flank base can. The third
-    // allele keeps the reads informative, so that their rows are kept.
+    // allele, which breaks the repeat, is one the reads still tell apart.
     RepeatSite site(true);
     const function<int64_t(nid_t)> node_length = [&](nid_t id) {
         return (int64_t)site.graph.get_length(site.graph.get_handle(id));
@@ -1139,16 +1143,52 @@ TEST_CASE("Alleles a read cannot tell apart tie in a row scored by alignment",
     }
 }
 
-TEST_CASE("A read inside a repeat on both sides is dropped as non-informative",
+TEST_CASE("A read that tells no alleles apart keeps a row with one score for all",
           "[allele_likelihood][scoring]") {
     // ACAC ACAC: starts and ends inside the tract, so no allele places it differently. A read
-    // that ends inside the tract at a site with only the two lengths is dropped too.
+    // that ends inside the tract at a site with only the two lengths ties them too. Both keep
+    // their rows, so the site counts every read it counted before alleles were tied.
     RepeatSite site(false);
     Alignment inside = make_piece_alignment(site.graph, "inside", {{1, 3, 4}, {3, 0, 4}});
-    REQUIRE(score_site(site, {inside}).num_reads() == 0);
+    Alignment tail = make_piece_alignment(site.graph, "tail", {{1, 0, 7}, {3, 0, 4}});
+    Alignment head = make_piece_alignment(site.graph, "head", {{1, 5, 2}, {2, 0, 2}, {3, 0, 7}});
+    Alignment four = make_piece_alignment(site.graph, "four", {{1, 0, 7}, {3, 0, 7}});
+    Alignment five = make_piece_alignment(site.graph, "five", {{1, 0, 7}, {2, 0, 2}, {3, 0, 7}});
+    AlleleReadLikelihoods matrix = score_site(site, {inside, tail, head, four, five});
+    REQUIRE(matrix.num_reads() == 5);
+    for (size_t r : {0, 1, 2}) {
+        REQUIRE(matrix.rel(r, 0) == 1.0);
+        REQUIRE(matrix.rel(r, 1) == 1.0);
+    }
+    REQUIRE(matrix.rel(3, 0) == 1.0);
+    REQUIRE(matrix.rel(3, 1) < 0.5);
+    REQUIRE(matrix.rel(4, 1) == 1.0);
+    REQUIRE(matrix.rel(4, 0) < 0.5);
+
+    SECTION("a tied row adds the same to every genotype's read term") {
+        // Each tied row is 1 for every allele, so its mixture is 1 under every genotype, with or
+        // without a mismapping chance. Only the depth term, through N, sees the read.
+        AlleleReadLikelihoods tied = score_site(site, {inside, tail, head});
+        REQUIRE(tied.num_reads() == 3);
+        for (const auto& [genotype, ll] : tied.score_genotypes({{0, 0}, {0, 1}, {1, 1}}, nullptr,
+                                                               /* with_depth */ false)) {
+            REQUIRE(ll == Approx(0.0).margin(1e-12));
+        }
+    }
+}
+
+TEST_CASE("A site with one allele keeps every read that reaches it",
+          "[allele_likelihood][scoring]") {
+    // With one allele every read ties all alleles, and keeps its row.
+    RepeatSite site(false);
+    site.traversals.pop_back();
     Alignment tail = make_piece_alignment(site.graph, "tail", {{1, 0, 7}, {3, 0, 4}});
     Alignment four = make_piece_alignment(site.graph, "four", {{1, 0, 7}, {3, 0, 7}});
-    REQUIRE(score_site(site, {tail, four}).num_reads() == 1);
+    AlleleReadLikelihoods matrix = score_site(site, {tail, four});
+    REQUIRE(matrix.num_alleles() == 1);
+    REQUIRE(matrix.num_reads() == 2);
+    REQUIRE(matrix.rel(0, 0) == 1.0);
+    REQUIRE(matrix.rel(1, 0) == 1.0);
 }
 
 }

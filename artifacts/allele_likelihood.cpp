@@ -3171,7 +3171,8 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
     }
 
     // Add a read's row, unless it places the read on no allele, and its evidence. Alleles the
-    // read cannot tell apart, as `classes` gives them, score its best score among them.
+    // read cannot tell apart, as `classes` gives them, score its best score among them. A row
+    // with one score for every allele adds the same to every genotype's likelihood.
     auto add_row = [&](vector<double>& scored, const vector<size_t>& classes, double mismap,
                        const string& name, size_t length, const Position* start) {
         if (!classes.empty()) {
@@ -3214,10 +3215,13 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
         Alignment flipped;
         const Alignment* scored_aln = orient_read(read, site_nodes, boundary_nodes, alleles,
                                                   read_steps, flipped);
-        // The classes of alleles the read cannot tell apart. A read that can tell none apart is
-        // dropped as one that lies inside a bound node is.
+        if (scored_aln == nullptr) {
+            return;
+        }
+        // The classes of alleles the read cannot tell apart. A read that can tell none apart
+        // keeps its row, with one score for every allele, so that it still counts in the depth.
         vector<size_t> classes;
-        if (scored_aln != nullptr && end_pieces) {
+        if (end_pieces) {
             const bool reversed = scored_aln != read.aln;
             vector<ReadStep> own_steps;
             if (reversed) {
@@ -3225,12 +3229,6 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
             }
             classes = shift_equivalent_classes(*read.aln, reversed ? own_steps : read_steps,
                                                reversed, *end_pieces);
-            if (std::ranges::all_of(classes, [&](size_t c) { return c == classes[0]; })) {
-                scored_aln = nullptr;
-            }
-        }
-        if (scored_aln == nullptr) {
-            return;
         }
         // Score a read with no base qualities with the scorer that does not need them.
         const EditAlignmentScorer& read_scorer =
