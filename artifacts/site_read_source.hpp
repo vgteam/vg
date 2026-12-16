@@ -1141,7 +1141,8 @@ private:
     /// reading to `read_time_us`. Throws if the index cannot be queried or the file cannot be read.
     void for_each_record_in_run(htsFile* file, const pair<nid_t, nid_t>& run, GafRecordScan& scan,
                                 kstring_t& line, uint64_t& read_time_us,
-                                const function<void(const kstring_t&, uint64_t)>& visit) const;
+                                const function<void(const kstring_t&, uint64_t)>& visit,
+                                bool count_query = true) const;
 
     const HandleGraph& graph;
     string gaf_filename;
