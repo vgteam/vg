@@ -1040,6 +1040,7 @@ protected:
      * there explain the read's bases identically, so they belong to one class. The same holds
      * for the bases before the bound a read leaves through. A read with bases outside the shared
      * region on both sides, as one spanning a repeat tract, joins no two alleles that differ.
+     * An allele that spells a bound node differently from the graph joins no other on that side.
      *
      * @param aln The read's own alignment, in its own direction.
      * @param steps The read's visits to the site in that alignment.

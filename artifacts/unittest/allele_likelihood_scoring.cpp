@@ -120,7 +120,8 @@ static Alignment make_matching_alignment(const HandleGraph& graph, const string&
 template<typename Site>
 static AlleleReadLikelihoods score_site(Site& site, const vector<Alignment>& reads,
                                         int ploidy = 2, bool optimal_pairing = false,
-                                        double insertion_nats = 0.0) {
+                                        double insertion_nats = 0.0,
+                                        const vector<string>& sequence_alleles = {}) {
     InMemorySiteReadSource source;
     for (size_t i = 0; i < reads.size(); ++i) {
         Alignment named = reads[i];
@@ -136,10 +137,12 @@ static AlleleReadLikelihoods score_site(Site& site, const vector<Alignment>& rea
     params.insertion_gap_nats = insertion_nats;
     GraphAlignedAlleleLikelihoodCalculator calculator(site.graph, source, qual_scorer,
                                                       plain_scorer, params);
-    return calculator.compute(
-        materialized_of(site.graph, site.snarl,
-            CandidateAlleles{walks_of(site.graph, site.traversals), 0}),
-        /* top-level: nothing encloses it */ {}, ploidy);
+    CandidateAlleles alleles{walks_of(site.graph, site.traversals), 0};
+    for (const string& interior : sequence_alleles) {
+        REQUIRE(add_sequence_allele(site.graph, alleles, interior));
+    }
+    return calculator.compute(materialized_of(site.graph, site.snarl, alleles),
+                              /* top-level: nothing encloses it */ {}, ploidy);
 }
 
 TEST_CASE("The depth rate is per haplotype, so it follows the site's ploidy",
@@ -1105,6 +1108,34 @@ TEST_CASE("A read ending inside a repeat scores the same against both repeat len
                 REQUIRE(matrix.rel(r, a) == Approx(expected[r - 2][a]).epsilon(1e-9));
             }
         }
+    }
+}
+
+TEST_CASE("Alleles a read cannot tell apart tie in a row scored by alignment",
+          "[allele_likelihood][scoring]") {
+    // A sequence allele of six AC copies makes the site's spanning reads be scored by aligning
+    // their bases between the bounds to each allele, which replaces their rows. The read that
+    // ends inside the tract still scores the same against four, five and six copies.
+    RepeatSite site(true);
+    const function<int64_t(nid_t)> node_length = [&](nid_t id) {
+        return (int64_t)site.graph.get_length(site.graph.get_handle(id));
+    };
+    Alignment tail = make_piece_alignment(site.graph, "tail", {{1, 0, 7}, {3, 0, 4}});
+    Alignment five = make_piece_alignment(site.graph, "five", {{1, 0, 7}, {2, 0, 2}, {3, 0, 7}});
+    vector<Alignment> reads{tail, five, reverse_complement_alignment(tail, node_length)};
+    AlleleReadLikelihoods matrix = score_site(site, reads, 2, false, 0.0, {"ACAC"});
+    REQUIRE(matrix.num_alleles() == 4);
+    REQUIRE(matrix.num_reads() == reads.size());
+    for (size_t r : {0, 2}) {
+        for (size_t a : {0, 1, 3}) {
+            REQUIRE(matrix.rel(r, a) == 1.0);
+        }
+        REQUIRE(matrix.rel(r, 2) < 0.5);
+    }
+    // The spanning read still tells the lengths apart.
+    REQUIRE(matrix.rel(1, 1) == 1.0);
+    for (size_t a : {0, 2, 3}) {
+        REQUIRE(matrix.rel(1, a) < 0.5);
     }
 }
 
