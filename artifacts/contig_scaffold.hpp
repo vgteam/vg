@@ -228,6 +228,14 @@ struct ScaffoldResult {
  *    (its chain against the guide beyond it is not empty). At each side, the move that goes
  *    farthest is made, on both strands, and both are walked again.
  *
+ * 7. Left-out contigs. Where both strands have guides, a contig with no fixed strand that neither
+ *    allele uses, and that has `SCAFFOLD_RETRY_MIN_BASES` bases or more in a 31-mer in neither
+ *    allele, is tried fixed to strand 0 and then to strand 1, the whole scaffold made again each
+ *    time; the first try whose allele of that strand uses it and which leaves fewer bases of all
+ *    the contigs out of both alleles is kept. The guides' evidence for a strand comes from the
+ *    panel's haplotypes, and where the sample differs from all of them in structure it can send a
+ *    contig to the strand where another contig covers it.
+ *
  * Contigs are taken in the order of their names, and ties are broken by that order.
  */
 ScaffoldResult scaffold_alleles(const array<optional<ScaffoldGuide>, 2>& guides,
@@ -248,6 +256,9 @@ static constexpr size_t SCAFFOLD_MIN_ANCHORS = 50;
 static constexpr size_t SCAFFOLD_JUMP = 50000;
 /// The flank placement, strands and bound cuts are found in.
 static constexpr size_t SCAFFOLD_NEAR_FLANK = 100000;
+/// The fewest bases in a 31-mer in neither allele for a contig neither allele uses to be tried on
+/// each strand in turn.
+static constexpr size_t SCAFFOLD_RETRY_MIN_BASES = 10000;
 
 }
 
