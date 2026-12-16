@@ -2582,20 +2582,32 @@ vector<size_t> GraphAlignedAlleleLikelihoodCalculator::shift_equivalent_classes(
             }
         }
     };
+    // The graph bases the read's alignment covers from mapping `from` on in direction `dir`.
+    auto covered = [&](int64_t from, int dir) {
+        size_t total = 0;
+        for (int64_t i = from; i >= 0 && i < path.mapping_size(); i += dir) {
+            total += (size_t)mapping_from_length(path.mapping((int)i));
+        }
+        return total;
+    };
     const int strand = flipped ? 1 : 0;
     if (steps.front().node_id == entry) {
-        // The read's bases after the entry bound, against each allele past it and then the
-        // read's path beyond the site, if it leaves through the exit bound.
-        const size_t after = aln.sequence().size()
-                             - (steps.front().read_offset + steps.front().read_length);
+        // The read past the entry bound, against each allele past it and then the read's path
+        // beyond the site, if it leaves through the exit bound. The read is compared over its
+        // bases there or the graph bases its alignment covers there, whichever is more, since
+        // a read with deletions there tells apart alleles that differ beyond its bases.
+        const size_t after = std::max(
+            aln.sequence().size() - (steps.front().read_offset + steps.front().read_length),
+            covered(index_of(steps.front().mapping) + 1, 1));
         const int64_t beyond = steps.back().node_id == exit
                                    ? index_of(steps.back().mapping) + 1
                                    : path.mapping_size();
         join(pieces.after_entry[strand], pieces.entry_known[strand], beyond, 1, after);
     }
     if (steps.back().node_id == exit) {
-        // The read's bases before the exit bound, likewise, last base first.
-        const size_t before = steps.back().read_offset;
+        // The read before the exit bound, likewise, last base first.
+        const size_t before = std::max(steps.back().read_offset,
+                                       covered(index_of(steps.back().mapping) - 1, -1));
         const int64_t beyond = steps.front().node_id == entry
                                    ? index_of(steps.front().mapping) - 1
                                    : -1;

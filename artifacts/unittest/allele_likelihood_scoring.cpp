@@ -1191,5 +1191,58 @@ TEST_CASE("A site with one allele keeps every read that reaches it",
     REQUIRE(matrix.rel(1, 0) == 1.0);
 }
 
+TEST_CASE("A read with a deletion past a bound is compared over the graph bases it covers",
+          "[allele_likelihood][scoring]") {
+    // GTT, then ACGTAC (node 2) or ACGTAG (node 4), then TTG. The read GTT ACG-AC deletes the T
+    // of node 2 and ends at its end: five bases past the bound, over six graph bases. The
+    // alleles agree on the first five bases past the bound but not the sixth, which the read
+    // covers, so it tells them apart.
+    bdsg::HashGraph graph;
+    handle_t h1 = graph.create_handle("GTT", 1);
+    handle_t h2 = graph.create_handle("ACGTAC", 2);
+    handle_t h3 = graph.create_handle("TTG", 3);
+    handle_t h4 = graph.create_handle("ACGTAG", 4);
+    graph.create_edge(h1, h2);
+    graph.create_edge(h2, h3);
+    graph.create_edge(h1, h4);
+    graph.create_edge(h4, h3);
+    struct {
+        bdsg::HashGraph& graph;
+        Snarl snarl;
+        vector<SnarlTraversal> traversals;
+    } site{graph, {}, {}};
+    site.snarl.mutable_start()->set_node_id(1);
+    site.snarl.mutable_end()->set_node_id(3);
+    site.snarl.set_type(ULTRABUBBLE);
+    site.snarl.set_start_end_reachable(true);
+    for (const vector<nid_t>& allele : vector<vector<nid_t>>{{1, 2, 3}, {1, 4, 3}}) {
+        SnarlTraversal& walk = site.traversals.emplace_back();
+        for (nid_t id : allele) {
+            walk.add_visit()->set_node_id(id);
+        }
+    }
+    Alignment read = make_piece_alignment(graph, "deleted", {{1, 0, 3}, {2, 0, 6}});
+    Mapping* on_two = read.mutable_path()->mutable_mapping(1);
+    on_two->clear_edit();
+    for (auto [from, to] : vector<pair<int, int>>{{3, 3}, {1, 0}, {2, 2}}) {
+        Edit* edit = on_two->add_edit();
+        edit->set_from_length(from);
+        edit->set_to_length(to);
+    }
+    read.set_sequence("GTTACGAC");
+    read.set_quality(string(8, (char)30));
+    const function<int64_t(nid_t)> node_length = [&](nid_t id) {
+        return (int64_t)graph.get_length(graph.get_handle(id));
+    };
+    // The read, and the same read on the other strand, which leaves through the bound instead.
+    AlleleReadLikelihoods matrix =
+        score_site(site, {read, reverse_complement_alignment(read, node_length)});
+    REQUIRE(matrix.num_reads() == 2);
+    for (size_t r : {0, 1}) {
+        REQUIRE(matrix.rel(r, 0) == 1.0);
+        REQUIRE(matrix.rel(r, 1) < 1.0);
+    }
+}
+
 }
 }
