@@ -1037,7 +1037,8 @@ protected:
      * the same way under every allele. Its bases after it are the allele's bases past the
      * bound followed by the graph sequence along the read's own path beyond the site, with the
      * read's end free. Two alleles whose such sequences agree over as many bases as the read has
-     * there explain the read's bases identically, so they belong to one class. The same holds
+     * there, or as its alignment covers there if that is more, explain the read's bases
+     * identically, so they belong to one class. The same holds
      * for the bases before the bound a read leaves through. A read with bases outside the shared
      * region on both sides, as one spanning a repeat tract, joins no two alleles that differ.
      * An allele that spells a bound node differently from the graph joins no other on that side.
@@ -1046,7 +1047,8 @@ protected:
      * @param steps The read's visits to the site in that alignment.
      * @param flipped Whether the read runs against the alleles' direction.
      * @param pieces Each allele's bases past the site's bounds.
-     * @return For each allele, the least index of its class.
+     * @return For each allele, the index of one allele of its class, the same for every allele
+     * of the class.
      */
     vector<size_t> shift_equivalent_classes(const Alignment& aln, const vector<ReadStep>& steps,
                                             bool flipped, const EndPieces& pieces) const;
