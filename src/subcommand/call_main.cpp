@@ -14,6 +14,7 @@
 #include <sstream>
 
 #include "subcommand.hpp"
+#include "../config/allocator_config.hpp"
 #include "../path.hpp"
 #include "../graph_caller.hpp"
 #include "../flow_caller.hpp"
@@ -2782,6 +2783,12 @@ int main_call(int argc, char** argv) {
     }
 
     check_cluster_options(opts, logger);
+
+    // A call frees large structures as it goes (the snarl finder's, the reads of each pass), and later steps do not
+    // always reuse that memory. Hand it back to the system in the background, so it stops counting against the run
+    // instead of adding to the next step's peak. This is turned on here, and not as an allocator default for all of
+    // vg, so that it applies to vg call only: the other vg commands keep the allocator's behaviour they have now.
+    AllocatorConfig::set_background_purging(true);
 
     // Read the graph.
     CallGraph loaded;
