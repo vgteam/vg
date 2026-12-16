@@ -612,6 +612,33 @@ $$
 p_{ra} = \frac{\Pr(r \mid a)}{\max_{b \in A} \Pr(r \mid b)} \approx \frac{B_r \exp\left(\ell_{ra}\right)}{B_r \exp\left(\max_{b \in A} \ell_{rb}\right)} = \exp\left(\ell_{ra} - \max_{b \in A} \ell_{rb}\right)
 $$
 
+#### Alleles a read cannot tell apart
+
+A read that begins or ends inside a site may not reach the bases that tell two alleles apart, as
+when it ends inside a repeat tract whose length the alleles disagree on. At a site with two bound
+nodes, a read that enters through one bound places its bases before the bound the same way under
+every allele. For each allele, its bases after the bound are compared with the allele's bases past
+the bound followed by the sequence of the nodes along the read's own path beyond the site, the
+read's end being free. Two alleles whose sequences agree over all of the read's bases there
+explain them identically, and the read **cannot tell them apart**. The same holds, mirrored, for
+the bases before the bound a read leaves through, and the relation is closed transitively into
+classes. So alleles that spell the same bases are never told apart, and a read that spans a
+repeat tract with a flank base on each side tells its lengths apart. An allele that spells a
+bound node differently from the graph, or that with the read's path holds fewer bases than the
+read has past the bound, is told apart from every other allele on that side.
+
+With $C_r(a)$ the class of allele $a$ for read $r$, the read's score against $a$ is the best of
+its scores against the class:
+
+$$
+\ell'_{ra} = \max_{b \in C_r(a)} \ell_{rb}
+$$
+
+and $\ell'_{ra}$ replaces $\ell_{ra}$ in $p_{ra}$. This is the last step of a read's scoring, so
+it holds for rows scored by aligning a spanning read to the alleles, or from reads realigned to
+new alleles, too. A read whose alleles all fall into one class has $p_{ra} = 1$ for every allele
+and is dropped as non-informative, as a read that lies inside one bound node is.
+
 ### Depth term inputs
 
 The depth term compares the effective read count $N_{\mathrm{eff}}$ with the expected read count
