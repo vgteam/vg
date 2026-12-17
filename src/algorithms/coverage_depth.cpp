@@ -221,7 +221,8 @@ static unordered_map<nid_t, size_t> sample_nodes(const HandleGraph& graph, size_
     double cutoff = std::min((double)1.0, (double)max_nodes / (double)graph.get_node_count());
     unordered_map<nid_t, size_t> sampled_nodes;
     graph.for_each_handle([&](handle_t handle) {
-        if (cutoff == 1. || cutoff <= distribution(generator)) {
+        // Keep each node with probability cutoff, so that about max_nodes are kept, or all of them in a smaller graph.
+        if (cutoff == 1. || distribution(generator) < cutoff) {
             sampled_nodes[graph.get_id(handle)] = 0;
         }
       });
@@ -241,8 +242,9 @@ static void update_sample_gam_depth(const Alignment& aln, unordered_map<nid_t, s
     }
 }
 
-// sum up the results from the different threads and return the average.
-// if a min_coverage is given, nodes with less coverage are ignored
+// Sum the aligned bases that each thread counted on each node, and return the mean and variance of node depth.
+// The depth of a node is the number of bases aligned to it divided by its length.
+// Leave out nodes with depth below min_coverage.
 static pair<double, double> combine_and_average_node_coverages(const HandleGraph& graph, vector<unordered_map<nid_t, size_t>>& node_coverages, size_t min_coverage) {
     for (int i = 1; i < node_coverages.size(); ++i) {
         for (const auto& node_cov : node_coverages[i]) {
@@ -253,10 +255,10 @@ static pair<double, double> combine_and_average_node_coverages(const HandleGraph
     double mean = 0.;
     double M2 = 0.;
     for (const auto & node_cov : node_coverages[0]) {
-        if (node_cov.second >= min_coverage) {
-            // we normalize the bases covered by the node length as we sum
-            double node_len = graph.get_length(graph.get_handle(node_cov.first));
-            wellford_update(count, mean, M2, (double)node_cov.second / node_len);
+        double node_len = graph.get_length(graph.get_handle(node_cov.first));
+        double depth = (double)node_cov.second / node_len;
+        if (depth >= min_coverage) {
+            wellford_update(count, mean, M2, depth);
         }
     }
 
@@ -284,21 +286,6 @@ pair<double, double> sample_mapping_depth(const HandleGraph& graph, const string
                             format + ". Valid options are GAM and GAF.");
     }
     
-    return combine_and_average_node_coverages(graph, node_coverages, min_coverage);
-}
-
-
-
-pair<double, double> sample_gam_depth(const HandleGraph& graph, const vector<Alignment>& alignments, size_t max_nodes, size_t random_seed, size_t min_coverage, size_t min_mapq) {
-    // one node counter per thread
-    vector<unordered_map<nid_t, size_t>> node_coverages(get_thread_count(), sample_nodes(graph, max_nodes, random_seed));
-
-#pragma omp parallel for
-    for (size_t i = 0; i < alignments.size(); ++i) {
-        if (alignments[i].mapping_quality() >= min_mapq) {
-            update_sample_gam_depth(alignments[i], node_coverages[omp_get_thread_num()]);
-        }
-    }
     return combine_and_average_node_coverages(graph, node_coverages, min_coverage);
 }
 

@@ -85,6 +85,10 @@ void GrefCover::set_verbose(bool verbose) {
     this->verbose = verbose;
 }
 
+void GrefCover::set_excluded_samples(const unordered_set<string>& samples) {
+    this->excluded_samples = samples;
+}
+
 
 void GrefCover::clear(MutablePathMutableHandleGraph* graph) {
     // Everything in the gref namespace goes, copied base contigs included: a
@@ -229,8 +233,10 @@ void GrefCover::fill_uncovered_nodes(int64_t minimum_length) {
                 path_handle_t path_handle = graph->get_path_handle_of_step(step);
                 string path_name = graph->get_path_name(path_handle);
                 // Skip existing gref paths: covering a fragment with a copy of itself would
-                // make the cover depend on whether one was already there.
-                if (!is_gref_derived(path_name)) {
+                // make the cover depend on whether one was already there.  And any the caller
+                // said were no source (see set_excluded_samples())
+                if (!is_gref_derived(path_name) &&
+                    (excluded_samples.empty() || !excluded_samples.count(graph->get_sample_name(path_handle)))) {
                     candidate_paths[path_name] = path_handle;
                 }
                 return true;

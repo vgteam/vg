@@ -17,9 +17,9 @@
  */
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -56,17 +56,20 @@ struct ContentChopParameters {
 };
 
 /// Location of a piece (chopped node) in the original node and the stored strings.
+///
+/// The fields are 32-bit to save memory. `plan_content_chopping()` checks that
+/// the values fit.
 struct PieceLocation {
     /// Original node identifier before chopping.
-    handlegraph::nid_t node;
+    std::uint32_t node;
     /// Start offset of the piece in the original node.
-    size_t node_offset;
+    std::uint32_t node_offset;
     /// String that stores the sequence of the piece.
-    size_t string_id;
+    std::uint32_t string_id;
     /// Start offset of the piece in the string.
-    size_t string_offset;
+    std::uint32_t string_offset;
     /// Length of the piece.
-    size_t length;
+    std::uint32_t length;
 };
 
 /// A plan for content-aware chopping of long nodes. Only stores information for
@@ -101,6 +104,9 @@ struct ChoppingPlan {
  *
  * @throws `std::invalid_argument` if the parameters cannot be used.
  *
+ * @throws `std::runtime_error` if the ID or the length of a node to be chopped
+ * is not a 32-bit unsigned integer, or if there are 2^32 or more pieces.
+ *
  * The algorithm is roughly as follows:
  *
  * 1. Identify candidate positions in each long node by minimum k-mer hash
@@ -124,8 +130,19 @@ ChoppingPlan plan_content_chopping(const handlegraph::HandleGraph& graph, const 
  */
 class PieceDirectory {
 public:
-    /// Adds a new node to the map, replacing any earlier location information.
-    void add(handlegraph::nid_t node, const PieceLocation& piece);
+    /// A node of the chopped graph and the location of its piece.
+    struct Entry {
+        std::uint32_t node;
+        PieceLocation piece;
+    };
+
+    /// Creates an empty directory.
+    PieceDirectory() = default;
+
+    /// Creates a directory of the given nodes, which may be in any order.
+    ///
+    /// @throws `std::runtime_error` if two entries have the same node.
+    explicit PieceDirectory(std::vector<Entry> entries);
 
     /// Returns the original location of the node, or `nullptr` if the node is
     /// not in the map.
@@ -135,7 +152,8 @@ public:
     size_t size() const;
 
 private:
-    std::unordered_map<handlegraph::nid_t, PieceLocation> pieces;
+    /// One entry for each node, sorted by node.
+    std::vector<Entry> entries;
 };
 
 /**
@@ -144,12 +162,16 @@ private:
  * Chopping may give new IDs to all nodes, and it invalidates handles into the
  * graph.
  *
+ * Only the chop points and the pieces of the plan are used, so the stored
+ * strings may already be freed.
+ *
  * @pre The plan was made for this graph.
  *
  * @return A directory of original locations of chopped nodes.
  *
  * @throws `std::runtime_error` if the chopped graph does not have each piece of
- * the plan as a node of the right length. The graph is left chopped.
+ * the plan as a node of the right length, or if the ID of a piece in the
+ * chopped graph is not a 32-bit unsigned integer. The graph is left chopped.
  */
 PieceDirectory chop_by_plan(handlegraph::MutablePathDeletableHandleGraph& graph, const ChoppingPlan& plan);
 

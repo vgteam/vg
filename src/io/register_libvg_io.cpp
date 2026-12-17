@@ -8,7 +8,6 @@
 #include "register_loader_saver_distance_index.hpp"
 #include "register_loader_saver_gbwt.hpp"
 #include "register_loader_saver_r_index.hpp"
-#include "register_loader_saver_gbwtgraph.hpp"
 #include "register_loader_saver_gbz.hpp"
 #include "register_loader_saver_gbzgraph.hpp"
 #include "register_loader_saver_gcsa.hpp"
@@ -37,7 +36,6 @@ bool register_libvg_io() {
     register_loader_saver_distance_index();
     register_loader_saver_gbwt();
     register_loader_saver_r_index();
-    register_loader_saver_gbwtgraph();
     register_loader_saver_gbz();
     register_loader_saver_gbzgraph();
     register_loader_saver_gcsa();

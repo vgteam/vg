@@ -73,8 +73,13 @@ void help_clip(char** argv) {
          << "                             shallow-edge-count avg-degree" << endl
          << "  -t, --threads N            number of threads to use [all available]" << endl
          << "  -v, --verbose              print some logging messages" << endl
-         << "  -h, --help                 print this help message to stderr and exit" << endl;
-}    
+         << "  -h, --help                 print this help message to stderr and exit" << endl
+         << endl
+         << "Graph reference paths (gref_, from vg paths -u) not selected with -P are" << endl
+         << "carried along: they count toward no depth and are cut wherever a node or" << endl
+         << "edge they use is removed (keeping pieces shorter than -m), so the graph comes" << endl
+         << "out as it would without them." << endl;
+}
 
 int main_clip(int argc, char** argv) {
     Logger logger("vg clip");
