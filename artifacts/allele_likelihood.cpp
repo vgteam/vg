@@ -2530,19 +2530,19 @@ vector<size_t> GraphAlignedAlleleLikelihoodCalculator::shift_equivalent_classes(
     // more. A read with deletions there tells apart alleles that differ beyond its bases.
     auto join = [&](const vector<string>& allele_pieces, const vector<bool>& known, int64_t next,
                     int dir, size_t bases, int64_t cover_next) {
-        // Whether base `i` is inside the window. The covered bases are counted only as far as
-        // a comparison reaches, since a long read covers far more than any site needs.
+        // Whether the read's alignment covers graph base `i` past the bound. The covered bases
+        // are counted only as far as a comparison reaches, since a long read covers far more
+        // than any site needs.
         size_t cover = 0;
-        auto within = [&](size_t i) {
-            if (i < bases) {
-                return true;
-            }
+        auto covers = [&](size_t i) {
             while (cover <= i && cover_next >= 0 && cover_next < path.mapping_size()) {
                 cover += (size_t)mapping_from_length(path.mapping((int)cover_next));
                 cover_next += dir;
             }
             return i < cover;
         };
+        // Whether base `i` is inside the window.
+        auto within = [&](size_t i) { return i < bases || covers(i); };
         string rest;
         auto rest_at = [&](size_t i, char& c) {
             while (rest.size() <= i && next >= 0 && next < path.mapping_size()) {
@@ -2561,9 +2561,50 @@ vector<size_t> GraphAlignedAlleleLikelihoodCalculator::shift_equivalent_classes(
             c = rest[i];
             return true;
         };
+        // Whether the read's alignment ends in a soft clip on this side.
+        const Mapping& far_mapping = path.mapping(dir > 0 ? path.mapping_size() - 1 : 0);
+        bool far_clipped = false;
+        if (far_mapping.edit_size() > 0) {
+            const Edit& far_edit = far_mapping.edit(dir > 0 ? far_mapping.edit_size() - 1 : 0);
+            far_clipped = far_edit.from_length() == 0 && far_edit.to_length() > 0;
+        }
+        // Whether pieces `x` and `y`, which first differ at base `i` (each followed by the read's
+        // path), still explain a read clipped on this side identically. Where the clip starts is
+        // the mapper's choice, so the read cannot tell them apart if under the other allele the
+        // clip could start at `i` and leave the read's aligned bases placed the same way: the
+        // aligned bases end no more than the pieces' length difference after `i`, and every
+        // aligned base from `i` on repeats the base the length difference before it, a tandem
+        // copy rather than an insertion's own sequence. A difference inside the clip, at or past
+        // the end of the aligned bases, does not tell them apart either.
+        auto clip_absorbs = [&](size_t i, const string& x, const string& y) {
+            const size_t difference =
+                x.size() > y.size() ? x.size() - y.size() : y.size() - x.size();
+            if (!far_clipped || covers(i + difference)) {
+                return false;
+            }
+            // Every covered base is now counted: the aligned bases end at base `cover`.
+            const string& longer = x.size() >= y.size() ? x : y;
+            auto longer_at = [&](size_t k, char& c) {
+                if (k < longer.size()) {
+                    c = longer[k];
+                    return true;
+                }
+                return rest_at(k - longer.size(), c);
+            };
+            for (size_t k = i; k < cover; ++k) {
+                char copy;
+                char original;
+                if (k < difference || !longer_at(k, copy) || !longer_at(k - difference, original)
+                    || copy != original) {
+                    return false;
+                }
+            }
+            return true;
+        };
         // Two alleles whose pieces are identical are joined, even if they are shorter than the
         // window. Otherwise two alleles are joined only if each, followed by the read's path,
-        // holds every base of the window and they agree on all of them.
+        // holds every base of the window and they agree on all of them, or the first base where
+        // they do not lies where the read's clip on this side could start.
         auto agree = [&](const string& x, const string& y) {
             if (x == y) {
                 return true;
@@ -2574,15 +2615,15 @@ vector<size_t> GraphAlignedAlleleLikelihoodCalculator::shift_equivalent_classes(
                 if (i < x.size()) {
                     cx = x[i];
                 } else if (!rest_at(i - x.size(), cx)) {
-                    return false;
+                    return clip_absorbs(i, x, y);
                 }
                 if (i < y.size()) {
                     cy = y[i];
                 } else if (!rest_at(i - y.size(), cy)) {
-                    return false;
+                    return clip_absorbs(i, x, y);
                 }
                 if (cx != cy) {
-                    return false;
+                    return clip_absorbs(i, x, y);
                 }
             }
             return true;

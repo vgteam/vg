@@ -1048,6 +1048,12 @@ protected:
      * region on both sides, as one spanning a repeat tract, joins no two alleles that differ.
      * An allele that spells a bound node differently from the graph joins no other on that side.
      *
+     * Where a read's alignment ends in a soft clip on the side of the comparison, the clip could
+     * start elsewhere under another allele, so two alleles that first differ at base i of the
+     * comparison are still joined if the read's aligned bases there, counted in graph bases, end
+     * no more than the alleles' length difference d after i, and each aligned base from i on
+     * repeats the base d before it. A difference inside the clip tells no alleles apart.
+     *
      * @param aln The read's own alignment, in its own direction.
      * @param steps The read's visits to the site in that alignment.
      * @param flipped Whether the read runs against the alleles' direction.

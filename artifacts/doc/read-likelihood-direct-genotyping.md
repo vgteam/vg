@@ -632,6 +632,18 @@ side. Two alleles whose bases past the bound are identical are joined even when,
 path, they hold fewer bases than the window; otherwise an allele that with the read's path holds
 fewer bases than the window is told apart from every other allele on that side.
 
+Where the mapper starts a soft clip is its free choice, so a read whose alignment ends in a soft
+clip on the side of a comparison is placed by its aligned bases alone. Let two alleles, each
+followed by the read's path, first differ at base $i$ of the comparison, and let $d$ be the
+difference of their lengths past the bound. The read cannot tell them apart if its aligned bases
+past the bound, counted in graph bases, end no more than $d$ bases after $i$, and every aligned
+base from $i$ on repeats the base $d$ before it: under the other allele the clip would start at
+$i$ and the read's aligned bases would be placed the same way. The repeat condition keeps apart
+alleles whose extra bases are an insertion's own sequence rather than tandem copies of what
+precedes it. Equal-length alleles ($d = 0$) are joined this way only if they first differ inside
+the clip, at or past the end of the aligned bases. The rule applies on each side separately, to
+the end of the read's alignment that the comparison runs towards.
+
 With $C_r(a)$ the class of allele $a$ for read $r$, the read's score against $a$ is the best of
 its scores against the class:
 
