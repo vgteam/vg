@@ -287,8 +287,8 @@ struct PresetSetting {
 /// The settings of each --preset, by preset name.
 ///
 /// help_call lists these and main_call applies them, so the help lists exactly the settings
-/// applied. The values for `ont` were fitted to Oxford Nanopore reads, and those for `hifi` to
-/// PacBio HiFi reads (HG002, Revio).
+/// applied. The values for `ont` were fitted to Oxford Nanopore reads, those for `hifi` to
+/// PacBio HiFi reads (HG002, Revio), and those for `illumina` to Illumina short reads.
 static const vector<pair<string, vector<PresetSetting>>> PRESETS = {
     {"ont", {{"read-phasing", nullptr}, {"regenotype", nullptr}, {"gap-open", "1"},
              {"gap-extend", "1"}, {"mismap-min", "0.05"}, {"read-min-mapq", "5"},
@@ -298,6 +298,7 @@ static const vector<pair<string, vector<PresetSetting>>> PRESETS = {
               {"gap-extend", "1"}, {"mismap-min", "0.05"}, {"read-min-mapq", "5"},
               {"insertion-nats", "-1.8"}, {"hp-prior", "0"}, {"linkage-weight", "1"},
               {"off-panel-indels", "7,0.25,5"}}},
+    {"illumina", {{"linkage-prior", "2"}, {"hp-prior", "5"}}},
 };
 
 /// Return the settings of each preset for the --preset help, wrapped at the description column of

@@ -23,7 +23,7 @@ A run takes a graph in
 and reads aligned to it by `vg giraffe`, and writes the calls in
 [VCF](https://samtools.github.io/hts-specs/VCFv4.2.pdf) format. For a genome's reads, give them as
 GAF sorted with `vg gamsort -G`, compressed with `bgzip` and indexed with `tabix -p gaf`, so that
-each site's reads are fetched as it needs them, and a preset for the read type (`ont` or `hifi`):
+each site's reads are fetched as it needs them, and a preset for the read type (`ont`, `hifi` or `illumina`):
 
 ```
 vg call graph.gbz --gaf-reads reads.gaf.gz --gaf-index reads.gaf.gz.tbi --preset ont > calls.vcf
@@ -1619,10 +1619,11 @@ lines describe them.
 
 ## Options
 
-`--preset ont` sets several of the options below to values suited to Oxford Nanopore reads, and
-`--preset hifi` to values suited to PacBio HiFi reads; `vg call --help` lists which, and each
-option's default. The `hifi` values are the `ont` ones with `--insertion-nats -1.8`, `--hp-prior 0`
-and `--linkage-weight 1`. An option given explicitly overrides the preset. Where an
+`--preset ont` sets several of the options below to values suited to Oxford Nanopore reads,
+`--preset hifi` to values suited to PacBio HiFi reads, and `--preset illumina` to values suited to
+Illumina short reads; `vg call --help` lists which, and each option's default. The `hifi` values
+are the `ont` ones with `--insertion-nats -1.8`, `--hp-prior 0` and `--linkage-weight 1`. The
+`illumina` values are `--linkage-prior 2` and `--hp-prior 5`. An option given explicitly overrides the preset. Where an
 option has a `--no-` form, the two set the same thing and the one given last wins, so a `--no-` form
 also turns off a setting that a preset turned on.
 

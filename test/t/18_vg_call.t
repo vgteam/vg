@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 234
+plan tests 236
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -249,6 +249,11 @@ vg call x.gbz --read-likelihood --gam sim.gam -z --linkage-weight 0 2>/dev/null 
 grep -v "^#" callrl_nopack_z.vcf > rl_link_default.vcf
 diff -q rl_link_default.vcf rl_link_off.vcf > /dev/null
 is "$?" "1" "the default --linkage-weight changes calls that --linkage-weight 0 leaves alone"
+# --preset illumina sets exactly the options the help lists for it.
+vg call x.gbz --read-likelihood --gam sim.gam -z --preset illumina 2>/dev/null | grep -v "^#" > rl_illumina.vcf
+vg call x.gbz --read-likelihood --gam sim.gam -z --linkage-prior 2 --hp-prior 5 2>/dev/null | grep -v "^#" > rl_illumina_explicit.vcf
+is $(diff rl_illumina.vcf rl_illumina_explicit.vcf | wc -l | tr -d ' ') "0" "--preset illumina is --linkage-prior 2 --hp-prior 5"
+is $(vg call --help 2>&1 | grep -c "illumina: --linkage-prior 2 --hp-prior 5") "1" "the help lists the illumina preset's settings"
 vg call x.gbz --read-likelihood --gam sim.gam 2>/dev/null > rl_default.vcf
 is $(grep -c "FORMAT=<ID=PS" rl_default.vcf) "1" "phasing is on by default"
 is $(grep -v "^#" rl_default.vcf | cut -f10 | cut -d: -f1 | grep -c "/") "0" \
