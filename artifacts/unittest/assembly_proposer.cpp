@@ -233,6 +233,39 @@ TEST_CASE("A strand's bases on a node carry its edits whichever way the node is 
     }
 }
 
+TEST_CASE("A unit's reads are taken on every node of its sites, not only its called walks",
+          "[assembly_proposer]") {
+    // A site from 1 to 4 with two branches, 2 and 3; the called walk takes 2. A branch off the
+    // walk, 6, leaves 2 and rejoins at the end bound; a tip, 5, has no edge in and runs into 3,
+    // as a haplotype that starts inside the site does. Node 7 is outside the site, past 4.
+    bdsg::HashGraph graph;
+    std::map<nid_t, handle_t> node;
+    for (nid_t id = 1; id <= 7; ++id) {
+        node[id] = graph.create_handle("ACGT", id);
+    }
+    graph.create_edge(node[1], node[2]);
+    graph.create_edge(node[1], node[3]);
+    graph.create_edge(node[2], node[4]);
+    graph.create_edge(node[3], node[4]);
+    graph.create_edge(node[2], node[6]);
+    graph.create_edge(node[6], node[4]);
+    graph.create_edge(node[5], graph.flip(node[3]));
+    graph.create_edge(node[4], node[7]);
+    const unordered_set<nid_t> window{1, 2, 4, 7};
+    SECTION("The site's branches, its tips and its bounds are all taken, with the window") {
+        const unordered_set<nid_t> nodes = unit_read_nodes(graph, {{node[1], node[4]}}, window);
+        REQUIRE(nodes == unordered_set<nid_t>{1, 2, 3, 4, 5, 6, 7});
+    }
+    SECTION("A site read the other way round has the same nodes") {
+        const unordered_set<nid_t> nodes = unit_read_nodes(
+            graph, {{graph.flip(node[4]), graph.flip(node[1])}}, unordered_set<nid_t>{});
+        REQUIRE(nodes == unordered_set<nid_t>{1, 2, 3, 4, 5, 6});
+    }
+    SECTION("With no site, the window is the nodes") {
+        REQUIRE(unit_read_nodes(graph, {}, window) == window);
+    }
+}
+
 TEST_CASE("A read goes to the read set of its strand, or to both", "[assembly_proposer]") {
     const array<bool, 2> diploid{true, true};
     SECTION("A read placed in the unit's phase set goes to its strand's set") {
@@ -603,7 +636,8 @@ TEST_CASE("A contig no allele of its unit uses is logged with its bases not in e
         REQUIRE(counts.fill_joins == 1);
         REQUIRE(join_summary(counts)
                 == "[vg call] assembly: joins: 1 abut, 1 fill with 12 fill bases; 2 contigs left"
-                   " out, with 70 bases not in either allele");
+                   " out, with 70 bases not in either allele; 0 sites scaffolded again without"
+                   " contigs given to another site");
     }
 }
 
@@ -944,5 +978,126 @@ TEST_CASE("A hifiasm run is well under way once its log says its first round of 
     temp_file::remove(directory);
 }
 
+
+TEST_CASE("By the flank partition each stretch of a contig serves the one site of its unit it gives the most bases at",
+          "[assembly_proposer][partition]") {
+    auto use = [](size_t bases, vector<pair<int64_t, int64_t>> pieces) {
+        return ContigUse{bases, std::move(pieces)};
+    };
+    SECTION("The bases and stretches a site takes from each contig are read from its alleles' pieces") {
+        ScaffoldResult result;
+        ScaffoldedAllele first;
+        first.provenance = {{0, 100, true, "c+", 0, 100}, {100, 150, false, "called", 0, 50},
+                            {150, 170, true, "d-", 5, 25}};
+        ScaffoldedAllele second;
+        second.provenance = {{0, 30, true, "c-", 0, 30}};
+        result.alleles = {first, second};
+        const map<string, ContigUse> taken = contig_uses(result, {{"c", 1000}, {"d", 100}});
+        REQUIRE(taken.size() == 2);
+        REQUIRE(taken.at("c").bases == 130);
+        // Stretches of a contig read the other way are given on the contig as given.
+        REQUIRE(taken.at("c").pieces == vector<pair<int64_t, int64_t>>{{0, 100}, {970, 1000}});
+        REQUIRE(taken.at("d").bases == 20);
+        REQUIRE(taken.at("d").pieces == vector<pair<int64_t, int64_t>>{{75, 95}});
+    }
+    SECTION("A contig whose same stretch two sites take stays at the one with more of its bases") {
+        const vector<vector<string>> elsewhere = contigs_given_elsewhere(
+            {{{"a", use(1000, {{0, 1000}})}, {"b", use(500, {{0, 500}})}},
+             {{"a", use(2000, {{0, 2000}})}, {"c", use(100, {{0, 100}})}},
+             {{"b", use(400, {{100, 500}})}}});
+        REQUIRE(elsewhere == vector<vector<string>>{{"a"}, {}, {"b"}});
+    }
+    SECTION("On a tie the later site gives it up") {
+        REQUIRE(contigs_given_elsewhere({{{"x", use(500, {{0, 500}})}}, {{"x", use(500, {{0, 500}})}}})
+                == vector<vector<string>>{{}, {"x"}});
+    }
+    SECTION("A contig across two sites, each taking its own stretch, serves both") {
+        REQUIRE(contigs_given_elsewhere({{{"x", use(5000, {{0, 5000}})}},
+                                         {{"x", use(9000, {{4990, 14000}})}}})
+                == vector<vector<string>>{{}, {}});
+    }
+}
+
+TEST_CASE("Units are pooled where their reads' secondary records link them both ways, near each other",
+          "[assembly_proposer][pool_links]") {
+    // Units of 1,000 reads, on one path unless said otherwise, 1 Mb apart.
+    auto unit = [](const string& name, int64_t start, const string& path = "chr") {
+        return PoolUnit{.name = name, .reads = 1000, .path = path, .start = start, .end = start + 500'000};
+    };
+    vector<PoolLink> found;
+    SECTION("Each way at the share or more, and near: pooled") {
+        const vector<PoolUnit> units{unit("a", 0), unit("b", 1'500'000)};
+        const auto pools = pool_units(units, {{{0, 1}, 50}, {{1, 0}, 80}}, 0.05, 5'000'000, found);
+        REQUIRE(pools == vector<vector<size_t>>{{0, 1}});
+        REQUIRE(found.size() == 1);
+        REQUIRE(found[0].linked);
+        REQUIRE(found[0].distance == optional<int64_t>(1'000'000));
+        REQUIRE(found[0].a_share == Approx(0.05));
+        REQUIRE(found[0].b_share == Approx(0.08));
+    }
+    SECTION("The share is of the smaller unit's reads") {
+        vector<PoolUnit> units{unit("a", 0), unit("b", 1'500'000)};
+        units[1].reads = 400;
+        const auto pools = pool_units(units, {{{0, 1}, 20}, {{1, 0}, 20}}, 0.05, 5'000'000, found);
+        REQUIRE(pools.size() == 1);
+        REQUIRE(found[0].a_share == Approx(0.05));
+    }
+    SECTION("One way only, a sink of another unit's reads: not pooled") {
+        const vector<PoolUnit> units{unit("a", 0), unit("b", 1'500'000)};
+        const auto pools = pool_units(units, {{{0, 1}, 300}, {{1, 0}, 49}}, 0.05, 5'000'000, found);
+        REQUIRE(pools.empty());
+        REQUIRE(!found[0].linked);
+        REQUIRE(found[0].why_not == "links below the share one way");
+    }
+    SECTION("Below the share both ways: not pooled") {
+        const vector<PoolUnit> units{unit("a", 0), unit("b", 1'500'000)};
+        REQUIRE(pool_units(units, {{{0, 1}, 10}, {{1, 0}, 10}}, 0.05, 5'000'000, found).empty());
+        REQUIRE(found[0].why_not == "links below the share both ways");
+    }
+    SECTION("Too far apart, or on another path: not pooled") {
+        const vector<PoolUnit> far{unit("a", 0), unit("b", 5'500'001)};
+        REQUIRE(pool_units(far, {{{0, 1}, 100}, {{1, 0}, 100}}, 0.05, 5'000'000, found).empty());
+        REQUIRE(found[0].distance == optional<int64_t>(5'000'001));
+        REQUIRE(found[0].why_not == "too far apart");
+        const vector<PoolUnit> at_limit{unit("a", 0), unit("b", 5'500'000)};
+        REQUIRE(pool_units(at_limit, {{{0, 1}, 100}, {{1, 0}, 100}}, 0.05, 5'000'000, found).size() == 1);
+        const vector<PoolUnit> other{unit("a", 0), unit("b", 0, "chrX")};
+        REQUIRE(pool_units(other, {{{0, 1}, 100}, {{1, 0}, 100}}, 0.05, 5'000'000, found).empty());
+        REQUIRE(!found[0].distance);
+        REQUIRE(found[0].why_not == "not on one reference path");
+    }
+    SECTION("Overlapping stretches are 0 apart") {
+        REQUIRE(pool_distance_of(unit("a", 0), unit("b", 100)) == optional<int64_t>(0));
+    }
+    SECTION("No secondary records, no links: nothing pooled and nothing reported") {
+        const vector<PoolUnit> units{unit("a", 0), unit("b", 1'500'000)};
+        REQUIRE(pool_units(units, {}, 0.05, 5'000'000, found).empty());
+        REQUIRE(found.empty());
+    }
+    SECTION("Linked pairs pool as connected components; an unlinked pair in a chain does not split it") {
+        // a-b and b-c are linked, a-c is not, d is linked to nothing it is near.
+        const vector<PoolUnit> units{unit("a", 0), unit("b", 1'500'000), unit("c", 3'000'000),
+                                     unit("d", 60'000'000)};
+        const auto pools = pool_units(units,
+                                      {{{0, 1}, 100}, {{1, 0}, 100}, {{1, 2}, 100}, {{2, 1}, 100},
+                                       {{0, 3}, 100}, {{3, 0}, 100}},
+                                      0.05, 5'000'000, found);
+        REQUIRE(pools == vector<vector<size_t>>{{0, 1, 2}});
+        REQUIRE(found.size() == 3);
+        // Pairs come in order: (a, b), (a, d), (b, c).
+        REQUIRE(found[1].a == 0);
+        REQUIRE(found[1].b == 3);
+        REQUIRE(found[1].why_not == "too far apart");
+        REQUIRE(found[2].linked);
+    }
+    SECTION("The audit line gives both ways, the distance and the outcome") {
+        const vector<PoolUnit> units{unit("a", 0), unit("b", 1'500'000)};
+        pool_units(units, {{{0, 1}, 50}, {{1, 0}, 80}}, 0.05, 5'000'000, found);
+        REQUIRE(pool_link_line(units, found[0])
+                == "[vg call] assembly: pool links a (1000 reads) and b (1000 reads): 50 reads of b with a "
+                   "secondary on a (0.050 of the smaller unit's reads), 80 the other way (0.080); distance "
+                   "1000000 bp on chr: pooled");
+    }
+}
 }
 }

@@ -567,7 +567,10 @@ void ProposalStep::report_assembly(ostream& out, const AssemblyCounts& proposed)
         {scaffolder.other_orientation_flank_landings, "flank landings in the other orientation"},
         {scaffolder.fold_backs, "fold-backs"},
         {scaffolder.skipped_bridges, "bridges the walk took no bases from, left out"},
-        {scaffolder.skipped_bridge_bases, "site bases those bridges covered"}});
+        {scaffolder.skipped_bridge_bases, "site bases those bridges covered"},
+        {scaffolder.flankless_contigs, "contigs landing in no flank, left out"},
+        {scaffolder.flankless_bases, "bases of those contigs"},
+        {scaffolder.end_flank_stops, "walks ended at a contig's own end flank cut"}});
     if (!scaffolded.empty()) {
         out << "[vg call] assembly: scaffolder: " << scaffolded << endl;
     }

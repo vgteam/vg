@@ -1,6 +1,7 @@
 #include "site_read_source.hpp"
 #include "limit_counts.hpp"
 #include "../src/utility.hpp"
+#include "../src/annotation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -441,7 +442,9 @@ void InMemorySiteReadSource::add_read(const Alignment& aln, const Filter& filter
     // Secondary and unmapped alignments are always dropped. A secondary alignment repeats a read
     // that is already counted, which would break the independence of reads that the genotype
     // likelihood assumes.
-    if (aln.is_secondary()) {
+    // A GAF record marks a secondary as `tp:A:S`, which loading keeps as an annotation.
+    if (aln.is_secondary()
+        || (has_annotation(aln, "tp") && get_annotation<string>(aln, "tp") == "S")) {
         ++filtered_count;
         return;
     }
@@ -643,14 +646,25 @@ size_t WindowedSiteReadSource::window_of(nid_t id) const {
 
 /// Whether this thread is in `for_each_read_below_floor`.
 thread_local bool below_floor_fetch = false;
+/// Whether this thread is in `for_each_secondary`.
+thread_local bool secondary_fetch = false;
+/// Whether this thread's fetch counts nothing: one of the reads below the floor, or of the
+/// secondary records.
+static bool quiet_fetch() {
+    return below_floor_fetch || secondary_fetch;
+}
 
 bool WindowedSiteReadSource::passes_filter(const Alignment& aln) const {
+    if (secondary_fetch) {
+        return aln.is_secondary() && aln.path().mapping_size() != 0;
+    }
     if (below_floor_fetch) {
         return !aln.is_secondary() && aln.mapping_quality() < filter.min_mapq
                && aln.path().mapping_size() != 0;
     }
     if (aln.is_secondary()) {
-        ++counters.filtered;
+        // A secondary record (`tp:A:S`) only links units for pooling (`for_each_secondary`): it
+        // is not a read, and is not counted as one filtered either.
         return false;
     }
     if (aln.mapping_quality() < filter.min_mapq) {
@@ -665,7 +679,7 @@ bool WindowedSiteReadSource::passes_filter(const Alignment& aln) const {
 }
 
 void WindowedSiteReadSource::count_fetched() const {
-    if (!below_floor_fetch) {
+    if (!quiet_fetch()) {
         ++counters.fetched;
     }
 }
@@ -783,6 +797,26 @@ void WindowedSiteReadSource::for_each_read_below_floor(
         }
     });
     below_floor_fetch = false;
+}
+
+void WindowedSiteReadSource::for_each_secondary(const vector<pair<nid_t, nid_t>>& ranges,
+                                                const function<void(const Alignment&)>& iteratee) const {
+    if (ranges.empty()) {
+        return;
+    }
+    const vector<pair<nid_t, nid_t>> merged = merge_ranges(ranges);
+    secondary_fetch = true;
+    try {
+        fetch_span_keyed(ranges, [&](Alignment& aln, uint64_t) {
+            if (touches(aln, merged)) {
+                iteratee(aln);
+            }
+        });
+    } catch (...) {
+        secondary_fetch = false;
+        throw;
+    }
+    secondary_fetch = false;
 }
 
 void WindowedSiteReadSource::deliver_wide(const vector<pair<nid_t, nid_t>>& ranges, nid_t min_id,
@@ -1679,6 +1713,36 @@ vector<pair<nid_t, nid_t>> nearby_runs(const vector<pair<nid_t, nid_t>>& merged)
     return runs;
 }
 
+/// The fewest node IDs a fetch's runs span for the fetch to be read on several threads.
+constexpr nid_t SPLIT_FETCH_SPAN = 65536;
+/// The fewest node IDs in a piece of a fetch read on several threads.
+constexpr nid_t SPLIT_FETCH_PIECE = 8192;
+
+/// Cut `runs` into pieces to read on the threads, about four for each, of no fewer than
+/// SPLIT_FETCH_PIECE node IDs. Return no pieces where the fetch is made inside a parallel region,
+/// has one thread, or spans fewer than SPLIT_FETCH_SPAN node IDs.
+vector<pair<nid_t, nid_t>> split_runs_for_threads(const vector<pair<nid_t, nid_t>>& runs) {
+    vector<pair<nid_t, nid_t>> pieces;
+    const int threads = omp_get_max_threads();
+    if (omp_in_parallel() || threads < 2) {
+        return pieces;
+    }
+    nid_t span = 0;
+    for (const auto& [first, last] : runs) {
+        span += last - first + 1;
+    }
+    if (span < SPLIT_FETCH_SPAN) {
+        return pieces;
+    }
+    const nid_t piece = max<nid_t>(SPLIT_FETCH_PIECE, span / (4 * threads) + 1);
+    for (const auto& [first, last] : runs) {
+        for (nid_t start = first; start <= last; start += piece) {
+            pieces.emplace_back(start, min<nid_t>(last, start + piece - 1));
+        }
+    }
+    return pieces;
+}
+
 /// An htslib line buffer, freed when it goes out of scope.
 struct LineBuffer {
     kstring_t line = KS_INITIALIZE;
@@ -1697,6 +1761,16 @@ struct LineBuffer {
  * fetch names. Most such records are dropped from what the reader saw on their path, without being
  * parsed.
  */
+/// Return whether a GAF line carries `tp:A:S`, the mark of a secondary record.
+static bool is_secondary_record(const char* text, size_t length) {
+    static const string mark = "\ttp:A:S";
+    const string_view line(text, length);
+    const size_t at = line.find(mark);
+    return at != string_view::npos
+           && (at + mark.size() == line.size() || line[at + mark.size()] == '\t'
+               || line[at + mark.size()] == '\n');
+}
+
 class GafFetchParser {
 public:
     /// Make a parser for a fetch of the merged ranges, on the graph the reads were aligned to.
@@ -1722,13 +1796,27 @@ public:
             ++unparsed;
             return nullptr;
         }
+        // A fetch of secondary records parses only the records marked as one.
+        if (secondary_fetch && !is_secondary_record(text, length)) {
+            ++skipped;
+            ++unparsed;
+            return nullptr;
+        }
         auto parse_start = std::chrono::steady_clock::now();
         gafkluge::parse_gaf_record(string(text, length), record);
         for (const string& tag : dropped_tags) {
             // An unknown tag would otherwise go into the Alignment's annotations.
             record.opt_fields.erase(tag);
         }
+        // The record's type, `tp:A:P` for a primary and `tp:A:S` for a secondary, is read and
+        // left out of the Alignment, which is then as it would be without the tag.
+        bool secondary = false;
+        if (const auto type = record.opt_fields.find("tp"); type != record.opt_fields.end()) {
+            secondary = type->second.second == "S";
+            record.opt_fields.erase(type);
+        }
         vg::io::gaf_to_alignment(graph, record, aln);
+        aln.set_is_secondary(secondary);
         parse_us += micros_since(parse_start);
         if (!WindowedSiteReadSource::touches(aln, merged)) {
             ++skipped;
@@ -1832,14 +1920,15 @@ void TabixGafSiteReadSource::fetch_span(const vector<pair<nid_t, nid_t>>& ranges
 
 void TabixGafSiteReadSource::for_each_record_in_run(
     htsFile* file, const pair<nid_t, nid_t>& run, GafRecordScan& scan, kstring_t& line,
-    uint64_t& read_time_us, const function<void(const kstring_t&, uint64_t)>& visit) const {
+    uint64_t& read_time_us, const function<void(const kstring_t&, uint64_t)>& visit,
+    bool count_query) const {
     // The index holds each record as [smallest node, largest node), and returns a record when that
     // interval overlaps the query's half-open interval. Widening the run by one ID at each end
     // returns every record whose smallest node is at most the run's last and whose largest node is
     // at least the run's first, including a record on a single node.
     hts_itr_t* itr = hts_itr_query(index->idx, 0, max<nid_t>(0, run.first - 1), run.second + 1,
                                    gaf_readrec);
-    queries += below_floor_fetch ? 0 : 1;
+    queries += quiet_fetch() || !count_query ? 0 : 1;
     if (itr == nullptr) {
         throw runtime_error("the tabix index of " + gaf_filename + " cannot be queried for "
                             "node IDs " + to_string(run.first) + "-" + to_string(run.second));
@@ -1885,7 +1974,7 @@ size_t TabixGafSiteReadSource::fetch_span_keyed(
             }
             count_fetched();
             if (!seen.insert(name_and_start(*aln)).second) {
-                duplicates_dropped += below_floor_fetch ? 0 : 1;
+                duplicates_dropped += quiet_fetch() ? 0 : 1;
                 ++fetch_dropped;
                 return;
             }
@@ -1898,7 +1987,12 @@ size_t TabixGafSiteReadSource::fetch_span_keyed(
         // gathered with the file offset the iterator reached after each, which orders and
         // identifies them, and handled in file order once all are in.
         const vector<pair<nid_t, nid_t>> runs = nearby_runs(merged);
-        const bool gather = runs.size() > 1;
+        // A fetch over many node IDs made outside any parallel region, as an assembled site over
+        // megabases makes, is read on several threads: its runs are cut into pieces, each read
+        // through its own file handle, and the records gathered as for several runs. A record
+        // that more than one piece returns has one file offset, and is handled once.
+        const vector<pair<nid_t, nid_t>> pieces = split_runs_for_threads(runs);
+        const bool gather = runs.size() > 1 || !pieces.empty();
         struct Gathered {
             uint64_t offset;
             string text;
@@ -1910,7 +2004,50 @@ size_t TabixGafSiteReadSource::fetch_span_keyed(
         scan.merged = &merged;
         uint64_t fetch_read_us = 0;
         size_t fetch_bytes = 0;
-        for (const auto& run : runs) {
+        if (!pieces.empty()) {
+            vector<vector<Gathered>> found(pieces.size());
+            vector<uint64_t> piece_us(pieces.size(), 0);
+            vector<size_t> piece_bytes(pieces.size(), 0);
+            vector<string> errors(pieces.size());
+#pragma omp parallel for schedule(dynamic, 1)
+            for (size_t p = 0; p < pieces.size(); ++p) {
+                try {
+                    htsFile* file = hts_open(gaf_filename.c_str(), "r");
+                    if (file == nullptr) {
+                        throw runtime_error("could not open " + gaf_filename + " for reading");
+                    }
+                    LineBuffer own_buffer;
+                    GafRecordScan own_scan;
+                    own_scan.merged = &merged;
+                    for_each_record_in_run(file, pieces[p], own_scan, own_buffer.line, piece_us[p],
+                                           [&](const kstring_t& line, uint64_t offset) {
+                        piece_bytes[p] += line.l;
+                        found[p].push_back(Gathered{offset,
+                                                    own_scan.may_touch ? string(line.s, line.l)
+                                                                       : string(),
+                                                    own_scan.may_touch});
+                    }, false);
+                    hts_close(file);
+                } catch (const std::exception& e) {
+                    errors[p] = e.what();
+                }
+            }
+            for (const string& error : errors) {
+                if (!error.empty()) {
+                    throw runtime_error(error);
+                }
+            }
+            // The lookups are counted as the runs they were cut from.
+            queries += quiet_fetch() ? 0 : runs.size();
+            for (size_t p = 0; p < pieces.size(); ++p) {
+                fetch_read_us += piece_us[p];
+                fetch_bytes += piece_bytes[p];
+                gathered.insert(gathered.end(), std::make_move_iterator(found[p].begin()),
+                                std::make_move_iterator(found[p].end()));
+                vector<Gathered>().swap(found[p]);
+            }
+        }
+        for (const auto& run : pieces.empty() ? runs : vector<pair<nid_t, nid_t>>()) {
             for_each_record_in_run(state.file, run, scan, buffer.line, fetch_read_us,
                                    [&](const kstring_t& line, uint64_t offset) {
                 fetch_bytes += line.l;
@@ -1937,7 +2074,7 @@ size_t TabixGafSiteReadSource::fetch_span_keyed(
             }
         }
         // A fetch of the reads below the floor counts nothing.
-        if (!below_floor_fetch) {
+        if (!quiet_fetch()) {
             read_us += fetch_read_us;
             parse_us += parser.parse_time_us();
             gaf_bytes += fetch_bytes;
@@ -2389,7 +2526,7 @@ void GafBaseSiteReadSource::query(Process& process, nid_t first, nid_t last, uin
         throw runtime_error(binary + " batch stopped before a query for " + where + " (" +
                             strerror(errno) + ")" + (errors.empty() ? "" : ": " + errors));
     }
-    queries += below_floor_fetch ? 0 : 1;
+    queries += quiet_fetch() ? 0 : 1;
 
     size_t lines = 0;
     size_t bytes = 0;
@@ -2459,7 +2596,7 @@ size_t GafBaseSiteReadSource::fetch_span_keyed(
             }
             count_fetched();
             if (!seen.insert(name_and_start(*aln)).second) {
-                duplicates_dropped += below_floor_fetch ? 0 : 1;
+                duplicates_dropped += quiet_fetch() ? 0 : 1;
                 ++fetch_dropped;
                 return;
             }
@@ -2527,7 +2664,7 @@ size_t GafBaseSiteReadSource::fetch_span_keyed(
             }
         }
         // A fetch of the reads below the floor counts nothing.
-        if (!below_floor_fetch) {
+        if (!quiet_fetch()) {
             wait_us += fetch_wait_us;
             parse_us += parser.parse_time_us();
             gaf_bytes += fetch_bytes;

@@ -355,12 +355,19 @@ TEST_CASE("Contigs are bridges between their landings, and bounds move to candid
     SECTION("A contig anchored in no flank inside one that is anchored in both is left out as contained") {
         const string short_called = called.substr(0, 3000);
         const array<optional<ScaffoldGuide>, 2> near{ScaffoldGuide{before, short_called, after}, nullopt};
-        const ScaffoldResult result = scaffold_alleles(
-            near, {{"a", before.substr(1000) + short_called + after.substr(0, 1000), nullopt},
-                   {"b", substituted(short_called.substr(1000, 1500), 100), nullopt}}, {});
+        const vector<ScaffoldContig> contigs{
+            {"a", before.substr(1000) + short_called + after.substr(0, 1000), nullopt},
+            {"b", substituted(short_called.substr(1000, 1500), 100), nullopt}};
+        const ScaffoldResult result = scaffold_alleles(near, contigs, {}, {.flank_partition = false});
         REQUIRE(result.alleles[0]->bases == short_called);
         REQUIRE(result.alleles[0]->contigs == vector<string>{"a+"});
         REQUIRE(result.counters.contained == 1);
+        // By the flank partition it lands in no flank, and is left out before it is placed.
+        const ScaffoldResult partitioned = scaffold_alleles(near, contigs, {});
+        REQUIRE(partitioned.alleles[0]->bases == short_called);
+        REQUIRE(partitioned.counters.contained == 0);
+        REQUIRE(partitioned.counters.flankless_contigs == 1);
+        REQUIRE(partitioned.flankless == vector<string>{"b"});
     }
     SECTION("A start bound moved over a bridge's flank landing: those bases are its, not filled again") {
         // The bridge differs from the flank at a base in every 60 near the bound, so it agrees
@@ -417,7 +424,7 @@ TEST_CASE("Which bridges are outvoted does not depend on the contigs' names", "[
         CAPTURE(a_first);
         const ScaffoldResult result = scaffold_alleles(
             one, {{a_first ? "a" : "b", a, nullopt}, {a_first ? "b" : "a", b, nullopt},
-                  {"p", p, nullopt}, {"q", q, nullopt}}, {});
+                  {"p", p, nullopt}, {"q", q, nullopt}}, {}, {.flank_partition = false});
         REQUIRE(result.counters.outvoted_bridges == 1);
     }
 }
@@ -461,6 +468,105 @@ TEST_CASE("Two haplotypes' contigs go to opposite strands", "[contig_scaffold]")
         REQUIRE(alleles[1]->contigs == vector<string>{"b+"});
         REQUIRE(alleles[1]->bases == zero.substr(2000, 1000));
     }
+}
+
+
+TEST_CASE("By the flank partition a contig serves a site only where it lands in its flanks",
+          "[contig_scaffold][partition]") {
+    const string before = scaffold_bases(3000, 61);
+    const string called = scaffold_bases(4000, 62);
+    const string after = scaffold_bases(3000, 63);
+    const array<optional<ScaffoldGuide>, 2> one{ScaffoldGuide{before, called, after}, nullopt};
+    // A copy of the site's middle, as a paralog would be, differing at one base in 200.
+    const string paralog = substituted(called.substr(1000, 2000), 200);
+    SECTION("A contig landing only inside the site is left out, where without the partition it is used") {
+        const vector<ScaffoldContig> contigs{{"a", before.substr(2000) + called.substr(0, 800), nullopt},
+                                             {"p", paralog, nullopt}};
+        const ScaffoldResult old_rules = scaffold_alleles(one, contigs, {}, {.flank_partition = false});
+        REQUIRE(old_rules.alleles[0]->contigs == vector<string>{"a+", "p+"});
+        const ScaffoldResult result = scaffold_alleles(one, contigs, {});
+        REQUIRE(result.alleles[0]->contigs == vector<string>{"a+"});
+        REQUIRE(result.alleles[0]->bases == called);
+        REQUIRE(result.alleles[0]->fill_bases == called.size() - 800);
+        REQUIRE(result.counters.flankless_contigs == 1);
+        REQUIRE(result.counters.flankless_bases == paralog.size());
+    }
+    SECTION("A contig landing in both flanks, or in one and ending inside the site, is used") {
+        const ScaffoldResult both = scaffold_alleles(
+            one, {{"a", before.substr(2000) + called + after.substr(0, 1000), nullopt}}, {});
+        REQUIRE(both.alleles[0]->contigs == vector<string>{"a+"});
+        REQUIRE(both.alleles[0]->bases == called);
+        const ScaffoldResult ends = scaffold_alleles(
+            one, {{"a", before.substr(2000) + called.substr(0, 2500), nullopt},
+                  {"b", called.substr(2000) + after.substr(0, 1000), nullopt}}, {});
+        REQUIRE(ends.alleles[0]->contigs == vector<string>{"a+", "b+"});
+        REQUIRE(ends.alleles[0]->bases == called);
+        REQUIRE(ends.counters.flankless_contigs == 0);
+    }
+    SECTION("A contig landing in a flank but not reaching the site is left out") {
+        const ScaffoldResult result = scaffold_alleles(
+            one, {{"a", before.substr(2000) + called + after.substr(0, 1000), nullopt},
+                  {"f", after.substr(1500, 1000), nullopt}}, {});
+        REQUIRE(result.alleles[0]->contigs == vector<string>{"a+"});
+        REQUIRE(result.counters.flankless_contigs == 1);
+    }
+    SECTION("A contig landing in one flank and running past the other bound without landing is left out") {
+        // Its bases past the end bound are not the end flank's: another haplotype's, or another
+        // site's.
+        const ScaffoldResult result = scaffold_alleles(
+            one, {{"a", before.substr(2000) + called + scaffold_bases(2000, 64), nullopt}}, {});
+        REQUIRE(result.counters.flankless_contigs == 1);
+        REQUIRE(result.alleles[0]->contigs.empty());
+    }
+    SECTION("At a chromosome's end a contig need not land in a flank too short to land in") {
+        // The guide starts 60 bases before the site; the contig holds more telomere than that.
+        const string telomere = scaffold_bases(500, 65);
+        const array<optional<ScaffoldGuide>, 2> end_guide{
+            ScaffoldGuide{telomere.substr(440), called, after}, nullopt};
+        const ScaffoldResult result = scaffold_alleles(
+            end_guide, {{"t", telomere + called + after.substr(0, 1000), nullopt}}, {});
+        REQUIRE(result.counters.flankless_contigs == 0);
+        REQUIRE(result.alleles[0]->contigs == vector<string>{"t+"});
+        REQUIRE(result.alleles[0]->bases == called);
+    }
+    SECTION("A contig left out for landing in no flank is not tried on the other strand") {
+        const array<optional<ScaffoldGuide>, 2> two{ScaffoldGuide{before, called, after},
+                                                    ScaffoldGuide{before, called, after}};
+        const ScaffoldResult result = scaffold_alleles(
+            two, {{"a", before.substr(2000) + called + after.substr(0, 1000), 0},
+                  {"b", before.substr(2000) + called + after.substr(0, 1000), 1},
+                  {"p", paralog, nullopt}}, {});
+        REQUIRE(result.flankless == vector<string>{"p"});
+        REQUIRE(result.alleles[0]->contigs == vector<string>{"a+"});
+        REQUIRE(result.alleles[1]->contigs == vector<string>{"b+"});
+    }
+}
+
+TEST_CASE("By the flank partition an overlap join does not override a contig's own end flank cut",
+          "[contig_scaffold][partition]") {
+    const string before = scaffold_bases(2000, 71);
+    const string called = scaffold_bases(6000, 72);
+    const string after = scaffold_bases(2000, 73);
+    const array<optional<ScaffoldGuide>, 2> one{ScaffoldGuide{before, called, after}, nullopt};
+    // A bridge across the site with an inversion in it, two contigs inside it anchored in no
+    // flank, which outvote it without the partition (its placement, with no flank landing, then
+    // stands in for it, which an overlap join can carry on from), and a contig that overlaps its
+    // end and runs on into bases of elsewhere, as one of a duplication does.
+    const string a = before.substr(1000) + called.substr(0, 1000) + reverse_complement(called.substr(1000, 3000))
+                     + called.substr(4000) + after.substr(0, 1000);
+    const string elsewhere = scaffold_bases(3000, 74);
+    const vector<ScaffoldContig> contigs{{"a", a, nullopt},
+                                         {"d", after.substr(0, 1500) + elsewhere, nullopt},
+                                         {"p", called.substr(100, 800), nullopt},
+                                         {"q", called.substr(2000, 1000), nullopt}};
+    const ScaffoldResult old_rules = scaffold_alleles(one, contigs, {}, {.flank_partition = false});
+    REQUIRE(old_rules.counters.outvoted_bridges == 1);
+    const ScaffoldResult result = scaffold_alleles(one, contigs, {});
+    REQUIRE(result.counters.outvoted_bridges == 0);
+    REQUIRE(result.alleles[0]->contigs == vector<string>{"a+"});
+    REQUIRE(result.alleles[0]->bases
+            == called.substr(0, 1000) + reverse_complement(called.substr(1000, 3000)) + called.substr(4000));
+    REQUIRE(result.alleles[0]->bases.find(elsewhere.substr(0, 100)) == string::npos);
 }
 
 }

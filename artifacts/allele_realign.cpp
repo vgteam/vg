@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <thread>
 
 #include <vg/io/stream.hpp>
 
@@ -41,6 +42,9 @@ static bool write_reads(const string& path, const vector<Alignment>& reads,
     out.close();
     return !out.fail();
 }
+
+/// How many runs of giraffe an allele's reads are split into, for each run that can go at once.
+static constexpr size_t REALIGN_OVERSPLIT = 3;
 
 /// Return the allocator settings giraffe runs with: transparent huge pages for its memory, before
 /// any settings this process was given, which come later and so win. Giraffe gives back and takes
@@ -154,18 +158,38 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
             target.allele = a;
             target.directory = temp_file::create_directory();
             target.aligned.resize(order.size());
-            build_indexes(params, target.directory, alleles[a], target.error);
+        }
+    }
+    // Each allele's graph and indexes are built at once, each on threads of its own: an allele of
+    // megabases takes tens of seconds, much of it on one thread.
+    if (targets.size() == 1) {
+        build_indexes(params, targets.front().directory, alleles[targets.front().allele],
+                      targets.front().error);
+    } else {
+        vector<std::thread> builders;
+        for (Target& target : targets) {
+            builders.emplace_back([&params, &alleles, &target]() {
+                build_indexes(params, target.directory, alleles[target.allele], target.error);
+            });
+        }
+        for (std::thread& builder : builders) {
+            builder.join();
         }
     }
     // The runs of giraffe. Each run loads its allele's indexes again and starts on few reads at a
     // time, so an allele's reads are split only as far as it takes for the alleles' runs to fill
-    // the runs that can go at once, and into runs of no fewer than `params.batch_reads` reads.
-    // Every allele takes the same runs of reads, written once, in the first allele's directory,
-    // by the first run to need them.
+    // the runs that can go at once three times over, and into runs of no fewer than
+    // `params.batch_reads` reads. Three times over, so that threads a run gives back as it ends
+    // go to runs still waiting, and the last run to start does not run on the few threads that
+    // were free when it started while the others' threads stand idle. Each read is aligned on its
+    // own, under its own number, so how the reads are split does not change an alignment. Every
+    // allele takes the same runs of reads, written once, in the first allele's directory, by the
+    // first run to need them.
     size_t runs = 1;
     if (params.batch_reads > 0 && !targets.empty()) {
-        const size_t wanted = (std::max<size_t>(params.runs_at_once, 1) + targets.size() - 1)
-                              / targets.size();
+        const size_t wanted = REALIGN_OVERSPLIT
+                              * ((std::max<size_t>(params.runs_at_once, 1) + targets.size() - 1)
+                                 / targets.size());
         runs = std::clamp<size_t>(order.size() / params.batch_reads, 1, wanted);
     }
     const bool qualities = std::ranges::all_of(reads, [](const Alignment& read) {

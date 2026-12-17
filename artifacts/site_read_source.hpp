@@ -128,6 +128,14 @@ public:
                                            const function<void(const SiteRead&)>& /*iteratee*/) const {
     }
 
+    /// Call `iteratee` with each secondary record (a GAF record with `tp:A:S`) touching the given
+    /// ranges, without caching or counting them. Secondary records are nothing else: every other
+    /// fetch leaves them out. They link the assembly proposer's units for pooling. A source with
+    /// no secondary records has none to give. Must be safe to call concurrently.
+    virtual void for_each_secondary(const vector<pair<nid_t, nid_t>>& /*ranges*/,
+                                    const function<void(const Alignment&)>& /*iteratee*/) const {
+    }
+
     /// Visits the reads of one window that touch the given ranges, each once, as `for_each_read`
     /// would.
     using WindowReads = function<void(const vector<pair<nid_t, nid_t>>& ranges,
@@ -340,6 +348,10 @@ public:
     /// Fetched by the ranges, as a query over several windows is.
     void for_each_read_below_floor(const vector<pair<nid_t, nid_t>>& ranges,
                                    const function<void(const SiteRead&)>& iteratee) const final;
+
+    /// Fetched by the ranges, as a query over several windows is.
+    void for_each_secondary(const vector<pair<nid_t, nid_t>>& ranges,
+                            const function<void(const Alignment&)>& iteratee) const final;
 
     /// Call `observer` with each window this source fetches whole, once it is cached.
     void set_window_observer(WindowObserver observer) const final;
@@ -1148,7 +1160,8 @@ private:
     /// reading to `read_time_us`. Throws if the index cannot be queried or the file cannot be read.
     void for_each_record_in_run(htsFile* file, const pair<nid_t, nid_t>& run, GafRecordScan& scan,
                                 kstring_t& line, uint64_t& read_time_us,
-                                const function<void(const kstring_t&, uint64_t)>& visit) const;
+                                const function<void(const kstring_t&, uint64_t)>& visit,
+                                bool count_query = true) const;
 
     const HandleGraph& graph;
     string gaf_filename;
