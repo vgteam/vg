@@ -645,7 +645,8 @@ that allele; and every covered base from $i$ on repeats the covered base $d$ bef
 other allele the clip would then start at $i$ and the read's aligned bases would be placed the
 same way. The repeat condition keeps apart alleles whose extra bases are an insertion's own
 sequence rather than tandem copies of what precedes it, and keeps a read that follows the shorter
-allele into the flank past it apart from the longer allele. Two alleles neither of which the read
+allele into the flank past it apart from the longer allele, unless the flank bases it covers
+themselves repeat the bases $d$ before them. Two alleles neither of which the read
 follows are not joined this way; they may still fall into one class through the allele the read
 follows. Equal-length alleles ($d = 0$) are joined this way only if they first differ inside the
 clip, at or past the end of the aligned bases. The rule applies on each side separately, to the
