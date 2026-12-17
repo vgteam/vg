@@ -2525,9 +2525,24 @@ vector<size_t> GraphAlignedAlleleLikelihoodCalculator::shift_equivalent_classes(
     const nid_t exit = flipped ? pieces.start : pieces.end;
 
     // Join the alleles whose `pieces`, each followed by the read path's bases from mapping
-    // `next` on in direction `dir`, agree over the read's `bases`.
+    // `next` on in direction `dir`, agree over the window: the read's `bases`, or the graph
+    // bases its alignment covers from mapping `cover_next` on in direction `dir`, whichever is
+    // more. A read with deletions there tells apart alleles that differ beyond its bases.
     auto join = [&](const vector<string>& allele_pieces, const vector<bool>& known, int64_t next,
-                    int dir, size_t bases) {
+                    int dir, size_t bases, int64_t cover_next) {
+        // Whether base `i` is inside the window. The covered bases are counted only as far as
+        // a comparison reaches, since a long read covers far more than any site needs.
+        size_t cover = 0;
+        auto within = [&](size_t i) {
+            if (i < bases) {
+                return true;
+            }
+            while (cover <= i && cover_next >= 0 && cover_next < path.mapping_size()) {
+                cover += (size_t)mapping_from_length(path.mapping((int)cover_next));
+                cover_next += dir;
+            }
+            return i < cover;
+        };
         string rest;
         auto rest_at = [&](size_t i, char& c) {
             while (rest.size() <= i && next >= 0 && next < path.mapping_size()) {
@@ -2551,7 +2566,7 @@ vector<size_t> GraphAlignedAlleleLikelihoodCalculator::shift_equivalent_classes(
             if (x == y) {
                 return true;
             }
-            for (size_t i = 0; i < bases; ++i) {
+            for (size_t i = 0; within(i); ++i) {
                 char cx;
                 char cy;
                 if (i < x.size()) {
@@ -2579,36 +2594,26 @@ vector<size_t> GraphAlignedAlleleLikelihoodCalculator::shift_equivalent_classes(
             }
         }
     };
-    // The graph bases the read's alignment covers from mapping `from` on in direction `dir`.
-    auto covered = [&](int64_t from, int dir) {
-        size_t total = 0;
-        for (int64_t i = from; i >= 0 && i < path.mapping_size(); i += dir) {
-            total += (size_t)mapping_from_length(path.mapping((int)i));
-        }
-        return total;
-    };
     const int strand = flipped ? 1 : 0;
     if (steps.front().node_id == entry) {
         // The read past the entry bound, against each allele past it and then the read's path
-        // beyond the site, if it leaves through the exit bound. The read is compared over its
-        // bases there or the graph bases its alignment covers there, whichever is more, since
-        // a read with deletions there tells apart alleles that differ beyond its bases.
-        const size_t after = std::max(
-            aln.sequence().size() - (steps.front().read_offset + steps.front().read_length),
-            covered(steps.front().mapping_index + 1, 1));
+        // beyond the site, if it leaves through the exit bound.
+        const size_t after =
+            aln.sequence().size() - (steps.front().read_offset + steps.front().read_length);
         const int64_t beyond = steps.back().node_id == exit
                                    ? steps.back().mapping_index + 1
                                    : path.mapping_size();
-        join(pieces.after_entry[strand], pieces.entry_known[strand], beyond, 1, after);
+        join(pieces.after_entry[strand], pieces.entry_known[strand], beyond, 1, after,
+             steps.front().mapping_index + 1);
     }
     if (steps.back().node_id == exit) {
         // The read before the exit bound, likewise, last base first.
-        const size_t before = std::max(steps.back().read_offset,
-                                       covered(steps.back().mapping_index - 1, -1));
+        const size_t before = steps.back().read_offset;
         const int64_t beyond = steps.front().node_id == entry
                                    ? steps.front().mapping_index - 1
                                    : -1;
-        join(pieces.before_exit_reversed[strand], pieces.exit_known[strand], beyond, -1, before);
+        join(pieces.before_exit_reversed[strand], pieces.exit_known[strand], beyond, -1, before,
+             steps.back().mapping_index - 1);
     }
     for (size_t a = 0; a < count; ++a) {
         rep[a] = find(a);
