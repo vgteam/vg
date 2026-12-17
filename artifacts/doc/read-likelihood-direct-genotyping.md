@@ -627,8 +627,10 @@ mirrored, for the bound a read leaves through, and the relation is closed transi
 classes. Alleles are joined only for a read that enters or leaves through a bound; a read that
 does neither, lying inside the site's interior, is scored against every allele separately. A read
 that spans a repeat tract with a flank base on each side tells its lengths apart. An allele that
-spells a bound node differently from the graph, or that with the read's path holds fewer bases
-than the window, is told apart from every other allele on that side.
+spells a bound node differently from the graph is told apart from every other allele on that
+side. Two alleles whose bases past the bound are identical are joined even when, with the read's
+path, they hold fewer bases than the window; otherwise an allele that with the read's path holds
+fewer bases than the window is told apart from every other allele on that side.
 
 With $C_r(a)$ the class of allele $a$ for read $r$, the read's score against $a$ is the best of
 its scores against the class:
@@ -641,7 +643,8 @@ and $\ell'_{ra}$ replaces $\ell_{ra}$ in $p_{ra}$. This is the last step of a re
 it holds for rows scored by aligning a spanning read to the alleles, or from reads realigned to
 new alleles, too. A read whose alleles all fall into one class, as every read at a site with one
 allele does, keeps its row, with $p_{ra} = 1$ for every allele. Its mixture is 1 under every
-genotype, so it adds the same to every genotype's read term, but it still counts in the read count
+genotype made of the site's scored alleles (the mixture skips star and missing alleles), so it
+adds the same to every such genotype's read term, but it still counts in the read count
 $N$ of the depth term and in the site's depth (`DP`).
 
 ### Depth term inputs

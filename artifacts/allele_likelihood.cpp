@@ -2561,7 +2561,9 @@ vector<size_t> GraphAlignedAlleleLikelihoodCalculator::shift_equivalent_classes(
             c = rest[i];
             return true;
         };
-        // Two alleles are joined only if each, followed by the read's path, holds all its bases.
+        // Two alleles whose pieces are identical are joined, even if they are shorter than the
+        // window. Otherwise two alleles are joined only if each, followed by the read's path,
+        // holds every base of the window and they agree on all of them.
         auto agree = [&](const string& x, const string& y) {
             if (x == y) {
                 return true;
