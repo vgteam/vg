@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 234
+plan tests 237
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -249,6 +249,13 @@ vg call x.gbz --read-likelihood --gam sim.gam -z --linkage-weight 0 2>/dev/null 
 grep -v "^#" callrl_nopack_z.vcf > rl_link_default.vcf
 diff -q rl_link_default.vcf rl_link_off.vcf > /dev/null
 is "$?" "1" "the default --linkage-weight changes calls that --linkage-weight 0 leaves alone"
+# --preset illumina calls variants, and its output is that of the options the help lists for it.
+# Two empty outputs would also compare equal, so the preset's output must be non-empty.
+vg call x.gbz --read-likelihood --gam sim.gam -z --preset illumina 2>/dev/null | grep -v "^#" > rl_illumina.vcf
+vg call x.gbz --read-likelihood --gam sim.gam -z --linkage-prior 2 2>/dev/null | grep -v "^#" > rl_illumina_explicit.vcf
+is "$(test -s rl_illumina.vcf && echo nonempty)" "nonempty" "--preset illumina calls variants"
+is $(diff rl_illumina.vcf rl_illumina_explicit.vcf | wc -l | tr -d ' ') "0" "--preset illumina is --linkage-prior 2"
+is $(vg call --help 2>&1 | grep -c "illumina: --linkage-prior 2$") "1" "the help lists the illumina preset's settings"
 vg call x.gbz --read-likelihood --gam sim.gam 2>/dev/null > rl_default.vcf
 is $(grep -c "FORMAT=<ID=PS" rl_default.vcf) "1" "phasing is on by default"
 is $(grep -v "^#" rl_default.vcf | cut -f10 | cut -d: -f1 | grep -c "/") "0" \
@@ -459,7 +466,7 @@ is "$(calls_of nest_off_walks.vcf)" "29:2|1 47:1|2 71:1|2 " \
 
 rm -f x.vg x.gbz x.gbwt sim.gam x.pack call.vcf callg.vcf callz.vcf callg.6 callz.6 \
       callrl_nopack.vcf callrl_nopack_z.vcf rl_autoz_full.vcf rl_autoz.vcf rl_explicit_z.vcf rl_noflag_full.vcf noinput_err.txt \
-      rl_t1.vcf rl_t4.vcf rl_link_off.vcf rl_link_default.vcf \
+      rl_t1.vcf rl_t4.vcf rl_link_off.vcf rl_link_default.vcf rl_illumina.vcf rl_illumina_explicit.vcf \
       rl_default.vcf rl_nopanel.gbz rl_nopanel.vcf rl_nopanel_bad.gbz rl_nopanel_bad.err rl_marks_bad.err \
       rl_nopanel.marks rl_nopanel_marks.vcf \
       rl_nopanel_span.gbz rl_nopanel_span.vcf rl_nopanel_ploidy.bed rl_nopanel_ploidy.vcf \
