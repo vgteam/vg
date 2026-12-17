@@ -204,6 +204,14 @@ struct AssemblyOptions {
     /// default a unit also takes the reads on every node of its sites (`unit_read_nodes`),
     /// whatever walk is called there. Kept for comparing the two; not for use.
     bool walk_reads = false;
+    /// Whether the scaffolder takes a contig at a site only where it lands in the site's flanks,
+    /// and gives each contig to one site of its unit (`ScaffoldOptions::flank_partition`). Off
+    /// only for comparing the two; not for use.
+    bool partition = true;
+    /// Units to be made one, each named as its first site's id made safe for a file name (the
+    /// name of its kept directory): their reads are assembled once, and each of their sites is
+    /// scaffolded apart from those contigs. Test scaffolding for pooling; not for use.
+    vector<vector<string>> pools;
     /// The assembler of each unit's reads.
     shared_ptr<const ReadAssembler> assembler = make_shared<HifiasmAssembler>();
     /// How many times the sample's reads cover the two copies of a diploid region, together. Each
@@ -243,6 +251,9 @@ struct AssemblyCounts {
     /// Contigs of a unit used in none of its alleles offered for proposal, and their bases in a
     /// 31-mer in none of them (see `note_left_out`).
     size_t contigs_left_out = 0;
+    /// Sites scaffolded again without the contigs another site of their unit was given
+    /// (`AssemblyOptions::partition`).
+    size_t partition_rescaffolds = 0;
     size_t left_out_bases = 0;
     /// For each unit, a line on its contigs and whether a read spans the unit.
     vector<string> unit_lines;
@@ -418,6 +429,14 @@ void note_left_out(const string& unit, const vector<ScaffoldContig>& contigs,
 
 /// Return the line that sums up the joins and the contigs left out counted in `counts`.
 string join_summary(const AssemblyCounts& counts);
+
+/// Return the bases `result`'s alleles take from each contig, by the contig's name.
+unordered_map<string, size_t> contig_bases_taken(const ScaffoldResult& result);
+
+/// Given the bases each of a unit's sites takes from each contig (`contig_bases_taken`), return
+/// for each site the contigs, in the order of their names, it takes that another site gets: each
+/// contig serves the site it gives the most bases at, the first of them on a tie.
+vector<vector<string>> contigs_given_elsewhere(const vector<unordered_map<string, size_t>>& taken);
 
 /// Return whether `placed` changes the walk by an insertion or deletion of
 /// `LARGE_INDEL_MIN_LENGTH` bases or more.

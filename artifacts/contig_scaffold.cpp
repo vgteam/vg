@@ -445,13 +445,14 @@ double share_in(const vector<uint64_t>& codes, const vector<uint64_t>& kmers) {
 class Scaffolder {
 public:
     Scaffolder(const array<optional<ScaffoldGuide>, 2>& guides, const vector<ScaffoldContig>& contigs,
-               const vector<ScaffoldBoundPair>& candidates);
+               const vector<ScaffoldBoundPair>& candidates, const ScaffoldOptions& options);
     ScaffoldResult run();
 
 private:
     const array<optional<ScaffoldGuide>, 2>& guides;
     const vector<ScaffoldContig>& contigs;
     const vector<ScaffoldBoundPair>& candidates;
+    const ScaffoldOptions options;
     /// Each strand's guide, its anchors, and those of its flanks alone.
     array<string, 2> joined;
     array<Unique, 2> guide_kmers;
@@ -465,6 +466,7 @@ private:
     vector<array<optional<Unique>, 2>> oriented_unique;
     map<tuple<size_t, bool, int, int64_t, bool>, vector<Anchor>> cut_chains;
     ScaffoldCounters counted;
+    vector<string> flankless;
 
     const string& oriented(size_t contig, bool reverse);
     const Unique& oriented_kmers(size_t contig, bool reverse);
@@ -477,6 +479,7 @@ private:
                                                         int strand, int64_t at, bool left,
                                                         ScaffoldCounters& count) const;
     char out_of_line(const Item& item, bool left, int64_t at, int strand);
+    bool flank_anchored(const Item& item, int strand) const;
     Walk walk(int strand, int64_t start, int64_t end, const vector<const Item*>& items, bool first_pass);
     optional<pair<int64_t, int64_t>> pick_pair(int strand, const Item& item, bool left,
                                                const vector<int64_t>& bounds, optional<size_t> agreeing);
@@ -484,8 +487,8 @@ private:
 };
 
 Scaffolder::Scaffolder(const array<optional<ScaffoldGuide>, 2>& guides, const vector<ScaffoldContig>& contigs,
-                       const vector<ScaffoldBoundPair>& candidates)
-    : guides(guides), contigs(contigs), candidates(candidates), placed(contigs.size()),
+                       const vector<ScaffoldBoundPair>& candidates, const ScaffoldOptions& options)
+    : guides(guides), contigs(contigs), candidates(candidates), options(options), placed(contigs.size()),
       oriented_bases(contigs.size()), oriented_unique(contigs.size()) {
     for (int strand = 0; strand < 2; ++strand) {
         if (guides[strand]) {
@@ -768,6 +771,25 @@ optional<pair<bool, vector<Landing>>> Scaffolder::landings(size_t contig, int st
         return nullopt;
     }
     return make_pair(reverse, std::move(kept));
+}
+
+bool Scaffolder::flank_anchored(const Item& item, int strand) const {
+    // Landings hold at least `SCAFFOLD_MIN_ANCHORS` anchors (`segment_anchors`); only those in
+    // the orientation the contig is taken in count.
+    bool start_flank = false, end_flank = false;
+    for (const Landing& landing : item.landings) {
+        if (!landing.reversed) {
+            start_flank = start_flank || landing.kind == 'L';
+            end_flank = end_flank || landing.kind == 'R';
+        }
+    }
+    // A contig landing in one flank only must end inside the site, or past the other bound by
+    // fewer bases than a landing needs.
+    const int64_t start = site_start[strand], end = site_end[strand];
+    const int64_t landing = SCAFFOLD_KMER + SCAFFOLD_MIN_ANCHORS - 1;
+    return (start_flank && end_flank)
+           || (start_flank && item.projected_end > start && item.projected_end < end + landing)
+           || (end_flank && item.projected_start < end && item.projected_start > start - landing);
 }
 
 optional<Item> Scaffolder::make_item(size_t contig, int strand) {
@@ -1205,7 +1227,16 @@ Walk Scaffolder::walk(int strand, int64_t start, int64_t end, const vector<const
                 }
             }
             // The walk ends at a contig landing in the end flank where one is kept.
-            const bool passes = item.projected_end > end && (!item.end_flank.empty() || !end_flank_from[0]);
+            const bool own_end_flank = std::ranges::any_of(item.landings, [](const Landing& landing) {
+                return landing.kind == 'R' && !landing.reversed;
+            });
+            bool passes = item.projected_end > end && (!item.end_flank.empty() || !end_flank_from[0]);
+            if (options.flank_partition && !passes && own_end_flank) {
+                // A contig landing in the end flank ends the walk at its own cut there: an overlap
+                // join to a later contig, which a duplication can make, does not override it.
+                passes = true;
+                ++count.end_flank_stops;
+            }
             bool cut_inside = false;
             int64_t to = 0;
             int64_t next = 0;
@@ -1448,11 +1479,40 @@ ScaffoldResult Scaffolder::run() {
             }
         }
     }
+    // Each contig's item on each strand it is placed on, made once.
+    vector<array<optional<Item>, 2>> made(contigs.size());
+    vector<array<bool, 2>> tried(contigs.size(), {false, false});
+    auto item_of = [&](size_t c, int strand) -> optional<Item>& {
+        if (!tried[c][strand]) {
+            tried[c][strand] = true;
+            made[c][strand] = make_item(c, strand);
+        }
+        return made[c][strand];
+    };
     vector<size_t> on_guide;
     for (const size_t c : order) {
-        if (placed[c][0] || placed[c][1]) {
-            on_guide.push_back(c);
+        if (!placed[c][0] && !placed[c][1]) {
+            continue;
         }
+        if (options.flank_partition) {
+            // A contig serves a strand only where it lands in the site's flanks there; one that
+            // does on neither is a paralog or of another site, and is left out.
+            for (int strand = 0; strand < 2; ++strand) {
+                if (placed[c][strand]) {
+                    const optional<Item>& item = item_of(c, strand);
+                    if (!item || !flank_anchored(*item, strand)) {
+                        placed[c][strand].reset();
+                    }
+                }
+            }
+            if (!placed[c][0] && !placed[c][1]) {
+                ++counted.flankless_contigs;
+                counted.flankless_bases += contigs[c].bases.size();
+                flankless.push_back(contigs[c].name);
+                continue;
+            }
+        }
+        on_guide.push_back(c);
     }
     // 2. Each placed contig's strand.
     vector<int> strand_of(contigs.size(), 0);
@@ -1539,8 +1599,9 @@ ScaffoldResult Scaffolder::run() {
         }
         for (const size_t c : on_guide) {
             if (strand_of[c] == strand && placed[c][strand]) {
-                if (auto item = make_item(c, strand)) {
+                if (optional<Item>& item = item_of(c, strand)) {
                     items[strand].push_back(std::move(*item));
+                    item.reset();
                 }
             }
         }
@@ -1599,6 +1660,7 @@ ScaffoldResult Scaffolder::run() {
         result.alleles[strand] = std::move(allele);
     }
     result.counters = counted;
+    result.flankless = std::move(flankless);
     return result;
 }
 
@@ -1667,20 +1729,33 @@ size_t bases_left_out(const vector<ScaffoldContig>& contigs, const ScaffoldResul
 
 ScaffoldResult scaffold_alleles(const array<optional<ScaffoldGuide>, 2>& guides,
                                 const vector<ScaffoldContig>& contigs,
-                                const vector<ScaffoldBoundPair>& candidates) {
-    ScaffoldResult result = Scaffolder(guides, contigs, candidates).run();
+                                const vector<ScaffoldBoundPair>& candidates,
+                                const ScaffoldOptions& options) {
+    ScaffoldResult result = Scaffolder(guides, contigs, candidates, options).run();
     if (!guides[0] || !guides[1]) {
         return result;
     }
+    // A contig left out for landing in no flank is not the site's, on either strand: it is not
+    // tried, and its bases do not count as left out.
+    const vector<string> flankless = result.flankless;
+    auto is_flankless = [&](const string& name) {
+        return std::ranges::find(flankless, name) != flankless.end();
+    };
     // A contig that neither allele uses, and that holds bases neither allele has, was given the
     // strand where another contig covers it, by guide evidence that a structural difference
     // between the sample and the panel can make meaningless. Try it on each strand in turn, and
     // keep the try that uses it and leaves fewer of the contigs' bases out of the alleles.
     vector<ScaffoldContig> placed = contigs;
-    size_t left_out = bases_left_out(placed, result);
+    vector<ScaffoldContig> counted;
+    for (const ScaffoldContig& contig : contigs) {
+        if (!is_flankless(contig.name)) {
+            counted.push_back(contig);
+        }
+    }
+    size_t left_out = bases_left_out(counted, result);
     for (size_t i = 0; i < placed.size(); ++i) {
         const ScaffoldContig& contig = placed[i];
-        if (contig.strand || uses_contig(result.alleles[0], contig.name)
+        if (contig.strand || is_flankless(contig.name) || uses_contig(result.alleles[0], contig.name)
             || uses_contig(result.alleles[1], contig.name)) {
             continue;
         }
@@ -1694,11 +1769,17 @@ ScaffoldResult scaffold_alleles(const array<optional<ScaffoldGuide>, 2>& guides,
         for (int strand = 0; strand < 2; ++strand) {
             vector<ScaffoldContig> tried = placed;
             tried[i].strand = strand;
-            ScaffoldResult retry = Scaffolder(guides, tried, candidates).run();
+            ScaffoldResult retry = Scaffolder(guides, tried, candidates, options).run();
             if (!uses_contig(retry.alleles[strand], contig.name)) {
                 continue;
             }
-            const size_t retry_left_out = bases_left_out(tried, retry);
+            vector<ScaffoldContig> tried_counted;
+            for (const ScaffoldContig& one : tried) {
+                if (!is_flankless(one.name)) {
+                    tried_counted.push_back(one);
+                }
+            }
+            const size_t retry_left_out = bases_left_out(tried_counted, retry);
             if (retry_left_out < left_out) {
                 placed = std::move(tried);
                 result = std::move(retry);

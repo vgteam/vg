@@ -779,6 +779,10 @@ constexpr int OPT_ASSEMBLE_CHAIN_PREDECESSORS = 1143;
 constexpr int OPT_ASSEMBLE_NO_REALIGN = 1144;
 // Not in the help: for comparing read selection only.
 constexpr int OPT_ASSEMBLE_WALK_READS = 1145;
+// Not in the help: for comparing the scaffolder's rules only.
+constexpr int OPT_ASSEMBLE_NO_PARTITION = 1146;
+// Not in the help: test scaffolding for pooling units.
+constexpr int OPT_ASSEMBLE_POOL = 1147;
 constexpr int OPT_GRAPH_OUT = 1134;
 constexpr int OPT_GAF_OUT = 1135;
 constexpr int OPT_GRAPH_OUT_SPLIT = 1136;
@@ -950,6 +954,8 @@ static map<string, OptionGroup> call_option_groups() {
              OPT_ASSEMBLE_CHAIN_PREDECESSORS},
             {"assemble-no-realign", no_argument, nullptr, OPT_ASSEMBLE_NO_REALIGN},
             {"assemble-walk-reads", no_argument, nullptr, OPT_ASSEMBLE_WALK_READS},
+            {"assemble-no-partition", no_argument, nullptr, OPT_ASSEMBLE_NO_PARTITION},
+            {"assemble-pool", required_argument, nullptr, OPT_ASSEMBLE_POOL},
         }}},
         // Re-genotyping needs read phasing, so it is off without it, even where a preset turned it
         // on.
@@ -1184,6 +1190,22 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
     case OPT_ASSEMBLE_WALK_READS:
         opts.assembly.walk_reads = true;
         break;
+    case OPT_ASSEMBLE_NO_PARTITION:
+        opts.assembly.partition = false;
+        break;
+    case OPT_ASSEMBLE_POOL: {
+        // Units named as their first site's id made safe for a file name, as in the kept
+        // directory, separated by commas.
+        vector<string> named;
+        std::stringstream listed(optarg);
+        for (string name; std::getline(listed, name, ',');) {
+            if (!name.empty()) {
+                named.push_back(name);
+            }
+        }
+        opts.assembly.pools.push_back(std::move(named));
+        break;
+    }
     case OPT_BOTTOM_UP:
         opts.bottom_up = true;
         break;

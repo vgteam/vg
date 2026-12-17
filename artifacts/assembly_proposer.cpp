@@ -145,6 +145,9 @@ struct AssemblyProposer::Unit {
     vector<size_t> top_members;
     /// The run of a unit of several sites, where they can be one site.
     unique_ptr<Span> span;
+    /// Whether the unit was made of several by `AssemblyOptions::pools`: its sites are never made
+    /// one site.
+    bool pooled = false;
     /// Its report line on its reads, under `AssemblyOptions::report`, written once all units'
     /// reads are.
     string report;
@@ -600,6 +603,9 @@ static void add_counters(ScaffoldCounters& into, const ScaffoldCounters& more) {
     into.fold_backs += more.fold_backs;
     into.skipped_bridges += more.skipped_bridges;
     into.skipped_bridge_bases += more.skipped_bridge_bases;
+    into.flankless_contigs += more.flankless_contigs;
+    into.flankless_bases += more.flankless_bases;
+    into.end_flank_stops += more.end_flank_stops;
     into.no_anchor += more.no_anchor;
     into.min_anchors += more.min_anchors;
     into.jump += more.jump;
@@ -618,6 +624,7 @@ AssemblyCounts& AssemblyCounts::operator+=(const AssemblyCounts& other) {
     fill_joins += other.fill_joins;
     fill_bases += other.fill_bases;
     contigs_left_out += other.contigs_left_out;
+    partition_rescaffolds += other.partition_rescaffolds;
     left_out_bases += other.left_out_bases;
     unit_lines.insert(unit_lines.end(), other.unit_lines.begin(), other.unit_lines.end());
     alleles += other.alleles;
@@ -746,7 +753,8 @@ string join_summary(const AssemblyCounts& counts) {
            + std::to_string(counts.fill_joins) + " fill with " + std::to_string(counts.fill_bases)
            + " fill bases; " + std::to_string(counts.contigs_left_out)
            + " contigs left out, with " + std::to_string(counts.left_out_bases)
-           + " bases not in either allele";
+           + " bases not in either allele; " + std::to_string(counts.partition_rescaffolds)
+           + " sites scaffolded again without contigs given to another site";
 }
 
 bool has_large_change(const Placement& placed) {
@@ -933,6 +941,8 @@ AssemblyProposer::Selection::Selection(Selection&&) noexcept = default;
 AssemblyProposer::Selection& AssemblyProposer::Selection::operator=(Selection&&) noexcept = default;
 AssemblyProposer::Selection::~Selection() = default;
 
+static string file_safe(const string& name);
+
 AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
                                                      const AlleleSplicer& splicer,
                                                      const vector<StagedSite*>& top_level,
@@ -1041,6 +1051,33 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
             reacher = k;
         }
     }
+    // The units `AssemblyOptions::pools` names are made one, as named by their first sites.
+    vector<size_t> pooled_sites;
+    for (const vector<string>& pool : options.pools) {
+        optional<size_t> joined;
+        for (const string& name : pool) {
+            optional<size_t> found;
+            for (size_t k = 0; k < selected.size(); ++k) {
+                if (root(k) == k && file_safe(sites[selected[k]]->id) == name) {
+                    found = k;
+                }
+            }
+            if (!found) {
+                cerr << "[vg call] assembly: no unit " << name << " to pool" << endl;
+                continue;
+            }
+            if (joined && root(*joined) != root(*found)) {
+                const size_t a = root(*joined), b = root(*found);
+                unit_of[std::max(a, b)] = std::min(a, b);
+            }
+            joined = root(*found);
+            pooled_sites.push_back(*found);
+        }
+    }
+    vector<char> pooled(selected.size(), 0);
+    for (const size_t k : pooled_sites) {
+        pooled[root(k)] = 1;
+    }
     map<size_t, Unit>& units = selection.held->units;
     unordered_map<const StagedSite*, size_t> top_index;
     for (size_t t = 0; t < top_level.size(); ++t) {
@@ -1048,6 +1085,7 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
     }
     for (size_t k = 0; k < selected.size(); ++k) {
         Unit& unit = units[root(k)];
+        unit.pooled = pooled[root(k)];
         unit.members.push_back(selected[k]);
         unit.top_members.push_back(top_index.at(sites[selected[k]]));
         unit.windows.push_back(std::move(windows[k]));
@@ -1178,7 +1216,7 @@ void AssemblyProposer::find_spans(const Parts& parts, const AlleleSplicer& splic
     // refused is counted afterwards, in the order of the units.
     vector<Unit*> several;
     for (auto& [first, unit] : selected.units) {
-        if (unit.members.size() > 1) {
+        if (unit.members.size() > 1 && !unit.pooled) {
             several.push_back(&unit);
         }
     }
@@ -2233,7 +2271,8 @@ AssemblyProposer::Scaffolding AssemblyProposer::scaffold(const Parts& parts,
         }
     }
     std::ranges::sort(done.pairs);
-    done.result = scaffold_alleles(guides, contigs, done.pairs);
+    done.result = scaffold_alleles(guides, contigs, done.pairs,
+                                   ScaffoldOptions{.flank_partition = options.partition});
     return done;
 }
 
@@ -2457,6 +2496,44 @@ unique_ptr<AssemblyProposer::Span> AssemblyProposer::grow(
     return nullptr;
 }
 
+unordered_map<string, size_t> contig_bases_taken(const ScaffoldResult& result) {
+    unordered_map<string, size_t> taken;
+    for (const optional<ScaffoldedAllele>& allele : result.alleles) {
+        if (!allele) {
+            continue;
+        }
+        for (const ScaffoldInterval& piece : allele->provenance) {
+            // The source is the contig's name with its orientation, `+` or `-`.
+            if (piece.from_contig && piece.to > piece.from && !piece.source.empty()) {
+                taken[piece.source.substr(0, piece.source.size() - 1)] += piece.to - piece.from;
+            }
+        }
+    }
+    return taken;
+}
+
+vector<vector<string>> contigs_given_elsewhere(const vector<unordered_map<string, size_t>>& taken) {
+    vector<vector<string>> elsewhere(taken.size());
+    // Each contig's site with the most bases from it, the first of them on a tie.
+    map<string, size_t> owner;
+    for (size_t k = 0; k < taken.size(); ++k) {
+        for (const auto& [name, bases] : taken[k]) {
+            const auto [at, first] = owner.try_emplace(name, k);
+            if (!first && bases > taken[at->second].at(name)) {
+                at->second = k;
+            }
+        }
+    }
+    for (size_t k = 0; k < taken.size(); ++k) {
+        for (const auto& [name, site] : owner) {
+            if (site != k && taken[k].contains(name)) {
+                elsewhere[k].push_back(name);
+            }
+        }
+    }
+    return elsewhere;
+}
+
 void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
                               const Selected& selected, vector<SiteProposals>& proposed,
                               const function<void(SiteProposals&)>& build, AssemblyCounts& counts,
@@ -2497,7 +2574,8 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
             sites[unit.members.front()]->id + " " + std::to_string(unit.members.size())
             + " sites: " + std::to_string(contigs.size()) + " haplotype contigs; "
             + (unit.spanned ? "a read spans the unit" : "no read spans the unit")
-            + (unit.unseparated ? "; strands not separable, assembled together" : ""));
+            + (unit.unseparated ? "; strands not separable, assembled together" : "")
+            + (unit.pooled ? "; pooled" : ""));
     }
     // A site or run is counted where its scaffold is used, once, as first scaffolded (the bound
     // moves a growth tries): a unit's sites only where its run is not made one site.
@@ -2513,6 +2591,45 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
     };
     for (size_t k = 0; k < unit.members.size(); ++k) {
         add(sites[unit.members[k]]->id, {unit.top_members[k]}, unit.windows[k]);
+    }
+    // The contigs each site is scaffolded from: all the unit's, but under
+    // `AssemblyOptions::partition` each contig serves one site, the one it gives the most bases
+    // at; a site that took a contig another site gets is scaffolded again without it, until no
+    // contig is taken at two sites.
+    vector<vector<ScaffoldContig>> site_contigs(unit.members.size(), contigs);
+    if (ran && options.partition && unit.members.size() > 1) {
+        vector<unordered_set<string>> barred(unit.members.size());
+        for (size_t round = 0; round < unit.members.size(); ++round) {
+            vector<unordered_map<string, size_t>> given;
+            for (size_t k = 0; k < unit.members.size(); ++k) {
+                given.push_back(contig_bases_taken(done[k].result));
+            }
+            const vector<vector<string>> elsewhere = contigs_given_elsewhere(given);
+            vector<bool> again(unit.members.size(), false);
+            for (size_t k = 0; k < elsewhere.size(); ++k) {
+                for (const string& name : elsewhere[k]) {
+                    barred[k].insert(name);
+                    again[k] = true;
+                }
+            }
+            if (std::ranges::none_of(again, [](bool one) { return one; })) {
+                break;
+            }
+            for (size_t k = 0; k < unit.members.size(); ++k) {
+                if (!again[k]) {
+                    continue;
+                }
+                ++counts.partition_rescaffolds;
+                site_contigs[k].clear();
+                for (const ScaffoldContig& contig : contigs) {
+                    if (!barred[k].contains(contig.name)) {
+                        site_contigs[k].push_back(contig);
+                    }
+                }
+                done[k] = scaffold(parts, selected, site_contigs[k], sites[unit.members[k]]->id,
+                                   {unit.top_members[k]}, unit.windows[k]);
+            }
+        }
     }
     if (unit.span) {
         add(unit.span->label, unit.span->run.members, unit.span->windows);
@@ -2564,7 +2681,7 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
     for (size_t k = 0; k < unit.members.size() && !run_made; ++k) {
         const StagedSite& site = *sites[unit.members[k]];
         count_used(done[k].candidates_stopped, done[k].result.counters);
-        if (grow(parts, unit, selected, contigs, done[k], unit.windows[k], unit.windows[k],
+        if (grow(parts, unit, selected, site_contigs[k], done[k], unit.windows[k], unit.windows[k],
                  {&unit.windows[k]}, proposed, build, counts, report, run_tasks)) {
             continue;
         }

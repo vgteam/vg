@@ -111,6 +111,12 @@ struct ScaffoldCounters {
     /// they covered.
     size_t skipped_bridges = 0;
     size_t skipped_bridge_bases = 0;
+    /// Under `ScaffoldOptions::flank_partition`: contigs placed on a guide but landing in no flank
+    /// of the site as a contig serving it must, left out, and their bases; and walks ended at a
+    /// contig's own end flank cut where a later contig would have joined it.
+    size_t flankless_contigs = 0;
+    size_t flankless_bases = 0;
+    size_t end_flank_stops = 0;
     /// The limits of the scaffolder that fired (see `limit_counts.hpp`): contigs with no 31-mer
     /// anchor on any guide they may serve, and their bases; chain pieces and landing pieces set
     /// aside for fewer than `SCAFFOLD_MIN_ANCHORS` anchors, and the contig bases they span; chains
@@ -126,12 +132,27 @@ struct ScaffoldCounters {
     LimitCount band;
 };
 
+/// How the scaffolder takes contigs.
+struct ScaffoldOptions {
+    /// Whether a contig serves a site only where it lands in the site's flanks: in both, or in
+    /// one with its other end projected inside the site (or past the other bound by fewer than
+    /// `SCAFFOLD_KMER + SCAFFOLD_MIN_ANCHORS - 1` bases, too few to land). A flank landing is a run of at least
+    /// `SCAFFOLD_MIN_ANCHORS` co-linear 31-mer anchors unique in the flank and in the contig, in
+    /// the orientation the contig is taken in. A contig landing only inside the site, or nowhere,
+    /// is left out. A walk then ends at the first contig with an end flank landing, at its own
+    /// cut, which no overlap join to a later contig overrides.
+    bool flank_partition = true;
+};
+
 /// The alleles of a site's strands, where its bounds moved, and what was counted.
 struct ScaffoldResult {
     array<optional<ScaffoldedAllele>, 2> alleles;
     /// The move of the start bound and of the end bound, where one was made.
     array<optional<ScaffoldBoundMove>, 2> moves;
     ScaffoldCounters counters;
+    /// Under `ScaffoldOptions::flank_partition`, the names of the contigs placed on a guide that
+    /// landed in no flank, left out.
+    vector<string> flankless;
 };
 
 /**
@@ -240,7 +261,8 @@ struct ScaffoldResult {
  */
 ScaffoldResult scaffold_alleles(const array<optional<ScaffoldGuide>, 2>& guides,
                                 const vector<ScaffoldContig>& contigs,
-                                const vector<ScaffoldBoundPair>& candidates);
+                                const vector<ScaffoldBoundPair>& candidates,
+                                const ScaffoldOptions& options = {});
 
 /**
  * Return how many bases of `bases` lie in a 31-mer of it that is in none of `alleles`, in either

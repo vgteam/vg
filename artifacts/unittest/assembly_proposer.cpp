@@ -636,7 +636,8 @@ TEST_CASE("A contig no allele of its unit uses is logged with its bases not in e
         REQUIRE(counts.fill_joins == 1);
         REQUIRE(join_summary(counts)
                 == "[vg call] assembly: joins: 1 abut, 1 fill with 12 fill bases; 2 contigs left"
-                   " out, with 70 bases not in either allele");
+                   " out, with 70 bases not in either allele; 0 sites scaffolded again without"
+                   " contigs given to another site");
     }
 }
 
@@ -977,5 +978,33 @@ TEST_CASE("A hifiasm run is well under way once its log says its first round of 
     temp_file::remove(directory);
 }
 
+
+TEST_CASE("By the flank partition each contig serves the one site of its unit it gives the most bases at",
+          "[assembly_proposer][partition]") {
+    SECTION("The bases a site takes from each contig are counted from its alleles' pieces") {
+        ScaffoldResult result;
+        ScaffoldedAllele first;
+        first.provenance = {{0, 100, true, "c+", 0, 100}, {100, 150, false, "called", 0, 50},
+                            {150, 170, true, "d-", 5, 25}};
+        ScaffoldedAllele second;
+        second.provenance = {{0, 30, true, "c-", 0, 30}};
+        result.alleles = {first, second};
+        const unordered_map<string, size_t> taken = contig_bases_taken(result);
+        REQUIRE(taken.size() == 2);
+        REQUIRE(taken.at("c") == 130);
+        REQUIRE(taken.at("d") == 20);
+    }
+    SECTION("A contig taken at two sites stays at the one with more of its bases") {
+        const vector<vector<string>> elsewhere =
+            contigs_given_elsewhere({{{"a", 100}, {"b", 50}}, {{"a", 200}, {"c", 10}}, {{"b", 40}}});
+        REQUIRE(elsewhere == vector<vector<string>>{{"a"}, {}, {"b"}});
+    }
+    SECTION("On a tie the first site keeps it") {
+        REQUIRE(contigs_given_elsewhere({{{"x", 5}}, {{"x", 5}}}) == vector<vector<string>>{{}, {"x"}});
+    }
+    SECTION("A contig taken at one site only stays there") {
+        REQUIRE(contigs_given_elsewhere({{{"x", 5}}, {{"y", 7}}}) == vector<vector<string>>{{}, {}});
+    }
+}
 }
 }
