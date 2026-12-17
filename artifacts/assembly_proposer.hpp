@@ -705,6 +705,16 @@ private:
                                       const vector<size_t>& selected,
                                       const vector<array<optional<Window>, 2>>& windows,
                                       const function<size_t(size_t)>& root) const;
+
+    /// Join the units that are to be pooled, with `join`, where `root` gives each selected
+    /// site's unit. These are the units the reads' secondary records link (`link_units`), under
+    /// `AssemblyOptions::auto_pool`, and the units `AssemblyOptions::pools` names. Return the
+    /// sites, as indices in `selected`, whose units were pooled.
+    vector<size_t> pool_together(const Parts& parts, const vector<StagedSite*>& sites,
+                                 const vector<size_t>& selected,
+                                 const vector<array<optional<Window>, 2>>& windows,
+                                 const function<size_t(size_t)>& root,
+                                 const function<void(size_t, size_t)>& join) const;
     /// The crew of worker threads that runs the jobs of one call of `propose()`.
     class Crew;
 

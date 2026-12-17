@@ -947,7 +947,7 @@ static string file_safe(const string& name);
 /// Return the index in `selected` of the first site of the unit named `name` (its first site's id
 /// made safe for a file name), where `root` gives each selected site's unit, or nothing where no
 /// unit has that name. Where two units have the name, return the later one.
-static optional<size_t> unit_named(const string& name, const vector<StagedSite*>& sites,
+static optional<size_t> unit_named(std::string_view name, const vector<StagedSite*>& sites,
                                    const vector<size_t>& selected,
                                    const function<size_t(size_t)>& root) {
     optional<size_t> found;
@@ -1075,32 +1075,7 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
             reacher = k;
         }
     }
-    vector<size_t> pooled_sites;
-    if (options.auto_pool) {
-        // The units the reads' secondary records link are made one (`link_units`).
-        for (const vector<size_t>& pool : link_units(parts, sites, selected, windows, root)) {
-            for (const size_t k : pool) {
-                join(pool.front(), k);
-                pooled_sites.push_back(k);
-            }
-        }
-    }
-    // The units `AssemblyOptions::pools` names are made one, as named by their first sites.
-    for (const vector<string>& pool : options.pools) {
-        optional<size_t> joined;
-        for (const string& name : pool) {
-            const optional<size_t> found = unit_named(name, sites, selected, root);
-            if (!found.has_value()) {
-                cerr << "[vg call] assembly: no unit " << name << " to pool" << endl;
-                continue;
-            }
-            if (joined.has_value()) {
-                join(*joined, *found);
-            }
-            joined = root(*found);
-            pooled_sites.push_back(*found);
-        }
-    }
+    const vector<size_t> pooled_sites = pool_together(parts, sites, selected, windows, root, join);
     vector<char> pooled(selected.size(), 0);
     for (const size_t k : pooled_sites) {
         pooled[root(k)] = 1;
@@ -2009,6 +1984,49 @@ static map<pair<size_t, size_t>, size_t> count_links(const vector<unordered_set<
     return links;
 }
 
+/// Return the names of the units of `pool`, indices in `units`, separated by commas.
+static string unit_names(const vector<size_t>& pool, const vector<PoolUnit>& units) {
+    string names;
+    for (const size_t u : pool) {
+        names += (names.empty() ? "" : ", ") + units[u].name;
+    }
+    return names;
+}
+
+vector<size_t> AssemblyProposer::pool_together(const Parts& parts, const vector<StagedSite*>& sites,
+                                               const vector<size_t>& selected,
+                                               const vector<array<optional<Window>, 2>>& windows,
+                                               const function<size_t(size_t)>& root,
+                                               const function<void(size_t, size_t)>& join) const {
+    vector<size_t> pooled_sites;
+    if (options.auto_pool) {
+        // The units the reads' secondary records link are made one (`link_units`).
+        for (const vector<size_t>& pool : link_units(parts, sites, selected, windows, root)) {
+            for (const size_t k : pool) {
+                join(pool.front(), k);
+                pooled_sites.push_back(k);
+            }
+        }
+    }
+    // The units `AssemblyOptions::pools` names are made one, as named by their first sites.
+    for (const vector<string>& pool : options.pools) {
+        optional<size_t> joined;
+        for (const string& name : pool) {
+            const optional<size_t> found = unit_named(name, sites, selected, root);
+            if (!found.has_value()) {
+                cerr << "[vg call] assembly: no unit " << name << " to pool" << endl;
+                continue;
+            }
+            if (joined.has_value()) {
+                join(*joined, *found);
+            }
+            joined = root(*found);
+            pooled_sites.push_back(*found);
+        }
+    }
+    return pooled_sites;
+}
+
 vector<vector<size_t>> AssemblyProposer::link_units(const Parts& parts, const vector<StagedSite*>& sites,
                                                   const vector<size_t>& selected,
                                                   const vector<array<optional<Window>, 2>>& windows,
@@ -2088,11 +2106,8 @@ vector<vector<size_t>> AssemblyProposer::link_units(const Parts& parts, const ve
             ks.push_back(firsts[u]);
         }
         if (options.report) {
-            string names;
-            for (const size_t u : pool) {
-                names += (names.empty() ? "" : ", ") + described[u].name;
-            }
-            cerr << "[vg call] assembly: pooled by their reads' secondary records: " << names << endl;
+            cerr << "[vg call] assembly: pooled by their reads' secondary records: "
+                 << unit_names(pool, described) << endl;
         }
         out.push_back(std::move(ks));
     }
