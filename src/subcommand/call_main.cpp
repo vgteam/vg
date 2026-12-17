@@ -417,7 +417,11 @@ void help_call(char** argv) {
          << "                            reads under --assemble-per-strand) gets none, as" << endl
          << "                            hifiasm would then drop the k-mers of its repeats;" << endl
          << "                            0 gives no genome size; give X where a call's" << endl
-         << "                            snarls are few or all in one repeat [the median" << endl
+         << "                            snarls are few or all in one repeat; X > 0 also" << endl
+         << "                            lowers the K of --off-panel-bar and" << endl
+         << "                            --off-panel-indels to the larger of 3 (the" << endl
+         << "                            candidate floor) and F x X rounded up, where that" << endl
+         << "                            is below K [for assembly, the median" << endl
          << "                            read depth (DP) of the top-level snarls called at" << endl
          << "                            two copies, off-panel variants left out; none" << endl
          << "                            where fewer than "
@@ -476,12 +480,13 @@ void help_call(char** argv) {
          << "      --off-panel-bar B     call a candidate whose ALT is on >= K fragments" << endl
          << "                            and a fraction >= F of them, at GQ >= G and a" << endl
          << "                            depth ratio (DR) <= D (D 0: no limit), with B" << endl
-         << "                            given as K,F,G[,D] [7,0.25,0,3]" << endl
+         << "                            given as K,F,G[,D]; --base-coverage can lower K" << endl
+         << "                            [7,0.25,0,3]" << endl
          << "      --off-panel-indels B  call an indel candidate whose ALT is on >= K" << endl
          << "                            fragments and a fraction >= F of them, unless its" << endl
          << "                            tract starts with a run of >= H of one base (H 0:" << endl
-         << "                            no limit; 1: no indels), with B given as K,F,H" << endl
-         << "                            [7,0.25,0]" << endl
+         << "                            no limit; 1: no indels), with B given as K,F,H;" << endl
+         << "                            --base-coverage can lower K [7,0.25,0]" << endl
          << "  read-based phasing (reliable heterozygous sites are joined into a phase" << endl
          << "  chain by the reads they share; other sites are phased from the chain):" << endl
          << "      --read-phasing        phase heterozygous sites with the reads that span" << endl
@@ -898,6 +903,7 @@ static map<string, OptionGroup> call_option_groups() {
             {"gaf-base", required_argument, nullptr, OPT_GAF_BASE},
             {"gaf-base-binary", required_argument, nullptr, OPT_GAF_BASE_BINARY},
             {"read-window", required_argument, nullptr, OPT_READ_WINDOW},
+            {"base-coverage", required_argument, nullptr, OPT_BASE_COVERAGE},
         }}},
         {"off-panel variant calling", {"--off-panel", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.off_panel; }, {
@@ -945,7 +951,6 @@ static map<string, OptionGroup> call_option_groups() {
          [](const CallOptions& opts) { return opts.assembly.enabled; }, {
             {"assemble-keep", required_argument, nullptr, OPT_ASSEMBLE_KEEP},
             {"assemble-per-strand", no_argument, nullptr, OPT_ASSEMBLE_PER_STRAND},
-            {"base-coverage", required_argument, nullptr, OPT_BASE_COVERAGE},
             {"assemble-chain-predecessors", required_argument, nullptr, OPT_ASSEMBLE_CHAIN_PREDECESSORS},
             {"assemble-no-realign", no_argument, nullptr, OPT_ASSEMBLE_NO_REALIGN},
         }}},
@@ -3221,6 +3226,10 @@ int main_call(int argc, char** argv) {
             if (opts.off_panel) {
                 // The reads are counted as they are fetched, from the first site on.
                 EditCountParams count_params;
+                if (opts.assembly.coverage > 0) {
+                    opts.off_panel_bar.scale_to_coverage(opts.assembly.coverage,
+                                                         count_params.min_fragments);
+                }
                 count_params.bar = &opts.off_panel_bar;
                 genotyper.read_source->count_edits(loaded.graph, count_params);
                 multipass_settings.off_panel_reads = genotyper.read_source.get();

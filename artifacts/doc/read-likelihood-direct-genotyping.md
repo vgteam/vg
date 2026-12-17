@@ -496,6 +496,12 @@ sees every read on the called reference paths: after the direct pass, an indexed
 each range of those paths that no site fetched and counts its off-panel candidates, as the
 in-memory source counts them from all its reads.
 
+An off-panel candidate becomes a site when its ALT is on at least K fragments and on a share of at
+least F of the fragments covering it (`--off-panel-bar`, and `--off-panel-indels` for indels).
+Given `--base-coverage X`, the sample's read coverage of a diploid region, K becomes the larger of
+the candidate floor (3 fragments) and F × X rounded up, where that is below K, so that the bar asks
+no more of an ALT than the reads at that coverage can give it.
+
 A read whose alignment crosses the site against the direction of the alleles is reverse-complemented
 before it is scored. We decide the direction by a vote over the read's visits to the nodes that the
 alleles visit, leaving out any node that two alleles visit in opposite orientations. The read is
