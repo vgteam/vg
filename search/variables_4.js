@@ -107,7 +107,7 @@ var searchData=
   ['default_5fsequence_5fquality_13847',['default_sequence_quality',['../classvg_1_1Genotyper.html#a3c40092b41694cacc7e531bf7f9fb8aa',1,'vg::Genotyper']]],
   ['default_5fset_5frefpos_13848',['default_set_refpos',['../classvg_1_1MinimizerMapper.html#a130e242a6647d32605daa663b0d96998',1,'vg::MinimizerMapper']]],
   ['default_5fshow_5fwork_13849',['default_show_work',['../classvg_1_1MinimizerMapper.html#a5b420aef79b283dfe483246b135aa2e1',1,'vg::MinimizerMapper']]],
-  ['default_5fsnarl_5flimit_13850',['DEFAULT_SNARL_LIMIT',['../index__main_8cpp.html#a62503cf4a64243ea93f1d2cfb06773ea',1,'index_main.cpp']]],
+  ['default_5fsnarl_5flimit_13850',['DEFAULT_SNARL_LIMIT',['../namespacevg.html#a10ab4991d51f132cc81a3ff0c498f184',1,'vg']]],
   ['default_5fsnarls_5fmax_5fnodes_13851',['DEFAULT_SNARLS_MAX_NODES',['../snarls__main_8cpp.html#ad2337566fc11987f9537335e18c33121',1,'snarls_main.cpp']]],
   ['default_5fsoftclip_5fpenalty_13852',['default_softclip_penalty',['../classvg_1_1MinimizerMapper.html#a6b74310e8a652311091942ab5ab6085a',1,'vg::MinimizerMapper']]],
   ['default_5fsubgraph_5flimit_13853',['DEFAULT_SUBGRAPH_LIMIT',['../classvg_1_1Surjector.html#ac78645d41b2dfd88bece81c86a5b7090',1,'vg::Surjector']]],

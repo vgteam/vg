@@ -3188,6 +3188,8 @@ Variables</h2></td></tr>
 <tr class="separator:ab48cab2d38ecd85a545f20d5dcfac4f1"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aa9c9573184fc9275ea2b23866e4275b5"><td class="memItemLeft" align="right" valign="top">const string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#aa9c9573184fc9275ea2b23866e4275b5">context</a> = &quot;IndexRegistry&quot;</td></tr>
 <tr class="separator:aa9c9573184fc9275ea2b23866e4275b5"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a10ab4991d51f132cc81a3ff0c498f184"><td class="memItemLeft" align="right" valign="top">constexpr size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a10ab4991d51f132cc81a3ff0c498f184">DEFAULT_SNARL_LIMIT</a> = 500</td></tr>
+<tr class="separator:a10ab4991d51f132cc81a3ff0c498f184"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a466eef41b2208daa1c649e71022cdc44"><td class="memItemLeft" align="right" valign="top">const std::string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a466eef41b2208daa1c649e71022cdc44">whitespace</a> = &quot; \t\n\v\f\r&quot;</td></tr>
 <tr class="separator:a466eef41b2208daa1c649e71022cdc44"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
@@ -11249,7 +11251,7 @@ template&lt;class RandomIt &gt; </div>
           <td class="paramkey"></td>
           <td></td>
           <td class="paramtype">size_t&#160;</td>
-          <td class="paramname"><em>size_limit</em> = <code>50000</code>, </td>
+          <td class="paramname"><em>size_limit</em> = <code><a class="el" href="namespacevg.html#a10ab4991d51f132cc81a3ff0c498f184">DEFAULT_SNARL_LIMIT</a></code>, </td>
         </tr>
         <tr>
           <td class="paramkey"></td>
@@ -11302,7 +11304,7 @@ template&lt;class RandomIt &gt; </div>
           <td class="paramkey"></td>
           <td></td>
           <td class="paramtype">size_t&#160;</td>
-          <td class="paramname"><em>size_limit</em> = <code>50000</code>, </td>
+          <td class="paramname"><em>size_limit</em> = <code><a class="el" href="namespacevg.html#a10ab4991d51f132cc81a3ff0c498f184">DEFAULT_SNARL_LIMIT</a></code>, </td>
         </tr>
         <tr>
           <td class="paramkey"></td>
@@ -33198,6 +33200,32 @@ template&lt;class StringLike &gt; </div>
         </tr>
       </table>
 </div><div class="memdoc">
+
+</div>
+</div>
+<a id="a10ab4991d51f132cc81a3ff0c498f184"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a10ab4991d51f132cc81a3ff0c498f184">&#9670;&nbsp;</a></span>DEFAULT_SNARL_LIMIT</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">constexpr size_t vg::DEFAULT_SNARL_LIMIT = 500</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">constexpr</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p><a class="el" href="structvg_1_1Snarl.html" title="Describes a subgraph that is connected to the rest of the graph by two nodes.">Snarl</a> size limit: number of children at which we switch over from dense distance matrices to hub labeling.</p>
+<p>This gives OK build speed and diminishing returns for index size according to "Hub labeling makes exact distance calculation practical for large human
+pangenome graphs": <a href="https://doi.org/10.64898/2026.11.05.764665">https://doi.org/10.64898/2026.11.05.764665</a> <br  />
+ </p>
 
 </div>
 </div>
