@@ -633,16 +633,23 @@ path, they hold fewer bases than the window; otherwise an allele that with the r
 fewer bases than the window is told apart from every other allele on that side.
 
 Where the mapper starts a soft clip is its free choice, so a read whose alignment ends in a soft
-clip on the side of a comparison is placed by its aligned bases alone. Let two alleles, each
-followed by the read's path, first differ at base $i$ of the comparison, and let $d$ be the
-difference of their lengths past the bound. The read cannot tell them apart if its aligned bases
-past the bound, counted in graph bases, end no more than $d$ bases after $i$, and every aligned
-base from $i$ on repeats the base $d$ before it: under the other allele the clip would start at
-$i$ and the read's aligned bases would be placed the same way. The repeat condition keeps apart
-alleles whose extra bases are an insertion's own sequence rather than tandem copies of what
-precedes it. Equal-length alleles ($d = 0$) are joined this way only if they first differ inside
-the clip, at or past the end of the aligned bases. The rule applies on each side separately, to
-the end of the read's alignment that the comparison runs towards.
+clip on the side of a comparison is placed by its aligned bases alone. The clip is read from the
+end of the read's whole alignment, which may lie on a node beyond the site: an edit there that adds
+read bases without covering graph bases is a clip. vg writes a terminal insertion as it writes a
+soft clip, so a terminal insertion counts as a clip. Let two alleles, each followed by the read's
+path, first differ at base $i$ of the comparison, and let $d$ be the difference of their lengths
+past the bound. The read cannot tell them apart if three things hold: its aligned bases past the
+bound, counted in graph bases, end no more than $d$ bases after $i$; the graph bases its alignment
+covers there spell one of the two alleles followed by the read's path, so that the read follows
+that allele; and every covered base from $i$ on repeats the covered base $d$ before it. Under the
+other allele the clip would then start at $i$ and the read's aligned bases would be placed the
+same way. The repeat condition keeps apart alleles whose extra bases are an insertion's own
+sequence rather than tandem copies of what precedes it, and keeps a read that follows the shorter
+allele into the flank past it apart from the longer allele. Two alleles neither of which the read
+follows are not joined this way; they may still fall into one class through the allele the read
+follows. Equal-length alleles ($d = 0$) are joined this way only if they first differ inside the
+clip, at or past the end of the aligned bases. The rule applies on each side separately, to the
+end of the read's alignment that the comparison runs towards.
 
 With $C_r(a)$ the class of allele $a$ for read $r$, the read's score against $a$ is the best of
 its scores against the class:

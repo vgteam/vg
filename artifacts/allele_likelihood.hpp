@@ -1051,8 +1051,14 @@ protected:
      * Where a read's alignment ends in a soft clip on the side of the comparison, the clip could
      * start elsewhere under another allele, so two alleles that first differ at base i of the
      * comparison are still joined if the read's aligned bases there, counted in graph bases, end
-     * no more than the alleles' length difference d after i, and each aligned base from i on
-     * repeats the base d before it. A difference inside the clip tells no alleles apart.
+     * no more than the alleles' length difference d after i, the graph bases the alignment
+     * covers there spell one of the two alleles followed by the read's path, and each covered
+     * base from i on repeats the covered base d before it. Two alleles neither of which the read
+     * follows are not joined this way, but may meet through the allele it follows. A difference
+     * inside the clip tells no alleles apart. The clip is read from the end of the read's whole
+     * alignment, beyond the site or not: a terminal edit that adds read bases without covering
+     * graph bases is a clip, so a terminal insertion counts as one, since vg writes the two
+     * alike.
      *
      * @param aln The read's own alignment, in its own direction.
      * @param steps The read's visits to the site in that alignment.

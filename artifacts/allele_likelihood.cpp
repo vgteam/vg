@@ -2534,6 +2534,7 @@ vector<size_t> GraphAlignedAlleleLikelihoodCalculator::shift_equivalent_classes(
         // are counted only as far as a comparison reaches, since a long read covers far more
         // than any site needs.
         size_t cover = 0;
+        const int64_t cover_first = cover_next;
         auto covers = [&](size_t i) {
             while (cover <= i && cover_next >= 0 && cover_next < path.mapping_size()) {
                 cover += (size_t)mapping_from_length(path.mapping((int)cover_next));
@@ -2561,7 +2562,10 @@ vector<size_t> GraphAlignedAlleleLikelihoodCalculator::shift_equivalent_classes(
             c = rest[i];
             return true;
         };
-        // Whether the read's alignment ends in a soft clip on this side.
+        // Whether the read's alignment ends in a soft clip on this side: whether the edit at
+        // that end of the read's whole alignment, beyond the site or not, adds read bases
+        // without covering graph bases. vg writes a terminal insertion and a soft clip alike, so
+        // either counts as a clip.
         const Mapping& far_mapping = path.mapping(dir > 0 ? path.mapping_size() - 1 : 0);
         bool far_clipped = false;
         if (far_mapping.edit_size() > 0) {
@@ -2572,30 +2576,53 @@ vector<size_t> GraphAlignedAlleleLikelihoodCalculator::shift_equivalent_classes(
         // path), still explain a read clipped on this side identically. Where the clip starts is
         // the mapper's choice, so the read cannot tell them apart if under the other allele the
         // clip could start at `i` and leave the read's aligned bases placed the same way: the
-        // aligned bases end no more than the pieces' length difference after `i`, and every
-        // aligned base from `i` on repeats the base the length difference before it, a tandem
-        // copy rather than an insertion's own sequence. A difference inside the clip, at or past
-        // the end of the aligned bases, does not tell them apart either.
+        // aligned bases end no more than the pieces' length difference after `i`, the graph bases
+        // they cover spell one of the two pieces, and every covered base from `i` on repeats the
+        // covered base the length difference before it, a tandem copy rather than an insertion's
+        // own sequence or the flank past a shorter allele. A difference inside the clip, at or
+        // past the end of the aligned bases, does not tell them apart either.
         auto clip_absorbs = [&](size_t i, const string& x, const string& y) {
             const size_t difference =
                 x.size() > y.size() ? x.size() - y.size() : y.size() - x.size();
             if (!far_clipped || covers(i + difference)) {
                 return false;
             }
-            // Every covered base is now counted: the aligned bases end at base `cover`.
-            const string& longer = x.size() >= y.size() ? x : y;
-            auto longer_at = [&](size_t k, char& c) {
-                if (k < longer.size()) {
-                    c = longer[k];
-                    return true;
+            // Every covered base is now counted, and the read's path ends within them: spell
+            // them in the pieces' direction.
+            string covered;
+            for (int64_t m = cover_first; m >= 0 && m < path.mapping_size(); m += dir) {
+                const Mapping& mapping = path.mapping((int)m);
+                const Position& position = mapping.position();
+                string node = graph.get_sequence(
+                    graph.get_handle(position.node_id(), position.is_reverse()));
+                string bases =
+                    node.substr((size_t)position.offset(), (size_t)mapping_from_length(mapping));
+                if (dir < 0) {
+                    std::reverse(bases.begin(), bases.end());
                 }
-                return rest_at(k - longer.size(), c);
+                covered += bases;
+            }
+            // Whether the covered bases spell piece `z` followed by the read's path, so that they
+            // and the piece share one frame.
+            auto follows = [&](const string& z) {
+                for (size_t k = 0; k < covered.size(); ++k) {
+                    char c;
+                    if (k < z.size()) {
+                        c = z[k];
+                    } else if (!rest_at(k - z.size(), c)) {
+                        return false;
+                    }
+                    if (c != covered[k]) {
+                        return false;
+                    }
+                }
+                return true;
             };
-            for (size_t k = i; k < cover; ++k) {
-                char copy;
-                char original;
-                if (k < difference || !longer_at(k, copy) || !longer_at(k - difference, original)
-                    || copy != original) {
+            if (!follows(x) && !follows(y)) {
+                return false;
+            }
+            for (size_t k = i; k < covered.size(); ++k) {
+                if (k < difference || covered[k] != covered[k - difference]) {
                     return false;
                 }
             }

@@ -1400,48 +1400,69 @@ static vector<bool> ties(TwoInteriorSite& site, const Alignment& read,
 TEST_CASE("A soft-clipped read cannot tell apart alleles whose difference its clip could absorb",
           "[allele_likelihood][scoring]") {
     // Under the other allele the clip could start where the alleles first differ, if the read's
-    // aligned bases end no more than their length difference later and repeat the bases that
-    // length before them. Each read is checked on both strands, so each rule is checked both for
+    // aligned bases end no more than their length difference later, follow one of the two
+    // alleles, and from the first difference on repeat the graph bases that length before them.
+    // Each read is checked on both strands, so each rule is checked both for
     // a read entering the site and for one leaving it.
     const vector<bool> tied{true, true};
     const vector<bool> apart{false, false};
 
     SECTION("a clip at the read's end absorbs tandem copies past the bound it enters through") {
         // CAGAGT or CAGT first differ at the fourth base past the bound, two apart in length.
-        // The read GTT CAGT aligns four bases past the bound, then clips AA. The longer allele's
-        // fourth base, A, repeats the base two before it.
+        // The read GTT CAGA follows the longer allele four bases past the bound, then clips AA.
+        // Its fourth base, A, repeats the base two before it.
         TwoInteriorSite site("CAGAGT", "CAGT");
-        Alignment read = make_piece_alignment(site.graph, "clipped", {{1, 0, 3}, {4, 0, 4}});
+        Alignment read = make_piece_alignment(site.graph, "clipped", {{1, 0, 3}, {2, 0, 4}});
         add_clip(read, true, "AA");
         CHECK(ties(site, read) == tied);
     }
     SECTION("a clip absorbs no insertion's own sequence") {
-        // CAGCCT or CAGT: the longer allele's fourth base C does not repeat the A two before it.
+        // CAGCCT or CAGT: the read GTT CAGC follows the longer allele, whose fourth base C does
+        // not repeat the A two before it.
         TwoInteriorSite site("CAGCCT", "CAGT");
-        Alignment read = make_piece_alignment(site.graph, "clipped", {{1, 0, 3}, {4, 0, 4}});
+        Alignment read = make_piece_alignment(site.graph, "clipped", {{1, 0, 3}, {2, 0, 4}});
         add_clip(read, true, "AA");
         CHECK(ties(site, read) == apart);
     }
     SECTION("a clip at the read's start absorbs tandem copies before the bound it leaves through") {
         // TGAGAC or TGAC, read back from node 3 as CAGAGT or CAGT. The read clips AA, then
-        // aligns TGAC TTG and leaves through node 3.
+        // aligns AGAC TTG on the longer allele and leaves through node 3.
         TwoInteriorSite site("TGAGAC", "TGAC");
-        Alignment read = make_piece_alignment(site.graph, "clipped", {{4, 0, 4}, {3, 0, 3}});
+        Alignment read = make_piece_alignment(site.graph, "clipped", {{2, 2, 4}, {3, 0, 3}});
         add_clip(read, false, "AA");
         CHECK(ties(site, read) == tied);
     }
     SECTION("a read through both bounds is tied if its aligned bases end within the difference") {
-        // GTT CAGT T, then the clip: five aligned bases past the entry bound, no more than the
-        // first difference (the fourth base) plus the length difference, two. One more aligned
-        // base of node 3 and the read tells the alleles apart.
-        TwoInteriorSite site("CAGAGT", "CAGT");
+        // CATTTT TTG or CATT TTG first differ at the seventh base past the entry bound, two
+        // apart in length. GTT CATTTT TT, then the clip, follows the longer allele with eight
+        // aligned bases, no more than the first difference plus two, whose seventh and eighth
+        // repeat the bases two before them. One more aligned base of node 3 and the read tells
+        // the alleles apart.
+        TwoInteriorSite site("CATTTT", "CATT");
         Alignment within =
-            make_piece_alignment(site.graph, "within", {{1, 0, 3}, {4, 0, 4}, {3, 0, 1}});
+            make_piece_alignment(site.graph, "within", {{1, 0, 3}, {2, 0, 6}, {3, 0, 2}});
         add_clip(within, true, "AA");
         CHECK(ties(site, within) == tied);
-        Alignment past = make_piece_alignment(site.graph, "past", {{1, 0, 3}, {4, 0, 4}, {3, 0, 2}});
+        Alignment past = make_piece_alignment(site.graph, "past", {{1, 0, 3}, {2, 0, 6}, {3, 0, 3}});
         add_clip(past, true, "AA");
         CHECK(ties(site, past) == apart);
+    }
+    SECTION("a read following the shorter allele is tied only if it aligns no base of the flank") {
+        // CAG AG T or CAG T: the longer allele adds a copy of the shorter's AG. A read following
+        // the shorter allele that aligns its flank T, or T and node 3's T, holds bases that do
+        // not repeat the bases two before them, which the longer allele does not explain however
+        // the clip is placed. GTT CAG, then the clip, aligns nothing from the first difference on.
+        TwoInteriorSite site("CAGAGT", "CAGT");
+        Alignment flank = make_piece_alignment(site.graph, "flank", {{1, 0, 3}, {4, 0, 4}});
+        add_clip(flank, true, "AA");
+        CHECK(ties(site, flank) == apart);
+        Alignment through =
+            make_piece_alignment(site.graph, "through", {{1, 0, 3}, {4, 0, 4}, {3, 0, 1}});
+        add_clip(through, true, "AA");
+        CHECK(ties(site, through) == apart);
+        Alignment short_of = make_piece_alignment(site.graph, "short_of", {{1, 0, 3}, {4, 0, 3}});
+        add_clip(short_of, true, "TAA");
+        CHECK(ties(site, short_of) == tied);
     }
     SECTION("aligned bases that end too far past the first difference tell the alleles apart") {
         // CAGAGAGA or CAGAGT first differ at the sixth base, two apart in length. All eight bases
@@ -1456,21 +1477,21 @@ TEST_CASE("A soft-clipped read cannot tell apart alleles whose difference its cl
         CHECK(ties(site, seven) == tied);
     }
     SECTION("the aligned bases are counted in graph bases") {
-        // A deletion of node 4's A makes GTT C-GT TT cover six graph bases past the bound with
-        // five read bases, too many. An inserted G makes GTT CAG(G)T T cover five with six, few
-        // enough.
-        TwoInteriorSite site("CAGAGT", "CAGT");
+        // CATTTT TTG or CATT TTG may hold eight aligned bases past the bound. A deletion of a T
+        // makes GTT CAT-TT TTG cover nine graph bases with eight read bases, too many. An
+        // inserted G makes GTT CAT(G)TTT TT cover eight with nine, few enough.
+        TwoInteriorSite site("CATTTT", "CATT");
         Alignment deleted =
-            make_piece_alignment(site.graph, "deleted", {{1, 0, 3}, {4, 0, 4}, {3, 0, 2}});
-        set_edits(deleted, 1, {{1, 1}, {1, 0}, {2, 2}});
-        deleted.set_sequence("GTTCGTTT");
+            make_piece_alignment(site.graph, "deleted", {{1, 0, 3}, {2, 0, 6}, {3, 0, 3}});
+        set_edits(deleted, 1, {{3, 3}, {1, 0}, {2, 2}});
+        deleted.set_sequence("GTTCATTTTTG");
         add_clip(deleted, true, "AA");
         CHECK(ties(site, deleted) == apart);
         Alignment inserted =
-            make_piece_alignment(site.graph, "inserted", {{1, 0, 3}, {4, 0, 4}, {3, 0, 1}});
-        set_edits(inserted, 1, {{3, 3}, {0, 1}, {1, 1}});
+            make_piece_alignment(site.graph, "inserted", {{1, 0, 3}, {2, 0, 6}, {3, 0, 2}});
+        set_edits(inserted, 1, {{3, 3}, {0, 1}, {3, 3}});
         inserted.mutable_path()->mutable_mapping(1)->mutable_edit(1)->set_sequence("G");
-        inserted.set_sequence("GTTCAGGTT");
+        inserted.set_sequence("GTTCATGTTTTT");
         add_clip(inserted, true, "AA");
         CHECK(ties(site, inserted) == tied);
     }
@@ -1501,7 +1522,7 @@ TEST_CASE("A soft-clipped read cannot tell apart alleles whose difference its cl
         {
             TwoInteriorSite site(copy + copy + "T", copy + "T");
             read = make_piece_alignment(site.graph, "clipped",
-                                        {{1, 0, 3}, {4, 0, copy.size() + 1}});
+                                        {{1, 0, 3}, {2, 0, copy.size() + 1}});
             add_clip(read, true, "AAAA");
             CHECK(ties(site, read) == tied);
         }
@@ -1512,9 +1533,9 @@ TEST_CASE("A soft-clipped read cannot tell apart alleles whose difference its cl
         // The tied read through both bounds, which is aligned to a sequence allele of the length
         // of allele 0. They first differ at the second base past the bound, which the read
         // aligns. A read that does not span the site says nothing about a sequence allele.
-        TwoInteriorSite site("CAGAGT", "CAGT");
+        TwoInteriorSite site("CATTTT", "CATT");
         Alignment read =
-            make_piece_alignment(site.graph, "clipped", {{1, 0, 3}, {4, 0, 4}, {3, 0, 1}});
+            make_piece_alignment(site.graph, "clipped", {{1, 0, 3}, {2, 0, 6}, {3, 0, 2}});
         add_clip(read, true, "AA");
         const function<int64_t(nid_t)> node_length = [&](nid_t id) { return site.node_length(id); };
         AlleleReadLikelihoods matrix =
@@ -1525,6 +1546,75 @@ TEST_CASE("A soft-clipped read cannot tell apart alleles whose difference its cl
             REQUIRE(matrix.rel(r, 0) == matrix.rel(r, 1));
             REQUIRE(matrix.rel(r, 2) != matrix.rel(r, 0));
         }
+    }
+}
+
+TEST_CASE("A read's clip is found at the ends of its whole alignment",
+          "[allele_likelihood][scoring]") {
+    const vector<bool> tied{true, true};
+    const vector<bool> apart{false, false};
+    // ATTGTTG TTG or A TTG, then node 5's TTGC along the read's path, first differ at the eighth
+    // base past the entry bound, six apart in length. A read following the longer allele through
+    // node 3 and three bases of node 5 aligns thirteen bases, no more than the first difference
+    // plus six, whose eighth to thirteenth repeat the bases six before them.
+    TwoInteriorSite site("ATTGTTG", "A");
+    site.graph.create_edge(site.graph.get_handle(3), site.graph.create_handle("TTGC", 5));
+
+    SECTION("a clip on a mapping beyond the site ties the alleles on either strand") {
+        Alignment read = make_piece_alignment(site.graph, "beyond",
+                                              {{1, 0, 3}, {2, 0, 7}, {3, 0, 3}, {5, 0, 3}});
+        add_clip(read, true, "AA");
+        CHECK(ties(site, read) == tied);
+    }
+    SECTION("an insertion that ends the bound node's mapping inside the alignment is no clip") {
+        // The same read with a C inserted at the end of its node 3 mapping and no clip.
+        Alignment read = make_piece_alignment(site.graph, "inserted",
+                                              {{1, 0, 3}, {2, 0, 7}, {3, 0, 3}, {5, 0, 3}});
+        set_edits(read, 2, {{3, 3}, {0, 1}});
+        read.mutable_path()->mutable_mapping(2)->mutable_edit(1)->set_sequence("C");
+        read.set_sequence("GTTATTGTTGTTGCTTG");
+        read.set_quality(string(read.sequence().size(), (char)30));
+        CHECK(ties(site, read) == apart);
+    }
+}
+
+TEST_CASE("A terminal insertion is a soft clip", "[allele_likelihood][scoring]") {
+    // GTT ACGTA, then an inserted C that ends the alignment. vg writes a terminal insertion as it
+    // writes a soft clip, so the read is tied between ACGTA and ACGTAC, which first differ at
+    // the sixth base past the bound, where its aligned bases end.
+    TwoInteriorSite site("ACGTA", "ACGTAC");
+    Alignment read = make_piece_alignment(site.graph, "terminal", {{1, 0, 3}, {2, 0, 5}});
+    set_edits(read, 1, {{5, 5}, {0, 1}});
+    read.mutable_path()->mutable_mapping(1)->mutable_edit(1)->set_sequence("C");
+    read.set_sequence("GTTACGTAC");
+    read.set_quality(string(read.sequence().size(), (char)30));
+    CHECK(ties(site, read) == vector<bool>{true, true});
+}
+
+TEST_CASE("A clipped read ties alleles of three copy numbers through the allele it follows",
+          "[allele_likelihood][scoring]") {
+    // CAGAGAG then three, none or one more AG, then T. The read GTT CAGAGAGAGAGAG follows the
+    // three-copy allele and clips: its aligned bases end within the length difference of the
+    // first difference with each other allele, and repeat the bases that difference before them.
+    // The two shorter alleles, which the read does not follow, are joined through it.
+    TwoInteriorSite site("CAGAGAGAGAGAGT", "CAGAGAGT");
+    handle_t one = site.graph.create_handle("CAGAGAGAGT", 5);
+    site.graph.create_edge(site.graph.get_handle(1), one);
+    site.graph.create_edge(one, site.graph.get_handle(3));
+    SnarlTraversal& walk = site.traversals.emplace_back();
+    for (nid_t id : {1, 5, 3}) {
+        walk.add_visit()->set_node_id(id);
+    }
+    Alignment read = make_piece_alignment(site.graph, "clipped", {{1, 0, 3}, {2, 0, 13}});
+    add_clip(read, true, "AA");
+    const function<int64_t(nid_t)> node_length = [&](nid_t id) { return site.node_length(id); };
+    AlleleReadLikelihoods matrix =
+        score_site(site, {read, reverse_complement_alignment(read, node_length)});
+    REQUIRE(matrix.num_alleles() == 3);
+    REQUIRE(matrix.num_reads() == 2);
+    for (size_t r : {0, 1}) {
+        CHECK(matrix.rel(r, 0) == matrix.rel(r, 1));
+        CHECK(matrix.rel(r, 0) == matrix.rel(r, 2));
     }
 }
 
