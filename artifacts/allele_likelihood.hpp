@@ -876,6 +876,8 @@ protected:
         /// The number of read bases this mapping consumes.
         size_t read_length;
         const Mapping* mapping;
+        /// The index of `mapping` in the path of the alignment the step was taken from.
+        int64_t mapping_index;
     };
 
     /// A record of how the alleles of a site inside nodes change the one walk they all take.
@@ -938,11 +940,14 @@ protected:
      *
      * @param read_steps Gets the read's visits inside the site, in that direction.
      * @param flipped Holds the flipped alignment of a read that needs flipping.
+     * @param own_steps If given, gets the read's visits in its own alignment when the read is
+     * flipped, and is left alone otherwise.
      */
     const Alignment* orient_read(const SiteRead& read, const unordered_set<nid_t>& site_nodes,
                                  const unordered_set<nid_t>& boundary_nodes,
                                  const SiteAlleles& alleles, vector<ReadStep>& read_steps,
-                                 Alignment& flipped) const;
+                                 Alignment& flipped,
+                                 vector<ReadStep>* own_steps = nullptr) const;
 
     /**
      * Score the read's own edits on a node the read and the allele share.
@@ -1025,6 +1030,33 @@ protected:
                                      const vector<int64_t>& allele_keys,
                                      const EditAlignmentScorer& read_scorer,
                                      double& nat_adjust) const;
+
+    /// The bases of each allele that a read placed through one of the site's bounds is compared
+    /// on, in the read's direction (see `shift_equivalent_classes`).
+    struct EndPieces;
+
+    /**
+     * Group the alleles that the read cannot tell apart by its bases past a bound.
+     *
+     * A read that enters the site through one bound places all its bases before that bound
+     * the same way under every allele. Its bases after it are the allele's bases past the
+     * bound followed by the graph sequence along the read's own path beyond the site, with the
+     * read's end free. Two alleles whose such sequences agree over as many bases as the read has
+     * there, or as its alignment covers there if that is more, explain the read's bases
+     * identically, so they belong to one class. The same holds
+     * for the bases before the bound a read leaves through. A read with bases outside the shared
+     * region on both sides, as one spanning a repeat tract, joins no two alleles that differ.
+     * An allele that spells a bound node differently from the graph joins no other on that side.
+     *
+     * @param aln The read's own alignment, in its own direction.
+     * @param steps The read's visits to the site in that alignment.
+     * @param flipped Whether the read runs against the alleles' direction.
+     * @param pieces Each allele's bases past the site's bounds.
+     * @return For each allele, the index of one allele of its class, the same for every allele
+     * of the class.
+     */
+    vector<size_t> shift_equivalent_classes(const Alignment& aln, const vector<ReadStep>& steps,
+                                            bool flipped, const EndPieces& pieces) const;
 
     /// Return the mismapping probability e_r of a read, before clamping.
     double mismap_probability(const Alignment& aln) const;

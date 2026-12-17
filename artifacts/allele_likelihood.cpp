@@ -557,6 +557,7 @@ bool GraphAlignedAlleleLikelihoodCalculator::get_read_steps(
         step.read_offset = read_offset;
         step.read_length = (size_t)mapping_to_length(mapping);
         step.mapping = &mapping;
+        step.mapping_index = i;
         steps_out.push_back(step);
 
         if (!boundary_nodes.contains(node_id)) {
@@ -2434,12 +2435,15 @@ optional<double> GraphAlignedAlleleLikelihoodCalculator::sequence_nats(
 const Alignment* GraphAlignedAlleleLikelihoodCalculator::orient_read(
     const SiteRead& read, const unordered_set<nid_t>& site_nodes,
     const unordered_set<nid_t>& boundary_nodes, const SiteAlleles& alleles,
-    vector<ReadStep>& read_steps, Alignment& flipped) const {
+    vector<ReadStep>& read_steps, Alignment& flipped, vector<ReadStep>* own_steps) const {
     if (!get_read_steps(read, site_nodes, boundary_nodes, read_steps)) {
         return nullptr;
     }
     if (!read_is_reverse_of_alleles(read_steps, alleles.orientations)) {
         return read.aln;
+    }
+    if (own_steps != nullptr) {
+        std::swap(*own_steps, read_steps);
     }
     // Flip only the stretch of the read inside the site.
     function<int64_t(nid_t)> node_length = [&](nid_t node_id) {
@@ -2454,6 +2458,167 @@ const Alignment* GraphAlignedAlleleLikelihoodCalculator::orient_read(
         return nullptr;
     }
     return &flipped;
+}
+
+struct GraphAlignedAlleleLikelihoodCalculator::EndPieces {
+    /// The bound nodes of the site, which every allele with steps starts and ends on.
+    nid_t start = 0;
+    nid_t end = 0;
+    /// For a read on the alleles' strand ([0]) and on the other ([1]), each allele's bases after
+    /// the bound the read enters through, in the read's direction.
+    vector<string> after_entry[2];
+    /// Likewise, each allele's bases before the bound the read leaves through, last base first.
+    vector<string> before_exit_reversed[2];
+    /// For a read on each strand, whether each allele's bases after the bound the read enters
+    /// through are known: the allele has steps, and spells that bound node as the graph does,
+    /// so that the read's bases up to the bound are placed as under the graph.
+    vector<bool> entry_known[2];
+    /// Likewise, for the bound the read leaves through.
+    vector<bool> exit_known[2];
+
+    /// Take each allele's bases from the sequence of each of its steps, where the bound nodes
+    /// spell `start_bases` and `end_bases`.
+    EndPieces(nid_t start, nid_t end, const string& start_bases, const string& end_bases,
+              const vector<StepSequences>& steps)
+        : start(start), end(end) {
+        for (const StepSequences& allele : steps) {
+            string spelled;
+            for (const string& step : allele) {
+                spelled += step;
+            }
+            const bool start_kept = !allele.empty() && spelled.starts_with(start_bases);
+            const bool end_kept = !allele.empty() && spelled.ends_with(end_bases);
+            const string after_start = start_kept ? spelled.substr(start_bases.size()) : "";
+            const string before_end =
+                end_kept ? spelled.substr(0, spelled.size() - end_bases.size()) : "";
+            entry_known[0].push_back(start_kept);
+            entry_known[1].push_back(end_kept);
+            exit_known[0].push_back(end_kept);
+            exit_known[1].push_back(start_kept);
+            after_entry[0].push_back(after_start);
+            after_entry[1].push_back(reverse_complement(before_end));
+            before_exit_reversed[0].emplace_back(before_end.rbegin(), before_end.rend());
+            const string after_start_rc = reverse_complement(after_start);
+            before_exit_reversed[1].emplace_back(after_start_rc.rbegin(), after_start_rc.rend());
+        }
+    }
+};
+
+vector<size_t> GraphAlignedAlleleLikelihoodCalculator::shift_equivalent_classes(
+    const Alignment& aln, const vector<ReadStep>& steps, bool flipped,
+    const EndPieces& pieces) const {
+    const size_t count = pieces.after_entry[0].size();
+    vector<size_t> rep(count);
+    std::iota(rep.begin(), rep.end(), 0);
+    if (steps.empty()) {
+        return rep;
+    }
+    auto find = [&](size_t a) {
+        while (rep[a] != a) {
+            a = rep[a] = rep[rep[a]];
+        }
+        return a;
+    };
+    const Path& path = aln.path();
+    // The bounds in the read's direction.
+    const nid_t entry = flipped ? pieces.end : pieces.start;
+    const nid_t exit = flipped ? pieces.start : pieces.end;
+
+    // Join the alleles whose `pieces`, each followed by the read path's bases from mapping
+    // `next` on in direction `dir`, agree over the window: the read's `bases`, or the graph
+    // bases its alignment covers from mapping `cover_next` on in direction `dir`, whichever is
+    // more. A read with deletions there tells apart alleles that differ beyond its bases.
+    auto join = [&](const vector<string>& allele_pieces, const vector<bool>& known, int64_t next,
+                    int dir, size_t bases, int64_t cover_next) {
+        // Whether base `i` is inside the window. The covered bases are counted only as far as
+        // a comparison reaches, since a long read covers far more than any site needs.
+        size_t cover = 0;
+        auto within = [&](size_t i) {
+            if (i < bases) {
+                return true;
+            }
+            while (cover <= i && cover_next >= 0 && cover_next < path.mapping_size()) {
+                cover += (size_t)mapping_from_length(path.mapping((int)cover_next));
+                cover_next += dir;
+            }
+            return i < cover;
+        };
+        string rest;
+        auto rest_at = [&](size_t i, char& c) {
+            while (rest.size() <= i && next >= 0 && next < path.mapping_size()) {
+                const Position& position = path.mapping((int)next).position();
+                string node = graph.get_sequence(
+                    graph.get_handle(position.node_id(), position.is_reverse()));
+                if (dir < 0) {
+                    std::reverse(node.begin(), node.end());
+                }
+                rest += node;
+                next += dir;
+            }
+            if (rest.size() <= i) {
+                return false;
+            }
+            c = rest[i];
+            return true;
+        };
+        // Two alleles are joined only if each, followed by the read's path, holds all its bases.
+        auto agree = [&](const string& x, const string& y) {
+            if (x == y) {
+                return true;
+            }
+            for (size_t i = 0; within(i); ++i) {
+                char cx;
+                char cy;
+                if (i < x.size()) {
+                    cx = x[i];
+                } else if (!rest_at(i - x.size(), cx)) {
+                    return false;
+                }
+                if (i < y.size()) {
+                    cy = y[i];
+                } else if (!rest_at(i - y.size(), cy)) {
+                    return false;
+                }
+                if (cx != cy) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        for (size_t a = 0; a < count; ++a) {
+            for (size_t b = a + 1; b < count; ++b) {
+                if (known[a] && known[b] && find(a) != find(b)
+                    && agree(allele_pieces[a], allele_pieces[b])) {
+                    rep[find(b)] = find(a);
+                }
+            }
+        }
+    };
+    const int strand = flipped ? 1 : 0;
+    if (steps.front().node_id == entry) {
+        // The read past the entry bound, against each allele past it and then the read's path
+        // beyond the site, if it leaves through the exit bound.
+        const size_t after =
+            aln.sequence().size() - (steps.front().read_offset + steps.front().read_length);
+        const int64_t beyond = steps.back().node_id == exit
+                                   ? steps.back().mapping_index + 1
+                                   : path.mapping_size();
+        join(pieces.after_entry[strand], pieces.entry_known[strand], beyond, 1, after,
+             steps.front().mapping_index + 1);
+    }
+    if (steps.back().node_id == exit) {
+        // The read before the exit bound, likewise, last base first.
+        const size_t before = steps.back().read_offset;
+        const int64_t beyond = steps.front().node_id == entry
+                                   ? steps.front().mapping_index - 1
+                                   : -1;
+        join(pieces.before_exit_reversed[strand], pieces.exit_known[strand], beyond, -1, before,
+             steps.back().mapping_index - 1);
+    }
+    for (size_t a = 0; a < count; ++a) {
+        rep[a] = find(a);
+    }
+    return rep;
 }
 
 void GraphAlignedAlleleLikelihoodCalculator::score_row(
@@ -2923,8 +3088,27 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
         alleles.steps.push_back(get_allele_steps(traversals[a], own.empty() ? nullptr : &own));
     }
     alleles.index(!params.optimal_pairing);
+    // The pieces each read's bases past a bound are compared on, where the site has two bounds.
+    optional<EndPieces> end_pieces;
+    if (!boundary_nodes.empty()
+        && graph.get_id(site.start) != graph.get_id(site.end)) {
+        // Each allele as it is spelled, with any changes inside its nodes.
+        vector<StepSequences> spelled(traversals.size());
+        for (size_t a = 0; a < traversals.size(); ++a) {
+            spelled[a] = site.alleles.step_sequences(graph, a);
+            if (spelled[a].empty()) {
+                for (const AlleleStep& step : alleles.steps[a]) {
+                    spelled[a].push_back(step.sequence);
+                }
+            }
+        }
+        end_pieces.emplace(graph.get_id(site.start), graph.get_id(site.end),
+                           graph.get_sequence(site.start), graph.get_sequence(site.end), spelled);
+    }
 
     vector<ReadStep> read_steps;
+    // A flipped read's visits in its own alignment.
+    vector<ReadStep> own_steps;
     SequenceAlleles sequences(graph, site, plain_scorer);
     if (sequences.aligned) {
         // Count the alignments the reads that span the snarl need, and do not offer the
@@ -3002,9 +3186,20 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
         bounds.set(graph, site);
     }
 
-    // Add a read's row, unless it places the read on no allele, and its evidence.
-    auto add_row = [&](const vector<double>& scored, double mismap, const string& name,
-                       size_t length, const Position* start) {
+    // Add a read's row, unless it places the read on no allele, and its evidence. Alleles the
+    // read cannot tell apart, as `classes` gives them, score its best score among them. A row
+    // with one score for every allele adds the same to every genotype's likelihood.
+    auto add_row = [&](vector<double>& scored, const vector<size_t>& classes, double mismap,
+                       const string& name, size_t length, const Position* start) {
+        if (!classes.empty()) {
+            vector<double> best(scored.size(), -numeric_limits<double>::infinity());
+            for (size_t a = 0; a < scored.size(); ++a) {
+                best[classes[a]] = std::max(best[classes[a]], scored[a]);
+            }
+            for (size_t a = 0; a < scored.size(); ++a) {
+                scored[a] = best[classes[a]];
+            }
+        }
         if (!builder.add_read(scored, mismap, name, length, start)) {
             return false;
         }
@@ -3020,6 +3215,7 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
     // the order of the reads. Not where anchors are written, which need the read itself.
     struct Pending {
         vector<double> row;
+        vector<size_t> classes;
         double mismap;
         string name;
         size_t length;
@@ -3034,9 +3230,17 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
     visit_reads(ranges, [&](const SiteRead& read) {
         Alignment flipped;
         const Alignment* scored_aln = orient_read(read, site_nodes, boundary_nodes, alleles,
-                                                  read_steps, flipped);
+                                                  read_steps, flipped, &own_steps);
         if (scored_aln == nullptr) {
             return;
+        }
+        // The classes of alleles the read cannot tell apart. A read that can tell none apart
+        // keeps its row, with one score for every allele, so that it still counts in the depth.
+        vector<size_t> classes;
+        if (end_pieces) {
+            const bool reversed = scored_aln != read.aln;
+            classes = shift_equivalent_classes(*read.aln, reversed ? own_steps : read_steps,
+                                               reversed, *end_pieces);
         }
         // Score a read with no base qualities with the scorer that does not need them.
         const EditAlignmentScorer& read_scorer =
@@ -3123,7 +3327,8 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
         const Position* start =
             aln.path().mapping_size() > 0 ? &aln.path().mapping(0).position() : nullptr;
         if (defer) {
-            pending.push_back(Pending{row, mismap, aln.name(), aln.sequence().size(),
+            pending.push_back(Pending{row, std::move(classes), mismap, aln.name(),
+                                      aln.sequence().size(),
                                       start != nullptr ? optional<Position>(*start)
                                                        : std::nullopt,
                                       std::move(spanned), final_row});
@@ -3133,7 +3338,7 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
             && !(spanned && score_spanned(*spanned, sequences, row))) {
             sequences.fill_unaligned(row);
         }
-        if (!add_row(row, mismap, aln.name(), aln.sequence().size(), start)) {
+        if (!add_row(row, classes, mismap, aln.name(), aln.sequence().size(), start)) {
             return;
         }
         if (anchor_evidence != nullptr) {
@@ -3170,8 +3375,8 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
 #pragma omp single
         spawn();
     }
-    for (const Pending& read : pending) {
-        add_row(read.row, read.mismap, read.name, read.length,
+    for (Pending& read : pending) {
+        add_row(read.row, read.classes, read.mismap, read.name, read.length,
                 read.start ? &*read.start : nullptr);
     }
 
