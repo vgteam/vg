@@ -663,8 +663,8 @@ bool WindowedSiteReadSource::passes_filter(const Alignment& aln) const {
                && aln.path().mapping_size() != 0;
     }
     if (aln.is_secondary()) {
-        // A secondary record (`tp:A:S`) only links units for pooling (`for_each_secondary`): it
-        // is not a read, and is not counted as one filtered either.
+        // A secondary record (`tp:A:S`) places a read that has its primary record elsewhere. It
+        // is no read of its own, so it is not counted as a filtered read either.
         return false;
     }
     if (aln.mapping_quality() < filter.min_mapq) {
@@ -1752,15 +1752,6 @@ struct LineBuffer {
     ~LineBuffer() { ks_free(&line); }
 };
 
-/**
- * A parser that turns the GAF records of one fetch into Alignments, and drops the records whose
- * path visits none of the fetch's nodes.
- *
- * A tabix index says only that a record's node interval overlaps the fetch, and gaf-base is asked
- * for runs of nearby ranges as one range. Either way a record's path can step over every node the
- * fetch names. Most such records are dropped from what the reader saw on their path, without being
- * parsed.
- */
 /// Return whether a GAF line carries `tp:A:S`, the mark of a secondary record.
 static bool is_secondary_record(const char* text, size_t length) {
     static const string mark = "\ttp:A:S";
@@ -1771,6 +1762,15 @@ static bool is_secondary_record(const char* text, size_t length) {
                || line[at + mark.size()] == '\n');
 }
 
+/**
+ * A parser that turns the GAF records of one fetch into Alignments, and drops the records whose
+ * path visits none of the fetch's nodes.
+ *
+ * A tabix index says only that a record's node interval overlaps the fetch, and gaf-base is asked
+ * for runs of nearby ranges as one range. Either way a record's path can step over every node the
+ * fetch names. Most such records are dropped from what the reader saw on their path, without being
+ * parsed.
+ */
 class GafFetchParser {
 public:
     /// Make a parser for a fetch of the merged ranges, on the graph the reads were aligned to.

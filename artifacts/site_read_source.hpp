@@ -129,9 +129,10 @@ public:
     }
 
     /// Call `iteratee` with each secondary record (a GAF record with `tp:A:S`) touching the given
-    /// ranges, without caching or counting them. Secondary records are nothing else: every other
-    /// fetch leaves them out. They link the assembly proposer's units for pooling. A source with
-    /// no secondary records has none to give. Must be safe to call concurrently.
+    /// ranges, without caching or counting them.
+    ///
+    /// Every other fetch leaves secondary records out. The assembly proposer uses them to find
+    /// units that share reads. This base version gives none. Must be safe to call concurrently.
     virtual void for_each_secondary(const vector<pair<nid_t, nid_t>>& /*ranges*/,
                                     const function<void(const Alignment&)>& /*iteratee*/) const {
     }
