@@ -944,6 +944,21 @@ AssemblyProposer::Selection::~Selection() = default;
 
 static string file_safe(const string& name);
 
+/// Return the index in `selected` of the first site of the unit named `name` (its first site's id
+/// made safe for a file name), where `root` gives each selected site's unit, or nothing where no
+/// unit has that name. Where two units have the name, return the later one.
+static optional<size_t> unit_named(const string& name, const vector<StagedSite*>& sites,
+                                   const vector<size_t>& selected,
+                                   const function<size_t(size_t)>& root) {
+    optional<size_t> found;
+    for (size_t k = 0; k < selected.size(); ++k) {
+        if (root(k) == k && file_safe(sites[selected[k]]->id) == name) {
+            found = k;
+        }
+    }
+    return found;
+}
+
 AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
                                                      const AlleleSplicer& splicer,
                                                      const vector<StagedSite*>& top_level,
@@ -1032,6 +1047,14 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
     std::function<size_t(size_t)> root = [&](size_t x) {
         return unit_of[x] == x ? x : unit_of[x] = root(unit_of[x]);
     };
+    // Make the units of the selected sites `x` and `y` one, named by the lower of their roots.
+    auto join = [&](size_t x, size_t y) {
+        const size_t a = root(x);
+        const size_t b = root(y);
+        if (a != b) {
+            unit_of[std::max(a, b)] = std::min(a, b);
+        }
+    };
     vector<std::tuple<nid_t, nid_t, size_t>> runs;
     for (size_t k = 0; k < selected.size(); ++k) {
         for (const auto& [first, last] : id_ranges(window_nodes[k])) {
@@ -1043,8 +1066,8 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
     nid_t reach = 0;
     size_t reacher = 0;
     for (const auto& [first, last, k] : runs) {
-        if (reached && first <= reach && root(k) != root(reacher)) {
-            unit_of[std::max(root(k), root(reacher))] = std::min(root(k), root(reacher));
+        if (reached && first <= reach) {
+            join(k, reacher);
         }
         if (!reached || last > reach) {
             reached = true;
@@ -1057,10 +1080,7 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
         // The units the reads' secondary records link are made one (`link_units`).
         for (const vector<size_t>& pool : link_units(parts, sites, selected, windows, root)) {
             for (const size_t k : pool) {
-                const size_t a = root(pool.front()), b = root(k);
-                if (a != b) {
-                    unit_of[std::max(a, b)] = std::min(a, b);
-                }
+                join(pool.front(), k);
                 pooled_sites.push_back(k);
             }
         }
@@ -1069,19 +1089,13 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
     for (const vector<string>& pool : options.pools) {
         optional<size_t> joined;
         for (const string& name : pool) {
-            optional<size_t> found;
-            for (size_t k = 0; k < selected.size(); ++k) {
-                if (root(k) == k && file_safe(sites[selected[k]]->id) == name) {
-                    found = k;
-                }
-            }
-            if (!found) {
+            const optional<size_t> found = unit_named(name, sites, selected, root);
+            if (!found.has_value()) {
                 cerr << "[vg call] assembly: no unit " << name << " to pool" << endl;
                 continue;
             }
-            if (joined && root(*joined) != root(*found)) {
-                const size_t a = root(*joined), b = root(*found);
-                unit_of[std::max(a, b)] = std::min(a, b);
+            if (joined.has_value()) {
+                join(*joined, *found);
             }
             joined = root(*found);
             pooled_sites.push_back(*found);
@@ -1924,6 +1938,77 @@ static size_t n50_of(vector<size_t> lengths) {
     return 0;
 }
 
+/// Return the bases of the nodes in `nodes` that `aln` visits, each node counted once. This is the
+/// measure by which a read is taken into a unit.
+static size_t bases_on_nodes(const HandleGraph& graph, const Alignment& aln,
+                             const unordered_set<nid_t>& nodes) {
+    unordered_set<nid_t> visited;
+    size_t bases = 0;
+    for (const Mapping& mapping : aln.path().mapping()) {
+        const nid_t id = mapping.position().node_id();
+        if (nodes.contains(id) && visited.insert(id).second) {
+            bases += graph.get_length(graph.get_handle(id));
+        }
+    }
+    return bases;
+}
+
+/// Widen the stretch of reference path that `unit` covers to the bound nodes of `site`, where
+/// they are on the site's reference path. The unit takes the path of the first site placed on
+/// one. A site on another path leaves the unit's stretch as it is.
+static void widen_to_site(const PathPositionHandleGraph& graph,
+                          const EditSnarlDecompositionOverlay& decomposition,
+                          const StagedSite& site, PoolUnit& unit) {
+    if (site.reference.no_reference || !graph.has_path(site.reference.path_name)) {
+        return;
+    }
+    const path_handle_t path = graph.get_path_handle(site.reference.path_name);
+    for (const handle_t& bound : {decomposition.get_site_start(site.net),
+                                  decomposition.get_site_end(site.net)}) {
+        graph.for_each_step_on_handle(bound, [&](const step_handle_t& step) {
+            if (graph.get_path_handle_of_step(step) != path) {
+                return;
+            }
+            const int64_t at = graph.get_position_of_step(step);
+            const int64_t after = at + (int64_t)graph.get_length(bound);
+            if (unit.path.empty()) {
+                unit.path = site.reference.path_name;
+                unit.start = at;
+                unit.end = after;
+            } else if (unit.path == site.reference.path_name) {
+                unit.start = std::min(unit.start, at);
+                unit.end = std::max(unit.end, after);
+            }
+        });
+    }
+}
+
+/// Count the reads that link each pair of units, keyed (a, b): the reads named in `primaries[b]`,
+/// the reads of unit b, that have a secondary record on unit a's nodes, named in
+/// `secondaries[a]`. A read that is also one of unit a's own reads links nothing.
+static map<pair<size_t, size_t>, size_t> count_links(const vector<unordered_set<string>>& secondaries,
+                                                     const vector<unordered_set<string>>& primaries) {
+    unordered_map<string, vector<size_t>> holders;
+    for (size_t u = 0; u < primaries.size(); ++u) {
+        for (const string& name : primaries[u]) {
+            holders[name].push_back(u);
+        }
+    }
+    map<pair<size_t, size_t>, size_t> links;
+    for (size_t a = 0; a < secondaries.size(); ++a) {
+        for (const string& name : secondaries[a]) {
+            const auto found = holders.find(name);
+            if (found == holders.end() || primaries[a].contains(name)) {
+                continue;
+            }
+            for (const size_t b : found->second) {
+                ++links[{a, b}];
+            }
+        }
+    }
+    return links;
+}
+
 vector<vector<size_t>> AssemblyProposer::link_units(const Parts& parts, const vector<StagedSite*>& sites,
                                                   const vector<size_t>& selected,
                                                   const vector<array<optional<Window>, 2>>& windows,
@@ -1944,18 +2029,6 @@ vector<vector<size_t>> AssemblyProposer::link_units(const Parts& parts, const ve
     if (count < 2) {
         return {};
     }
-    // The bases of a record on a unit's nodes, by the rule that takes a read into a unit.
-    auto bases_on = [&](const Alignment& aln, const unordered_set<nid_t>& nodes) {
-        unordered_set<nid_t> visited;
-        size_t bases = 0;
-        for (const Mapping& mapping : aln.path().mapping()) {
-            const nid_t id = mapping.position().node_id();
-            if (nodes.contains(id) && visited.insert(id).second) {
-                bases += graph.get_length(graph.get_handle(id));
-            }
-        }
-        return bases;
-    };
     vector<unordered_set<nid_t>> nodes(count);
     vector<unordered_set<string>> secondaries(count);
     vector<PoolUnit> described(count);
@@ -1971,35 +2044,14 @@ vector<vector<size_t>> AssemblyProposer::link_units(const Parts& parts, const ve
         size_t window_nodes = 0;
         nodes[u] = read_nodes(parts, sites, members, unit_windows, nullptr, bounds, window_nodes);
         parts.read_source->for_each_secondary(id_ranges(nodes[u]), [&](const Alignment& aln) {
-            if (bases_on(aln, nodes[u]) >= min_window_bases) {
+            if (bases_on_nodes(graph, aln, nodes[u]) >= min_window_bases) {
                 secondaries[u].insert(aln.name());
             }
         });
-        // Where the unit's sites' bound nodes are on their reference path.
         PoolUnit& unit = described[u];
         unit.name = file_safe(sites[members.front()]->id);
         for (const size_t member : members) {
-            const StagedSite& site = *sites[member];
-            if (site.reference.no_reference || !graph.has_path(site.reference.path_name)) {
-                continue;
-            }
-            const path_handle_t path = graph.get_path_handle(site.reference.path_name);
-            for (const handle_t& bound : {parts.sites->get_site_start(site.net), parts.sites->get_site_end(site.net)}) {
-                graph.for_each_step_on_handle(bound, [&](const step_handle_t& step) {
-                    if (graph.get_path_handle_of_step(step) == path) {
-                        const int64_t at = graph.get_position_of_step(step);
-                        const int64_t after = at + (int64_t)graph.get_length(bound);
-                        if (unit.path.empty()) {
-                            unit.path = site.reference.path_name;
-                            unit.start = at;
-                            unit.end = after;
-                        } else if (unit.path == site.reference.path_name) {
-                            unit.start = std::min(unit.start, at);
-                            unit.end = std::max(unit.end, after);
-                        }
-                    }
-                });
-            }
+            widen_to_site(graph, *parts.sites, *sites[member], unit);
         }
     }
     // A GAF with no secondary records links nothing, and its reads are not fetched again.
@@ -2012,7 +2064,7 @@ vector<vector<size_t>> AssemblyProposer::link_units(const Parts& parts, const ve
     for (size_t u = 0; u < count; ++u) {
         const vector<pair<nid_t, nid_t>> ranges = id_ranges(nodes[u]);
         auto take = [&](const SiteRead& read) {
-            if (bases_on(*read.aln, nodes[u]) >= min_window_bases) {
+            if (bases_on_nodes(graph, *read.aln, nodes[u]) >= min_window_bases) {
                 primaries[u].insert(read.aln->name());
             }
         };
@@ -2020,24 +2072,7 @@ vector<vector<size_t>> AssemblyProposer::link_units(const Parts& parts, const ve
         parts.read_source->for_each_read_below_floor(ranges, take);
         described[u].reads = primaries[u].size();
     }
-    unordered_map<string, vector<size_t>> holders;
-    for (size_t u = 0; u < count; ++u) {
-        for (const string& name : primaries[u]) {
-            holders[name].push_back(u);
-        }
-    }
-    map<pair<size_t, size_t>, size_t> links;
-    for (size_t a = 0; a < count; ++a) {
-        for (const string& name : secondaries[a]) {
-            const auto found = holders.find(name);
-            if (found == holders.end() || primaries[a].contains(name)) {
-                continue;
-            }
-            for (const size_t b : found->second) {
-                ++links[{a, b}];
-            }
-        }
-    }
+    const map<pair<size_t, size_t>, size_t> links = count_links(secondaries, primaries);
     vector<PoolLink> found;
     const vector<vector<size_t>> pools =
         pool_units(described, links, options.pool_link_fraction, options.pool_distance, found);
@@ -2673,6 +2708,36 @@ optional<int64_t> pool_distance_of(const PoolUnit& a, const PoolUnit& b) {
     return std::max<int64_t>({0, b.start - a.end, a.start - b.end});
 }
 
+/// Return what the links between units `a` and `b` show (see `pool_units`): their counts each
+/// way, their shares of the smaller unit's reads, the units' distance, and whether they pool.
+static PoolLink judge_link(const vector<PoolUnit>& units,
+                           const map<pair<size_t, size_t>, size_t>& links, size_t a, size_t b,
+                           double fraction, int64_t distance) {
+    PoolLink link{.a = a, .b = b};
+    const auto count = [&links](size_t x, size_t y) {
+        const auto at = links.find({x, y});
+        return at == links.end() ? size_t(0) : at->second;
+    };
+    link.a_from_b = count(a, b);
+    link.b_from_a = count(b, a);
+    const size_t smaller = std::min(units[a].reads, units[b].reads);
+    link.a_share = smaller == 0 ? 0.0 : (double)link.a_from_b / (double)smaller;
+    link.b_share = smaller == 0 ? 0.0 : (double)link.b_from_a / (double)smaller;
+    link.distance = pool_distance_of(units[a], units[b]);
+    if (link.a_share < fraction && link.b_share < fraction) {
+        link.why_not = "links below the share both ways";
+    } else if (link.a_share < fraction || link.b_share < fraction) {
+        link.why_not = "links below the share one way";
+    } else if (!link.distance.has_value()) {
+        link.why_not = "not on one reference path";
+    } else if (*link.distance > distance) {
+        link.why_not = "too far apart";
+    } else {
+        link.linked = true;
+    }
+    return link;
+}
+
 vector<vector<size_t>> pool_units(const vector<PoolUnit>& units,
                                   const map<pair<size_t, size_t>, size_t>& links,
                                   double fraction, int64_t distance, vector<PoolLink>& found) {
@@ -2688,26 +2753,8 @@ vector<vector<size_t>> pool_units(const vector<PoolUnit>& units,
     std::iota(root.begin(), root.end(), 0);
     std::function<size_t(size_t)> find = [&](size_t x) { return root[x] == x ? x : root[x] = find(root[x]); };
     for (const auto& [a, b] : pairs) {
-        PoolLink link{.a = a, .b = b};
-        const auto count = [&](size_t x, size_t y) {
-            const auto at = links.find({x, y});
-            return at == links.end() ? size_t(0) : at->second;
-        };
-        link.a_from_b = count(a, b);
-        link.b_from_a = count(b, a);
-        const size_t smaller = std::min(units[a].reads, units[b].reads);
-        link.a_share = smaller == 0 ? 0.0 : (double)link.a_from_b / (double)smaller;
-        link.b_share = smaller == 0 ? 0.0 : (double)link.b_from_a / (double)smaller;
-        link.distance = pool_distance_of(units[a], units[b]);
-        if (link.a_share < fraction || link.b_share < fraction) {
-            link.why_not = link.a_share < fraction && link.b_share < fraction ? "links below the share both ways"
-                                                                                : "links below the share one way";
-        } else if (!link.distance) {
-            link.why_not = "not on one reference path";
-        } else if (*link.distance > distance) {
-            link.why_not = "too far apart";
-        } else {
-            link.linked = true;
+        PoolLink link = judge_link(units, links, a, b, fraction, distance);
+        if (link.linked) {
             root[std::max(find(a), find(b))] = std::min(find(a), find(b));
         }
         found.push_back(std::move(link));
@@ -2734,7 +2781,7 @@ string pool_link_line(const vector<PoolUnit>& units, const PoolLink& link) {
          << b.reads << " reads): " << link.a_from_b << " reads of " << b.name << " with a secondary on "
          << a.name << " (" << link.a_share << " of the smaller unit's reads), " << link.b_from_a
          << " the other way (" << link.b_share << "); distance ";
-    if (link.distance) {
+    if (link.distance.has_value()) {
         line << *link.distance << " bp on " << a.path;
     } else {
         line << "none, on " << (a.path.empty() ? "no path" : a.path) << " and " << (b.path.empty() ? "no path" : b.path);
@@ -2759,9 +2806,10 @@ map<string, ContigUse> contig_uses(const ScaffoldResult& result,
             const string name = piece.source.substr(0, piece.source.size() - 1);
             ContigUse& use = uses[name];
             use.bases += piece.to - piece.from;
-            int64_t from = piece.source_from, to = piece.source_to;
-            const auto length = lengths.find(name);
-            if (piece.source.back() == '-' && length != lengths.end()) {
+            int64_t from = piece.source_from;
+            int64_t to = piece.source_to;
+            if (const auto length = lengths.find(name);
+                piece.source.back() == '-' && length != lengths.end()) {
                 from = int64_t(length->second) - piece.source_to;
                 to = int64_t(length->second) - piece.source_from;
             }
@@ -2771,24 +2819,27 @@ map<string, ContigUse> contig_uses(const ScaffoldResult& result,
     return uses;
 }
 
-vector<vector<string>> contigs_given_elsewhere(const vector<map<string, ContigUse>>& uses) {
-    vector<std::set<string>> barred(uses.size());
+/// Return whether two sites' uses of one contig take stretches of it that overlap by
+/// `SCAFFOLD_KMER + SCAFFOLD_MIN_ANCHORS - 1` bases or more, enough for a flank landing.
+static bool stretches_overlap(const ContigUse& a, const ContigUse& b) {
     const int64_t least = SCAFFOLD_KMER + SCAFFOLD_MIN_ANCHORS - 1;
-    auto overlap = [&](const ContigUse& a, const ContigUse& b) {
-        for (const auto& [a_from, a_to] : a.pieces) {
-            for (const auto& [b_from, b_to] : b.pieces) {
-                if (std::min(a_to, b_to) - std::max(a_from, b_from) >= least) {
-                    return true;
-                }
+    for (const auto& [a_from, a_to] : a.pieces) {
+        for (const auto& [b_from, b_to] : b.pieces) {
+            if (std::min(a_to, b_to) - std::max(a_from, b_from) >= least) {
+                return true;
             }
         }
-        return false;
-    };
+    }
+    return false;
+}
+
+vector<vector<string>> contigs_given_elsewhere(const vector<map<string, ContigUse>>& uses) {
+    vector<std::set<string>> barred(uses.size());
     for (size_t i = 0; i < uses.size(); ++i) {
         for (size_t j = i + 1; j < uses.size(); ++j) {
             for (const auto& [name, at_i] : uses[i]) {
                 const auto at_j = uses[j].find(name);
-                if (at_j != uses[j].end() && overlap(at_i, at_j->second)) {
+                if (at_j != uses[j].end() && stretches_overlap(at_i, at_j->second)) {
                     // The site with fewer of its bases gives it up, the later one on a tie.
                     barred[at_j->second.bases > at_i.bases ? i : j].insert(name);
                 }
@@ -2800,6 +2851,45 @@ vector<vector<string>> contigs_given_elsewhere(const vector<map<string, ContigUs
         elsewhere.emplace_back(names.begin(), names.end());
     }
     return elsewhere;
+}
+
+vector<vector<ScaffoldContig>> AssemblyProposer::rescaffold_apart(
+    const Parts& parts, const Selected& selected, const vector<StagedSite*>& sites,
+    const Unit& unit, const vector<ScaffoldContig>& contigs, vector<Scaffolding>& done,
+    AssemblyCounts& counts) const {
+    const size_t members = unit.members.size();
+    vector<vector<ScaffoldContig>> site_contigs(members, contigs);
+    unordered_map<string, size_t> lengths;
+    for (const ScaffoldContig& contig : contigs) {
+        lengths[contig.name] = contig.bases.size();
+    }
+    // The contigs each site has given up so far.
+    vector<unordered_set<string>> barred(members);
+    for (size_t round = 0; round < members; ++round) {
+        vector<map<string, ContigUse>> given;
+        for (size_t k = 0; k < members; ++k) {
+            given.push_back(contig_uses(done[k].result, lengths));
+        }
+        const vector<vector<string>> elsewhere = contigs_given_elsewhere(given);
+        if (std::ranges::all_of(elsewhere, [](const vector<string>& names) { return names.empty(); })) {
+            break;
+        }
+        for (size_t k = 0; k < members; ++k) {
+            if (elsewhere[k].empty()) {
+                continue;
+            }
+            barred[k].insert(elsewhere[k].begin(), elsewhere[k].end());
+            ++counts.partition_rescaffolds;
+            site_contigs[k].clear();
+            std::ranges::copy_if(contigs, std::back_inserter(site_contigs[k]),
+                                 [&](const ScaffoldContig& contig) {
+                                     return !barred[k].contains(contig.name);
+                                 });
+            done[k] = scaffold(parts, selected, site_contigs[k], sites[unit.members[k]]->id,
+                               {unit.top_members[k]}, unit.windows[k]);
+        }
+    }
+    return site_contigs;
 }
 
 void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sites, Unit& unit,
@@ -2860,50 +2950,11 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
     for (size_t k = 0; k < unit.members.size(); ++k) {
         add(sites[unit.members[k]]->id, {unit.top_members[k]}, unit.windows[k]);
     }
-    // The contigs each site is scaffolded from. By default these are all the unit's contigs.
-    // Under `AssemblyOptions::partition` each stretch of a contig serves one site, the one the
-    // contig gives the most bases at. A contig across two sites, each taking its own stretch,
-    // serves both. Each round scaffolds again, without the contig, every site that took a stretch
-    // another site also took. The rounds stop when no site has to give one up, or after one
-    // round per site.
+    // The contigs each site is scaffolded from: all the unit's, unless the flank partition takes
+    // some away.
     vector<vector<ScaffoldContig>> site_contigs(unit.members.size(), contigs);
     if (ran && options.partition && unit.members.size() > 1) {
-        unordered_map<string, size_t> lengths;
-        for (const ScaffoldContig& contig : contigs) {
-            lengths[contig.name] = contig.bases.size();
-        }
-        vector<unordered_set<string>> barred(unit.members.size());
-        for (size_t round = 0; round < unit.members.size(); ++round) {
-            vector<map<string, ContigUse>> given;
-            for (size_t k = 0; k < unit.members.size(); ++k) {
-                given.push_back(contig_uses(done[k].result, lengths));
-            }
-            const vector<vector<string>> elsewhere = contigs_given_elsewhere(given);
-            vector<bool> again(unit.members.size(), false);
-            for (size_t k = 0; k < elsewhere.size(); ++k) {
-                for (const string& name : elsewhere[k]) {
-                    barred[k].insert(name);
-                    again[k] = true;
-                }
-            }
-            if (std::ranges::none_of(again, [](bool one) { return one; })) {
-                break;
-            }
-            for (size_t k = 0; k < unit.members.size(); ++k) {
-                if (!again[k]) {
-                    continue;
-                }
-                ++counts.partition_rescaffolds;
-                site_contigs[k].clear();
-                for (const ScaffoldContig& contig : contigs) {
-                    if (!barred[k].contains(contig.name)) {
-                        site_contigs[k].push_back(contig);
-                    }
-                }
-                done[k] = scaffold(parts, selected, site_contigs[k], sites[unit.members[k]]->id,
-                                   {unit.top_members[k]}, unit.windows[k]);
-            }
-        }
+        site_contigs = rescaffold_apart(parts, selected, sites, unit, contigs, done, counts);
     }
     if (unit.span) {
         add(unit.span->label, unit.span->run.members, unit.span->windows);

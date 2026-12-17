@@ -735,6 +735,23 @@ private:
                          const vector<size_t>& members,
                          const array<optional<Window>, 2>& windows) const;
 
+    /**
+     * Scaffold each site of `unit` again, as often as needed, without the contigs that another
+     * of its sites takes more bases of, and return the contigs each site is scaffolded from.
+     *
+     * This is `AssemblyOptions::partition` for a unit of several sites. Each stretch of a contig
+     * serves one site, the one the contig gives the most bases at (`contigs_given_elsewhere`). A
+     * contig across two sites, each taking its own stretch, serves both. Each round scaffolds
+     * again every site that took a stretch another site also took, and replaces its entry in
+     * `done`. The rounds stop when no site has to give a contig up, or after one round per site.
+     */
+    vector<vector<ScaffoldContig>> rescaffold_apart(const Parts& parts, const Selected& selected,
+                                                    const vector<StagedSite*>& sites,
+                                                    const Unit& unit,
+                                                    const vector<ScaffoldContig>& contigs,
+                                                    vector<Scaffolding>& done,
+                                                    AssemblyCounts& counts) const;
+
     /// Propose the alleles `built` scaffolded for `span`, of `unit`, as one site across its run,
     /// made by `build`, and add its proposals to `proposed`, what it did to `counts` and its
     /// report lines to `report`. Return nothing where it is made, and otherwise why it is not,
