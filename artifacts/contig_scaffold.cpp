@@ -776,7 +776,8 @@ optional<pair<bool, vector<Landing>>> Scaffolder::landings(size_t contig, int st
 bool Scaffolder::flank_anchored(const Item& item, int strand) const {
     // Landings hold at least `SCAFFOLD_MIN_ANCHORS` anchors (`segment_anchors`); only those in
     // the orientation the contig is taken in count.
-    bool start_flank = false, end_flank = false;
+    bool start_flank = false;
+    bool end_flank = false;
     for (const Landing& landing : item.landings) {
         if (!landing.reversed) {
             start_flank = start_flank || landing.kind == 'L';
@@ -789,7 +790,8 @@ bool Scaffolder::flank_anchored(const Item& item, int strand) const {
     // A contig landing in one flank only must end inside the site, or past the other bound by
     // fewer bases than a landing needs, or past a bound whose flank is too short to land in: at
     // the end of a chromosome, where a contig can hold more of the telomere than the guide.
-    const int64_t start = site_start[strand], end = site_end[strand];
+    const int64_t start = site_start[strand];
+    const int64_t end = site_end[strand];
     const int64_t landing = SCAFFOLD_KMER + SCAFFOLD_MIN_ANCHORS - 1;
     const bool short_before = guides[strand]->before.size() < SCAFFOLD_SHORT_FLANK;
     const bool short_after = guides[strand]->after.size() < SCAFFOLD_SHORT_FLANK;
@@ -1709,11 +1711,11 @@ size_t bases_not_in(const string& bases, const vector<string>& alleles) {
 namespace {
 
 /// Return whether `allele` uses the contig named `name`, in either orientation.
-bool uses_contig(const optional<ScaffoldedAllele>& allele, const string& name) {
+bool uses_contig(const optional<ScaffoldedAllele>& allele, std::string_view name) {
     if (!allele) {
         return false;
     }
-    return std::any_of(allele->contigs.begin(), allele->contigs.end(), [&](const string& used) {
+    return std::ranges::any_of(allele->contigs, [&](const string& used) {
         return used.size() == name.size() + 1 && used.compare(0, name.size(), name) == 0;
     });
 }
@@ -1733,6 +1735,48 @@ size_t bases_left_out(const vector<ScaffoldContig>& contigs, const ScaffoldResul
     return total;
 }
 
+/// Return `contigs` without those named in `names`.
+vector<ScaffoldContig> without_named(const vector<ScaffoldContig>& contigs,
+                                     const vector<string>& names) {
+    vector<ScaffoldContig> kept;
+    std::ranges::copy_if(contigs, std::back_inserter(kept), [&](const ScaffoldContig& contig) {
+        return std::ranges::find(names, contig.name) == names.end();
+    });
+    return kept;
+}
+
+/**
+ * Try the contig `placed[i]` fixed to strand 0 and then to strand 1, scaffolding again each time,
+ * and keep the first try that is better.
+ *
+ * A try is better where its allele of that strand uses the contig, and it leaves fewer than
+ * `left_out` bases of the contigs not in `flankless` out of both alleles. Return whether one
+ * was, after setting `placed`, `result` and `left_out` to it.
+ */
+bool retry_on_each_strand(const array<optional<ScaffoldGuide>, 2>& guides,
+                          const vector<ScaffoldBoundPair>& candidates,
+                          const ScaffoldOptions& options, const vector<string>& flankless,
+                          size_t i, vector<ScaffoldContig>& placed, ScaffoldResult& result,
+                          size_t& left_out) {
+    const string name = placed[i].name;
+    for (int strand = 0; strand < 2; ++strand) {
+        vector<ScaffoldContig> tried = placed;
+        tried[i].strand = strand;
+        ScaffoldResult retry = Scaffolder(guides, tried, candidates, options).run();
+        if (!uses_contig(retry.alleles[strand], name)) {
+            continue;
+        }
+        const size_t retry_left_out = bases_left_out(without_named(tried, flankless), retry);
+        if (retry_left_out < left_out) {
+            placed = std::move(tried);
+            result = std::move(retry);
+            left_out = retry_left_out;
+            return true;
+        }
+    }
+    return false;
+}
+
 }
 
 ScaffoldResult scaffold_alleles(const array<optional<ScaffoldGuide>, 2>& guides,
@@ -1746,54 +1790,24 @@ ScaffoldResult scaffold_alleles(const array<optional<ScaffoldGuide>, 2>& guides,
     // A contig left out for landing in no flank is not the site's, on either strand: it is not
     // tried, and its bases do not count as left out.
     const vector<string> flankless = result.flankless;
-    auto is_flankless = [&](const string& name) {
-        return std::ranges::find(flankless, name) != flankless.end();
-    };
     // A contig that neither allele uses, and that holds bases neither allele has, was given the
     // strand where another contig covers it, by guide evidence that a structural difference
     // between the sample and the panel can make meaningless. Try it on each strand in turn, and
     // keep the try that uses it and leaves fewer of the contigs' bases out of the alleles.
     vector<ScaffoldContig> placed = contigs;
-    vector<ScaffoldContig> counted;
-    for (const ScaffoldContig& contig : contigs) {
-        if (!is_flankless(contig.name)) {
-            counted.push_back(contig);
-        }
-    }
-    size_t left_out = bases_left_out(counted, result);
-    for (size_t i = 0; i < placed.size(); ++i) {
-        const ScaffoldContig& contig = placed[i];
-        if (contig.strand || is_flankless(contig.name) || uses_contig(result.alleles[0], contig.name)
-            || uses_contig(result.alleles[1], contig.name)) {
+    size_t left_out = bases_left_out(without_named(contigs, flankless), result);
+    for (size_t i = 0; i < contigs.size(); ++i) {
+        const ScaffoldContig& contig = contigs[i];
+        if (contig.strand.has_value() || std::ranges::find(flankless, contig.name) != flankless.end()
+            || uses_contig(result.alleles[0], contig.name) || uses_contig(result.alleles[1], contig.name)) {
             continue;
         }
         vector<string> alleles;
         for (const optional<ScaffoldedAllele>& allele : result.alleles) {
             alleles.push_back(allele ? allele->bases : string());
         }
-        if (bases_not_in(contig.bases, alleles) < SCAFFOLD_RETRY_MIN_BASES) {
-            continue;
-        }
-        for (int strand = 0; strand < 2; ++strand) {
-            vector<ScaffoldContig> tried = placed;
-            tried[i].strand = strand;
-            ScaffoldResult retry = Scaffolder(guides, tried, candidates, options).run();
-            if (!uses_contig(retry.alleles[strand], contig.name)) {
-                continue;
-            }
-            vector<ScaffoldContig> tried_counted;
-            for (const ScaffoldContig& one : tried) {
-                if (!is_flankless(one.name)) {
-                    tried_counted.push_back(one);
-                }
-            }
-            const size_t retry_left_out = bases_left_out(tried_counted, retry);
-            if (retry_left_out < left_out) {
-                placed = std::move(tried);
-                result = std::move(retry);
-                left_out = retry_left_out;
-                break;
-            }
+        if (bases_not_in(contig.bases, alleles) >= SCAFFOLD_RETRY_MIN_BASES) {
+            retry_on_each_strand(guides, candidates, options, flankless, i, placed, result, left_out);
         }
     }
     return result;
