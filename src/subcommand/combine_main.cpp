@@ -7,7 +7,9 @@
 #include <unistd.h>
 #include <getopt.h>
 
+#include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -41,6 +43,19 @@ void help_combine(char** argv) {
          << "                        seam into one node instead of adding edges," << endl
          << "                        where every path crosses the seam between" << endl
          << "                        the same two nodes of the reference path." << endl
+         << "  -l, --lenient         requires --seam trim. Trim each path by its own overlap." << endl
+         << "                        Without it, every path must cross each seam at one" << endl
+         << "                        point: the same overlap, ending on the reference path's" << endl
+         << "                        last node on the left, which no path goes on past, and," << endl
+         << "                        when the overlap is above 0, the same first node, which" << endl
+         << "                        no other path visits, and the same position where the" << endl
+         << "                        overlap ends." << endl
+         << "  -b, --bedfile FILE    requires --seam trim. FILE has two tab-separated columns:" << endl
+         << "                        sample.haplotype and a BED file of that haplotype's" << endl
+         << "                        anchors, in its own coordinates. Before trimming, each" << endl
+         << "                        chunk's paths lose their start anchor and everything" << endl
+         << "                        before it, and everything after their end anchor." << endl
+         << "                        Reference and haplotype paths must all be listed." << endl
          << "  -P, --phase-block-is-offset" << endl
          << "                        treat a path's phase block as a start coordinate, so" << endl
          << "                        fragments differing only by phase block are merged." << endl
@@ -63,6 +78,53 @@ static SeamPolicy parse_seam_policy(const string& value, const Logger& logger) {
     throw std::logic_error("unreachable"); // logger.error() stream exits after logging
 }
 
+/// Read the anchors in one BED file, in file order, or exit if it cannot be read.
+static vector<GraphCombiner::Anchor> read_anchor_bed(const string& filename, const Logger& logger) {
+    ifstream in(filename);
+    if (!in) {
+        logger.error() << "cannot open anchor BED file \"" << filename << "\"." << endl;
+    }
+    vector<GraphCombiner::Anchor> anchors;
+    string line;
+    while (getline(in, line)) {
+        if (line.empty() || line[0] == '#' || line.rfind("track", 0) == 0 || line.rfind("browser", 0) == 0) {
+            continue;
+        }
+        istringstream fields(line);
+        GraphCombiner::Anchor anchor;
+        if (!(fields >> anchor.contig >> anchor.start >> anchor.end) || anchor.end <= anchor.start) {
+            logger.error() << "bad anchor line in \"" << filename << "\": " << line << endl;
+        }
+        anchors.push_back(anchor);
+    }
+    return anchors;
+}
+
+/// Read the list of haplotypes and their anchor BED files, and each of those files.
+static GraphCombiner::AnchorTable read_anchor_table(const string& filename, const Logger& logger) {
+    ifstream in(filename);
+    if (!in) {
+        logger.error() << "cannot open --bedfile \"" << filename << "\"." << endl;
+    }
+    GraphCombiner::AnchorTable table;
+    string line;
+    while (getline(in, line)) {
+        if (line.empty() || line[0] == '#') {
+            continue;
+        }
+        istringstream fields(line);
+        string haplotype;
+        string bed;
+        if (!(fields >> haplotype >> bed)) {
+            logger.error() << "bad line in --bedfile \"" << filename << "\": " << line << endl;
+        }
+        if (!table.emplace(haplotype, read_anchor_bed(bed, logger)).second) {
+            logger.error() << "haplotype \"" << haplotype << "\" is listed twice in --bedfile." << endl;
+        }
+    }
+    return table;
+}
+
 int main_combine(int argc, char** argv) {
     Logger logger("vg combine");
 
@@ -74,6 +136,8 @@ int main_combine(int argc, char** argv) {
     SeamPolicy seam_policy = SeamPolicy::RENUMBER;
     bool fuse = false;
     bool phase_block_is_offset = false;
+    string anchor_list;
+    bool lenient = false;
 
     int c;
     optind = 2; // force optind past command positional argument
@@ -86,11 +150,13 @@ int main_combine(int argc, char** argv) {
             {"seam", required_argument, 0, 's'},
             {"fuse", no_argument, 0, 'u'},
             {"phase-block-is-offset", no_argument, 0, 'P'},
+            {"bedfile", required_argument, 0, 'b'},
+            {"lenient", no_argument, 0, 'l'},
             {0, 0, 0, 0}
         };
 
         int option_index = 0;
-        c = getopt_long (argc, argv, "h?s:uP",
+        c = getopt_long (argc, argv, "h?s:uPb:l",
                          long_options, &option_index);
 
         // Detect the end of the options.
@@ -108,6 +174,12 @@ int main_combine(int argc, char** argv) {
         case 'P':
             phase_block_is_offset = true;
             break;
+        case 'b':
+            anchor_list = optarg;
+            break;
+        case 'l':
+            lenient = true;
+            break;
         case 'h':
         case '?':
             help_combine(argv);
@@ -122,6 +194,12 @@ int main_combine(int argc, char** argv) {
     // --fuse requires --seam trim.
     if (fuse && seam_policy != SeamPolicy::COORD_TRIM) {
         logger.error() << "--fuse/-u requires --seam trim." << endl;
+    }
+    if (lenient && seam_policy != SeamPolicy::COORD_TRIM) {
+        logger.error() << "--lenient/-l requires --seam trim." << endl;
+    }
+    if (!anchor_list.empty() && seam_policy != SeamPolicy::COORD_TRIM) {
+        logger.error() << "--bedfile/-b requires --seam trim." << endl;
     }
 
     // The combiner takes any number of graphs; refuse counts that are probably mistakes.
@@ -142,6 +220,10 @@ int main_combine(int argc, char** argv) {
     }
 
     GraphCombiner combiner(seam_policy, fuse, phase_block_is_offset, "vg combine");
+    combiner.set_lenient(lenient);
+    if (!anchor_list.empty()) {
+        combiner.set_anchors(read_anchor_table(anchor_list, logger));
+    }
     unique_ptr<MutablePathDeletableHandleGraph> combined;
     try {
         combined = combiner.combine(std::move(inputs));

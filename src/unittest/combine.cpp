@@ -22,6 +22,8 @@ class TestGraphCombiner : public GraphCombiner {
 public:
     TestGraphCombiner(SeamPolicy seam_policy, bool fuse, bool phase_block_is_offset)
         : GraphCombiner(seam_policy, fuse, phase_block_is_offset, "test") {
+        // These tests trim each path by its own overlap, and call trim_and_shift before any graph is combined.
+        set_lenient(true);
     }
     using GraphCombiner::Chunk;
     using GraphCombiner::SeamState;

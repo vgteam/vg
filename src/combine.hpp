@@ -25,6 +25,7 @@
 
 #include "handle.hpp"
 #include "log.hpp"
+#include "types.hpp"
 
 namespace vg {
 
@@ -71,6 +72,12 @@ public:
     using CombineError::CombineError;
 };
 
+/// The anchors given for a haplotype do not fit a chunk, or a haplotype has none given.
+class AnchorError : public CombineError {
+public:
+    using CombineError::CombineError;
+};
+
 /// Combine fragmented graphs into a whole graph.
 class GraphCombiner {
 public:
@@ -87,6 +94,25 @@ public:
     /// log_context prefixes progress messages.
     GraphCombiner(SeamPolicy seam_policy, bool fuse, bool phase_block_is_offset,
                   const std::string& log_context);
+
+    /// A stretch of one haplotype's contig, in the haplotype's own coordinates, where neighbouring chunks are cut apart.
+    struct Anchor {
+        std::string contig;            ///< The contig, matched against a path's locus.
+        handlegraph::offset_t start;   ///< 0-based start.
+        handlegraph::offset_t end;     ///< End, exclusive.
+    };
+
+    /// Each haplotype's anchors in file order, by "sample.haplotype", or just "sample" for a path with no haplotype number.
+    using AnchorTable = std::map<std::string, std::vector<Anchor>>;
+
+    /// Before trimming overlap, cut each chunk's paths at their anchors: drop the start anchor and everything
+    /// before it, and everything after the end anchor. A base path's first chunk keeps its start, and its last
+    /// chunk keeps its end. Only used with SeamPolicy::COORD_TRIM.
+    void set_anchors(AnchorTable anchors);
+
+    /// Trim each path by its own overlap, without requiring all paths to cross a seam at one point.
+    /// Only used with SeamPolicy::COORD_TRIM.
+    void set_lenient(bool lenient);
 
     /// Combine the input graphs into one, which is empty if there are none, or throw a
     /// CombineError if they cannot be combined.
@@ -182,6 +208,33 @@ protected:
     /// Group each base path's chunks together and sort them by start position.
     void sort_by_base_path_offset(std::vector<Chunk>& chunks);
 
+    /// How much one path loses off each end when it is cut at its anchors.
+    struct PathClip {
+        path_handle_t path;  ///< The path.
+        size_t front = 0;    ///< bp off the front: the start anchor and everything before it.
+        size_t back = 0;     ///< bp off the back: everything after the end anchor.
+    };
+
+    /// Return the key a path's anchors are listed under in the AnchorTable.
+    static std::string anchor_key(const PathHandleGraph& graph, const path_handle_t& path);
+
+    /// Cut `chunk`'s reference and haplotype paths at their anchors, as set_anchors() describes.
+    /// `is_first` and `is_last` say whether the chunk starts or ends its base path.
+    void clip_to_anchors(Chunk& chunk, bool is_first, bool is_last) const;
+
+    /// Work out how much each path of `chunk` loses at its anchors. In each haplotype, the anchors that fall in
+    /// the chunk, in file order, give the start anchor and then the end anchor.
+    /// Throws AnchorError if a haplotype has no anchors listed, an anchor sticks out of its path,
+    /// or a haplotype has a different number of anchors in the chunk than it is cut at.
+    std::vector<PathClip> plan_anchor_clips(const Chunk& chunk, bool is_first, bool is_last) const;
+
+    /// Divide nodes so that each clip ends on a node boundary.
+    static void divide_at_clips(Chunk& chunk, const std::vector<PathClip>& clips);
+
+    /// Remove each clip from its path and rename the path to its new coordinates. A path left with nothing
+    /// is destroyed; throws AnchorError if it is the reference path.
+    void apply_clips(Chunk& chunk, const std::vector<PathClip>& clips) const;
+
     /// A path in the chunk being joined on, and how much of its front the left chunk already has.
     struct PathOverlap {
         path_handle_t path;              ///< The path.
@@ -199,6 +252,19 @@ protected:
     /// `chunk` is joined onto the end of the base path built so far, which `left` describes; `left_end_node_len` is the length of its last node.
     /// Throws ChunkOverlapError if the reference path lies entirely in its overlap, or if a shift would move a path's start coordinate below 0.
     TrimResult trim_and_shift(Chunk& chunk, const SeamState& left, size_t left_end_node_len) const;
+
+    /// Unless lenient, throw ChunkOverlapError if the paths crossing the seam do not all cross it at one point:
+    /// - every overlap must be 0 or more, and all the same;
+    /// - every path must end on the reference path's last node in the chunk to the left, and no path may go on past that node;
+    /// - when the overlap is above 0, every path must start on the same node in `chunk`, in the same orientation,
+    ///   which no other path visits, and its overlap must end at the same position.
+    void check_strict_seam(const Chunk& chunk, const SeamState& left,
+                           const std::vector<PathOverlap>& overlaps) const;
+
+    /// Return the position of the first base of `path` after its first `overlap` bp,
+    /// or nothing if the path is no longer than that.
+    static std::optional<pos_t> overlap_end_point(const PathHandleGraph& graph, const path_handle_t& path,
+                                                  size_t overlap);
 
     /// Return every path in `chunk` with its overlap with `left`.
     std::vector<PathOverlap> path_overlaps(const Chunk& chunk, const SeamState& left) const;
@@ -323,6 +389,8 @@ protected:
     bool fuse;                   ///< Merge the two seam nodes into one where trimmed inputs are joined, when every path crosses the seam between the same two nodes, instead of adding edges.
     bool phase_block_is_offset;  ///< Read a path's phase block as its start coordinate.
     Logger logger;               ///< Reports progress.
+    bool lenient = false;        ///< Skip the strict seam checks.
+    std::optional<AnchorTable> anchors;  ///< Where to cut each haplotype before trimming overlap; empty when not cutting at anchors.
 
     std::unique_ptr<MutablePathDeletableHandleGraph> dest;  ///< The combined graph built so far.
     int64_t max_node_id = 0;     ///< Largest node ID used in dest so far.
