@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 237
+plan tests 239
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -389,6 +389,14 @@ is "$(/usr/bin/cmp rl_fill20.tsv rl_fill20_t4.tsv && echo same)" "same" \
 vg call x.gbz --read-likelihood --gam sim.gam --anchors-fill 20 -t 1 > /dev/null 2> rl_fill_alone.err
 is $(grep -c -- "--anchors-fill only applies to the anchor file" rl_fill_alone.err) "1" \
    "--anchors-fill without --anchors-out is refused"
+# --base-coverage lowers the off-panel call bar as well as setting allele assembly's genome size,
+# so it is taken without assembly; at a coverage high enough that the bar keeps its floors the calls
+# are those of a run without it.
+vg call x.gbz --read-likelihood --gam sim.gam --base-coverage 100 -t 1 > rl_bc100.vcf 2>/dev/null
+is "$?" "0" "--base-coverage is taken without allele assembly"
+vg call x.gbz --read-likelihood --gam sim.gam -t 1 > rl_bc_none.vcf 2>/dev/null
+is "$(/usr/bin/cmp <(grep -v '^##' rl_bc_none.vcf) <(grep -v '^##' rl_bc100.vcf) && echo same)" \
+   "same" "a --base-coverage that leaves the off-panel bar at its floors leaves the calls unchanged"
 # The same reads, fetched from an indexed GAM a window of 8 node IDs at a time, so that the fill
 # points lie in several windows.
 vg gamsort -i rl_sorted.gam.gai sim.gam > rl_sorted.gam 2>/dev/null
@@ -472,7 +480,7 @@ rm -f x.vg x.gbz x.gbwt sim.gam x.pack call.vcf callg.vcf callz.vcf callg.6 call
       rl_nopanel_span.gbz rl_nopanel_span.vcf rl_nopanel_ploidy.bed rl_nopanel_ploidy.vcf \
       rl_mosaic.tsv rl_paths.gaf rl_graph.gfa rl_expand.txt rl_mid.* rl_ren.* \
       rl_anchors.tsv rl_anchors.vcf rl_anchors.err rl_fill0.tsv rl_fill0.vcf rl_fill20.tsv \
-      rl_fill20.vcf rl_fill20_t4.tsv rl_fill_alone.err rl_sorted.gam rl_sorted.gam.gai \
+      rl_fill20.vcf rl_fill20_t4.tsv rl_fill_alone.err rl_bc100.vcf rl_bc_none.vcf rl_sorted.gam rl_sorted.gam.gai \
       rl_ix_0_1.* rl_ix_20_1.* rl_ix_20_4.* \
       nest.gbz nest.gam nest_default.vcf nest_nested.vcf nest_hap.gam nest_hap.vcf nest_hap_err.txt nest_check_err.txt \
       nest_hap_anchors.tsv \

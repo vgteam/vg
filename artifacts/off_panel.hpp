@@ -7,6 +7,8 @@
  * later becomes an edit site (`edit_site_of`), genotyped, phased and written like any other site.
  */
 
+#include <algorithm>
+#include <cmath>
 #include <compare>
 #include <cstdint>
 #include <functional>
@@ -151,6 +153,19 @@ struct EditCallBar {
     /// No indel is called whose tract starts with a run of this many of one base or more; 0 for
     /// no limit, and 1 calls no indel.
     uint32_t indel_max_homopolymer = 0;
+
+    /// Lower each fewest-fragments floor to what a sample read at `coverage`, both copies of a
+    /// diploid region together, can show: a floor K with fraction F becomes
+    /// min(K, max(`candidate_floor`, ceil(F x `coverage`))), so that a heterozygous ALT, on about
+    /// half the fragments, still clears it. The fractions and the homopolymer limit are unchanged.
+    void scale_to_coverage(double coverage, size_t candidate_floor) {
+        auto scaled = [&](size_t floor, double fraction) {
+            const auto expected = static_cast<size_t>(std::ceil(fraction * coverage));
+            return std::min(floor, std::max(candidate_floor, expected));
+        };
+        min_alt_fragments = scaled(min_alt_fragments, min_fraction);
+        indel_min_alt_fragments = scaled(indel_min_alt_fragments, indel_min_fraction);
+    }
 
     /// Whether `candidate` clears the bar for its kind.
     ///
