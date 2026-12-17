@@ -119,7 +119,7 @@ namespace multipass {
 /**
  * A chain of sites nested in a site, as its boundary nodes.
  *
- * Each is read the way the decomposition orients the chain: `start` reads into the chain and `end`
+ * Each is read the way `oriented_ends` reads the chain: `start` reads into the chain and `end`
  * out of it. A chain of one site has that site's boundary nodes. A symbolic allele names a chain
  * by their node IDs.
  */
@@ -128,8 +128,8 @@ struct ChildChain {
     handle_t end;
 };
 
-/// Get the boundary nodes of the chain `chain` of `decomposition`, as the decomposition orients
-/// the chain, whichever way `chain` traverses it.
+/// Get the boundary nodes of the chain `chain` of `decomposition`, as `oriented_ends` reads the
+/// chain, whichever way `chain` traverses it.
 ChildChain chain_ends(const SnarlDecomposition& decomposition, const HandleGraph& graph,
                       const net_handle_t& chain);
 
@@ -145,8 +145,8 @@ struct SiteChildren {
     /// For a site it does not know, the table is empty, so every walk through the site is written
     /// as its plain node list.
     bool known = false;
-    /// Whether the decomposition knows the site only turned round, with its bounds swapped and
-    /// flipped.
+    /// Whether the caller has the site turned round from the way `oriented_ends` reads it, with
+    /// its bounds swapped and flipped.
     ///
     /// The caller turns a site round to run forward along the reference path.
     bool reversed = false;
@@ -163,8 +163,23 @@ struct SiteChildren {
     const ChildChain* entered_by(nid_t id, bool backward) const;
 };
 
-/// Get the nodes holding the start and end bounds of the site or chain `net`, read start to end as
-/// `decomposition` orients it, whichever way `net` traverses it.
+/// Get the IDs of the nodes holding the two bounds of the site or chain `net`, the lower first.
+pair<nid_t, nid_t> boundary_ids(const SnarlDecomposition& decomposition, const HandleGraph& graph,
+                                const net_handle_t& net);
+
+/**
+ * Get the nodes holding the two bounds of the site or chain `net`, the first read into `net` and
+ * the second out of it. A chain is read from its end node with the lower ID to the other, and a
+ * site the way its chain is, so that the sites of a chain follow one another.
+ *
+ * A decomposition orients each chain, and the sites in it, in one of two directions, and two
+ * decompositions of one graph need not choose the same one. This reading depends on neither that
+ * choice nor the way `net` traverses it, so the caller reads a site with no reference path
+ * through it, which nothing else turns round, the same way from any decomposition. Where both
+ * ends of a chain are on one node, as those of a looping chain are, it is read forward along
+ * that node: a decomposition chooses which node of a looping chain that is, so the reading of
+ * such a chain, and of the sites in it, does still depend on the decomposition.
+ */
 pair<handle_t, handle_t> oriented_ends(const SnarlDecomposition& decomposition,
                                        const HandleGraph& graph, const net_handle_t& net);
 
@@ -174,11 +189,14 @@ pair<handle_t, handle_t> oriented_ends(const SnarlDecomposition& decomposition,
  * Every two consecutive nodes of a child chain have a site between them, which the decomposition
  * may show as a trivial snarl or leave out. Both ways into that site are entries.
  *
+ * The chains come in the order of the nodes they start at, as `chain_ends` reads them, whatever
+ * order the decomposition lists them in.
+ *
  * @param called_start The node holding the start bound of the site, as the caller has the site:
- * read the way the decomposition orients the site, or turned round.
+ * read the way `oriented_ends` reads the site, or turned round.
  * @param called_end The node holding the end bound of the site, as the caller has it.
- * @param child_sites If not null, gets the child sites other than trivial snarls appended, in the
- * order of the decomposition.
+ * @param child_sites If not null, gets the child sites other than trivial snarls appended, chain
+ * by chain, those of a chain in the order they come in along it from its start.
  */
 SiteChildren site_children(const SnarlDecomposition& decomposition, const HandleGraph& graph,
                            const net_handle_t& site, const handle_t& called_start,

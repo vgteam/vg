@@ -132,31 +132,73 @@ const ChildChain* SiteChildren::entered_by(nid_t id, bool backward) const {
     return &chains[found->second];
 }
 
-pair<handle_t, handle_t> oriented_ends(const SnarlDecomposition& decomposition,
-                                       const HandleGraph& graph, const net_handle_t& net) {
+/// Get the nodes holding the start and end bounds of the site or chain `net`, read start to end as
+/// `decomposition` orients it, whichever way `net` traverses it.
+static pair<handle_t, handle_t> decomposition_ends(const SnarlDecomposition& decomposition,
+                                                   const HandleGraph& graph,
+                                                   const net_handle_t& net) {
     // get_bound() ignores the traversal, so this is the start bound read in and the end bound
     // read out.
     return {decomposition.get_handle(decomposition.get_bound(net, false, true), &graph),
             decomposition.get_handle(decomposition.get_bound(net, true, false), &graph)};
 }
 
+pair<nid_t, nid_t> boundary_ids(const SnarlDecomposition& decomposition, const HandleGraph& graph,
+                                const net_handle_t& net) {
+    const auto [start, end] = decomposition_ends(decomposition, graph, net);
+    const nid_t first = graph.get_id(start);
+    const nid_t last = graph.get_id(end);
+    return {std::min(first, last), std::max(first, last)};
+}
+
+pair<handle_t, handle_t> oriented_ends(const SnarlDecomposition& decomposition,
+                                       const HandleGraph& graph, const net_handle_t& net) {
+    const auto [start, end] = decomposition_ends(decomposition, graph, net);
+    // A site is read the way its chain is, so that the sites of a chain follow one another.
+    pair<handle_t, handle_t> chain(start, end);
+    if (!decomposition.is_chain(net)) {
+        const net_handle_t parent = decomposition.get_parent(net);
+        if (decomposition.is_chain(parent)) {
+            chain = decomposition_ends(decomposition, graph, parent);
+        }
+    }
+    const nid_t first = graph.get_id(chain.first);
+    if (const nid_t last = graph.get_id(chain.second);
+        last < first || (last == first && graph.get_is_reverse(chain.first))) {
+        // The decomposition reads the chain from its higher end node, or, where both its ends
+        // are on one node, as those of a looping chain are, backward along that node. Turn
+        // `net` round.
+        return {graph.flip(end), graph.flip(start)};
+    }
+    return {start, end};
+}
+
 /**
- * Add a child chain of a site to the site's `SiteChildren`, if a site lies in the chain.
+ * Add a child chain of a site, whose bounds are `bounds`, to the site's `SiteChildren`, if a site
+ * lies in the chain.
  *
  * Every two consecutive nodes of the chain, read the way the chain is read, have a site between
  * them, and so do the last and first nodes of a looping chain. A walk enters that site by reading
  * the first of the two nodes forward, or the second backward. Each of those is an entry.
  *
- * If `child_sites` is not null, also add the chain's child sites to it, in chain order.
+ * If `child_sites` is not null, also add the chain's child sites to it, in the order they come
+ * in along the chain from `bounds.start`.
  */
 static void add_child_chain(const SnarlDecomposition& decomposition, const HandleGraph& graph,
-                            const net_handle_t& chain, SiteChildren& out,
-                            vector<net_handle_t>* child_sites) {
-    const ChildChain bounds = chain_ends(decomposition, graph, chain);
+                            const net_handle_t& chain, const ChildChain& bounds,
+                            SiteChildren& out, vector<net_handle_t>* child_sites) {
     if (child_sites != nullptr) {
-        for (const net_handle_t& child : vg::child_sites(decomposition, chain)) {
-            child_sites->push_back(child);
+        // The decomposition lists them the way `chain` traverses the chain, which is from
+        // `bounds.start` or towards it.
+        vector<net_handle_t> listed = vg::child_sites(decomposition, chain);
+        const auto [own_start, own_end] = decomposition_ends(decomposition, graph, chain);
+        if (const handle_t listed_from = decomposition.starts_at(chain) == SnarlDecomposition::END
+                                             ? graph.flip(own_end)
+                                             : own_start;
+            listed_from != bounds.start) {
+            std::ranges::reverse(listed);
         }
+        child_sites->insert(child_sites->end(), listed.begin(), listed.end());
     }
     vector<handle_t> nodes;
     decomposition.for_each_child(chain, [&](const net_handle_t& child) {
@@ -190,7 +232,7 @@ SiteChildren site_children(const SnarlDecomposition& decomposition, const Handle
                            const net_handle_t& site, const handle_t& called_start,
                            const handle_t& called_end, vector<net_handle_t>* child_sites) {
     SiteChildren out;
-    // The caller has this site as the decomposition orients it, or turned round. Compare node IDs
+    // The caller has this site as `oriented_ends` reads it, or turned round. Compare node IDs
     // for the first, and whole handles for the second, since turning round flips the bounds as
     // well as swapping them.
     const auto [own_start, own_end] = oriented_ends(decomposition, graph, site);
@@ -203,23 +245,29 @@ SiteChildren site_children(const SnarlDecomposition& decomposition, const Handle
     }
     out.known = true;
     out.reversed = reversed && !forward;
+    // Take the chains by the node each starts at, since a decomposition lists them in an order
+    // of its own. No two start at one node, because a node is in one chain.
+    vector<pair<ChildChain, net_handle_t>> chains;
     decomposition.for_each_child(site, [&](const net_handle_t& chain) {
         if (decomposition.is_chain(chain)) {
-            add_child_chain(decomposition, graph, chain, out, child_sites);
+            chains.emplace_back(chain_ends(decomposition, graph, chain), chain);
         }
         return true;
     });
+    std::ranges::sort(chains, {}, [&](const pair<ChildChain, net_handle_t>& chain) {
+        return graph.get_id(chain.first.start);
+    });
+    for (const auto& [bounds, chain] : chains) {
+        add_child_chain(decomposition, graph, chain, bounds, out, child_sites);
+    }
     std::ranges::sort(out.entries);
     return out;
 }
 
 ChildChain chain_ends(const SnarlDecomposition& decomposition, const HandleGraph& graph,
                       const net_handle_t& chain) {
-    // get_bound() ignores the traversal, so this is the start bound read in and the end bound
-    // read out.
-    return ChildChain{
-        decomposition.get_handle(decomposition.get_bound(chain, false, true), &graph),
-        decomposition.get_handle(decomposition.get_bound(chain, true, false), &graph)};
+    const auto [start, end] = oriented_ends(decomposition, graph, chain);
+    return ChildChain{start, end};
 }
 
 ChildChain chain_of_site(const SnarlDecomposition& decomposition, const HandleGraph& graph,

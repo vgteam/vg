@@ -154,12 +154,12 @@ public:
     struct Nested {
         /// What the records of the site need to know of its children.
         SiteChildren children;
-        /// The child sites, in the order of the decomposition.
+        /// The child sites, in the order `site_children` gives them.
         vector<net_handle_t> sites;
     };
 
     /// Get the sites nested in `site`, which the caller has with start bound `called_start` and
-    /// end bound `called_end`: read the way the decomposition orients it, or turned round.
+    /// end bound `called_end`: read the way `oriented_ends` reads it, or turned round.
     Nested nested_in(const net_handle_t& site, const handle_t& called_start,
                      const handle_t& called_end) const;
 
@@ -187,8 +187,8 @@ public:
     };
 
     /**
-     * Call `visit` with each child chain to genotype under `parent`, in the order of the
-     * decomposition.
+     * Call `visit` with each child chain to genotype under `parent`, in the order of
+     * `Nested::sites`.
      *
      * Place each child just before its visit, so the placement work and the genotyping of
      * children interleave.
