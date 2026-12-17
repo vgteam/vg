@@ -464,7 +464,7 @@ is "$(calls_of nest_off_walks.vcf)" "29:2|1 47:1|2 71:1|2 " \
 
 rm -f x.vg x.gbz x.gbwt sim.gam x.pack call.vcf callg.vcf callz.vcf callg.6 callz.6 \
       callrl_nopack.vcf callrl_nopack_z.vcf rl_autoz_full.vcf rl_autoz.vcf rl_explicit_z.vcf rl_noflag_full.vcf noinput_err.txt \
-      rl_t1.vcf rl_t4.vcf rl_link_off.vcf rl_link_default.vcf \
+      rl_t1.vcf rl_t4.vcf rl_link_off.vcf rl_link_default.vcf rl_illumina.vcf rl_illumina_explicit.vcf \
       rl_default.vcf rl_nopanel.gbz rl_nopanel.vcf rl_nopanel_bad.gbz rl_nopanel_bad.err rl_marks_bad.err \
       rl_nopanel.marks rl_nopanel_marks.vcf \
       rl_nopanel_span.gbz rl_nopanel_span.vcf rl_nopanel_ploidy.bed rl_nopanel_ploidy.vcf \
