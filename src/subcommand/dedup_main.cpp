@@ -210,7 +210,7 @@ ChoppingSummary::ChoppingSummary(const HandleGraph& graph, const ChoppingPlan& p
     this->pieces = plan.pieces.size();
     for (const PieceLocation& piece : plan.pieces) {
         this->chopped_length += piece.length;
-        this->max_piece_length = std::max(this->max_piece_length, piece.length);
+        this->max_piece_length = std::max<size_t>(this->max_piece_length, piece.length);
     }
 
     this->stored_strings = plan.strings.size();
@@ -282,15 +282,16 @@ void write_gfa_piece_nodes(
 }
 
 // Custom version of graph_to_gfa() that uses write_gfa_piece_nodes()
-// instead of write_gfa_nodes().
+// instead of write_gfa_nodes(). Build the path lines with the given number of
+// threads.
 void write_chopped_gfa(
     const handlegraph::PathHandleGraph& graph, const PieceDirectory& directory,
-    const std::string& name_prefix, std::ostream& out
+    const std::string& name_prefix, size_t threads, std::ostream& out
 ) {
     write_gfa_header(&graph, out);
     write_gfa_piece_nodes(graph, directory, name_prefix, out);
     write_gfa_edges(&graph, out);
-    write_gfa_paths(&graph, out);
+    write_gfa_paths(&graph, out, {}, false, true, threads);
 }
 
 void write_to_file(const std::string& filename, const std::function<void(std::ostream&)>& writer, Logger& logger) {
@@ -328,7 +329,12 @@ int main_dedup(int argc, char** argv) {
     if (config.verbose) {
         logger.info() << "Making a chopping plan with max node length " << config.parameters.max_node_length << std::endl;
     }
-    ChoppingPlan plan = plan_content_chopping(*graph, config.parameters);
+    ChoppingPlan plan;
+    try {
+        plan = plan_content_chopping(*graph, config.parameters);
+    } catch (const std::runtime_error& e) {
+        logger.error() << e.what() << std::endl;
+    }
     if (config.verbose) {
         logger.info() << "Planned the chopping in " << (gbwt::readTimer() - checkpoint) << " seconds with "
                       << omp_get_max_threads() << " threads" << std::endl;
@@ -349,9 +355,11 @@ int main_dedup(int argc, char** argv) {
         }
     }
 
+    // Chopping does not need the stored strings and makes the graph grow, so free the strings first.
+    std::vector<std::string>().swap(plan.strings);
+
     checkpoint = gbwt::readTimer();
     if (config.verbose) {
-        // TODO: Memory bottleneck appears to be plan_content_chopping().
         logger.info() << "Memory usage so far: " << gbwt::inGigabytes(gbwt::memoryUsage()) << " GiB" << std::endl;
         logger.info() << "Chopping the graph" << std::endl;
     }
@@ -361,6 +369,8 @@ int main_dedup(int argc, char** argv) {
     } catch (const std::runtime_error& e) {
         logger.error() << e.what() << std::endl;
     }
+    // The directory has copies of the piece locations, so the plan can go.
+    plan = ChoppingPlan();
     if (VG* vg_graph = dynamic_cast<VG*>(graph.get())) {
         // Chopping leaves gaps in the ranks of path steps in a VG graph.
         vg_graph->paths.compact_ranks();
@@ -386,7 +396,7 @@ int main_dedup(int argc, char** argv) {
             logger.info() << "Writing the GFA to " << config.gfa_output << std::endl;
         }
         write_to_file(config.gfa_output, [&](std::ostream& out) {
-            write_chopped_gfa(*graph, directory, config.name_prefix, out);
+            write_chopped_gfa(*graph, directory, config.name_prefix, omp_get_max_threads(), out);
         }, logger);
         if (config.verbose) {
             logger.info() << "Wrote the GFA in " << (gbwt::readTimer() - checkpoint) << " seconds" << std::endl;

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <bdsg/hash_graph.hpp>
+#include <omp.h>
 
 #include "../../src/handle.hpp"
 #include "../../src/unittest/catch.hpp"
@@ -79,6 +80,45 @@ vector<size_t> anchors_by_definition(const string& sequence, size_t k, size_t ra
 vector<size_t> anchor_offsets(const vector<KmerAnchor>& anchors) {
     vector<size_t> result;
     for (const KmerAnchor& anchor : anchors) {
+        result.push_back(anchor.offset);
+    }
+    return result;
+}
+
+/// Return `copies` copies of `unit`, with each base replaced by a random base with the given
+/// probability.
+string mutated_tandem_repeat(mt19937_64& rng, const string& unit, size_t copies, double mutation_rate) {
+    const char bases[] = "ACGT";
+    uniform_int_distribution<int> pick(0, 3);
+    bernoulli_distribution mutate(mutation_rate);
+    string result;
+    for (size_t i = 0; i < copies; i++) {
+        result += unit;
+    }
+    for (char& c : result) {
+        if (mutate(rng)) {
+            c = bases[pick(rng)];
+        }
+    }
+    return result;
+}
+
+/// Return the k-mer encoded with 2 bits per base, A, C, G and T as 0 to 3, and the last base in the
+/// low bits.
+uint64_t encode_kmer(const string& kmer) {
+    uint64_t result = 0;
+    for (char c : kmer) {
+        result = (result << 2) | string("ACGT").find(c);
+    }
+    return result;
+}
+
+/// Return the offsets of the anchors that find_anchors() reports, and check that each reported
+/// k-mer is the one at its offset.
+vector<size_t> found_anchor_offsets(const string& sequence, size_t k, size_t radius) {
+    vector<size_t> result;
+    for (const KmerAnchor& anchor : find_anchors(sequence, k, radius)) {
+        REQUIRE(anchor.kmer == encode_kmer(sequence.substr(anchor.offset, k)));
         result.push_back(anchor.offset);
     }
     return result;
@@ -181,6 +221,46 @@ TEST_CASE("Anchors are the k-mers whose hash is the strict minimum within the ra
     }
 }
 
+TEST_CASE("Anchors in repetitive sequence are the k-mers whose hash is the strict minimum within the radius", "[dedup]") {
+    mt19937_64 rng(11);
+    size_t k = 8;
+    size_t radius = 20;
+
+    SECTION("in a tandem repeat with a period shorter than the radius") {
+        // Most k-mers occur again 12 bases later, so only k-mers that a mutation made unique
+        // can be anchors.
+        string sequence = mutated_tandem_repeat(rng, random_bases(rng, 12), 60, 0.02);
+        vector<size_t> found = found_anchor_offsets(sequence, k, radius);
+        REQUIRE(!found.empty());
+        REQUIRE(found == anchors_by_definition(sequence, k, radius));
+    }
+
+    SECTION("in a tandem repeat with a period longer than the radius") {
+        string sequence = mutated_tandem_repeat(rng, random_bases(rng, 30), 25, 0.02);
+        vector<size_t> found = found_anchor_offsets(sequence, k, radius);
+        REQUIRE(!found.empty());
+        REQUIRE(found == anchors_by_definition(sequence, k, radius));
+    }
+
+    SECTION("in random bases broken up by homopolymer runs and other characters") {
+        string sequence;
+        for (size_t i = 0; i < 8; i++) {
+            sequence += random_bases(rng, 60) + string(15, 'A') + (i % 2 == 0 ? "N" : "");
+        }
+        vector<size_t> found = found_anchor_offsets(sequence, k, radius);
+        REQUIRE(!found.empty());
+        REQUIRE(found == anchors_by_definition(sequence, k, radius));
+    }
+
+    SECTION("with a radius of 0") {
+        // Every k-mer is an anchor.
+        string sequence = random_bases(rng, 100);
+        vector<size_t> found = found_anchor_offsets(sequence, k, 0);
+        REQUIRE(found.size() == sequence.size() - k + 1);
+        REQUIRE(found == anchors_by_definition(sequence, k, 0));
+    }
+}
+
 TEST_CASE("Anchors depend only on the nearby bases", "[dedup]") {
     mt19937_64 rng(2);
     size_t k = 16;
@@ -205,23 +285,23 @@ TEST_CASE("Anchors depend only on the nearby bases", "[dedup]") {
     REQUIRE(in_first == anchors_inside(middle, 0));
 }
 
-TEST_CASE("Substring fingerprints equal the fingerprints of the substrings", "[dedup]") {
+TEST_CASE("Segment fingerprints equal the fingerprints of the segments", "[dedup]") {
     mt19937_64 rng(3);
     string sequence = random_bases(rng, 500) + "NNacgt" + random_bases(rng, 500);
-    size_t max_length = 300;
-    SubstringFingerprinter fingerprinter(sequence, max_length);
-    uniform_int_distribution<size_t> pick_start(0, sequence.size());
-    for (size_t trial = 0; trial < 200; trial++) {
-        size_t begin = pick_start(rng);
-        size_t end = min(sequence.size(), begin + pick_start(rng) % (max_length + 1));
-        REQUIRE(fingerprinter.fingerprint(begin, end) == sequence_fingerprint(string_view(sequence).substr(begin, end - begin)));
-    }
+    ContentChopParameters parameters;
+    parameters.max_node_length = 300;
+    CutCandidateSet candidates(sequence, parameters);
+    const vector<size_t>& offsets = candidates.offsets();
+    size_t segments = 0;
+    candidates.for_each_segment([&](size_t from, size_t to) {
+        string_view segment = string_view(sequence).substr(offsets[from], offsets[to] - offsets[from]);
+        REQUIRE(candidates.segment_fingerprint(from, to) == sequence_fingerprint(segment));
+        segments++;
+    });
+    REQUIRE(segments > 50);
 
-    SECTION("and distinguish different sequences") {
-        string other = with_snv(sequence, 100);
-        SubstringFingerprinter other_fingerprinter(other, max_length);
-        REQUIRE(fingerprinter.fingerprint(50, 150) != other_fingerprinter.fingerprint(50, 150));
-        REQUIRE(fingerprinter.fingerprint(150, 250) == other_fingerprinter.fingerprint(150, 250));
+    SECTION("and depend on the sequence") {
+        REQUIRE(sequence_fingerprint(sequence) != sequence_fingerprint(with_snv(sequence, 700)));
         REQUIRE(sequence_fingerprint("A") != sequence_fingerprint("AA"));
         REQUIRE(sequence_fingerprint("acgt") != sequence_fingerprint("ACGT"));
     }
@@ -287,18 +367,74 @@ TEST_CASE("Cut candidates cover the sequence with gaps of at most the maximum no
     }
 }
 
-TEST_CASE("A segment count table counts each fingerprint", "[dedup]") {
-    std::vector<std::uint64_t> fingerprints{ 7, 3, 7, 1000, 7, 3 };
-    SegmentCountTable counts(fingerprints);
-    REQUIRE(counts.size() == 3);
-    REQUIRE(counts.count(3) == 2);
-    REQUIRE(counts.count(7) == 3);
-    REQUIRE(counts.count(1000) == 1);
-    REQUIRE(counts.count(5) == 0);
+TEST_CASE("A segment count table counts each fingerprint that occurs at least twice", "[dedup]") {
+    SECTION("in one list") {
+        SegmentCountTable counts({ { 7, 3, 7, 1000, 7, 3 } });
+        REQUIRE(counts.size() == 2);
+        REQUIRE(counts.count(3) == 2);
+        REQUIRE(counts.count(7) == 3);
+        REQUIRE(counts.count(1000) == 0);
+        REQUIRE(counts.count(5) == 0);
+    }
 
-    std::vector<std::uint64_t> empty_fingerprints;
-    SegmentCountTable empty(empty_fingerprints);
-    REQUIRE(empty.count(5) == 0);
+    SECTION("over several lists") {
+        // 3 occurs in two lists, 9 twice in one list, and 4 and 1000 once.
+        SegmentCountTable counts({ { 1000, 3, 9 }, {}, { 9, 4, 3, 3 } });
+        REQUIRE(counts.size() == 2);
+        REQUIRE(counts.count(3) == 3);
+        REQUIRE(counts.count(9) == 2);
+        REQUIRE(counts.count(4) == 0);
+        REQUIRE(counts.count(1000) == 0);
+    }
+
+    SECTION("in no lists") {
+        SegmentCountTable empty({});
+        REQUIRE(empty.size() == 0);
+        REQUIRE(empty.count(5) == 0);
+    }
+
+    SECTION("over values across the whole range of fingerprints") {
+        // The table merges the values in ranges of equal width in parallel. With a largest
+        // value of 64 * W - 1 and 4 threads, every range starts at a multiple of W. The values
+        // include each multiple of W and its neighbors, and random values.
+        int threads = omp_get_max_threads();
+        omp_set_num_threads(4);
+        mt19937_64 rng(6);
+        const uint64_t width = uint64_t(1) << 55;
+        vector<uint64_t> values;
+        for (uint64_t i = 0; i <= 64; i++) {
+            for (uint64_t value : { i * width - 1, i * width, i * width + 1 }) {
+                if (value < 64 * width) {
+                    values.push_back(value);
+                }
+            }
+        }
+        uniform_int_distribution<uint64_t> random_value(0, 64 * width - 1);
+        for (size_t i = 0; i < 200; i++) {
+            values.push_back(random_value(rng));
+        }
+
+        // Put each value into 1 to 3 random lists.
+        vector<vector<uint64_t>> lists(20);
+        map<uint64_t, size_t> occurrences;
+        uniform_int_distribution<size_t> random_copies(1, 3), random_list(0, lists.size() - 1);
+        for (uint64_t value : values) {
+            size_t copies = random_copies(rng);
+            for (size_t i = 0; i < copies; i++) {
+                lists[random_list(rng)].push_back(value);
+            }
+            occurrences[value] += copies;
+        }
+        SegmentCountTable counts(lists);
+        omp_set_num_threads(threads);
+
+        size_t repeated = 0;
+        for (const auto& [value, count] : occurrences) {
+            REQUIRE(counts.count(value) == (count >= 2 ? count : 0));
+            repeated += (count >= 2 ? 1 : 0);
+        }
+        REQUIRE(counts.size() == repeated);
+    }
 }
 
 TEST_CASE("Chosen cuts minimize the number of pieces in unique sequence", "[dedup]") {
@@ -310,7 +446,7 @@ TEST_CASE("Chosen cuts minimize the number of pieces in unique sequence", "[dedu
     candidates.for_each_segment([&](size_t from, size_t to) {
         fingerprints.push_back(candidates.segment_fingerprint(from, to));
     });
-    SegmentCountTable counts(fingerprints);
+    SegmentCountTable counts({ fingerprints });
 
     vector<size_t> cuts = choose_cuts(candidates, counts, parameters.piece_weight);
     REQUIRE(cuts.size() == 2);
@@ -536,6 +672,38 @@ TEST_CASE("Chopping by a plan makes each piece a node and finds its location", "
         REQUIRE(short_graph.get_node_count() == 1);
         REQUIRE(short_graph.get_length(short_graph.get_handle(1)) == 100);
     }
+}
+
+TEST_CASE("A piece directory finds the piece of each node", "[dedup]") {
+    // Each piece is the start of a different original node.
+    auto piece_of = [](uint32_t original) {
+        return PieceLocation { original, 0, 0, 0, 10 };
+    };
+    PieceDirectory directory({ { 7, piece_of(1) }, { 2, piece_of(2) }, { 5, piece_of(3) } });
+    REQUIRE(directory.size() == 3);
+    for (auto [node, original] : vector<pair<nid_t, uint32_t>>({ { 7, 1 }, { 2, 2 }, { 5, 3 } })) {
+        const PieceLocation* piece = directory.find(node);
+        REQUIRE(piece != nullptr);
+        REQUIRE(piece->node == original);
+    }
+
+    SECTION("and no piece for other IDs") {
+        REQUIRE(directory.find(3) == nullptr);
+        REQUIRE(directory.find(-1) == nullptr);
+        REQUIRE(directory.find((nid_t(1) << 32) + 5) == nullptr);
+    }
+
+    SECTION("and rejects two entries for a node") {
+        REQUIRE_THROWS_AS(PieceDirectory({ { 7, piece_of(1) }, { 2, piece_of(2) }, { 7, piece_of(3) } }), std::runtime_error);
+    }
+}
+
+TEST_CASE("Content-aware chopping rejects a long node without a 32-bit ID", "[dedup]") {
+    mt19937_64 rng(10);
+    bdsg::HashGraph graph;
+    graph.create_handle(random_bases(rng, 2000), nid_t(1) << 32);
+    ContentChopParameters parameters;
+    REQUIRE_THROWS_AS(plan_content_chopping(graph, parameters), std::runtime_error);
 }
 
 TEST_CASE("Content-aware chopping rejects unusable settings", "[dedup]") {

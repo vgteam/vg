@@ -34,9 +34,8 @@ gbwtgraph::GFAParsingParameters get_best_gbwtgraph_gfa_parsing_parameters();
     errors in a consistent way.
 */
 
-/// Load GBWTGraph from the file.
-/// NOTE: Call `graph.set_gbwt()` afterwards with the appropriate GBWT index.
-void load_gbwtgraph(gbwtgraph::GBWTGraph& graph, const std::string& filename, bool show_progress = false);
+/// Load GBWTGraph from the file and associate it with the given GBWT index.
+void load_gbwtgraph(gbwtgraph::GBWTGraph& graph, gbwt::GBWT& index, const std::string& filename, bool show_progress = false);
 
 /// Load GBZ from the file.
 void load_gbz(gbwtgraph::GBZ& gbz, const std::string& filename, bool show_progress = false);

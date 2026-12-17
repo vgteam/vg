@@ -154,24 +154,34 @@ Some words mean something narrower, or something else, inside one module. In tha
 - *temporary index*: the mutable description of a snarl tree from which the index is built.
 - *prefix sum*: When computing distances, for a node in a chain, the distance from the start of the chain to the start of the node.
 
-## Machine-Written Files
+## Organization and Documentation
+
+### Machine-Written Files
 - New source files, unit tests and write-ups that you write go in `artifacts/`, `artifacts/unittest/` and `artifacts/doc/`, not in `src/` or `doc/`. A file moves to `src/` or `doc/` only when a person has read it and cleared it for reading. See `artifacts/README.md`.
 - A file in `artifacts/` other than a `README.md` must not share a name with a file in `src/` or `doc/`, since objects, unit test binaries and includes are found by name. Check this yourself when you add a file.
 
-## Writing Classes and Functions
+### Writing Classes and Functions
 - When adding, splitting or reviewing classes and structs, use the `class-identity` skill.
 - Before finishing a task that adds or redesigns a class or adds a function, lint them with the `lint-new-code` skill. Keep each class and function it makes you split coherent by the `class-identity` skill.
 
-## Writing Comments
+### Writing Comments
 - Before finishing a task in which you wrote or changed code comments, use the `intelligible-comments` skill to rewrite them so that a programmer new to the code understands each one on one reading.
 - Name a setting by what it means, or by its name in the library code, never by a command-line option. This holds in library comments and in unit tests: their comments, `TEST_CASE` and `SECTION` names, and messages. Only `src/subcommand/` names options. The `lint_prose.py` script in the `intelligible-comments` skill checks this, but finds only long options such as `--min-mapq`, so check for short ones such as `-L` yourself.
 - Do not write "gate", "gated" or "gating" for the condition under which something happens. Say what must be true for it to happen ("the depth discount applies where the alleles differ in length by 50 bp or more"). The same script checks this.
 - Say what a thing is. Do not define it by likeness or by reference to something else ("oriented like the start and end of a Snarl", "in the order `find_traversals()` uses"). If the next sentence explains the thing, delete the indirect one.
 
-## Reviewing Before Sending Code
+### Documentation
+- When writing or reviewing doc comments or design docs, follow `.claude/skills/explanatory-comments/SKILL.md`. (Yes, there are two different skills for working on comments. This one is more about what ought to be explained, and how to organize ideas, rather than how to write them out in words.)
+
+## Contributing
+
+### Reviewing Before Sending Code
 - Before pushing, opening a pull request, or telling the user code is ready for them to review, run the `exhaustive-code-review` skill on the branch's changes, unless the user has said not to. When the user says to prepare a PR or that code is ready and it has not been reviewed, say you will review it first, and do.
 - `python3 .claude/hooks/review_state.py status` says whether the current state of the code has been reviewed. The review skill records it with `mark` when done. Hooks in `.claude/settings.json` remind you on such prompts, and refuse `git push` or `gh pr create` of an unreviewed commit. If the user said not to review, or accepted the review's remaining findings, put `VG_SEND_UNREVIEWED=1` in front of the command and tell the user the code went out unreviewed.
 - Run the `humanizer` skill's pattern removal over PR descriptions and commit messages before sending them.
 
-## Documentation
-- When writing or reviewing doc comments or design docs, follow `.claude/skills/explanatory-comments/SKILL.md`. (Yes, there are two different skills for working on comments. This one is more about what ought to be explained, and how to organize ideas, rather than how to write them out in words.) 
+### Making Pull Requests
+- Be sure to use the pull request template in `.github/PULL_REQUEST_TEMPLATE.md`.
+- Past auto-generated pull requests have included reams and reams of description, with things like tables of every commit, and extremely long titles mentioning absolutely everything that happened in title form. Do not do this. THe resulting text is not worth reading and will not be read. Start with the idea that the title and body of the PR need to communicate, to a human reviewer, the general idea of the changes and the insight behind the approach taken, in a format that they can quickly read and internalize, given the limitations of their 7-item-wide squishy human meat brain and principles of pragmatics. You may need to compile a list of facts that are known about the PR but should be omitted from the description because they are not going to be useful enough to the reader to justify their inclusion. Use any appropriate skills for preparing successfully-communicative text for human consumption. Respect the reviewer's time and attention. You may need a Fable-sized or better model to do this properly; consider requesting one from the user or dispatching a larger model for this task.
+- If the PR fixes an issue, make sure to include the magic "Fixes #XXX" to link the PR to the issue.
+- We need a card to appear on the https://github.com/orgs/vgteam/projects/4 project board. If there's an issue, that will appear, otherwise the PR itself will appear. Make sure that the issue or PR, as appropriate, is added to the project and assigned to the current sprint, which is the one for the next upcoming release (see https://github.com/vgteam/vg/wiki/Releases). It should also get appropriate `construction`, `mapping`, or `inference` label if it is related to one of those themes, and the `bug` label if this is about a bugfix. Set up as much of this as you have permissions to do.

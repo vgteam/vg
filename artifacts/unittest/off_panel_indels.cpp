@@ -3,7 +3,8 @@
 /// Unit tests for off-panel indel detection: a read's indels along its walk, stitched across nodes
 /// and left-aligned, the classes a read falls into for one indel, the key an indel is counted
 /// under, which does not depend on where the aligner put it or on which window counts it, and the
-/// classes a read falls into for an indel of 50 bases or more, which is matched loosely.
+/// classes a read falls into for an indel of 50 bases or more, which is matched loosely, and the
+/// call bar's fragment floors, which the sample's coverage can lower.
 
 #include <algorithm>
 #include <string>
@@ -374,6 +375,60 @@ TEST_CASE("A large deletion's reads fall into their classes", "[off_panel]") {
     aln = alignment(0, 300, {other}, 0, 0);
     REQUIRE(observe_large_indel(aln, deletion, after, params, aln.begin, aln.end)
             == IndelObservation::OTHER);
+}
+
+TEST_CASE("The sample's coverage lowers the call bar's fragment floors to what its reads can give",
+          "[off_panel]") {
+    EditCallBar fixed;
+    // A substitution and an indel each on 3 of 6 fragments: a heterozygous ALT at about 6x.
+    EditCandidate substitution;
+    substitution.kind = 'S';
+    substitution.alt_fragments = 3;
+    substitution.ref_fragments = 3;
+    EditCandidate indel = substitution;
+    indel.kind = 'D';
+    const size_t candidate_floor = EditCountParams().min_fragments;
+
+    SECTION("At low coverage the scaled floor admits what the fixed floor refuses") {
+        REQUIRE(!fixed.admits(substitution));
+        REQUIRE(!fixed.admits(indel));
+        EditCallBar scaled = fixed;
+        scaled.scale_to_coverage(10, candidate_floor);
+        REQUIRE(scaled.min_alt_fragments == 3);
+        REQUIRE(scaled.indel_min_alt_fragments == 3);
+        REQUIRE(scaled.admits(substitution));
+        REQUIRE(scaled.admits(indel));
+    }
+
+    SECTION("The floor rounds F x X up, and never drops below the candidate floor") {
+        EditCallBar scaled = fixed;
+        scaled.scale_to_coverage(15, candidate_floor);
+        REQUIRE(scaled.min_alt_fragments == 4);
+        scaled = fixed;
+        scaled.scale_to_coverage(5, candidate_floor);
+        REQUIRE(scaled.min_alt_fragments == candidate_floor);
+    }
+
+    SECTION("Each bar is scaled with its own K and F") {
+        EditCallBar bar = fixed;
+        bar.indel_min_alt_fragments = 9;
+        bar.indel_min_fraction = 0.5;
+        bar.scale_to_coverage(16, candidate_floor);
+        REQUIRE(bar.min_alt_fragments == 4);
+        REQUIRE(bar.indel_min_alt_fragments == 8);
+        REQUIRE(bar.min_fraction == fixed.min_fraction);
+        REQUIRE(bar.indel_min_fraction == 0.5);
+    }
+
+    SECTION("At high coverage the bar is unchanged") {
+        for (double coverage : {30.0, 43.0, 100.0}) {
+            EditCallBar scaled = fixed;
+            scaled.scale_to_coverage(coverage, candidate_floor);
+            REQUIRE(scaled.min_alt_fragments == fixed.min_alt_fragments);
+            REQUIRE(scaled.indel_min_alt_fragments == fixed.indel_min_alt_fragments);
+            REQUIRE(!scaled.admits(substitution));
+        }
+    }
 }
 
 }

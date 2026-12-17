@@ -33,8 +33,6 @@ using namespace std;
 using namespace vg;
 using namespace vg::subcommand;
 
-const size_t DEFAULT_SNARL_LIMIT = 50000;
-
 void help_index(char** argv) {
     cerr << "usage: " << argv[0] << " index [options] <graph1.vg> [graph2.vg ...]" << endl
          << "Creates an index on the specified graph or graphs. All graphs indexed must " << endl

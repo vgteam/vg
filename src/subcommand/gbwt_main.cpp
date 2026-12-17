@@ -302,6 +302,8 @@ void help_gbwt(char** argv) {
     std::cerr << "  -G, --gfa-input         index walks or paths in the GFA file (one input arg)" << std::endl;
     std::cerr << "      --max-node N        chop long segments into nodes of at most N bp" << std::endl;
     std::cerr << "                          (use 0 to disable) [" << gbwtgraph::MAX_NODE_LENGTH << "]" << std::endl;
+    std::cerr << "      --ext-fasta FILE    FASTA file with external deduplicated sequences" << std::endl;
+    std::cerr << "                          (used with -G; disables --max-node)" << std::endl;
     std::cerr << "      --path-regex X      parse metadata as haplotypes from path names" << std::endl;
     std::cerr << "                          using regex X instead of vg-parser-compatible rules" << std::endl;
     std::cerr << "      --path-fields X     parse metadata as haplotypes, mapping regex submatches" << std::endl;
@@ -352,7 +354,7 @@ void help_gbwt(char** argv) {
     std::cerr << "      --pass-paths        include named graph paths in local haplotype" << std::endl;
     std::cerr << "                          or greedy path cover GBWT" << std::endl;
     std::cerr << std::endl;
-    std::cerr << "Step 5: GBWTGraph construction (requires an input graph and one input GBWT):" << std::endl;
+    std::cerr << "Step 5: GBZ construction (requires an input graph and one input GBWT):" << std::endl;
     std::cerr << "  -g, --graph-name FILE   build GBZ graph and store it in FILE" << std::endl;
     std::cerr << "                          (makes -o unnecessary)" << std::endl;
     std::cerr << "      --gbz-version N     write GBZ version N (" << gbwtgraph::GBZ::Header::MIN_SERIALIZE_VERSION << " to " << gbwtgraph::GBZ::Header::VERSION << ")" << std::endl;
@@ -445,13 +447,14 @@ GBWTConfig parse_gbwt_config(int argc, char** argv) {
     constexpr int OPT_VCF_REGION = 1112;
     constexpr int OPT_EXCLUDE_SAMPLE = 1113;
     constexpr int OPT_MAX_NODE = 1114;
-    constexpr int OPT_PATH_REGEX = 1115;
-    constexpr int OPT_PATH_FIELDS = 1116;
-    constexpr int OPT_TRANSLATION = 1117;
-    constexpr int OPT_SET_PGGNAME = 1118;
-    constexpr int OPT_SUBGRAPH_OF = 1119;
-    constexpr int OPT_UNSET_PGGNAME = 1120;
-    constexpr int OPT_GAM_FORMAT = 1121;
+    constexpr int OPT_EXT_FASTA = 1115;
+    constexpr int OPT_PATH_REGEX = 1116;
+    constexpr int OPT_PATH_FIELDS = 1117;
+    constexpr int OPT_TRANSLATION = 1118;
+    constexpr int OPT_SET_PGGNAME = 1119;
+    constexpr int OPT_SUBGRAPH_OF = 1120;
+    constexpr int OPT_UNSET_PGGNAME = 1121;
+    constexpr int OPT_GAM_FORMAT = 1122;
     constexpr int OPT_CHUNK_SIZE = 1200;
     constexpr int OPT_POS_BUFFER = 1201;
     constexpr int OPT_THREAD_BUFFER = 1202;
@@ -514,6 +517,7 @@ GBWTConfig parse_gbwt_config(int argc, char** argv) {
         // Input GBWT construction: GFA
         { "gfa-input", no_argument, 0, 'G' },
         { "max-node", required_argument, 0, OPT_MAX_NODE },
+        { "ext-fasta", required_argument, 0, OPT_EXT_FASTA },
         { "path-regex", required_argument, 0, OPT_PATH_REGEX },
         { "path-fields", required_argument, 0, OPT_PATH_FIELDS },
         { "translation", required_argument, 0, OPT_TRANSLATION },
@@ -702,6 +706,9 @@ GBWTConfig parse_gbwt_config(int argc, char** argv) {
             break;
         case OPT_MAX_NODE:
             config.gfa_parameters.max_node_length = parse<size_t>(optarg);
+            break;
+        case OPT_EXT_FASTA:
+            config.gfa_parameters.fasta_file = require_exists(config.logger, optarg);
             break;
         case OPT_PATH_REGEX:
             if (config.gfa_parameters.path_name_formats.size() != 1) {
