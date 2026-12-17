@@ -418,10 +418,9 @@ void help_call(char** argv) {
          << "                            hifiasm would then drop the k-mers of its repeats;" << endl
          << "                            0 gives no genome size; give X where a call's" << endl
          << "                            snarls are few or all in one repeat; X > 0 also" << endl
-         << "                            lowers the K of --off-panel-bar and" << endl
-         << "                            --off-panel-indels to the larger of 3 (the" << endl
-         << "                            candidate floor) and F x X rounded up, where that" << endl
-         << "                            is below K [for assembly, the median" << endl
+         << "                            lowers the K of both off-panel bars to the larger" << endl
+         << "                            of 3 (the candidate floor) and F x X rounded up," << endl
+         << "                            where that is below K [for assembly, the median" << endl
          << "                            read depth (DP) of the top-level snarls called at" << endl
          << "                            two copies, off-panel variants left out; none" << endl
          << "                            where fewer than "
@@ -480,13 +479,13 @@ void help_call(char** argv) {
          << "      --off-panel-bar B     call a candidate whose ALT is on >= K fragments" << endl
          << "                            and a fraction >= F of them, at GQ >= G and a" << endl
          << "                            depth ratio (DR) <= D (D 0: no limit), with B" << endl
-         << "                            given as K,F,G[,D]; --base-coverage can lower K" << endl
+         << "                            given as K,F,G[,D]; a base coverage can lower K" << endl
          << "                            [7,0.25,0,3]" << endl
          << "      --off-panel-indels B  call an indel candidate whose ALT is on >= K" << endl
          << "                            fragments and a fraction >= F of them, unless its" << endl
          << "                            tract starts with a run of >= H of one base (H 0:" << endl
          << "                            no limit; 1: no indels), with B given as K,F,H;" << endl
-         << "                            --base-coverage can lower K [7,0.25,0]" << endl
+         << "                            a base coverage can lower K [7,0.25,0]" << endl
          << "  read-based phasing (reliable heterozygous sites are joined into a phase" << endl
          << "  chain by the reads they share; other sites are phased from the chain):" << endl
          << "      --read-phasing        phase heterozygous sites with the reads that span" << endl
