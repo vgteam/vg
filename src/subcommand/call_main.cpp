@@ -2234,6 +2234,11 @@ static void resolve_call_settings(CallOptions& opts,
     if (!opts.read_likelihood) {
         opts.nested_calling = false;
     }
+    // A coverage has an effect only through the off-panel call bar or allele assembly.
+    if (opts.is_explicit("base-coverage") && !opts.off_panel && !opts.assembly.enabled) {
+        refuse("--base-coverage sets the off-panel call bar and allele assembly's genome size,"
+               " and neither is on");
+    }
     // An explicit --regenotype without read phasing is an error. One set by a preset is turned
     // off, as with --preset ont --no-read-phasing.
     if (opts.regenotype && !opts.read_phasing) {

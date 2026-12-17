@@ -160,8 +160,14 @@ struct EditCallBar {
     /// half the fragments, still clears it. The fractions and the homopolymer limit are unchanged.
     void scale_to_coverage(double coverage, size_t candidate_floor) {
         auto scaled = [&](size_t floor, double fraction) {
-            const auto expected = static_cast<size_t>(std::ceil(fraction * coverage));
-            return std::min(floor, std::max(candidate_floor, expected));
+            // The tolerance keeps a product that is a whole number in exact arithmetic from
+            // rounding up past it.
+            const double expected = std::ceil(fraction * coverage - 1e-9);
+            if (!(expected < static_cast<double>(floor))) {
+                return floor;
+            }
+            return std::max(std::min(floor, candidate_floor),
+                            static_cast<size_t>(std::max(expected, 0.0)));
         };
         min_alt_fragments = scaled(min_alt_fragments, min_fraction);
         indel_min_alt_fragments = scaled(indel_min_alt_fragments, indel_min_fraction);
