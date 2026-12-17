@@ -1017,5 +1017,87 @@ TEST_CASE("By the flank partition each stretch of a contig serves the one site o
                 == vector<vector<string>>{{}, {}});
     }
 }
+
+TEST_CASE("Units are pooled where their reads' secondary records link them both ways, near each other",
+          "[assembly_proposer][pool_links]") {
+    // Units of 1,000 reads, on one path unless said otherwise, 1 Mb apart.
+    auto unit = [](const string& name, int64_t start, const string& path = "chr") {
+        return PoolUnit{.name = name, .reads = 1000, .path = path, .start = start, .end = start + 500'000};
+    };
+    vector<PoolLink> found;
+    SECTION("Each way at the share or more, and near: pooled") {
+        const vector<PoolUnit> units{unit("a", 0), unit("b", 1'500'000)};
+        const auto pools = pool_units(units, {{{0, 1}, 50}, {{1, 0}, 80}}, 0.05, 5'000'000, found);
+        REQUIRE(pools == vector<vector<size_t>>{{0, 1}});
+        REQUIRE(found.size() == 1);
+        REQUIRE(found[0].linked);
+        REQUIRE(found[0].distance == optional<int64_t>(1'000'000));
+        REQUIRE(found[0].a_share == Approx(0.05));
+        REQUIRE(found[0].b_share == Approx(0.08));
+    }
+    SECTION("The share is of the smaller unit's reads") {
+        vector<PoolUnit> units{unit("a", 0), unit("b", 1'500'000)};
+        units[1].reads = 400;
+        const auto pools = pool_units(units, {{{0, 1}, 20}, {{1, 0}, 20}}, 0.05, 5'000'000, found);
+        REQUIRE(pools.size() == 1);
+        REQUIRE(found[0].a_share == Approx(0.05));
+    }
+    SECTION("One way only, a sink of another unit's reads: not pooled") {
+        const vector<PoolUnit> units{unit("a", 0), unit("b", 1'500'000)};
+        const auto pools = pool_units(units, {{{0, 1}, 300}, {{1, 0}, 49}}, 0.05, 5'000'000, found);
+        REQUIRE(pools.empty());
+        REQUIRE(!found[0].linked);
+        REQUIRE(found[0].why_not == "links below the share one way");
+    }
+    SECTION("Below the share both ways: not pooled") {
+        const vector<PoolUnit> units{unit("a", 0), unit("b", 1'500'000)};
+        REQUIRE(pool_units(units, {{{0, 1}, 10}, {{1, 0}, 10}}, 0.05, 5'000'000, found).empty());
+        REQUIRE(found[0].why_not == "links below the share both ways");
+    }
+    SECTION("Too far apart, or on another path: not pooled") {
+        const vector<PoolUnit> far{unit("a", 0), unit("b", 5'500'001)};
+        REQUIRE(pool_units(far, {{{0, 1}, 100}, {{1, 0}, 100}}, 0.05, 5'000'000, found).empty());
+        REQUIRE(found[0].distance == optional<int64_t>(5'000'001));
+        REQUIRE(found[0].why_not == "too far apart");
+        const vector<PoolUnit> at_limit{unit("a", 0), unit("b", 5'500'000)};
+        REQUIRE(pool_units(at_limit, {{{0, 1}, 100}, {{1, 0}, 100}}, 0.05, 5'000'000, found).size() == 1);
+        const vector<PoolUnit> other{unit("a", 0), unit("b", 0, "chrX")};
+        REQUIRE(pool_units(other, {{{0, 1}, 100}, {{1, 0}, 100}}, 0.05, 5'000'000, found).empty());
+        REQUIRE(!found[0].distance);
+        REQUIRE(found[0].why_not == "not on one reference path");
+    }
+    SECTION("Overlapping stretches are 0 apart") {
+        REQUIRE(pool_distance_of(unit("a", 0), unit("b", 100)) == optional<int64_t>(0));
+    }
+    SECTION("No secondary records, no links: nothing pooled and nothing reported") {
+        const vector<PoolUnit> units{unit("a", 0), unit("b", 1'500'000)};
+        REQUIRE(pool_units(units, {}, 0.05, 5'000'000, found).empty());
+        REQUIRE(found.empty());
+    }
+    SECTION("Linked pairs pool as connected components; an unlinked pair in a chain does not split it") {
+        // a-b and b-c are linked, a-c is not, d is linked to nothing it is near.
+        const vector<PoolUnit> units{unit("a", 0), unit("b", 1'500'000), unit("c", 3'000'000),
+                                     unit("d", 60'000'000)};
+        const auto pools = pool_units(units,
+                                      {{{0, 1}, 100}, {{1, 0}, 100}, {{1, 2}, 100}, {{2, 1}, 100},
+                                       {{0, 3}, 100}, {{3, 0}, 100}},
+                                      0.05, 5'000'000, found);
+        REQUIRE(pools == vector<vector<size_t>>{{0, 1, 2}});
+        REQUIRE(found.size() == 3);
+        // Pairs come in order: (a, b), (a, d), (b, c).
+        REQUIRE(found[1].a == 0);
+        REQUIRE(found[1].b == 3);
+        REQUIRE(found[1].why_not == "too far apart");
+        REQUIRE(found[2].linked);
+    }
+    SECTION("The audit line gives both ways, the distance and the outcome") {
+        const vector<PoolUnit> units{unit("a", 0), unit("b", 1'500'000)};
+        pool_units(units, {{{0, 1}, 50}, {{1, 0}, 80}}, 0.05, 5'000'000, found);
+        REQUIRE(pool_link_line(units, found[0])
+                == "[vg call] assembly: pool links a (1000 reads) and b (1000 reads): 50 reads of b with a "
+                   "secondary on a (0.050 of the smaller unit's reads), 80 the other way (0.080); distance "
+                   "1000000 bp on chr: pooled");
+    }
+}
 }
 }

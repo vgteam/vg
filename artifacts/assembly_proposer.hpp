@@ -212,6 +212,13 @@ struct AssemblyOptions {
     /// name of its kept directory): their reads are assembled once, and each of their sites is
     /// scaffolded apart from those contigs. Test scaffolding for pooling; not for use.
     vector<vector<string>> pools;
+    /// Whether units are pooled where the reads' secondary records link them (`pool_units`):
+    /// each sends at least `pool_link_fraction` of the smaller unit's reads to the other as
+    /// secondaries, and they are within `pool_distance` bases on one reference path. A GAF with
+    /// no secondary records (`tp:A:S`) pools nothing.
+    bool auto_pool = true;
+    double pool_link_fraction = 0.05;
+    int64_t pool_distance = 5'000'000;
     /// The assembler of each unit's reads.
     shared_ptr<const ReadAssembler> assembler = make_shared<HifiasmAssembler>();
     /// How many times the sample's reads cover the two copies of a diploid region, together. Each
@@ -430,6 +437,49 @@ void note_left_out(const string& unit, const vector<ScaffoldContig>& contigs,
 /// Return the line that sums up the joins and the contigs left out counted in `counts`.
 string join_summary(const AssemblyCounts& counts);
 
+/// A unit as `pool_units` sees it: its name, the reads it takes, and where its sites' bound
+/// nodes are on the reference path, if they are on one.
+struct PoolUnit {
+    string name;
+    size_t reads = 0;
+    string path;
+    int64_t start = 0;
+    int64_t end = 0;
+};
+
+/// What `pool_units` found for a pair of units with links: the reads with their primary in
+/// `b`'s reads and a secondary record on `a`'s nodes (`a_from_b`), the other way (`b_from_a`),
+/// each as a share of the smaller unit's reads, their distance where they are on one path, and
+/// whether they are linked, or else why not.
+struct PoolLink {
+    size_t a = 0;
+    size_t b = 0;
+    size_t a_from_b = 0;
+    size_t b_from_a = 0;
+    double a_share = 0;
+    double b_share = 0;
+    optional<int64_t> distance;
+    bool linked = false;
+    string why_not;
+};
+
+/// The distance between two units on one reference path: the bases between the nearer bound
+/// nodes of their sites, 0 where their stretches overlap, or nothing on different paths.
+optional<int64_t> pool_distance_of(const PoolUnit& a, const PoolUnit& b);
+
+/// Decide which of `units` to pool from `links`, keyed (a, b) with the reads whose primary is in
+/// b's reads and that have a secondary record on a's nodes. A pair is linked where each way's
+/// reads are at least `fraction` of the smaller unit's reads, and the units are on one path at
+/// most `distance` bases apart. Linked pairs are pooled as connected components: a unit is in
+/// one assembly only, so a unit linked to two others pools all three. Return each pair with
+/// links, in order, in `found`, and the pools of more than one unit, each in order.
+vector<vector<size_t>> pool_units(const vector<PoolUnit>& units,
+                                  const map<pair<size_t, size_t>, size_t>& links,
+                                  double fraction, int64_t distance, vector<PoolLink>& found);
+
+/// Return the audit line of `link` between `units`.
+string pool_link_line(const vector<PoolUnit>& units, const PoolLink& link);
+
 /// The bases a site's alleles take from a contig, and the stretches of the contig as given that
 /// they take.
 struct ContigUse {
@@ -636,6 +686,25 @@ private:
     struct Span;
     /// A site or run given to the scaffolder, and what it made of it.
     struct Scaffolding;
+
+    /// Return the nodes a unit with the sites `members`, their `windows` and the run `span`, if
+    /// any, takes its reads on, the bound nodes of its windows in `bounds`, and how many of the
+    /// nodes are its windows' in `window_nodes` (see `prepare`).
+    unordered_set<nid_t> read_nodes(const Parts& parts, const vector<StagedSite*>& sites,
+                                    const vector<size_t>& members,
+                                    const vector<const array<optional<Window>, 2>*>& windows,
+                                    const Span* span, unordered_set<nid_t>& bounds,
+                                    size_t& window_nodes) const;
+
+    /// Return the units to pool, each as the indices in `selected` of its sites' first sites,
+    /// where `root` gives each selected site's unit: those the reads' secondary records link
+    /// (`pool_units`). A read links unit A to unit B where it is one of B's reads and has a
+    /// secondary record with `min_window_bases` bases or more on A's nodes. Each pair with links
+    /// gets a report line.
+    vector<vector<size_t>> link_units(const Parts& parts, const vector<StagedSite*>& sites,
+                                      const vector<size_t>& selected,
+                                      const vector<array<optional<Window>, 2>>& windows,
+                                      const function<size_t(size_t)>& root) const;
     /// The crew of worker threads that runs the jobs of one call of `propose()`.
     class Crew;
 
