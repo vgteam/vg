@@ -1559,7 +1559,7 @@ void MosaicWriter::write(const vector<PhaseCall>& phasing, const PanelLookup& pa
 #pragma omp parallel for schedule(dynamic, 1)
     for (size_t k = 0; k < tasks; ++k) {
         const size_t c = order[k / STRANDS];
-        const int strand = (int)(k % STRANDS);
+        const auto strand = static_cast<int>(k % STRANDS);
         const size_t task = c * STRANDS + strand;
         ostringstream contig_rows;
         ExactInputs exact;

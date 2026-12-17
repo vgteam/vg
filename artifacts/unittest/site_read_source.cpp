@@ -610,10 +610,10 @@ TEST_CASE("Secondary records are only given to a fetch of secondaries", "[site_r
     // Nor are they counted as reads the filter left out.
     REQUIRE(source.fetch_stats().filtered == 0);
     vector<string> secondaries;
-    source.for_each_secondary({{10, 12}}, [&](const Alignment& aln) {
+    source.for_each_secondary({{10, 12}}, [&secondaries](const Alignment& aln) {
         secondaries.push_back(aln.name() + "@" + to_string(aln.path().mapping(0).position().node_id()));
     });
-    std::sort(secondaries.begin(), secondaries.end());
+    std::ranges::sort(secondaries);
     REQUIRE(secondaries == vector<string>{"r@12", "s@10"});
     REQUIRE(names_for(source, {{10, 12}}) == vector<string>{"r"});
 }

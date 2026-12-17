@@ -162,17 +162,14 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
     }
     // Each allele's graph and indexes are built at once, each on threads of its own: an allele of
     // megabases takes tens of seconds, much of it on one thread.
-    if (targets.size() == 1) {
-        build_indexes(params, targets.front().directory, alleles[targets.front().allele],
-                      targets.front().error);
-    } else {
-        vector<std::thread> builders;
+    {
+        vector<std::jthread> builders;
         for (Target& target : targets) {
             builders.emplace_back([&params, &alleles, &target]() {
                 build_indexes(params, target.directory, alleles[target.allele], target.error);
             });
         }
-        for (std::thread& builder : builders) {
+        for (std::jthread& builder : builders) {
             builder.join();
         }
     }
