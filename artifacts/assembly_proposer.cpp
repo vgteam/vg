@@ -2496,40 +2496,61 @@ unique_ptr<AssemblyProposer::Span> AssemblyProposer::grow(
     return nullptr;
 }
 
-unordered_map<string, size_t> contig_bases_taken(const ScaffoldResult& result) {
-    unordered_map<string, size_t> taken;
+map<string, ContigUse> contig_uses(const ScaffoldResult& result,
+                                   const unordered_map<string, size_t>& lengths) {
+    map<string, ContigUse> uses;
     for (const optional<ScaffoldedAllele>& allele : result.alleles) {
         if (!allele) {
             continue;
         }
         for (const ScaffoldInterval& piece : allele->provenance) {
-            // The source is the contig's name with its orientation, `+` or `-`.
-            if (piece.from_contig && piece.to > piece.from && !piece.source.empty()) {
-                taken[piece.source.substr(0, piece.source.size() - 1)] += piece.to - piece.from;
+            // The source is the contig's name with its orientation, `+` or `-`, and its
+            // coordinates are in that orientation.
+            if (!piece.from_contig || piece.to <= piece.from || piece.source.size() < 2) {
+                continue;
             }
+            const string name = piece.source.substr(0, piece.source.size() - 1);
+            ContigUse& use = uses[name];
+            use.bases += piece.to - piece.from;
+            int64_t from = piece.source_from, to = piece.source_to;
+            const auto length = lengths.find(name);
+            if (piece.source.back() == '-' && length != lengths.end()) {
+                from = int64_t(length->second) - piece.source_to;
+                to = int64_t(length->second) - piece.source_from;
+            }
+            use.pieces.emplace_back(from, to);
         }
     }
-    return taken;
+    return uses;
 }
 
-vector<vector<string>> contigs_given_elsewhere(const vector<unordered_map<string, size_t>>& taken) {
-    vector<vector<string>> elsewhere(taken.size());
-    // Each contig's site with the most bases from it, the first of them on a tie.
-    map<string, size_t> owner;
-    for (size_t k = 0; k < taken.size(); ++k) {
-        for (const auto& [name, bases] : taken[k]) {
-            const auto [at, first] = owner.try_emplace(name, k);
-            if (!first && bases > taken[at->second].at(name)) {
-                at->second = k;
+vector<vector<string>> contigs_given_elsewhere(const vector<map<string, ContigUse>>& uses) {
+    vector<std::set<string>> barred(uses.size());
+    const int64_t least = SCAFFOLD_KMER + SCAFFOLD_MIN_ANCHORS - 1;
+    auto overlap = [&](const ContigUse& a, const ContigUse& b) {
+        for (const auto& [a_from, a_to] : a.pieces) {
+            for (const auto& [b_from, b_to] : b.pieces) {
+                if (std::min(a_to, b_to) - std::max(a_from, b_from) >= least) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    for (size_t i = 0; i < uses.size(); ++i) {
+        for (size_t j = i + 1; j < uses.size(); ++j) {
+            for (const auto& [name, at_i] : uses[i]) {
+                const auto at_j = uses[j].find(name);
+                if (at_j != uses[j].end() && overlap(at_i, at_j->second)) {
+                    // The site with fewer of its bases gives it up, the later one on a tie.
+                    barred[at_j->second.bases > at_i.bases ? i : j].insert(name);
+                }
             }
         }
     }
-    for (size_t k = 0; k < taken.size(); ++k) {
-        for (const auto& [name, site] : owner) {
-            if (site != k && taken[k].contains(name)) {
-                elsewhere[k].push_back(name);
-            }
-        }
+    vector<vector<string>> elsewhere;
+    for (const std::set<string>& names : barred) {
+        elsewhere.emplace_back(names.begin(), names.end());
     }
     return elsewhere;
 }
@@ -2593,16 +2614,21 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
         add(sites[unit.members[k]]->id, {unit.top_members[k]}, unit.windows[k]);
     }
     // The contigs each site is scaffolded from: all the unit's, but under
-    // `AssemblyOptions::partition` each contig serves one site, the one it gives the most bases
-    // at; a site that took a contig another site gets is scaffolded again without it, until no
-    // contig is taken at two sites.
+    // `AssemblyOptions::partition` each stretch of a contig serves one site, the one the contig
+    // gives the most bases at; a site that took bases of a contig that another site also took is
+    // scaffolded again without it, until none is. A contig across two sites, of which each takes
+    // its own stretch, serves both.
     vector<vector<ScaffoldContig>> site_contigs(unit.members.size(), contigs);
     if (ran && options.partition && unit.members.size() > 1) {
+        unordered_map<string, size_t> lengths;
+        for (const ScaffoldContig& contig : contigs) {
+            lengths[contig.name] = contig.bases.size();
+        }
         vector<unordered_set<string>> barred(unit.members.size());
         for (size_t round = 0; round < unit.members.size(); ++round) {
-            vector<unordered_map<string, size_t>> given;
+            vector<map<string, ContigUse>> given;
             for (size_t k = 0; k < unit.members.size(); ++k) {
-                given.push_back(contig_bases_taken(done[k].result));
+                given.push_back(contig_uses(done[k].result, lengths));
             }
             const vector<vector<string>> elsewhere = contigs_given_elsewhere(given);
             vector<bool> again(unit.members.size(), false);

@@ -430,13 +430,23 @@ void note_left_out(const string& unit, const vector<ScaffoldContig>& contigs,
 /// Return the line that sums up the joins and the contigs left out counted in `counts`.
 string join_summary(const AssemblyCounts& counts);
 
-/// Return the bases `result`'s alleles take from each contig, by the contig's name.
-unordered_map<string, size_t> contig_bases_taken(const ScaffoldResult& result);
+/// The bases a site's alleles take from a contig, and the stretches of the contig as given that
+/// they take.
+struct ContigUse {
+    size_t bases = 0;
+    vector<pair<int64_t, int64_t>> pieces;
+};
 
-/// Given the bases each of a unit's sites takes from each contig (`contig_bases_taken`), return
-/// for each site the contigs, in the order of their names, it takes that another site gets: each
-/// contig serves the site it gives the most bases at, the first of them on a tie.
-vector<vector<string>> contigs_given_elsewhere(const vector<unordered_map<string, size_t>>& taken);
+/// Return the use `result`'s alleles make of each contig, by the contig's name, given the
+/// contigs' `lengths` by name.
+map<string, ContigUse> contig_uses(const ScaffoldResult& result,
+                                   const unordered_map<string, size_t>& lengths);
+
+/// Given the use each of a unit's sites makes of each contig (`contig_uses`), return for each
+/// site the contigs, in the order of their names, it must give up: where two sites take stretches
+/// of a contig that overlap by `SCAFFOLD_KMER + SCAFFOLD_MIN_ANCHORS - 1` bases or more, the one
+/// that takes fewer of its bases, the later one on a tie.
+vector<vector<string>> contigs_given_elsewhere(const vector<map<string, ContigUse>>& uses);
 
 /// Return whether `placed` changes the walk by an insertion or deletion of
 /// `LARGE_INDEL_MIN_LENGTH` bases or more.

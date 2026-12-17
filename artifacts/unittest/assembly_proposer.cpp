@@ -979,9 +979,12 @@ TEST_CASE("A hifiasm run is well under way once its log says its first round of 
 }
 
 
-TEST_CASE("By the flank partition each contig serves the one site of its unit it gives the most bases at",
+TEST_CASE("By the flank partition each stretch of a contig serves the one site of its unit it gives the most bases at",
           "[assembly_proposer][partition]") {
-    SECTION("The bases a site takes from each contig are counted from its alleles' pieces") {
+    auto use = [](size_t bases, vector<pair<int64_t, int64_t>> pieces) {
+        return ContigUse{bases, std::move(pieces)};
+    };
+    SECTION("The bases and stretches a site takes from each contig are read from its alleles' pieces") {
         ScaffoldResult result;
         ScaffoldedAllele first;
         first.provenance = {{0, 100, true, "c+", 0, 100}, {100, 150, false, "called", 0, 50},
@@ -989,21 +992,29 @@ TEST_CASE("By the flank partition each contig serves the one site of its unit it
         ScaffoldedAllele second;
         second.provenance = {{0, 30, true, "c-", 0, 30}};
         result.alleles = {first, second};
-        const unordered_map<string, size_t> taken = contig_bases_taken(result);
+        const map<string, ContigUse> taken = contig_uses(result, {{"c", 1000}, {"d", 100}});
         REQUIRE(taken.size() == 2);
-        REQUIRE(taken.at("c") == 130);
-        REQUIRE(taken.at("d") == 20);
+        REQUIRE(taken.at("c").bases == 130);
+        // Stretches of a contig read the other way are given on the contig as given.
+        REQUIRE(taken.at("c").pieces == vector<pair<int64_t, int64_t>>{{0, 100}, {970, 1000}});
+        REQUIRE(taken.at("d").bases == 20);
+        REQUIRE(taken.at("d").pieces == vector<pair<int64_t, int64_t>>{{75, 95}});
     }
-    SECTION("A contig taken at two sites stays at the one with more of its bases") {
-        const vector<vector<string>> elsewhere =
-            contigs_given_elsewhere({{{"a", 100}, {"b", 50}}, {{"a", 200}, {"c", 10}}, {{"b", 40}}});
+    SECTION("A contig whose same stretch two sites take stays at the one with more of its bases") {
+        const vector<vector<string>> elsewhere = contigs_given_elsewhere(
+            {{{"a", use(1000, {{0, 1000}})}, {"b", use(500, {{0, 500}})}},
+             {{"a", use(2000, {{0, 2000}})}, {"c", use(100, {{0, 100}})}},
+             {{"b", use(400, {{100, 500}})}}});
         REQUIRE(elsewhere == vector<vector<string>>{{"a"}, {}, {"b"}});
     }
-    SECTION("On a tie the first site keeps it") {
-        REQUIRE(contigs_given_elsewhere({{{"x", 5}}, {{"x", 5}}}) == vector<vector<string>>{{}, {"x"}});
+    SECTION("On a tie the later site gives it up") {
+        REQUIRE(contigs_given_elsewhere({{{"x", use(500, {{0, 500}})}}, {{"x", use(500, {{0, 500}})}}})
+                == vector<vector<string>>{{}, {"x"}});
     }
-    SECTION("A contig taken at one site only stays there") {
-        REQUIRE(contigs_given_elsewhere({{{"x", 5}}, {{"y", 7}}}) == vector<vector<string>>{{}, {}});
+    SECTION("A contig across two sites, each taking its own stretch, serves both") {
+        REQUIRE(contigs_given_elsewhere({{{"x", use(5000, {{0, 5000}})}},
+                                         {{"x", use(9000, {{4990, 14000}})}}})
+                == vector<vector<string>>{{}, {}});
     }
 }
 }
