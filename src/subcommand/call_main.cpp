@@ -3226,8 +3226,8 @@ int main_call(int argc, char** argv) {
             if (opts.off_panel) {
                 // The reads are counted as they are fetched, from the first site on.
                 EditCountParams count_params;
-                if (opts.assembly.coverage > 0) {
-                    opts.off_panel_bar.scale_to_coverage(opts.assembly.coverage,
+                if (opts.assembly.coverage.value_or(0.0) > 0) {
+                    opts.off_panel_bar.scale_to_coverage(*opts.assembly.coverage,
                                                          count_params.min_fragments);
                 }
                 count_params.bar = &opts.off_panel_bar;
