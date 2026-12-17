@@ -25,6 +25,7 @@
 
 #include "handle.hpp"
 #include "log.hpp"
+#include "types.hpp"
 
 namespace vg {
 
@@ -108,6 +109,10 @@ public:
     /// before it, and everything after the end anchor. A base path's first chunk keeps its start, and its last
     /// chunk keeps its end. Only used with SeamPolicy::COORD_TRIM.
     void set_anchors(AnchorTable anchors);
+
+    /// Trim each path by its own overlap, without requiring all paths to cross a seam at one point.
+    /// Only used with SeamPolicy::COORD_TRIM.
+    void set_lenient(bool lenient);
 
     /// Combine the input graphs into one, which is empty if there are none, or throw a
     /// CombineError if they cannot be combined.
@@ -248,6 +253,19 @@ protected:
     /// Throws ChunkOverlapError if the reference path lies entirely in its overlap, or if a shift would move a path's start coordinate below 0.
     TrimResult trim_and_shift(Chunk& chunk, const SeamState& left, size_t left_end_node_len) const;
 
+    /// Unless lenient, throw ChunkOverlapError if the paths crossing the seam do not all cross it at one point:
+    /// - every overlap must be 0 or more, and all the same;
+    /// - every path must end on the same node, in the same orientation, in the chunk to the left;
+    /// - when the overlap is above 0, every path must start on the same node in `chunk`, in the same orientation,
+    ///   and its overlap must end at the same position.
+    void check_strict_seam(const Chunk& chunk, const SeamState& left,
+                           const std::vector<PathOverlap>& overlaps) const;
+
+    /// Return the position of the first base of `path` after its first `overlap` bp,
+    /// or nothing if the path is no longer than that.
+    static std::optional<pos_t> overlap_end_point(const PathHandleGraph& graph, const path_handle_t& path,
+                                                  size_t overlap);
+
     /// Return every path in `chunk` with its overlap with `left`.
     std::vector<PathOverlap> path_overlaps(const Chunk& chunk, const SeamState& left) const;
 
@@ -371,6 +389,7 @@ protected:
     bool fuse;                   ///< Merge the two seam nodes into one where trimmed inputs are joined, when every path crosses the seam between the same two nodes, instead of adding edges.
     bool phase_block_is_offset;  ///< Read a path's phase block as its start coordinate.
     Logger logger;               ///< Reports progress.
+    bool lenient = false;        ///< Skip the strict seam checks.
     std::optional<AnchorTable> anchors;  ///< Where to cut each haplotype before trimming overlap; empty when not cutting at anchors.
 
     std::unique_ptr<MutablePathDeletableHandleGraph> dest;  ///< The combined graph built so far.

@@ -103,6 +103,10 @@ void GraphCombiner::set_anchors(AnchorTable anchors) {
     this->anchors = std::move(anchors);
 }
 
+void GraphCombiner::set_lenient(bool lenient) {
+    this->lenient = lenient;
+}
+
 unique_ptr<MutablePathDeletableHandleGraph> GraphCombiner::combine(vector<Input>&& inputs) {
 
     // Combining no graphs gives an empty graph.
@@ -742,6 +746,9 @@ void GraphCombiner::apply_clips(Chunk& chunk, const vector<PathClip>& clips) con
 GraphCombiner::TrimResult GraphCombiner::trim_and_shift(Chunk& chunk, const SeamState& left,
                                                         size_t left_end_node_len) const {
     vector<PathOverlap> overlaps = path_overlaps(chunk, left);
+    if (!lenient) {
+        check_strict_seam(chunk, left, overlaps);
+    }
     cut_at_overlap_ends(chunk, overlaps);
     destroy_unvisited(chunk, pop_overlap(chunk, overlaps));
 
@@ -750,6 +757,78 @@ GraphCombiner::TrimResult GraphCombiner::trim_and_shift(Chunk& chunk, const Seam
     result.paths = shift_coordinates(chunk, overlaps, result.fusing, left_end_node_len);
 
     return result;
+}
+
+void GraphCombiner::check_strict_seam(const Chunk& chunk, const SeamState& left,
+                                      const vector<PathOverlap>& overlaps) const {
+    const MutablePathDeletableHandleGraph& graph = *chunk.graph;
+    auto fail = [&](const path_handle_t& p, const string& problem) {
+        stringstream message;
+        message << "Path \"" << graph.get_path_name(p) << "\" in \"" << chunk.name << "\" " << problem
+                << " Every path has to cross the seam with \"" << left.last_input_name
+                << "\" at one point, unless trimming is lenient.";
+        throw ChunkOverlapError(message.str());
+    };
+
+    // The values the first path crossing the seam sets, which every later one must match.
+    optional<int64_t> shared_overlap;
+    optional<pair<nid_t, bool>> left_end;
+    optional<handle_t> right_start;
+    optional<pos_t> overlap_end;
+    for (const PathOverlap& entry : overlaps) {
+        if (!entry.overlap.has_value()) {
+            continue;
+        }
+        int64_t overlap = *entry.overlap;
+        if (overlap < 0) {
+            fail(entry.path, "leaves a gap after its piece in the chunk to its left.");
+        }
+        if (shared_overlap && *shared_overlap != overlap) {
+            fail(entry.path, "overlaps the chunk to its left by " + to_string(overlap) + " bp, but another path by "
+                 + to_string(*shared_overlap) + " bp.");
+        }
+        shared_overlap = overlap;
+
+        const PathAtSeam& end = left.path_ends.at(group_key_of(graph, entry.path));
+        pair<nid_t, bool> end_node{end.node_id, end.node_is_reverse};
+        if (left_end && *left_end != end_node) {
+            fail(entry.path, "ends on a different node in the chunk to its left than another path.");
+        }
+        left_end = end_node;
+
+        // With no overlap there is nothing to trim, so the paths may start apart.
+        if (overlap == 0) {
+            continue;
+        }
+        handle_t start = graph.get_handle_of_step(graph.path_begin(entry.path));
+        if (right_start && *right_start != start) {
+            fail(entry.path, "starts on a different node than another path.");
+        }
+        right_start = start;
+
+        // A path that lies entirely in its overlap is removed by trimming, so it has no point to match.
+        optional<pos_t> point = overlap_end_point(graph, entry.path, (size_t)overlap);
+        if (!point) {
+            continue;
+        }
+        if (overlap_end && *overlap_end != *point) {
+            fail(entry.path, "has its overlap end at a different position than another path.");
+        }
+        overlap_end = point;
+    }
+}
+
+optional<pos_t> GraphCombiner::overlap_end_point(const PathHandleGraph& graph, const path_handle_t& path,
+                                                 size_t overlap) {
+    size_t covered = 0;
+    for (handle_t h : graph.scan_path(path)) {
+        size_t length = graph.get_length(h);
+        if (covered + length > overlap) {
+            return make_pos_t(graph.get_id(h), graph.get_is_reverse(h), overlap - covered);
+        }
+        covered += length;
+    }
+    return nullopt;
 }
 
 vector<GraphCombiner::PathOverlap> GraphCombiner::path_overlaps(const Chunk& chunk,

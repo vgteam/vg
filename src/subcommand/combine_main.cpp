@@ -43,6 +43,11 @@ void help_combine(char** argv) {
          << "                        seam into one node instead of adding edges," << endl
          << "                        where every path crosses the seam between" << endl
          << "                        the same two nodes of the reference path." << endl
+         << "  -l, --lenient         requires --seam trim. Trim each path by its own overlap." << endl
+         << "                        Without it, every path must cross each seam at one" << endl
+         << "                        point: the same overlap, the same last node on the left," << endl
+         << "                        and, when the overlap is above 0, the same first node" << endl
+         << "                        and the same position where the overlap ends." << endl
          << "  -b, --bedfile FILE    requires --seam trim. FILE has two tab-separated columns:" << endl
          << "                        sample.haplotype and a BED file of that haplotype's" << endl
          << "                        anchors, in its own coordinates. Before trimming, each" << endl
@@ -130,6 +135,7 @@ int main_combine(int argc, char** argv) {
     bool fuse = false;
     bool phase_block_is_offset = false;
     string anchor_list;
+    bool lenient = false;
 
     int c;
     optind = 2; // force optind past command positional argument
@@ -143,11 +149,12 @@ int main_combine(int argc, char** argv) {
             {"fuse", no_argument, 0, 'u'},
             {"phase-block-is-offset", no_argument, 0, 'P'},
             {"bedfile", required_argument, 0, 'b'},
+            {"lenient", no_argument, 0, 'l'},
             {0, 0, 0, 0}
         };
 
         int option_index = 0;
-        c = getopt_long (argc, argv, "h?s:uPb:",
+        c = getopt_long (argc, argv, "h?s:uPb:l",
                          long_options, &option_index);
 
         // Detect the end of the options.
@@ -168,6 +175,9 @@ int main_combine(int argc, char** argv) {
         case 'b':
             anchor_list = optarg;
             break;
+        case 'l':
+            lenient = true;
+            break;
         case 'h':
         case '?':
             help_combine(argv);
@@ -182,6 +192,9 @@ int main_combine(int argc, char** argv) {
     // --fuse requires --seam trim.
     if (fuse && seam_policy != SeamPolicy::COORD_TRIM) {
         logger.error() << "--fuse/-u requires --seam trim." << endl;
+    }
+    if (lenient && seam_policy != SeamPolicy::COORD_TRIM) {
+        logger.error() << "--lenient/-l requires --seam trim." << endl;
     }
     if (!anchor_list.empty() && seam_policy != SeamPolicy::COORD_TRIM) {
         logger.error() << "--bedfile/-b requires --seam trim." << endl;
@@ -205,6 +218,7 @@ int main_combine(int argc, char** argv) {
     }
 
     GraphCombiner combiner(seam_policy, fuse, phase_block_is_offset, "vg combine");
+    combiner.set_lenient(lenient);
     if (!anchor_list.empty()) {
         combiner.set_anchors(read_anchor_table(anchor_list, logger));
     }
