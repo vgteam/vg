@@ -807,7 +807,7 @@ void WindowedSiteReadSource::for_each_secondary(const vector<pair<nid_t, nid_t>>
     const vector<pair<nid_t, nid_t>> merged = merge_ranges(ranges);
     secondary_fetch = true;
     try {
-        fetch_span_keyed(ranges, [&](Alignment& aln, uint64_t) {
+        fetch_span_keyed(ranges, [&](const Alignment& aln, uint64_t) {
             if (touches(aln, merged)) {
                 iteratee(aln);
             }
@@ -1743,6 +1743,19 @@ vector<pair<nid_t, nid_t>> split_runs_for_threads(const vector<pair<nid_t, nid_t
     return pieces;
 }
 
+}  // namespace
+
+/// A record that a fetch over several runs has read: the file offset the reader reached after it,
+/// which orders and identifies the record, and its text, kept only where it may touch the fetch's
+/// ranges.
+struct GatheredGafRecord {
+    uint64_t offset;
+    string text;
+    bool may_touch;
+};
+
+namespace {
+
 /// An htslib line buffer, freed when it goes out of scope.
 struct LineBuffer {
     kstring_t line = KS_INITIALIZE;
@@ -1753,7 +1766,7 @@ struct LineBuffer {
 };
 
 /// Return whether a GAF line carries `tp:A:S`, the mark of a secondary record.
-static bool is_secondary_record(const char* text, size_t length) {
+bool is_secondary_record(const char* text, size_t length) {
     static const string mark = "\ttp:A:S";
     const string_view line(text, length);
     const size_t at = line.find(mark);
@@ -1949,6 +1962,52 @@ void TabixGafSiteReadSource::for_each_record_in_run(
     }
 }
 
+void TabixGafSiteReadSource::read_pieces(const vector<pair<nid_t, nid_t>>& pieces,
+                                         const vector<pair<nid_t, nid_t>>& merged,
+                                         vector<GatheredGafRecord>& gathered,
+                                         uint64_t& read_time_us, size_t& bytes) const {
+    vector<vector<GatheredGafRecord>> found(pieces.size());
+    vector<uint64_t> piece_us(pieces.size(), 0);
+    vector<size_t> piece_bytes(pieces.size(), 0);
+    vector<string> errors(pieces.size());
+    // Each piece's handle, closed when the piece is done or its reading throws.
+    auto close = [](htsFile* file) { hts_close(file); };
+#pragma omp parallel for schedule(dynamic, 1)
+    for (size_t p = 0; p < pieces.size(); ++p) {
+        // An exception must not leave the parallel region, so each piece's error is kept.
+        try {
+            unique_ptr<htsFile, decltype(close)> file(hts_open(gaf_filename.c_str(), "r"), close);
+            if (file == nullptr) {
+                throw runtime_error("could not open " + gaf_filename + " for reading");
+            }
+            LineBuffer buffer;
+            GafRecordScan scan;
+            scan.merged = &merged;
+            for_each_record_in_run(file.get(), pieces[p], scan, buffer.line, piece_us[p],
+                                   [&](const kstring_t& line, uint64_t offset) {
+                piece_bytes[p] += line.l;
+                found[p].emplace_back(offset,
+                                      scan.may_touch ? string(line.s, line.l) : string(),
+                                      scan.may_touch);
+            }, false);
+        } catch (const std::exception& e) {
+            errors[p] = e.what();
+        }
+    }
+    for (const string& error : errors) {
+        if (!error.empty()) {
+            throw runtime_error(error);
+        }
+    }
+    for (size_t p = 0; p < pieces.size(); ++p) {
+        read_time_us += piece_us[p];
+        bytes += piece_bytes[p];
+        gathered.insert(gathered.end(), std::make_move_iterator(found[p].begin()),
+                        std::make_move_iterator(found[p].end()));
+        vector<GatheredGafRecord>().swap(found[p]);
+    }
+}
+
 size_t TabixGafSiteReadSource::fetch_span_keyed(
     const vector<pair<nid_t, nid_t>>& ranges,
     const function<void(Alignment&, uint64_t)>& iteratee) const {
@@ -1993,59 +2052,16 @@ size_t TabixGafSiteReadSource::fetch_span_keyed(
         // that more than one piece returns has one file offset, and is handled once.
         const vector<pair<nid_t, nid_t>> pieces = split_runs_for_threads(runs);
         const bool gather = runs.size() > 1 || !pieces.empty();
-        struct Gathered {
-            uint64_t offset;
-            string text;
-            bool may_touch;
-        };
-        vector<Gathered> gathered;
+        vector<GatheredGafRecord> gathered;
         LineBuffer buffer;
         GafRecordScan scan;
         scan.merged = &merged;
         uint64_t fetch_read_us = 0;
         size_t fetch_bytes = 0;
         if (!pieces.empty()) {
-            vector<vector<Gathered>> found(pieces.size());
-            vector<uint64_t> piece_us(pieces.size(), 0);
-            vector<size_t> piece_bytes(pieces.size(), 0);
-            vector<string> errors(pieces.size());
-#pragma omp parallel for schedule(dynamic, 1)
-            for (size_t p = 0; p < pieces.size(); ++p) {
-                try {
-                    htsFile* file = hts_open(gaf_filename.c_str(), "r");
-                    if (file == nullptr) {
-                        throw runtime_error("could not open " + gaf_filename + " for reading");
-                    }
-                    LineBuffer own_buffer;
-                    GafRecordScan own_scan;
-                    own_scan.merged = &merged;
-                    for_each_record_in_run(file, pieces[p], own_scan, own_buffer.line, piece_us[p],
-                                           [&](const kstring_t& line, uint64_t offset) {
-                        piece_bytes[p] += line.l;
-                        found[p].push_back(Gathered{offset,
-                                                    own_scan.may_touch ? string(line.s, line.l)
-                                                                       : string(),
-                                                    own_scan.may_touch});
-                    }, false);
-                    hts_close(file);
-                } catch (const std::exception& e) {
-                    errors[p] = e.what();
-                }
-            }
-            for (const string& error : errors) {
-                if (!error.empty()) {
-                    throw runtime_error(error);
-                }
-            }
+            read_pieces(pieces, merged, gathered, fetch_read_us, fetch_bytes);
             // The lookups are counted as the runs they were cut from.
             queries += quiet_fetch() ? 0 : runs.size();
-            for (size_t p = 0; p < pieces.size(); ++p) {
-                fetch_read_us += piece_us[p];
-                fetch_bytes += piece_bytes[p];
-                gathered.insert(gathered.end(), std::make_move_iterator(found[p].begin()),
-                                std::make_move_iterator(found[p].end()));
-                vector<Gathered>().swap(found[p]);
-            }
         }
         for (const auto& run : pieces.empty() ? runs : vector<pair<nid_t, nid_t>>()) {
             for_each_record_in_run(state.file, run, scan, buffer.line, fetch_read_us,
@@ -2054,9 +2070,9 @@ size_t TabixGafSiteReadSource::fetch_span_keyed(
                 if (gather) {
                     // Keep whole only a record that may touch the site. Keep the rest as their
                     // offset, to be counted once.
-                    gathered.push_back(Gathered{offset,
-                                                scan.may_touch ? string(line.s, line.l) : string(),
-                                                scan.may_touch});
+                    gathered.emplace_back(offset,
+                                          scan.may_touch ? string(line.s, line.l) : string(),
+                                          scan.may_touch);
                 } else {
                     handle_record(line.s, line.l, scan.may_touch, offset);
                 }
@@ -2064,7 +2080,7 @@ size_t TabixGafSiteReadSource::fetch_span_keyed(
         }
 
         if (gather) {
-            std::ranges::sort(gathered, std::less<>(), &Gathered::offset);
+            std::ranges::sort(gathered, std::less<>(), &GatheredGafRecord::offset);
             for (size_t i = 0; i < gathered.size(); ++i) {
                 if (i > 0 && gathered[i].offset == gathered[i - 1].offset) {
                     continue;

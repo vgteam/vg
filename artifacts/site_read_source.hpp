@@ -36,6 +36,7 @@ namespace vg {
 using namespace std;
 
 struct GafRecordScan;
+struct GatheredGafRecord;
 
 /// Return `ids` as runs of consecutive IDs, in ascending order: the ranges a read query takes.
 vector<pair<nid_t, nid_t>> id_ranges(const unordered_set<nid_t>& ids);
@@ -135,6 +136,7 @@ public:
     /// units that share reads. This base version gives none. Must be safe to call concurrently.
     virtual void for_each_secondary(const vector<pair<nid_t, nid_t>>& /*ranges*/,
                                     const function<void(const Alignment&)>& /*iteratee*/) const {
+        // A source that does not keep secondary records has none to give.
     }
 
     /// Visits the reads of one window that touch the given ranges, each once, as `for_each_read`
@@ -1163,6 +1165,17 @@ private:
                                 kstring_t& line, uint64_t& read_time_us,
                                 const function<void(const kstring_t&, uint64_t)>& visit,
                                 bool count_query = true) const;
+
+    /// Read the records the index returns for each of `pieces`, the pieces of a fetch's runs, on
+    /// the threads, each piece through a handle of its own. Append each record to `gathered`,
+    /// with its text where it may touch `merged`, the fetch's ranges.
+    ///
+    /// Adds the time spent reading to `read_time_us`, and the bytes read to `bytes`. Throws if a
+    /// piece cannot be read. Must be called outside any parallel region.
+    void read_pieces(const vector<pair<nid_t, nid_t>>& pieces,
+                     const vector<pair<nid_t, nid_t>>& merged,
+                     vector<GatheredGafRecord>& gathered, uint64_t& read_time_us,
+                     size_t& bytes) const;
 
     const HandleGraph& graph;
     string gaf_filename;
