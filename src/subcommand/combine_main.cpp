@@ -45,9 +45,11 @@ void help_combine(char** argv) {
          << "                        the same two nodes of the reference path." << endl
          << "  -l, --lenient         requires --seam trim. Trim each path by its own overlap." << endl
          << "                        Without it, every path must cross each seam at one" << endl
-         << "                        point: the same overlap, the same last node on the left," << endl
-         << "                        and, when the overlap is above 0, the same first node" << endl
-         << "                        and the same position where the overlap ends." << endl
+         << "                        point: the same overlap, ending on the reference path's" << endl
+         << "                        last node on the left, which no path goes on past, and," << endl
+         << "                        when the overlap is above 0, the same first node, which" << endl
+         << "                        no other path visits, and the same position where the" << endl
+         << "                        overlap ends." << endl
          << "  -b, --bedfile FILE    requires --seam trim. FILE has two tab-separated columns:" << endl
          << "                        sample.haplotype and a BED file of that haplotype's" << endl
          << "                        anchors, in its own coordinates. Before trimming, each" << endl

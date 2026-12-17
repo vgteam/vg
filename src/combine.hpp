@@ -255,9 +255,9 @@ protected:
 
     /// Unless lenient, throw ChunkOverlapError if the paths crossing the seam do not all cross it at one point:
     /// - every overlap must be 0 or more, and all the same;
-    /// - every path must end on the same node, in the same orientation, in the chunk to the left;
+    /// - every path must end on the reference path's last node in the chunk to the left, and no path may go on past that node;
     /// - when the overlap is above 0, every path must start on the same node in `chunk`, in the same orientation,
-    ///   and its overlap must end at the same position.
+    ///   which no other path visits, and its overlap must end at the same position.
     void check_strict_seam(const Chunk& chunk, const SeamState& left,
                            const std::vector<PathOverlap>& overlaps) const;
 

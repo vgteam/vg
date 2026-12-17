@@ -772,7 +772,7 @@ void GraphCombiner::check_strict_seam(const Chunk& chunk, const SeamState& left,
 
     // The values the first path crossing the seam sets, which every later one must match.
     optional<int64_t> shared_overlap;
-    optional<pair<nid_t, bool>> left_end;
+    set<int64_t> crossing;  // The paths crossing the seam, as integers.
     optional<handle_t> right_start;
     optional<pos_t> overlap_end;
     for (const PathOverlap& entry : overlaps) {
@@ -790,11 +790,10 @@ void GraphCombiner::check_strict_seam(const Chunk& chunk, const SeamState& left,
         shared_overlap = overlap;
 
         const PathAtSeam& end = left.path_ends.at(group_key_of(graph, entry.path));
-        pair<nid_t, bool> end_node{end.node_id, end.node_is_reverse};
-        if (left_end && *left_end != end_node) {
-            fail(entry.path, "ends on a different node in the chunk to its left than another path.");
+        if (end.node_id != left.end_id || end.node_is_reverse != left.end_is_reverse) {
+            fail(entry.path, "does not end on the reference path's last node in the chunk to its left.");
         }
-        left_end = end_node;
+        crossing.insert(as_integer(entry.path));
 
         // With no overlap there is nothing to trim, so the paths may start apart.
         if (overlap == 0) {
@@ -815,6 +814,30 @@ void GraphCombiner::check_strict_seam(const Chunk& chunk, const SeamState& left,
             fail(entry.path, "has its overlap end at a different position than another path.");
         }
         overlap_end = point;
+    }
+
+    // No path goes on past the node the crossing paths end on in the chunk to the left.
+    if (!crossing.empty()) {
+        dest->for_each_step_on_handle(dest->get_handle(left.end_id, left.end_is_reverse),
+                                      [&](const step_handle_t& step) {
+            if (dest->has_next_step(step)) {
+                stringstream message;
+                message << "Path \"" << dest->get_path_name(dest->get_path_handle_of_step(step))
+                        << "\" goes on past the reference path's last node in \"" << left.last_input_name
+                        << "\". Every path has to cross the seam with \"" << chunk.name
+                        << "\" at one point, unless trimming is lenient.";
+                throw ChunkOverlapError(message.str());
+            }
+        });
+    }
+    // Only the crossing paths visit the node they all start on.
+    if (right_start) {
+        graph.for_each_step_on_handle(*right_start, [&](const step_handle_t& step) {
+            path_handle_t p = graph.get_path_handle_of_step(step);
+            if (!crossing.count(as_integer(p))) {
+                fail(p, "visits the node that the paths crossing the seam start on, but does not cross it.");
+            }
+        });
     }
 }
 
