@@ -134,14 +134,17 @@ struct ScaffoldCounters {
 
 /// How the scaffolder takes contigs.
 struct ScaffoldOptions {
-    /// Whether a contig serves a site only where it lands in the site's flanks: in both, or in
-    /// one with its other end projected inside the site (or past the other bound by fewer than
-    /// `SCAFFOLD_KMER + SCAFFOLD_MIN_ANCHORS - 1` bases, too few to land, or past a bound whose
-    /// flank is shorter than `SCAFFOLD_SHORT_FLANK`, at a chromosome's end). A flank landing is a run of at least
-    /// `SCAFFOLD_MIN_ANCHORS` co-linear 31-mer anchors unique in the flank and in the contig, in
-    /// the orientation the contig is taken in. A contig landing only inside the site, or nowhere,
-    /// is left out. A walk then ends at the first contig with an end flank landing, at its own
-    /// cut, which no overlap join to a later contig overrides.
+    /// Whether a contig serves a site only where it lands in the site's flanks.
+    ///
+    /// A contig lands in a flank where it has a run of at least `SCAFFOLD_MIN_ANCHORS` co-linear
+    /// 31-mer anchors unique in the flank and in the contig, in the orientation the contig is
+    /// taken in. A contig serves the site where it lands in both flanks. It also serves the site
+    /// where it lands in one flank and its other end is projected inside the site, or past the
+    /// other bound by fewer than `SCAFFOLD_KMER + SCAFFOLD_MIN_ANCHORS - 1` bases, too few to
+    /// land. At a chromosome's end, where a flank is shorter than `SCAFFOLD_SHORT_FLANK`, a
+    /// contig may run past that bound without landing. Any other contig is left out. A walk then
+    /// ends at the first contig with an end flank landing, at its own cut, which no overlap join
+    /// to a later contig overrides.
     bool flank_partition = true;
 };
 

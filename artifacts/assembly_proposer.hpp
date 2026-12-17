@@ -258,8 +258,8 @@ struct AssemblyCounts {
     /// Contigs of a unit used in none of its alleles offered for proposal, and their bases in a
     /// 31-mer in none of them (see `note_left_out`).
     size_t contigs_left_out = 0;
-    /// Sites scaffolded again without the contigs another site of their unit was given
-    /// (`AssemblyOptions::partition`).
+    /// Times a site was scaffolded again without the contigs another site of its unit was given
+    /// (`AssemblyOptions::partition`). A site can be scaffolded again in more than one round.
     size_t partition_rescaffolds = 0;
     size_t left_out_bases = 0;
     /// For each unit, a line on its contigs and whether a read spans the unit.

@@ -2860,11 +2860,12 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
     for (size_t k = 0; k < unit.members.size(); ++k) {
         add(sites[unit.members[k]]->id, {unit.top_members[k]}, unit.windows[k]);
     }
-    // The contigs each site is scaffolded from: all the unit's, but under
-    // `AssemblyOptions::partition` each stretch of a contig serves one site, the one the contig
-    // gives the most bases at; a site that took bases of a contig that another site also took is
-    // scaffolded again without it, until none is. A contig across two sites, of which each takes
-    // its own stretch, serves both.
+    // The contigs each site is scaffolded from. By default these are all the unit's contigs.
+    // Under `AssemblyOptions::partition` each stretch of a contig serves one site, the one the
+    // contig gives the most bases at. A contig across two sites, each taking its own stretch,
+    // serves both. Each round scaffolds again, without the contig, every site that took a stretch
+    // another site also took. The rounds stop when no site has to give one up, or after one
+    // round per site.
     vector<vector<ScaffoldContig>> site_contigs(unit.members.size(), contigs);
     if (ran && options.partition && unit.members.size() > 1) {
         unordered_map<string, size_t> lengths;
