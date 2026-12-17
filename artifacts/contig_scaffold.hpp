@@ -136,7 +136,8 @@ struct ScaffoldCounters {
 struct ScaffoldOptions {
     /// Whether a contig serves a site only where it lands in the site's flanks: in both, or in
     /// one with its other end projected inside the site (or past the other bound by fewer than
-    /// `SCAFFOLD_KMER + SCAFFOLD_MIN_ANCHORS - 1` bases, too few to land). A flank landing is a run of at least
+    /// `SCAFFOLD_KMER + SCAFFOLD_MIN_ANCHORS - 1` bases, too few to land, or past a bound whose
+    /// flank is shorter than `SCAFFOLD_SHORT_FLANK`, at a chromosome's end). A flank landing is a run of at least
     /// `SCAFFOLD_MIN_ANCHORS` co-linear 31-mer anchors unique in the flank and in the contig, in
     /// the orientation the contig is taken in. A contig landing only inside the site, or nowhere,
     /// is left out. A walk then ends at the first contig with an end flank landing, at its own
@@ -281,6 +282,9 @@ static constexpr size_t SCAFFOLD_NEAR_FLANK = 100000;
 /// The fewest bases in a 31-mer in neither allele for a contig neither allele uses to be tried on
 /// each strand in turn.
 static constexpr size_t SCAFFOLD_RETRY_MIN_BASES = 10000;
+/// A guide flank shorter than this, at the end of a chromosome, is one a contig need not land in
+/// to reach past its bound (`ScaffoldOptions::flank_partition`).
+static constexpr size_t SCAFFOLD_SHORT_FLANK = 1000;
 
 }
 

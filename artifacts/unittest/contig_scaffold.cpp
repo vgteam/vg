@@ -518,6 +518,17 @@ TEST_CASE("By the flank partition a contig serves a site only where it lands in 
         REQUIRE(result.counters.flankless_contigs == 1);
         REQUIRE(result.alleles[0]->contigs.empty());
     }
+    SECTION("At a chromosome's end a contig need not land in a flank too short to land in") {
+        // The guide starts 60 bases before the site; the contig holds more telomere than that.
+        const string telomere = scaffold_bases(500, 65);
+        const array<optional<ScaffoldGuide>, 2> end_guide{
+            ScaffoldGuide{telomere.substr(440), called, after}, nullopt};
+        const ScaffoldResult result = scaffold_alleles(
+            end_guide, {{"t", telomere + called + after.substr(0, 1000), nullopt}}, {});
+        REQUIRE(result.counters.flankless_contigs == 0);
+        REQUIRE(result.alleles[0]->contigs == vector<string>{"t+"});
+        REQUIRE(result.alleles[0]->bases == called);
+    }
     SECTION("A contig left out for landing in no flank is not tried on the other strand") {
         const array<optional<ScaffoldGuide>, 2> two{ScaffoldGuide{before, called, after},
                                                     ScaffoldGuide{before, called, after}};

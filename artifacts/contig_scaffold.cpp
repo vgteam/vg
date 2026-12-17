@@ -783,11 +783,19 @@ bool Scaffolder::flank_anchored(const Item& item, int strand) const {
             end_flank = end_flank || landing.kind == 'R';
         }
     }
+    if (!start_flank && !end_flank) {
+        return false;
+    }
     // A contig landing in one flank only must end inside the site, or past the other bound by
-    // fewer bases than a landing needs.
+    // fewer bases than a landing needs, or past a bound whose flank is too short to land in: at
+    // the end of a chromosome, where a contig can hold more of the telomere than the guide.
     const int64_t start = site_start[strand], end = site_end[strand];
     const int64_t landing = SCAFFOLD_KMER + SCAFFOLD_MIN_ANCHORS - 1;
-    return (start_flank && end_flank)
+    const bool short_before = guides[strand]->before.size() < SCAFFOLD_SHORT_FLANK;
+    const bool short_after = guides[strand]->after.size() < SCAFFOLD_SHORT_FLANK;
+    const bool reaches_start = start_flank || (short_before && item.projected_start < start);
+    const bool reaches_end = end_flank || (short_after && item.projected_end > end);
+    return (reaches_start && reaches_end)
            || (start_flank && item.projected_end > start && item.projected_end < end + landing)
            || (end_flank && item.projected_start < end && item.projected_start > start - landing);
 }
