@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 240
+plan tests 252
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -260,6 +260,51 @@ vg call x.gbz --read-likelihood --gam sim.gam 2>/dev/null > rl_default.vcf
 is $(grep -c "FORMAT=<ID=PS" rl_default.vcf) "1" "phasing is on by default"
 is $(grep -v "^#" rl_default.vcf | cut -f10 | cut -d: -f1 | grep -c "/") "0" \
    "and the default genotypes are phased"
+# The snarls can come from a distance index made from the same graph, with the ends of the
+# reference paths weighted as call weights them. Two empty outputs would also compare equal.
+vg index -j x.call.dist -P x x.gbz 2>/dev/null
+vg call x.gbz --read-likelihood --gam sim.gam --dist-name x.call.dist 2>/dev/null > rl_dist.vcf
+is "$(cmp -s <(grep -v "^##" rl_default.vcf) <(grep -v "^##" rl_dist.vcf) && grep -vc "^#" rl_dist.vcf | awk '$1 > 0 {print "same"}')" "same" \
+   "--dist-name gives the records of the snarls call finds itself"
+vg snarls x.gbz > x.call.snarls 2>/dev/null
+vg call x.gbz --read-likelihood --gam sim.gam --dist-name x.call.dist -r x.call.snarls > /dev/null 2> rl_dist_bad.err
+is "$?" "1" "--dist-name with --snarls is an error"
+is "$(grep -c -- '--dist-name cannot be used with -r, -k, -v or --legacy' rl_dist_bad.err)" "1" \
+   "and the error names what --dist-name cannot be used with"
+vg call x.gbz -k x.pack --dist-name x.call.dist > /dev/null 2> rl_dist_pack.err
+is "$?" "1" "--dist-name on the pack-based path is an error"
+# A distance index of another graph, here one with other node IDs, is refused.
+vg ids -i 100000 x.vg > x.shifted.vg
+vg index -j x.shifted.dist x.shifted.vg 2>/dev/null
+vg call x.gbz --read-likelihood --gam sim.gam --dist-name x.shifted.dist > /dev/null 2> rl_dist_other.err
+is "$?" "1" "--dist-name with the distance index of another graph is an error"
+is "$(grep -c "was made from another graph: of its 215 nodes, 215 are not in the graph" rl_dist_other.err)" "1" \
+   "and the error says the index is of another graph"
+# So is the index of a graph with one node less, the last of the reference path, which the index
+# has no record for, and that of a graph with one node more.
+vg view x.vg | awk -F'\t' '($1 == "S" && $2 != "215") || ($1 == "L" && $2 != "215" && $4 != "215")' > x.smaller.gfa
+vg index -j x.smaller.dist x.smaller.gfa 2>/dev/null
+vg call x.gbz --read-likelihood --gam sim.gam --dist-name x.smaller.dist > /dev/null 2> rl_dist_smaller.err
+is "$?" "1" "--dist-name with the distance index of a smaller graph is an error"
+is "$(grep -c "of its 214 nodes, 0 are not in the graph, which has 215 nodes" rl_dist_smaller.err)" "1" \
+   "and the error counts the index's nodes and the graph's"
+(vg view x.vg | awk -F'\t' '$1 == "S" || $1 == "L"'; printf 'S\t216\tACGT\nL\t215\t+\t216\t+\t0M\n') > x.larger.gfa
+vg index -j x.larger.dist x.larger.gfa 2>/dev/null
+vg call x.gbz --read-likelihood --gam sim.gam --dist-name x.larger.dist > /dev/null 2> rl_dist_larger.err
+is "$?" "1" "--dist-name with the distance index of a larger graph is an error"
+is "$(grep -c "of its 216 nodes, 1 is not in the graph, which has 215 nodes" rl_dist_larger.err)" "1" \
+   "and the error counts the index's nodes that are not in the graph"
+# The index of a graph with two components and a looping chain of several components is accepted:
+# each of its nodes is counted once.
+vg gbwt -G graphs/components_paths_walks.gfa --gbz-format -g rl_dist_cpw.gbz 2>/dev/null
+vg index -j rl_dist_cpw.dist rl_dist_cpw.gbz 2>/dev/null
+touch rl_dist_cpw.gam
+vg call rl_dist_cpw.gbz --read-likelihood --gam rl_dist_cpw.gam --dist-name rl_dist_cpw.dist > /dev/null 2> rl_dist_cpw.err
+is "$?" "0" "--dist-name accepts the index of a graph with a looping chain and two components"
+is "$(grep -c "was made from another graph" rl_dist_cpw.err)" "0" "and does not take it for that of another graph"
+rm -f x.call.dist x.call.snarls rl_dist.vcf rl_dist_bad.err rl_dist_pack.err x.shifted.vg x.shifted.dist \
+      rl_dist_other.err x.smaller.gfa x.smaller.dist rl_dist_smaller.err x.larger.gfa x.larger.dist \
+      rl_dist_larger.err rl_dist_cpw.gbz rl_dist_cpw.dist rl_dist_cpw.gam rl_dist_cpw.err
 # A stretch the GBWT tag reference_only lists has no panel haplotype but the reference: it gets a
 # block record with a missing genotype, and the records in it get FILTER nopanel.
 vg gbwt -Z x.gbz --set-tag reference_only=x:100-300 --gbz-format -g rl_nopanel.gbz 2>/dev/null

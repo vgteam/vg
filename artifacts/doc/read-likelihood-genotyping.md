@@ -36,7 +36,25 @@ records, needs the graph's haplotypes (a GBZ, or `-g`) with at least two of them
 each top-level site has one unphased site record.
 
 `vg call` finds the graph's sites itself. It can instead read them, with `--snarls`, from a file
-of [snarls](https://github.com/vgteam/vg/wiki/Snarls-and-chains#snarls) made by `vg snarls`.
+of [snarls](https://github.com/vgteam/vg/wiki/Snarls-and-chains#snarls) made by `vg snarls`, or,
+with `--dist-name`, from a distance index made from the same graph by `vg index -j`. It holds a
+distance index in less memory than the snarls it finds, and finds none: on a whole human genome
+its peak was 30 GiB lower (111 GiB against 141).
+
+`vg call` weights the first and last node of each reference path, other than a gRef fragment, so
+that they bound sites, and the index has the sites `vg call` finds itself only where `vg index`
+weighted the same nodes. `vg index -P` with the name of the reference sample weights the ends of
+every reference path whose name starts with it, which are the same nodes where the call's
+reference paths are that sample's and the graph has no gRef fragments; otherwise `-w` names
+the nodes one by one. The index Giraffe maps with has no weights, and may be of a graph without
+the reference sample's paths. `vg call` refuses an index whose nodes are not those of the
+graph, and warns of one that has an end of a reference path inside a site.
+
+A call then writes the same records from the index as from the snarls it finds, with two
+exceptions, neither of which a graph need have. A distance index leaves out a snarl that holds
+no node and yet has an edge other than the one from its start to its end, which `vg call` finds
+as a site. And the two may put the bound of a looping chain on different nodes, so that its
+sites are read from different ends.
 
 The caller works in four steps:
 
@@ -1640,6 +1658,7 @@ The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `-
 | Part | Options |
 |---|---|
 | [Reads](read-likelihood-direct-genotyping.md#read-input) | `--gam`, `--gaf-reads`, `--gam-index`, `--gaf-index`, `--gaf-base`, `--gaf-base-binary`, `--read-window`, `--read-min-mapq` |
+| [Sites](#read-likelihood-genotyping-vg-call---read-likelihood) | `--dist-name` |
 | [Candidate alleles](#candidate-alleles) | `--enumerate-support`, `--pack`, `--gbwt`, `--gbz`, `--max-snarl-edges` |
 | [Relative likelihood](read-likelihood-direct-genotyping.md#relative-likelihood) | `--gap-open`, `--gap-extend`, `--insertion-nats`, `--optimal-pairing`, `--no-optimal-pairing` |
 | [Mismapping](read-likelihood-direct-genotyping.md#mismapping-probability) | `--mismap-min`, `--mismap-max`, `--no-mismap-term` |

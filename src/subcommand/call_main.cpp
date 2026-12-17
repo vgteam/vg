@@ -8,6 +8,7 @@
 #include <getopt.h>
 #include <regex>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <list>
 #include <fstream>
@@ -22,6 +23,7 @@
 #include "../../artifacts/external_program.hpp"
 #include "../../artifacts/limit_counts.hpp"
 #include "../../artifacts/multipass_caller.hpp"
+#include "../snarl_distance_index.hpp"
 #include "../snarl_manager_decomposition.hpp"
 #include "../nested_flow_caller.hpp"
 #include "../vcf_genotyper.hpp"
@@ -74,6 +76,9 @@ struct CallOptions {
     string vcf_filename;
     string sample_name = DEFAULT_SAMPLE_NAME;
     string snarl_filename;
+    // --dist-name: the distance index that the read-likelihood path takes its snarls from, in
+    // place of finding them.
+    string dist_filename;
     string gbwt_filename;
     bool   gbz_paths = false;
     bool   enumerate_support = false;
@@ -342,6 +347,13 @@ void help_call(char** argv) {
          << preset_help_lines()
          << "      --enumerate-support   take candidate alleles from read support, which" << endl
          << "                            needs -k, rather than from the GBZ haplotypes" << endl
+         << "      --dist-name FILE      take the snarls from this distance index and find" << endl
+         << "                            none, which takes less memory. Make it from the" << endl
+         << "                            same graph with vg index -j, with the ends of the" << endl
+         << "                            reference paths weighted (-P naming their sample," << endl
+         << "                            or -w their nodes); the index made for mapping" << endl
+         << "                            has no such weights. Not with -r, -k, -v or" << endl
+         << "                            --legacy" << endl
          << "  read input (give one of --gam, --gaf-reads or --gaf-base; for many reads," << endl
          << "  such as a whole genome, --gaf-reads with --gaf-index is recommended):" << endl
          << "      --gam FILE            read alignments in GAM format" << endl
@@ -798,6 +810,7 @@ constexpr int OPT_GAF_OUT = 1135;
 constexpr int OPT_GRAPH_OUT_SPLIT = 1136;
 constexpr int OPT_GRAPH_OUT_UNCOMPRESSED = 1137;
 constexpr int OPT_CHECK_OUTPUT = 1138;
+constexpr int OPT_DIST_NAME = 1151;
 
 /// Return the long options of vg call, grouped by the subsystem they configure, by its name.
 /// Every subsystem with a switch is part of the read-likelihood genotyper.
@@ -894,6 +907,7 @@ static map<string, OptionGroup> call_option_groups() {
             {"hp-prior", required_argument, nullptr, OPT_HP_PRIOR},
             {"hp-prior-run", required_argument, nullptr, OPT_HP_PRIOR_RUN},
             {"enumerate-support", no_argument, nullptr, OPT_ENUMERATE_SUPPORT},
+            {"dist-name", required_argument, nullptr, OPT_DIST_NAME},
             {"nested", no_argument, nullptr, OPT_NESTED},
             {"no-nested", no_argument, nullptr, OPT_NO_NESTED},
             {"group-candidates", no_argument, nullptr, OPT_GROUP_CANDIDATES},
@@ -1027,6 +1041,9 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case 's':
         opts.sample_name = optarg;
+        break;
+    case OPT_DIST_NAME:
+        opts.dist_filename = require_exists(logger, optarg);
         break;
     case 'r':
         opts.snarl_filename = require_exists(logger, optarg);
@@ -1694,6 +1711,14 @@ static void check_call_options(CallOptions& opts, const Logger& logger) {
     if (!opts.ploidy_bed_filename.empty() && opts.ploidy_preset.has_value()) {
         logger.error() << "--ploidy-bed cannot be used with --ploidy-preset" << endl;
     }
+    // Only the read-likelihood caller reads its sites through the interface a distance index
+    // has. The pack support finders, the VCF genotyper and the legacy caller need the snarls
+    // themselves.
+    if (!opts.dist_filename.empty()
+        && (!opts.snarl_filename.empty() || !opts.pack_filename.empty()
+            || !opts.vcf_filename.empty() || opts.legacy)) {
+        logger.error() << "--dist-name cannot be used with -r, -k, -v or --legacy" << endl;
+    }
 }
 
 /// Check -L/--cluster and --cluster-min-len against the other options. A conflict is a user
@@ -2132,6 +2157,23 @@ static ReferenceSelection select_reference_paths(CallOptions& opts, CallGraph& l
     return refs;
 }
 
+/// Get the first and the last node of each reference path other than a gRef fragment, each with
+/// the name of its path: the nodes the snarl search weights to be snarl boundaries.
+static vector<pair<string, nid_t>> reference_end_nodes(const CallOptions& opts,
+                                                       const PathHandleGraph* graph) {
+    vector<pair<string, nid_t>> ends;
+    for (const string& refpath_name : opts.ref_paths) {
+        // Skip gref fragments, clipped or not (they shouldn't influence snarl decomposition)
+        if (GrefCover::is_gref_name(Paths::strip_subrange(refpath_name))) {
+            continue;
+        }
+        path_handle_t refpath_handle = graph->get_path_handle(refpath_name);
+        ends.emplace_back(refpath_name, graph->get_id(graph->get_handle_of_step(graph->path_begin(refpath_handle))));
+        ends.emplace_back(refpath_name, graph->get_id(graph->get_handle_of_step(graph->path_back(refpath_handle))));
+    }
+    return ends;
+}
+
 /// Load the snarls from -r, or else find them in `graph`, with the ends of the reference paths
 /// other than gRef fragments weighted to be snarl boundaries.
 static unique_ptr<SnarlManager> find_call_snarls(const CallOptions& opts, PathHandleGraph* graph,
@@ -2146,21 +2188,79 @@ static unique_ptr<SnarlManager> find_call_snarls(const CallOptions& opts, PathHa
         if (opts.show_progress) logger.info() << "Computing snarls" << endl;
         std::unordered_map<nid_t, size_t> extra_node_weight;
         constexpr size_t EXTRA_WEIGHT = 10000000000;
-        for (const string& refpath_name : opts.ref_paths) {
-            // Skip gref fragments, clipped or not (they shouldn't influence snarl decomposition)
-            if (GrefCover::is_gref_name(Paths::strip_subrange(refpath_name))) {
-                continue;
-            }
-            path_handle_t refpath_handle = graph->get_path_handle(refpath_name);
-            extra_node_weight[graph->get_id(graph->get_handle_of_step(graph->path_begin(refpath_handle)))] += EXTRA_WEIGHT;
-            extra_node_weight[graph->get_id(graph->get_handle_of_step(graph->path_back(refpath_handle)))] += EXTRA_WEIGHT;
-        }        
+        for (const auto& [refpath_name, node] : reference_end_nodes(opts, graph)) {
+            extra_node_weight[node] += EXTRA_WEIGHT;
+        }
         IntegratedSnarlFinder finder(*graph, extra_node_weight);
         // The decomposition happens in find_snarls_parallel(), so we report after it.
         snarl_manager = unique_ptr<SnarlManager>(new SnarlManager(std::move(finder.find_snarls_parallel())));
         if (opts.show_progress) logger.info() << "Computed snarls" << endl;
     }
     return snarl_manager;
+}
+
+/**
+ * Load the distance index of --dist-name, whose snarls the read-likelihood caller reads in place
+ * of those `find_call_snarls` finds. They are the same snarls where the index was made from the
+ * same graph with the same nodes weighted (`reference_end_nodes`), as vg index -j weights the
+ * ends of the paths that -P names, or the nodes -w names.
+ *
+ * An index whose nodes are not those of `graph` was made from another graph, which is a user
+ * error and exits. One that has an end of a reference path inside a snarl is warned of: its
+ * snarls are those vg call finds only if the index was made with that end weighted.
+ */
+static unique_ptr<SnarlDistanceIndex> load_call_snarl_index(const CallOptions& opts,
+                                                            const PathHandleGraph* graph,
+                                                            const Logger& logger) {
+    if (opts.show_progress) logger.info() << "Loading snarls from distance index " << opts.dist_filename << endl;
+    unique_ptr<SnarlDistanceIndex> snarl_index = vg::io::VPKG::load_one<SnarlDistanceIndex>(opts.dist_filename);
+    // The index has the graph's nodes if each of its nodes is in the graph and it has as many.
+    // Asking the index for each node of the graph would not do: has_node() reads past the index's
+    // own nodes for an ID above their range, and finds something there.
+    vector<net_handle_t> top_level;
+    snarl_index->for_each_child(snarl_index->get_root(), [&](const net_handle_t& child) {
+        top_level.push_back(child);
+        return true;
+    });
+    std::atomic<size_t> index_nodes(0);
+    std::atomic<size_t> foreign_nodes(0);
+#pragma omp parallel for schedule(dynamic, 1)
+    for (size_t i = 0; i < top_level.size(); i++) {
+        size_t nodes = 0;
+        size_t foreign = 0;
+        snarl_index->traverse_decomposition_helper(top_level[i],
+            [](const net_handle_t&) { return true; },
+            [](const net_handle_t&) { return true; },
+            [&](const net_handle_t& node) {
+                ++nodes;
+                if (!graph->has_node(snarl_index->node_id(node))) {
+                    ++foreign;
+                }
+                return true;
+            });
+        index_nodes += nodes;
+        foreign_nodes += foreign;
+    }
+    if (foreign_nodes > 0 || index_nodes != graph->get_node_count()) {
+        logger.error() << "the distance index " << opts.dist_filename << " was made from another "
+                       << "graph: of its " << index_nodes << " nodes, " << foreign_nodes
+                       << (foreign_nodes == 1 ? " is" : " are") << " not in the graph, which has "
+                       << graph->get_node_count() << " nodes" << endl;
+    }
+    for (const auto& [refpath_name, node] : reference_end_nodes(opts, graph)) {
+        // A node's parent is its chain, and a top-level chain's parent is the root.
+        const net_handle_t chain =
+            snarl_index->get_parent(snarl_index->get_net(graph->get_handle(node), graph));
+        if (!snarl_index->is_root(snarl_index->get_parent(chain))) {
+            logger.warn() << "node " << node << ", an end of reference path " << refpath_name
+                          << ", is inside a snarl of the distance index " << opts.dist_filename
+                          << ": unless the index was made with the ends of the reference paths "
+                          << "weighted (vg index -j with -P or -w), its sites are not those vg "
+                          << "call finds itself" << endl;
+        }
+    }
+    if (opts.show_progress) logger.info() << "Loaded snarls" << endl;
+    return snarl_index;
 }
 
 /// The read-likelihood genotyper, and what it reads from. Each part holds references to the ones
@@ -2625,29 +2725,36 @@ static unique_ptr<TraversalFinder> make_traversal_finder(const CallGraph& loaded
 
 /**
  * Make the read-likelihood caller, which genotypes with `genotyper` the candidate alleles that
- * `traversal_finder` gives. It reads the sites of `snarl_manager` through `sites`, and writes its
- * records into `output`; both are made here, and must outlive it. A unary snarl is a user error,
- * which exits.
+ * `traversal_finder` gives. It reads the sites of `snarl_index` where there is one, and else
+ * those of `snarl_manager` through `sites`, and writes its records into `output`; `sites` and
+ * `output` are made here, and all must outlive it. A unary snarl is a user error, which exits.
  */
 static unique_ptr<multipass::MultiPassCaller> make_multipass_caller(
     unique_ptr<SnarlManagerDecomposition>& sites, unique_ptr<SortedVCFWriter>& output,
     const CallOptions& opts, PathHandleGraph* graph, ReadLikelihoodGenotyper& genotyper,
-    SnarlManager& snarl_manager, TraversalFinder& traversal_finder,
-    const vector<int>& ref_path_ploidies, const Logger& logger) {
-    // The caller reads the sites through the SnarlDecomposition interface. The adapter over
-    // the loaded snarls gives it the same sites as every other caller.
-    try {
-        sites.reset(new SnarlManagerDecomposition(snarl_manager, *graph));
-    } catch (const std::invalid_argument&) {
-        // The view throws only on a unary snarl, which only the cactus snarl finder makes.
-        logger.error() << "the snarls include a unary snarl, which the read-likelihood path cannot "
-                       << "call; find the snarls with vg snarls -A integrated, which makes none"
-                       << endl;
+    const SnarlManager* snarl_manager, const SnarlDistanceIndex* snarl_index,
+    TraversalFinder& traversal_finder, const vector<int>& ref_path_ploidies,
+    const Logger& logger) {
+    // The caller reads the sites through the SnarlDecomposition interface, which a distance
+    // index has. The adapter over the loaded snarls gives it the same sites as every other
+    // caller.
+    const handlegraph::SnarlDecomposition* decomposition = snarl_index;
+    if (decomposition == nullptr) {
+        try {
+            sites.reset(new SnarlManagerDecomposition(*snarl_manager, *graph));
+        } catch (const std::invalid_argument&) {
+            // The view throws only on a unary snarl, which only the cactus snarl finder makes.
+            logger.error() << "the snarls include a unary snarl, which the read-likelihood path "
+                           << "cannot call; find the snarls with vg snarls -A integrated, which "
+                           << "makes none" << endl;
+        }
+        decomposition = sites.get();
     }
     output.reset(new SortedVCFWriter(opts.sample_name));
     return unique_ptr<multipass::MultiPassCaller>(new multipass::MultiPassCaller(
-        *dynamic_cast<PathPositionHandleGraph*>(graph), *genotyper.read_likelihood_caller, *sites,
-        *output, opts.sample_name, dynamic_cast<SiteTraversalFinder&>(traversal_finder),
+        *dynamic_cast<PathPositionHandleGraph*>(graph), *genotyper.read_likelihood_caller,
+        *decomposition, *output, opts.sample_name,
+        dynamic_cast<SiteTraversalFinder&>(traversal_finder),
         multipass::ReferencePathTable(opts.ref_paths, opts.ref_path_offsets, ref_path_ploidies),
         opts.genotype_snarls, make_pair(opts.min_allele_len, opts.max_allele_len)));
 }
@@ -3073,8 +3180,15 @@ int main_call(int argc, char** argv) {
         }
     }
 
-    // Load or compute the snarls
-    unique_ptr<SnarlManager> snarl_manager = find_call_snarls(opts, loaded.graph, logger);
+    // Load or compute the snarls. With --dist-name they are a distance index's, which only the
+    // read-likelihood caller can read, and no SnarlManager is made.
+    unique_ptr<SnarlManager> snarl_manager;
+    unique_ptr<SnarlDistanceIndex> snarl_index;
+    if (!opts.dist_filename.empty()) {
+        snarl_index = load_call_snarl_index(opts, loaded.graph, logger);
+    } else {
+        snarl_manager = find_call_snarls(opts, loaded.graph, logger);
+    }
 
     // Decide every setting before the callers are built, so that each is built as it will run.
     // What the MultiPassCaller does besides genotyping, which it is given once it is all decided.
@@ -3165,9 +3279,9 @@ int main_call(int argc, char** argv) {
                                                  max_yens_traversals, logger);
         if (opts.read_likelihood) {
             multipass_caller = make_multipass_caller(multipass_sites, multipass_output, opts,
-                                                     loaded.graph, genotyper, *snarl_manager,
-                                                     *traversal_finder, refs.ref_path_ploidies,
-                                                     logger);
+                                                     loaded.graph, genotyper, snarl_manager.get(),
+                                                     snarl_index.get(), *traversal_finder,
+                                                     refs.ref_path_ploidies, logger);
         } else {
             graph_caller = make_flow_caller(opts, loaded.graph, *snarl_caller, *snarl_manager,
                                             *traversal_finder, refs.ref_path_ploidies,

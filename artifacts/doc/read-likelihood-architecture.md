@@ -22,8 +22,9 @@ re-genotyping.
 For every `--read-likelihood` run, `main_call` in `subcommand/call_main.cpp` builds five objects
 and hands them to `MultiPassCaller`:
 
-- the sites, a `SnarlManagerDecomposition` over the snarls it loaded or computed, which
-  `MultiPassCaller` reads only through the `SnarlDecomposition` interface;
+- the sites, a `SnarlManagerDecomposition` over the snarls it loaded or computed, or with
+  `--dist-name` the `SnarlDistanceIndex` it loaded, which `MultiPassCaller` reads only through
+  the `SnarlDecomposition` interface;
 - the candidate search, a `TraversalFinder`: `GBWTTraversalFinder`, which takes the candidate
   alleles from the panel's haplotypes, or `FlowTraversalFinder` under support enumeration;
 - the genotyper, a `ReadLikelihoodSnarlCaller`, with the likelihood calculator and read source it
