@@ -1175,6 +1175,39 @@ TEST_CASE("A read that tells no alleles apart keeps a row with one score for all
             REQUIRE(ll == Approx(0.0).margin(1e-12));
         }
     }
+    SECTION("tied reads count in N and the depth term as untied reads do") {
+        // Three tied reads and three reads that tell the lengths apart, under the same depth
+        // context: the same read count, and the same depth term under every genotype. The tied
+        // reads add nothing to the read term, so their whole score is the depth term.
+        AlleleReadLikelihoods tied = score_site(site, {inside, tail, head});
+        AlleleReadLikelihoods untied = score_site(site, {four, five, four});
+        for (AlleleReadLikelihoods* m : {&tied, &untied}) {
+            m->set_depth_context({0, 2}, 0.2, 11.0, 1.0);
+            REQUIRE(m->uses_depth_term());
+        }
+        const vector<vector<int>> genotypes{{0, 0}, {0, 1}, {1, 1}};
+        const auto tied_with = tied.score_genotypes(genotypes, nullptr, true);
+        const auto untied_with = untied.score_genotypes(genotypes, nullptr, true);
+        const auto untied_without = untied.score_genotypes(genotypes, nullptr, false);
+        for (size_t g = 0; g < genotypes.size(); ++g) {
+            const double depth = untied_with[g].second - untied_without[g].second;
+            REQUIRE(depth != Approx(0.0).margin(1e-6));
+            CHECK(tied_with[g].second == Approx(depth).epsilon(1e-12));
+        }
+        CHECK(tied.observed_reads() == untied.observed_reads());
+        REQUIRE(tied.num_reads() == 3);
+    }
+    SECTION("a tied row adds the same to every genotype's read term when alleles are grouped") {
+        AlleleReadLikelihoods tied = score_site(site, {inside, tail, head});
+        REQUIRE(tied.num_reads() == 3);
+        for (const vector<int>& group_of : vector<vector<int>>{{0, 0}, {0, 1}, {1, 0}}) {
+            for (const auto& [genotype, ll] : tied.score_genotypes({{0, 0}, {0, 1}, {1, 1}},
+                                                                   &group_of,
+                                                                   /* with_depth */ false)) {
+                REQUIRE(ll == Approx(0.0).margin(1e-12));
+            }
+        }
+    }
 }
 
 TEST_CASE("A site with one allele keeps every read that reaches it",
@@ -1241,6 +1274,91 @@ TEST_CASE("A read with a deletion past a bound is compared over the graph bases 
     for (size_t r : {0, 1}) {
         REQUIRE(matrix.rel(r, 0) == 1.0);
         REQUIRE(matrix.rel(r, 1) < 1.0);
+    }
+}
+
+/// A site of two alleles between bounds GTT (node 1) and TTG (node 3): node 2 is allele 0's
+/// interior and node 4 allele 1's.
+struct TwoInteriorSite {
+    bdsg::HashGraph graph;
+    Snarl snarl;
+    vector<SnarlTraversal> traversals;
+
+    TwoInteriorSite(const string& two, const string& four) {
+        handle_t h1 = graph.create_handle("GTT", 1);
+        handle_t h2 = graph.create_handle(two, 2);
+        handle_t h3 = graph.create_handle("TTG", 3);
+        handle_t h4 = graph.create_handle(four, 4);
+        graph.create_edge(h1, h2);
+        graph.create_edge(h2, h3);
+        graph.create_edge(h1, h4);
+        graph.create_edge(h4, h3);
+        snarl.mutable_start()->set_node_id(1);
+        snarl.mutable_end()->set_node_id(3);
+        snarl.set_type(ULTRABUBBLE);
+        snarl.set_start_end_reachable(true);
+        for (const vector<nid_t>& allele : vector<vector<nid_t>>{{1, 2, 3}, {1, 4, 3}}) {
+            SnarlTraversal& walk = traversals.emplace_back();
+            for (nid_t id : allele) {
+                walk.add_visit()->set_node_id(id);
+            }
+        }
+    }
+
+    int64_t node_length(nid_t id) const { return (int64_t)graph.get_length(graph.get_handle(id)); }
+};
+
+/// Replace the edits of mapping `index` of `aln` with (from, to) lengths, all matches or gaps.
+static void set_edits(Alignment& aln, int index, const vector<pair<int, int>>& edits) {
+    Mapping* mapping = aln.mutable_path()->mutable_mapping(index);
+    mapping->clear_edit();
+    for (auto [from, to] : edits) {
+        Edit* edit = mapping->add_edit();
+        edit->set_from_length(from);
+        edit->set_to_length(to);
+    }
+}
+
+TEST_CASE("A read with a deletion before the bound it leaves through is compared over the graph "
+          "bases it covers",
+          "[allele_likelihood][scoring]") {
+    // CACGTA (node 2) or GACGTA (node 4). The read CA-GTA TTG starts at node 2's start, deletes
+    // its second C and leaves through node 3: five bases before the bound, over six graph bases.
+    // Read back from the bound the alleles agree on five bases but not the sixth, which the read
+    // covers, so it tells them apart, leaving forward and, on the other strand, entering.
+    TwoInteriorSite site("CACGTA", "GACGTA");
+    Alignment read = make_piece_alignment(site.graph, "deleted", {{2, 0, 6}, {3, 0, 3}});
+    set_edits(read, 0, {{2, 2}, {1, 0}, {3, 3}});
+    read.set_sequence("CAGTATTG");
+    read.set_quality(string(8, (char)30));
+    const function<int64_t(nid_t)> node_length = [&](nid_t id) { return site.node_length(id); };
+    AlleleReadLikelihoods matrix =
+        score_site(site, {read, reverse_complement_alignment(read, node_length)});
+    REQUIRE(matrix.num_reads() == 2);
+    for (size_t r : {0, 1}) {
+        REQUIRE(matrix.rel(r, 0) == 1.0);
+        REQUIRE(matrix.rel(r, 1) < 1.0);
+    }
+}
+
+TEST_CASE("A read with an insertion past a bound is compared over its own bases",
+          "[allele_likelihood][scoring]") {
+    // ACGTA (node 2) or ACGTAC (node 4). The read GTT ACGTA, then an inserted C, enters through
+    // node 1 and ends inside node 2: six bases past the bound, over five graph bases. Over the
+    // six bases allele 0, followed by nothing more of the read's path, holds too few bases, so
+    // the read tells the alleles apart: it fits allele 1 exactly and allele 0 only with a gap.
+    TwoInteriorSite site("ACGTA", "ACGTAC");
+    Alignment read = make_piece_alignment(site.graph, "inserted", {{1, 0, 3}, {2, 0, 5}});
+    set_edits(read, 1, {{5, 5}, {0, 1}});
+    read.set_sequence("GTTACGTAC");
+    read.set_quality(string(9, (char)30));
+    const function<int64_t(nid_t)> node_length = [&](nid_t id) { return site.node_length(id); };
+    AlleleReadLikelihoods matrix =
+        score_site(site, {read, reverse_complement_alignment(read, node_length)});
+    REQUIRE(matrix.num_reads() == 2);
+    for (size_t r : {0, 1}) {
+        REQUIRE(matrix.rel(r, 1) == 1.0);
+        REQUIRE(matrix.rel(r, 0) < 1.0);
     }
 }
 
