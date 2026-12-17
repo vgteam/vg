@@ -7,6 +7,7 @@
 #include <omp.h>
 
 #include "allele_likelihood.hpp"
+#include "parallel_sort.hpp"
 #include "proposal_step.hpp"
 #include "site_values.hpp"
 
@@ -323,6 +324,18 @@ void ProposalStep::spell_called(const Parts& parts, const AlleleSplicer& splicer
 }
 
 
+/// The place of a staged site among those the proposers are given: whether it is nested, the
+/// lower and the higher of the IDs of its two boundary nodes, and its record key.
+using DispatchPlace = tuple<bool, nid_t, nid_t, size_t>;
+
+/// Get the place of `site` among the sites the proposers are given.
+static DispatchPlace dispatch_place(const ProposalParts& parts, const StagedSite& site) {
+    const nid_t start = parts.graph->get_id(parts.sites->get_site_start(site.net));
+    const nid_t end = parts.graph->get_id(parts.sites->get_site_end(site.net));
+    return {site.placement.level != 0, std::min(start, end), std::max(start, end),
+            site.record_key};
+}
+
 ProposalStep::Dispatched ProposalStep::dispatch(const Parts& parts, const AlleleSplicer& splicer,
                                                 ReadConsensusStep& consensus,
                                                 const AssemblyProposer& assembly) {
@@ -335,6 +348,21 @@ ProposalStep::Dispatched ProposalStep::dispatch(const Parts& parts, const Allele
             dispatched.phased.push_back(&site);
         }
     });
+    // The staged sites list them in the order the threads of the direct pass filed them, which
+    // is not the same from run to run. The proposers take the sites in the order they are given
+    // them: an assembly unit is named by the first of its sites, and makes its sites in their
+    // order. So put them in the order of their places, which no run changes.
+    vector<pair<DispatchPlace, StagedSite*>> placed(dispatched.phased.size());
+#pragma omp parallel for schedule(static)
+    for (size_t i = 0; i < placed.size(); ++i) {
+        placed[i] = {dispatch_place(parts, *dispatched.phased[i]), dispatched.phased[i]};
+    }
+    parallel_sort(placed.begin(), placed.end(),
+                  [](const pair<DispatchPlace, StagedSite*>& a,
+                     const pair<DispatchPlace, StagedSite*>& b) { return a.first < b.first; });
+    for (size_t i = 0; i < placed.size(); ++i) {
+        dispatched.phased[i] = placed[i].second;
+    }
     for (size_t i = 0; i < dispatched.phased.size(); ++i) {
         dispatched.order[dispatched.phased[i]] = i;
     }

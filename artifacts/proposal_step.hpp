@@ -106,11 +106,15 @@ public:
 
     /// The staged sites the proposers are given.
     struct Dispatched {
-        /// The snarls with a phase and a call, in the order visited.
+        /// The snarls with a phase and a call: the top-level sites and then the nested ones, each
+        /// in the order of the lower of the IDs of a site's two boundary nodes, then the higher,
+        /// then its record key. The order the sites were staged in plays no part.
         vector<StagedSite*> phased;
-        /// The top-level sites with a phase and a call, where assembly is on.
+        /// The top-level sites with a phase and a call, where assembly is on, in the order of
+        /// `phased`.
         vector<StagedSite*> top_level;
-        /// The top-level sites read consensus cannot take, which assembly is given.
+        /// The top-level sites read consensus cannot take, which assembly is given, in the order
+        /// of `phased`.
         vector<StagedSite*> candidates;
         /// The place of each snarl of `phased`.
         unordered_map<const StagedSite*, size_t> order;
