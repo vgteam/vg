@@ -482,6 +482,9 @@ struct ScaffoldMemo {
     vector<optional<vector<uint64_t>>> either_orientation;
     /// The anchors of each window of a guide a flank is cut in, by strand and window.
     map<tuple<int, int64_t, int64_t>, Unique> windows;
+    /// Each flank cut made (`Scaffolder::flank_cut`), by contig, orientation, strand, place and
+    /// side, and the aligning it counted.
+    map<tuple<size_t, bool, int, int64_t, bool>, pair<optional<pair<int64_t, ScaffoldJunction>>, LimitCount>> flank_cuts;
 };
 
 /// The scaffolder at one site.
@@ -517,6 +520,9 @@ private:
     const vector<Anchor>& cut_chain(const Item& item, int strand, int64_t at, bool left);
     optional<int64_t> exact_cut(const vector<Anchor>& anchors, const string& bases, int strand, int64_t at,
                                 bool left) const;
+    /// Return `flank_cut` of the item's cut chain at `at`, made once for all the site's scaffolds.
+    optional<pair<int64_t, ScaffoldJunction>> item_flank_cut(const Item& item, int strand, int64_t at, bool left,
+                                                             ScaffoldCounters& counts);
     optional<pair<int64_t, ScaffoldJunction>> flank_cut(const vector<Anchor>& anchors, const string& bases,
                                                         int strand, int64_t at, bool left,
                                                         ScaffoldCounters& count) const;
@@ -1015,6 +1021,21 @@ optional<int64_t> Scaffolder::exact_cut(const vector<Anchor>& anchors, const str
     return nullopt;
 }
 
+optional<pair<int64_t, ScaffoldJunction>> Scaffolder::item_flank_cut(const Item& item, int strand, int64_t at,
+                                                                     bool left, ScaffoldCounters& counts) {
+    // The chain counts what it finds once per scaffold, as before; the cut depends only on it.
+    const vector<Anchor>& anchors = cut_chain(item, strand, at, left);
+    const auto key = make_tuple(item.contig, item.reverse, strand, at, left);
+    auto found = memo.flank_cuts.find(key);
+    if (found == memo.flank_cuts.end()) {
+        ScaffoldCounters aligned;
+        auto cut = flank_cut(anchors, oriented(item.contig, item.reverse), strand, at, left, aligned);
+        found = memo.flank_cuts.emplace(key, make_pair(cut, aligned.band)).first;
+    }
+    counts.band += found->second.second;
+    return found->second.first;
+}
+
 optional<pair<int64_t, ScaffoldJunction>> Scaffolder::flank_cut(const vector<Anchor>& anchors, const string& bases,
                                                                 int strand, int64_t at, bool left,
                                                                 ScaffoldCounters& counts) const {
@@ -1261,8 +1282,7 @@ Walk Scaffolder::walk(int strand, int64_t start, int64_t end, const vector<const
             if (first && first_pass && !item.start_flank.empty() && (out_at_start = out_of_line(item, true, start, strand))) {
                 from = 0;
             } else if (first) {
-                if (const auto cut = flank_cut(cut_chain(item, strand, start, true), bases, strand, start, true,
-                                                  count)) {
+                if (const auto cut = item_flank_cut(item, strand, start, true, count)) {
                     from = cut->first;
                     junction = cut->second;
                 } else if (!inside.empty()) {
@@ -1317,8 +1337,7 @@ Walk Scaffolder::walk(int strand, int64_t start, int64_t end, const vector<const
                 next = end;
                 end_out = out_at_end;
             } else if (passes) {
-                if (const auto cut = flank_cut(cut_chain(item, strand, end, false), bases, strand, end, false,
-                                                  count)) {
+                if (const auto cut = item_flank_cut(item, strand, end, false, count)) {
                     to = cut->first;
                     next = end;
                     end_junction = cut->second;
