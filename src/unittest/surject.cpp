@@ -9,6 +9,7 @@
 #include "aligner.hpp"
 #include "alignment.hpp"
 #include "annotation.hpp"
+#include "utility.hpp"
 
 #include "bdsg/hash_graph.hpp"
 #include "bdsg/overlays/path_position_overlays.hpp"
@@ -2001,6 +2002,94 @@ TEST_CASE("Supplementary alignments can be generated", "[surject]") {
                 REQUIRE(surj.subpath(1).path().mapping(0).position().node_id() == pos_graph.get_id(h2));
             }
         }
+    }
+}
+
+/// Add a mapping to the alignment's path, starting at offset 0 of the node in
+/// the given orientation, with edits given as (from_length, to_length,
+/// sequence) triples.
+static void add_test_mapping(Alignment& aln, nid_t node_id, bool is_reverse,
+                             const vector<tuple<int, int, string>>& edits) {
+    Mapping* mapping = aln.mutable_path()->add_mapping();
+    mapping->set_rank(aln.path().mapping_size());
+    mapping->mutable_position()->set_node_id(node_id);
+    mapping->mutable_position()->set_is_reverse(is_reverse);
+    for (const auto& edit_spec : edits) {
+        Edit* edit = mapping->add_edit();
+        edit->set_from_length(get<0>(edit_spec));
+        edit->set_to_length(get<1>(edit_spec));
+        edit->set_sequence(get<2>(edit_spec));
+    }
+}
+
+TEST_CASE("A supplementary alignment that lands on no target path is not reported",
+          "[surject][supplementary]") {
+
+    // The first half of the read is on the reference path. The second half
+    // is on a node that no path visits.
+    const string on_path_seq  = "CAGTCGATCCGATTGCAAGTCTGACCTAGG";
+    const string off_path_seq = "TTGACCGGTAACGTTCAGCTAGGATCCAAT";
+    const int half = on_path_seq.size();
+    REQUIRE(off_path_seq.size() == half);
+
+    bdsg::HashGraph graph;
+    handle_t on_path = graph.create_handle(on_path_seq);
+    handle_t off_path = graph.create_handle(off_path_seq);
+    path_handle_t ref = graph.create_path_handle("ref");
+    graph.append_step(ref, on_path);
+
+    bdsg::PositionOverlay pos_graph(&graph);
+    Surjector surjector(&pos_graph);
+    surjector.report_supplementary = true;
+    unordered_set<path_handle_t> paths{ref};
+
+    // The primary aligns the first half and soft-clips the second; the
+    // mapper's supplementary soft-clips the first half and aligns the second.
+    Alignment read1;
+    read1.set_name("read");
+    read1.set_sequence(on_path_seq + off_path_seq);
+    read1.set_score(half);
+    read1.set_mapping_quality(60);
+    add_test_mapping(read1, graph.get_id(on_path), false,
+                     {{half, half, ""}, {0, half, off_path_seq}});
+    Alignment* supplementary = read1.add_supplementary();
+    supplementary->set_sequence(read1.sequence());
+    supplementary->set_score(half);
+    supplementary->set_mapping_quality(60);
+    add_test_mapping(*supplementary, graph.get_id(off_path), false,
+                     {{0, half, on_path_seq}, {half, half, ""}});
+
+    SECTION("Surjecting one read returns only the placed primary") {
+        vector<tuple<string, int64_t, bool>> positions;
+        vector<Alignment> surjected = surjector.surject(read1, paths, positions, true, false);
+
+        REQUIRE(surjected.size() == positions.size());
+        REQUIRE(surjected.size() == 1);
+        CHECK_FALSE(is_supplementary(surjected.front()));
+        CHECK(get<0>(positions.front()) == "ref");
+    }
+
+    SECTION("Surjecting a pair returns no supplementary alignments") {
+        // The mate reads the reference node in reverse, so the pair is properly oriented.
+        Alignment read2;
+        read2.set_name("read");
+        read2.set_sequence(reverse_complement(on_path_seq));
+        read2.set_score(half);
+        read2.set_mapping_quality(60);
+        add_test_mapping(read2, graph.get_id(on_path), true, {{half, half, ""}});
+
+        vector<Alignment> alns1{read1};
+        vector<Alignment> alns2{read2};
+        vector<Alignment> supplementary_out;
+        surjector.surject_paired_in_place(alns1, alns2, supplementary_out, supplementary_out, paths, true);
+
+        CHECK(supplementary_out.empty());
+        REQUIRE(alns1.size() == 1);
+        REQUIRE(alns2.size() == 1);
+        REQUIRE(alns1.front().refpos_size() == 1);
+        CHECK(alns1.front().refpos(0).name() == "ref");
+        REQUIRE(alns2.front().refpos_size() == 1);
+        CHECK(alns2.front().refpos(0).name() == "ref");
     }
 }
 
