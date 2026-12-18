@@ -6,6 +6,7 @@
 #include "../contig_scaffold.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
@@ -567,6 +568,56 @@ TEST_CASE("By the flank partition an overlap join does not override a contig's o
     REQUIRE(result.alleles[0]->bases
             == called.substr(0, 1000) + reverse_complement(called.substr(1000, 3000)) + called.substr(4000));
     REQUIRE(result.alleles[0]->bases.find(elsewhere.substr(0, 100)) == string::npos);
+}
+
+
+TEST_CASE("Prefix edits are those of the whole alignment table", "[contig_scaffold]") {
+    // The fewest edits of all of `x` against each prefix of `y`, by the whole table, and the
+    // prefix taken: nearest `x`'s length, the shorter on a tie.
+    auto by_table = [](const string& x, const string& y, int64_t most) -> optional<pair<int64_t, int64_t>> {
+        const size_t n = x.size();
+        vector<int64_t> row(y.size() + 1);
+        for (size_t j = 0; j <= y.size(); ++j) {
+            row[j] = int64_t(j);
+        }
+        for (size_t i = 1; i <= n; ++i) {
+            vector<int64_t> next(y.size() + 1);
+            next[0] = int64_t(i);
+            for (size_t j = 1; j <= y.size(); ++j) {
+                next[j] = std::min({row[j] + 1, next[j - 1] + 1, row[j - 1] + (x[i - 1] == y[j - 1] ? 0 : 1)});
+            }
+            row = std::move(next);
+        }
+        int64_t edits = most + 1;
+        int64_t length = 0;
+        for (size_t j = 0; j <= y.size(); ++j) {
+            const int64_t offset = std::abs(int64_t(j) - int64_t(n));
+            if (row[j] < edits || (row[j] == edits && offset < std::abs(length - int64_t(n)))) {
+                edits = row[j];
+                length = int64_t(j);
+            }
+        }
+        return edits <= most ? optional<pair<int64_t, int64_t>>(make_pair(edits, length)) : nullopt;
+    };
+    std::mt19937 random(11);
+    const string letters = "ACGTN";
+    for (size_t trial = 0; trial < 3000; ++trial) {
+        // Over two letters, ties are common; strings past 64 bases span several words.
+        const size_t kinds = trial % 2 == 0 ? 2 : letters.size();
+        string x;
+        string y;
+        for (size_t i = random() % 150; i > 0; --i) {
+            x += letters[random() % kinds];
+        }
+        for (size_t i = random() % 250; i > 0; --i) {
+            y += letters[random() % kinds];
+        }
+        if (trial % 3 == 0) {
+            y = x.substr(0, x.size() / 2) + y;
+        }
+        const int64_t most = int64_t(random() % (x.size() + 2));
+        REQUIRE(prefix_edits(x, y, most) == by_table(x, y, most));
+    }
 }
 
 }

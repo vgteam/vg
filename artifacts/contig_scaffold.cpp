@@ -264,49 +264,69 @@ vector<Anchor> best_run(const vector<Anchor>& anchors, ScaffoldCounters* count =
     return out;
 }
 
-/// Return the fewest unit-cost edits that align all of `x` to a prefix of `y`, if at most `most`,
-/// and the length of that prefix: of the prefixes with those edits, the one nearest `x`'s length,
-/// the shorter on a tie. The alignment is banded to `most` off the diagonal, which holds every
-/// alignment with at most `most` edits.
+}  // namespace
+
 optional<pair<int64_t, int64_t>> prefix_edits(const string& x, const string& y, int64_t most) {
-    constexpr int64_t never = int64_t(1) << 40;
     const int64_t n = x.size();
+    // A prefix longer than this has more than `most` edits.
     const int64_t m = std::min<int64_t>(y.size(), n + most);
-    // Two rows, each holding its band and `never` elsewhere.
-    vector<int64_t> previous(m + 1, never), current(m + 1, never);
-    int64_t previous_lo = 0, previous_hi = std::min(m, most);
-    for (int64_t j = previous_lo; j <= previous_hi; ++j) {
-        previous[j] = j;
+    if (n - m > most) {
+        return nullopt;
     }
-    int64_t current_lo = 0, current_hi = -1;
-    for (int64_t i = 1; i <= n; ++i) {
-        const int64_t lo = std::max<int64_t>(0, i - most);
-        const int64_t hi = std::min(m, i + most);
-        if (lo > hi) {
-            return nullopt;
+    // Myers' bit-parallel edit distance, one column of the table (a base of `y`) at a time, each
+    // column's vertical differences (+1 in `plus`, -1 in `minus`) in 64-row words. The top row
+    // grows by one each column, as every alignment starts at both strings' starts. Rows past `n`
+    // in the last word match nothing and do not reach row `n`.
+    constexpr int64_t width = 64;
+    const size_t words = size_t((n + width - 1) / width);
+    // For each byte, the rows of `x` that hold it.
+    array<vector<uint64_t>, 256> match;
+    for (int64_t i = 0; i < n; ++i) {
+        vector<uint64_t>& rows = match[(unsigned char)x[i]];
+        if (rows.empty()) {
+            rows.assign(words, 0);
         }
-        for (int64_t j = current_lo; j <= current_hi; ++j) {
-            current[j] = never;
-        }
-        int64_t left = never;
-        for (int64_t j = lo; j <= hi; ++j) {
-            int64_t best = std::min(previous[j] + 1, left + 1);
-            if (j > 0) {
-                best = std::min(best, previous[j - 1] + (y[j - 1] != x[i - 1] ? 1 : 0));
+        rows[size_t(i / width)] |= uint64_t(1) << (i % width);
+    }
+    vector<uint64_t> plus(words, ~uint64_t(0));
+    vector<uint64_t> minus(words, 0);
+    const vector<uint64_t> none(words, 0);
+    const uint64_t high = uint64_t(1) << (width - 1);
+    const uint64_t last = n > 0 ? uint64_t(1) << ((n - 1) % width) : 0;
+    // The edits of all of `x` against each prefix of `y`, as the last row is filled.
+    int64_t score = n;
+    int64_t edits = score;
+    int64_t length = 0;
+    for (int64_t j = 1; j <= m; ++j) {
+        const vector<uint64_t>& eq_rows = match[(unsigned char)y[j - 1]].empty() ? none : match[(unsigned char)y[j - 1]];
+        // The horizontal difference entering the word from the row above it.
+        int carry = 1;
+        for (size_t w = 0; w < words; ++w) {
+            const uint64_t pv = plus[w];
+            const uint64_t mv = minus[w];
+            uint64_t eq = eq_rows[w];
+            const uint64_t xv = eq | mv;
+            const uint64_t in_minus = carry < 0 ? 1 : 0;
+            const uint64_t in_plus = carry > 0 ? 1 : 0;
+            eq |= in_minus;
+            const uint64_t xh = (((eq & pv) + pv) ^ pv) | eq;
+            uint64_t ph = mv | ~(xh | pv);
+            uint64_t mh = pv & xh;
+            if (w + 1 == words) {
+                score += (ph & last) ? 1 : ((mh & last) ? -1 : 0);
             }
-            current[j] = std::min(best, never);
-            left = current[j];
+            carry = (ph & high) ? 1 : ((mh & high) ? -1 : 0);
+            ph = (ph << 1) | in_plus;
+            mh = (mh << 1) | in_minus;
+            plus[w] = mh | ~(xv | ph);
+            minus[w] = ph & xv;
         }
-        current_lo = previous_lo;
-        current_hi = previous_hi;
-        previous_lo = lo;
-        previous_hi = hi;
-        std::swap(previous, current);
-    }
-    int64_t edits = never, length = 0;
-    for (int64_t j = previous_lo; j <= previous_hi; ++j) {
-        if (previous[j] < edits || (previous[j] == edits && std::abs(j - n) < std::abs(length - n))) {
-            edits = previous[j];
+        if (n == 0) {
+            score = j;
+        }
+        // The prefix nearest `x`'s length among the fewest edits, the shorter on a tie.
+        if (score < edits || (score == edits && std::abs(j - n) < std::abs(length - n))) {
+            edits = score;
             length = j;
         }
     }
@@ -315,6 +335,8 @@ optional<pair<int64_t, int64_t>> prefix_edits(const string& x, const string& y, 
     }
     return make_pair(edits, length);
 }
+
+namespace {
 
 /// Return the kept segments of `anchors`, a chain, each as its anchors, counting what `segments`
 /// counts in `count`.

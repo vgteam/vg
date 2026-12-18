@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "limit_counts.hpp"
@@ -273,6 +274,14 @@ ScaffoldResult scaffold_alleles(const array<optional<ScaffoldGuide>, 2>& guides,
  * orientation.
  */
 size_t bases_not_in(const string& bases, const vector<string>& alleles);
+
+/**
+ * Return the fewest unit-cost edits that align all of `x` to a prefix of `y`, if at most `most`,
+ * and the length of that prefix: of the prefixes with those edits, the one nearest `x`'s length,
+ * the shorter on a tie. It takes time in the length of `x` over 64 times that of the prefixes
+ * of `y` up to `most` longer than `x`.
+ */
+optional<pair<int64_t, int64_t>> prefix_edits(const string& x, const string& y, int64_t most);
 
 /// The length of the anchors.
 static constexpr size_t SCAFFOLD_KMER = 31;
