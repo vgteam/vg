@@ -4389,7 +4389,7 @@ IndexRegistry VGIndexes::get_vg_index_registry() {
         string output_name = plan->output_filepath(*constructing.begin());
         SnarlDistanceIndex distance_index;
         // Only do top level chains
-        fill_in_distance_index_by_component(&distance_index, &gbz.graph, {}, 50000, true);
+        fill_in_distance_index_by_component(&distance_index, &gbz.graph, {}, DEFAULT_SNARL_LIMIT, true);
         distance_index.serialize(output_name);
 
         output_names.push_back(output_name);

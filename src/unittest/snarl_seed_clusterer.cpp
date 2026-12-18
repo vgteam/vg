@@ -1071,6 +1071,62 @@ namespace unittest {
         }
 
     }
+
+
+    TEST_CASE("Seeds in different components of a top-level chain are not clustered", "[cluster][chain_component]") {
+        for (bool allow_cross : {true, false}) {
+            // Make a chain where between nodes 2 and 4 is a snarl with node 3
+            // that can't be crossed, unless we add an edge to cross it.
+            bdsg::HashGraph graph;
+            handle_t n1 = graph.create_handle("GATT", 1);
+            handle_t n2 = graph.create_handle("A", 2);
+            handle_t n3 = graph.create_handle("A", 3);
+            handle_t n4 = graph.create_handle("A", 4);
+            handle_t n5 = graph.create_handle("CACA", 5);
+            graph.create_edge(n1, n2);
+            graph.create_edge(n2, n3);
+            graph.create_edge(graph.flip(n3), n4);
+            if (allow_cross) {
+                graph.create_edge(n3, n4);
+            }
+            graph.create_edge(n4, n5);
+
+            IntegratedSnarlFinder snarl_finder(graph);
+            SnarlDistanceIndex dist_index;
+            fill_in_distance_index(&dist_index, &graph, &snarl_finder);
+            SnarlDistanceIndexClusterer clusterer(dist_index, &graph);
+
+            // Make sure we've set up the test correctly, with a top-level chain involving nodes 1 and 5 
+            net_handle_t chain = dist_index.get_parent(dist_index.get_node_net_handle(1));
+            REQUIRE(dist_index.is_chain(chain));
+            REQUIRE(dist_index.is_root(dist_index.get_parent(chain)));
+            REQUIRE(dist_index.get_parent(dist_index.get_node_net_handle(4)) == chain);
+
+            
+            vector<pos_t> positions;
+            positions.emplace_back(make_pos_t(1, false, 0));
+            positions.emplace_back(make_pos_t(5, false, 1));
+            vector<SnarlDistanceIndexClusterer::Seed> seeds;
+            seeds.clear();
+            for (pos_t pos : positions) {
+                ZipCode zipcode;
+                zipcode.fill_in_zipcode_from_pos(dist_index, pos);
+                zipcode.fill_in_full_decoder();
+                seeds.push_back({ pos, 0, zipcode});
+            }
+            vector<SnarlDistanceIndexClusterer::Cluster> clusters = clusterer.cluster_seeds(seeds, 10);
+            
+            // Make sure that seeds can't cluster across the component
+            // boundary, unless we put an edge that makes it be one component.
+            if (allow_cross) {
+                REQUIRE(clusters.size() == 1);
+            } else {
+                REQUIRE(clusters.size() == 2);
+            }
+        }
+    }
+
+
     TEST_CASE( "looping chain of nested unary snarls",
                    "[cluster]" ) {
         VG graph;

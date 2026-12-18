@@ -70,8 +70,9 @@ void help_paths(char** argv) {
          << "  -G, --generic-paths       select generic, non-reference, non-haplotype paths" << endl
          << "  -R, --reference-paths     select reference paths" << endl
          << "  -H, --haplotype-paths     select haplotype paths" << endl
-         << "      --exclude-sample STR  exclude paths belonging to this sample (with -u," << endl
-         << "                            also as cover sources; they stay in the graph)" << endl
+         << "      --exclude-sample STR  exclude paths belonging to this sample (may repeat;" << endl
+         << "                            with -u, also as cover sources; they stay in the" << endl
+         << "                            graph)" << endl
          << "graph reference computation:" << endl
          << "  -u, --compute-gref        compute graph reference path cover, written as" << endl
          << "                            a gref_ copy of each reference path plus the" << endl
@@ -158,7 +159,7 @@ int main_paths(int argc, char** argv) {
     bool compute_gref = false;
     int64_t min_gref_length = 50;
     string gref_segments_file;
-    string exclude_sample;
+    unordered_set<string> excluded_samples;
 
     constexpr int OPT_PROGRESS = 1001;
     constexpr int OPT_GREF_SEGMENTS = 1002;
@@ -369,7 +370,11 @@ int main_paths(int argc, char** argv) {
             break;
 
         case OPT_EXCLUDE_SAMPLE:
-            exclude_sample = optarg;
+            // This name would exclude every path that has no sample.
+            if (optarg == PathMetadata::NO_SAMPLE_NAME) {
+                logger.error() << "--exclude-sample needs a sample name" << std::endl;
+            }
+            excluded_samples.insert(optarg);
             break;
 
         case 'h':
@@ -449,7 +454,7 @@ int main_paths(int argc, char** argv) {
     if (!gref_segments_file.empty() && !compute_gref) {
         logger.error() << "--gref-segs requires --compute-gref" << std::endl;
     }
-    if (!exclude_sample.empty() && !sample_name.empty() && exclude_sample == sample_name) {
+    if (!sample_name.empty() && excluded_samples.count(sample_name)) {
         logger.error() << "--exclude-sample and --sample cannot specify the same sample" << std::endl;
     }
 
@@ -516,8 +521,10 @@ int main_paths(int argc, char** argv) {
             return 1;
         }
 
-        // Collect reference paths matching the prefix from -Q
+        // Collect reference paths matching the prefix from -Q, and note which excluded
+        // samples have paths in the graph.
         unordered_set<path_handle_t> ref_paths;
+        unordered_set<string> excluded_samples_found;
         graph->for_each_path_handle([&](path_handle_t ph) {
             string path_name = graph->get_path_name(ph);
             // Skip anything already in the gref namespace: a previous cover is about to
@@ -525,14 +532,30 @@ int main_paths(int argc, char** argv) {
             if (GrefCover::is_gref_derived(path_name)) {
                 return;
             }
-            if (path_name.compare(0, path_prefix.size(), path_prefix) == 0) {
-                if (!exclude_sample.empty() &&
-                    graph->get_sample_name(ph) == exclude_sample) {
+            if (!excluded_samples.empty()) {
+                string sample = graph->get_sample_name(ph);
+                if (excluded_samples.count(sample)) {
+                    excluded_samples_found.insert(sample);
                     return;
                 }
+            }
+            if (path_name.compare(0, path_prefix.size(), path_prefix) == 0) {
                 ref_paths.insert(ph);
             }
         });
+        // An excluded sample with no paths is no error, since a graph can lack a sample,
+        // as a chrY graph lacks an XX sample.  But a misspelled name excludes nothing, and
+        // nothing else in the output would show it.
+        vector<string> excluded_samples_missing;
+        for (const string& sample : excluded_samples) {
+            if (!excluded_samples_found.count(sample)) {
+                excluded_samples_missing.push_back(sample);
+            }
+        }
+        std::sort(excluded_samples_missing.begin(), excluded_samples_missing.end());
+        for (const string& sample : excluded_samples_missing) {
+            logger.warn() << "--exclude-sample " << sample << " matches no path in the graph" << std::endl;
+        }
         if (ref_paths.empty()) {
             logger.error() << "no paths found matching prefix: " << path_prefix << std::endl;
             return 1;
@@ -578,9 +601,7 @@ int main_paths(int argc, char** argv) {
         // Compute and apply gref cover
         GrefCover cover;
         cover.set_verbose(progress);
-        if (!exclude_sample.empty()) {
-            cover.set_excluded_samples({exclude_sample});
-        }
+        cover.set_excluded_samples(excluded_samples);
         cover.clear(mutable_graph);
         cover.compute(graph, &distance_index, ref_paths, min_gref_length);
 
@@ -703,13 +724,13 @@ int main_paths(int argc, char** argv) {
             }
         }
 
-        if (!exclude_sample.empty()) {
+        if (!excluded_samples.empty()) {
             std::vector<gbwt::size_type> filtered_ids;
             filtered_ids.reserve(thread_ids.size());
             for (gbwt::size_type id : thread_ids) {
                 PathSense sense = gbwtgraph::get_path_sense(*gbwt_index, id, gbwt_reference_samples);
                 std::string sample = gbwtgraph::get_path_sample_name(*gbwt_index, id, sense);
-                if (sample != exclude_sample) {
+                if (!excluded_samples.count(sample)) {
                     filtered_ids.push_back(id);
                 }
             }
@@ -811,8 +832,8 @@ int main_paths(int argc, char** argv) {
                     if (graph->has_path(name)) {
                         auto path_handle = graph->get_path_handle(name);
                         if (path_senses.count(graph->get_sense(path_handle))) {
-                            if (!exclude_sample.empty() &&
-                                graph->get_sample_name(path_handle) == exclude_sample) {
+                            if (!excluded_samples.empty() &&
+                                excluded_samples.count(graph->get_sample_name(path_handle))) {
                                 continue;
                             }
                             // But only take those with senses we want.
@@ -838,9 +859,9 @@ int main_paths(int argc, char** argv) {
                 graph->for_each_path_matching(&path_senses, sample_name_filter, locus_name_filter,
                     [&](const path_handle_t& path_handle) {
 
-                    // Filter out excluded sample
-                    if (!exclude_sample.empty() &&
-                        graph->get_sample_name(path_handle) == exclude_sample) {
+                    // Filter out excluded samples
+                    if (!excluded_samples.empty() &&
+                        excluded_samples.count(graph->get_sample_name(path_handle))) {
                         return;
                     }
 

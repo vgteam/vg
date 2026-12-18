@@ -9789,7 +9789,7 @@ TEST_CASE("SnarlDistanceIndex for_each_traversal() gives the same traversals wit
         // that leaves snarls oversized, and with distances only for top-level
         // chains.
         for (auto [size_limit, only_top_level] : {std::pair<size_t, bool>(0, false), std::pair<size_t, bool>(1, false),
-                                                  std::pair<size_t, bool>(50000, true)}) {
+                                                  std::pair<size_t, bool>(DEFAULT_SNARL_LIMIT, true)}) {
             INFO("Size limit " << size_limit << (only_top_level ? ", top-level chain distances only" : ""));
             SnarlDistanceIndex index;
             ReplaySnarlFinder replay(&graph, decomposed.events);
