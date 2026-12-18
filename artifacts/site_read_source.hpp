@@ -1169,16 +1169,18 @@ private:
                                 const function<void(const kstring_t&, uint64_t)>& visit,
                                 bool count_query = true) const;
 
-    /// Read the records the index returns for each of `pieces`, the pieces of a fetch's runs, on
-    /// the threads, each piece through a handle of its own. Append each record to `gathered`,
-    /// with its text where it may touch `merged`, the fetch's ranges.
+    /// Read the records the index returns for each of `pieces`, the pieces of a fetch's runs in
+    /// order, on the threads, each piece through a handle of its own, as many pieces at once as
+    /// there are threads. Hand each record to `visit` on this thread, piece by piece in order, with
+    /// its text where it may touch `merged`, the fetch's ranges, whether it may, and the file
+    /// offset the reader reached after it. Only the records of the pieces read at once are held.
     ///
     /// Adds the time spent reading to `read_time_us`, and the bytes read to `bytes`. Throws if a
     /// piece cannot be read. Must be called outside any parallel region.
     void read_pieces(const vector<pair<nid_t, nid_t>>& pieces,
                      const vector<pair<nid_t, nid_t>>& merged,
-                     vector<GatheredGafRecord>& gathered, uint64_t& read_time_us,
-                     size_t& bytes) const;
+                     const function<void(const string&, bool, uint64_t)>& visit,
+                     uint64_t& read_time_us, size_t& bytes) const;
 
     const HandleGraph& graph;
     string gaf_filename;
