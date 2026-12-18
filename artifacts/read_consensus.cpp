@@ -3,6 +3,7 @@
  */
 
 #include "read_consensus.hpp"
+#include "plegma_consensus.hpp"
 
 #include <algorithm>
 #include <array>
@@ -292,6 +293,18 @@ optional<string> read_consensus(const vector<string>& reads, const string& backb
     vector<const string*> used;
     for (size_t index : nearest_median_length(all, params.max_reads)) {
         used.push_back(all[index]);
+    }
+
+    if (params.method == ConsensusMethod::plegma) {
+        // The backbone is one more sequence beside the reads: where they are split it decides,
+        // as it does in the vote.
+        used.insert(used.begin(), &backbone);
+        optional<string> built = plegma_consensus(used);
+        if (!built || !params.keep_homopolymer_lengths) {
+            return built;
+        }
+        return keep_homopolymer_lengths(*built, backbone, params.aligner,
+                                        params.homopolymer_min_run);
     }
 
     // One round from the backbone. The backbone is the consensus where that round changes

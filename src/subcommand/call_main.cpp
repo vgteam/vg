@@ -23,6 +23,7 @@
 #include "../../artifacts/external_program.hpp"
 #include "../../artifacts/limit_counts.hpp"
 #include "../../artifacts/multipass_caller.hpp"
+#include "../../artifacts/plegma_consensus.hpp"
 #include "../snarl_distance_index.hpp"
 #include "../snarl_manager_decomposition.hpp"
 #include "../nested_flow_caller.hpp"
@@ -403,6 +404,11 @@ void help_call(char** argv) {
          << "                            that --mismap-min leaves one read; test a snarl" << endl
          << "                            where its spanning reads lose N nats in all under" << endl
          << "                            the call, counted the same way [9]" << endl
+         << "      --consensus-method=NAME" << endl
+         << "                            build a consensus as NAME does: vote, the vote of" << endl
+         << "                            the reads aligned to what is called, or plegma," << endl
+         << "                            plegma's partial order alignment of the reads," << endl
+         << "                            in a vg built with plegma [vote]" << endl
          << "  allele assembly:" << endl
          << "      --assemble-alleles    at a top-level snarl read consensus cannot take," << endl
          << "                            where a called haplotype's reads show a large" << endl
@@ -818,6 +824,7 @@ constexpr int OPT_GRAPH_OUT_UNCOMPRESSED = 1137;
 constexpr int OPT_CHECK_OUTPUT = 1138;
 constexpr int OPT_DIST_NAME = 1151;
 constexpr int OPT_LINKAGE_HAPLOTYPES = 1152;
+constexpr int OPT_CONSENSUS_METHOD = 1153;
 
 /// Return the long options of vg call, grouped by the subsystem they configure, by its name.
 /// Every subsystem with a switch is part of the read-likelihood genotyper.
@@ -973,6 +980,7 @@ static map<string, OptionGroup> call_option_groups() {
         {"read consensus", {"--read-consensus", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.read_consensus.enabled; }, {
             {"consensus-min-gain", required_argument, nullptr, OPT_CONSENSUS_MIN_GAIN},
+            {"consensus-method", required_argument, nullptr, OPT_CONSENSUS_METHOD},
         }}},
         {"the ONT preset", {"--preset ont", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.preset == "ont"; }, {
@@ -1199,6 +1207,15 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_CONSENSUS_MIN_GAIN:
         opts.read_consensus.min_gain = parse<double>(optarg);
+        break;
+    case OPT_CONSENSUS_METHOD:
+        if (string(optarg) == "vote") {
+            opts.read_consensus.consensus.method = ConsensusMethod::vote;
+        } else if (string(optarg) == "plegma") {
+            opts.read_consensus.consensus.method = ConsensusMethod::plegma;
+        } else {
+            logger.error() << "--consensus-method must be vote or plegma" << endl;
+        }
         break;
     case OPT_ASSEMBLE_ALLELES:
         opts.assembly.enabled = true;
@@ -2528,6 +2545,10 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
     }
     if (opts.read_consensus.enabled && opts.read_consensus.min_gain <= 0.0) {
         logger.error() << "--consensus-min-gain must be more than 0" << endl;
+    }
+    if (opts.read_consensus.consensus.method == ConsensusMethod::plegma && !have_plegma()) {
+        logger.error() << "--consensus-method plegma needs a vg built with plegma "
+                       << "(make plegma=on PLEGMA_DIR=...)" << endl;
     }
     if (opts.read_consensus.enabled && !opts.phased_output) {
         // The step compares the reads of a strand with what the phase puts on it.

@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 335
+plan tests 337
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -2525,6 +2525,11 @@ is "$(grep -c -- '--consensus-min-gain only applies to read consensus, which --r
 vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-min-gain 0 >/dev/null 2>rcn.refuse.txt
 is "$(grep -c -- '--consensus-min-gain must be more than 0' rcn.refuse.txt)" "1" \
    "--consensus-min-gain is refused at 0"
+vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-method poa >/dev/null 2>rcn.refuse.txt
+is "$(grep -c -- '--consensus-method must be vote or plegma' rcn.refuse.txt)" "1" \
+   "--consensus-method is refused with a name it does not know"
+is "$($RCN_CALL --read-consensus --consensus-method vote 2>/dev/null | grep -v '^#' | md5sum)" "$($RCN_CALL --read-consensus 2>/dev/null | grep -v '^#' | md5sum)" \
+   "--consensus-method vote is the default"
 
 # A difference inside the node between two snarls is in neither of them, so the two become one
 # site. Here strand Y takes the panel's walk >1>3>4>6>7>9>10, and has the 60 bases inside node 7,

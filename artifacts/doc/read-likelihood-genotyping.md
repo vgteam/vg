@@ -367,6 +367,12 @@ on each snarl that has a phase, at any level, and on each of its strands:
    The called sequence is the consensus where the first round changes nothing else and the
    reads are neither all longer than the called sequence nor all shorter. The strand is a
    **candidate** where the consensus differs from the called sequence.
+
+   With `--consensus-method plegma`, in a vg built with
+   [plegma](https://github.com/kokyriakidis/plegma) (`make plegma=on PLEGMA_DIR=...`), the
+   consensus is instead that of plegma's partial order alignment of the same reads and the called
+   sequence, which counts as one read. The lengths of runs of at least nine bases are kept as
+   above.
 5. A consensus by which the strand's reads gain `--consensus-min-gain` nats in all
    becomes an allele, unless one of the snarl's alleles spells it already. Two strands with the
    same consensus add one allele. No panel haplotype carries a consensus allele. A snarl that
@@ -1664,7 +1670,7 @@ The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `-
 | [Mismapping](read-likelihood-direct-genotyping.md#mismapping-probability) | `--mismap-min`, `--mismap-max`, `--no-mismap-term` |
 | [Mixture weights](read-likelihood-direct-genotyping.md#mixture-weights) | `--flat-mixture` |
 | [Depth term](read-likelihood-direct-genotyping.md#depth-term) | `--depth-term`, `--depth-count-raw` |
-| [Alleles built from the reads](#alleles-built-from-the-reads---read-consensus) | `--read-consensus`, `--consensus-min-gain` |
+| [Alleles built from the reads](#alleles-built-from-the-reads---read-consensus) | `--read-consensus`, `--consensus-min-gain`, `--consensus-method` |
 | [Alleles assembled from the reads](#alleles-assembled-from-the-reads---assemble-alleles) | `--assemble-alleles` |
 | [Marked stretches](#marked-stretches---marks-out) | `--marks-out` |
 | [Linkage](read-likelihood-linkage-model.md) | `--linkage-weight`, `--linkage-scale`, `--linkage-prior`, `--linkage-mutation`, `--linkage-haps`, `--hp-prior`, `--hp-prior-run` |

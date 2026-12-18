@@ -324,6 +324,16 @@ else
     HTSLIB_CURL_FLAGS := --disable-libcurl --disable-s3 --disable-gcs
 endif
 
+# Control variable for plegma, which `vg call --consensus-method plegma` builds a consensus with.
+# On the command line, you can `make plegma=on PLEGMA_DIR=/path/to/plegma`, where the plegma tree
+# has capi/plegma.h and build/libplegma.a (plegma's `pixi run build-static`).
+plegma = off
+ifeq ($(plegma),on)
+    CXXFLAGS += -DVG_PLEGMA
+    INCLUDE_FLAGS += -I$(PLEGMA_DIR)/capi
+    LD_STATIC_LIB_DEPS += $(PLEGMA_DIR)/build/libplegma.a
+endif
+
 # Control variable for mimalloc allocator
 # On the command line, you can `make mimalloc=on` if you want mimalloc.
 # On Mac, where jemalloc is not used, it is on unless `make mimalloc=off`: the system allocator

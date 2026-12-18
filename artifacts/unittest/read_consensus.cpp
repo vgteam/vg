@@ -10,6 +10,7 @@
 #include <random>
 
 #include "../../src/unittest/catch.hpp"
+#include "../plegma_consensus.hpp"
 #include "../read_consensus.hpp"
 
 namespace vg {
@@ -305,6 +306,27 @@ TEST_CASE("The read consensus is compared with recorded consensuses", "[.][read_
               - as_near_reads << std::endl;
     std::cout << "failed " << failed << " seconds " << total_seconds << " worst_seconds "
               << worst_seconds << std::endl;
+}
+
+
+TEST_CASE("plegma builds the consensus of the reads where vg has it", "[read_consensus][plegma]") {
+    std::mt19937 generator(7);
+    const string truth = random_bases(300, generator);
+    // The backbone lacks 20 bases that every read has.
+    const string backbone = truth.substr(0, 140) + truth.substr(160);
+    vector<string> reads;
+    for (size_t i = 0; i < 10; ++i) {
+        reads.push_back(with_errors(truth, 40, generator));
+    }
+    ReadConsensusParams params;
+    params.method = ConsensusMethod::plegma;
+    const optional<string> consensus = read_consensus(reads, backbone, params);
+    if (have_plegma()) {
+        REQUIRE(consensus);
+        REQUIRE(*consensus == truth);
+    } else {
+        REQUIRE(!consensus);
+    }
 }
 
 }

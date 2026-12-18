@@ -17,8 +17,18 @@ namespace vg {
 
 using namespace std;
 
+/// What builds a consensus of reads.
+enum class ConsensusMethod {
+    /// The vote of the reads aligned to a backbone, round after round (`read_consensus`).
+    vote,
+    /// plegma's partial order alignment of the reads (`plegma_consensus`).
+    plegma
+};
+
 /// How a consensus of reads is built.
 struct ReadConsensusParams {
+    /// What builds the consensus.
+    ConsensusMethod method = ConsensusMethod::vote;
     /// The most reads the consensus is built from. With more, those whose lengths are nearest
     /// the median length are used.
     size_t max_reads = 12;
@@ -64,8 +74,12 @@ struct ReadConsensusParams {
  * returned where a read it did not align has no alignment within the limits of
  * `params.aligner`.
  *
+ * With `ConsensusMethod::plegma` the consensus is instead `plegma_consensus` of `backbone` and
+ * the reads used, `backbone` counting as one read, with what `params.keep_homopolymer_lengths`
+ * undoes undone.
+ *
  * @return Nothing if there are fewer than `params.min_reads` reads, or an alignment is not found
- * within the limits of `params.aligner`.
+ * within the limits of `params.aligner`, or plegma gives no consensus.
  */
 optional<string> read_consensus(const vector<string>& reads, const string& backbone,
                                 const ReadConsensusParams& params = ReadConsensusParams());
