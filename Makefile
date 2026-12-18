@@ -326,7 +326,13 @@ endif
 
 # Control variable for mimalloc allocator
 # On the command line, you can `make mimalloc=on` if you want mimalloc.
+# On Mac, where jemalloc is not used, it is on unless `make mimalloc=off`: the system allocator
+# keeps the memory freed by many threads' short-lived allocations, and a whole-genome `vg call`
+# held half as much again as it used.
 mimalloc = off
+ifeq ($(shell uname -s),Darwin)
+	mimalloc = on
+endif
 
 # Control variable for jemalloc allocator
 # On the command line, you can `make jemalloc=off` if you definitely don't want jemalloc.
