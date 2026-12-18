@@ -192,7 +192,7 @@ grouped by the step they serve; the driver and its walk come first.
 | | `read_likelihood_caller.hpp` | `ReadLikelihoodSnarlCaller`, which makes one site's direct call from its likelihoods at explicit ploidies, returns it as a `SiteScore`, and computes its quality fields |
 | | `edit_site_placer.hpp` | `EditSitePlacer`, which places the off-panel edit sites among the sites and adds them to the overlay |
 | | `tree_genotyper.hpp`, `descent_policy.hpp` | `TreeGenotyper`, the direct pass for one top-level site and the sites below it, and `DescentPolicy`, which lists the child chains a site's called alleles cross, each with its `NestingPlacement` |
-| | `child_crossing_finder.hpp` | `ChildCrossingFinder`, which finds where one walk of a site crosses the site's children, given as net handles in the overlay |
+| | `child_crossing_finder.hpp`, `crossing_set.hpp` | `ChildCrossingFinder`, which finds where one walk of a site crosses the site's children, given as net handles in the overlay; `CrossingSet`, the parent walks that cross one child |
 | | `linkage_model.hpp`, `genotype_linker.hpp` | `LinkageModel`, the hidden Markov model over the panel; `LinkageCollector`, which holds each site's entry, runs the model over linkage chains one level at a time, and keeps each site's chosen genotype; and `GenotypeLinker`, the linkage pass, which files the staged sites with the collector and revises each nested staged site from its parent's chosen genotype |
 | | `panel_lookup.hpp`, `ploidy_regions.hpp` | `PanelLookup`, which finds the panel haplotypes that carry an allele, and `PloidyRegions`, the ploidy of each region |
 | Phasing | `phase_table.hpp` | `PhaseTable`, the chosen pair of every phased site, which the linkage pass fills and read phasing reorders |
@@ -228,14 +228,14 @@ grouped by the step they serve; the driver and its walk come first.
   genotype sorted, without phase. After the last round it is the genotype written.
 - **Nested strand.** The strand of its parent on which a ploidy-1 child lies
   (`PhaseCall::nested_strand`).
-- **Crossing mask.** For each child, which of the parent's candidate alleles cross it, one bit per
-  allele; it is unknown when the parent has more candidates than the mask has bits.
+- **Crossing set.** For each child, which of the parent's candidate alleles cross it
+  (`CrossingSet`, in `crossing_set.hpp`), however many candidates the parent has.
 - **Moved.** A site whose chosen genotype in the last linkage pass differs from its direct call
   (under re-genotyping, the best genotype of its corrected likelihoods). Its records get quality
   fields for the chosen genotype (see the state table).
 - **Staged site (`StagedSite`).** One site's result from the direct pass: its bounds, candidate
   alleles, direct call, ploidy and score (see the state table), and its place in the nesting tree
-  (parent, chain, level, crossing mask). The `StagedSiteTable` keeps top-level sites in render
+  (parent, chain, level, crossing set). The `StagedSiteTable` keeps top-level sites in render
   queues and nested sites in one list, which every linkage pass revises in place. The render's
   **hand-off** moves the nested sites that get a line of their own into the render queues, and
   collects anchors for those that do not.
@@ -244,9 +244,8 @@ grouped by the step they serve; the driver and its walk come first.
   `LinkageCollector` and no line, unless a linkage pass finds that the parent's chosen genotype
   crosses it. (Without the linkage model such a site is not genotyped at all.) A site with no
   reference path gets an entry anyway. A linkage pass does not drop such a site on its parent's
-  account when the parent has no chosen pair, when the crossing mask is unknown, or when the
-  direct pass has no answer at the chosen ploidy; such a site is written. A dropped ancestor
-  still removes it.
+  account when the parent has no chosen pair, or when the direct pass has no answer at the
+  chosen ploidy; such a site is written. A dropped ancestor still removes it.
 - **Linkage pass and round.** A linkage pass chooses the genotypes of every level once. Round 1 is
   a linkage pass and read phasing; each later round corrects the likelihoods first.
 - **Nested.** Three senses:
@@ -262,7 +261,7 @@ grouped by the step they serve; the driver and its walk come first.
 
 | State | Written by | Read by |
 |---|---|---|
-| `StagedSite`s, in the `StagedSiteTable` | the direct pass; every linkage pass revises the nested sites' ploidy, genotype and score (the direct pass's answer at the new ploidy), crossing masks, dropped flag and offsets | the linkage pass, read phasing, re-genotyping, the render |
+| `StagedSite`s, in the `StagedSiteTable` | the direct pass; every linkage pass revises the nested sites' ploidy, genotype and score (the direct pass's answer at the new ploidy), crossing sets, dropped flag and offsets | the linkage pass, read phasing, re-genotyping, the render |
 | `SiteScore`, one per staged site: every genotype's likelihood, the quality fields, the per-read evidence, and the answer at the other ploidy | `ReadLikelihoodSnarlCaller`, in the direct pass; the linkage pass exchanges it with the other ploidy's answer; re-genotyping corrects both | the linkage pass, the later rounds, the render |
 | `LinkageCollector` entries | the direct pass (`GenotypeLinker::add`); the linkage pass retracts an entry and records it again when it changes a child's ploidy, and records a child it brings back; re-genotyping replaces the likelihoods and direct call of each corrected site's entry (`GenotypeLinker::resync`); the render records whether each site got a line and how each allele was written | the linkage pass, the render, the mosaic |
 | `PhaseTable`, the chosen pair (`PhaseCall`) of each site | every linkage pass rebuilds it; read phasing swaps pairs in place; the render freezes a copy keyed by record | the linkage pass (parents), re-genotyping (nested strands), the render, the mosaic |

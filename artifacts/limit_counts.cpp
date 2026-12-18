@@ -39,8 +39,6 @@ constexpr std::array<LimitSpec, (size_t)Limit::count> specs{{
     {"offpanel-fragments", "candidates", nullptr, false, false, "", true},
     {"offpanel-share", "candidates", nullptr, false, false, " per mille", true},
     {"offpanel-indel-length", "read indels", nullptr},
-    {"linkage-alleles", "sites left out of the linkage model", nullptr},
-    {"linkage-vcf-allele", "allele entries stored as none", nullptr},
     {"asm-read-window", "read records left out of a unit's reads", nullptr},
     {"scaffold-no-anchor", "contigs", "bases", false, true},
     {"scaffold-min-anchors", "pieces set aside", "contig bases"},

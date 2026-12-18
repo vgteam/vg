@@ -1,5 +1,4 @@
 #include "linkage_model.hpp"
-#include "limit_counts.hpp"
 #include "../src/log.hpp"
 
 #include <map>
@@ -222,17 +221,18 @@ static void rescale(vector<double>& v) {
     }
 }
 
-/// The mask is indexed by candidate traversal, so it is tested against traversals, never against
+/// The set is indexed by candidate traversal, so it is tested against traversals, never against
 /// compact allele indices.
-LinkageCollector::Relation LinkageCollector::relate_to_parent(uint64_t crossing, int ta, int tb) {
+LinkageCollector::Relation LinkageCollector::relate_to_parent(const CrossingSet& crossing, int ta,
+                                                              int tb) {
     LinkageCollector::Relation r;
-    if (ta < 0 || crossing == 0) {
-        // Nothing was chosen, or descent could not compute the mask.
+    if (ta < 0 || crossing.empty()) {
+        // Nothing was chosen, or no candidate traversal crosses the chain.
         return r;
     }
     r.known = true;
-    const bool first = ta < 64 && ((crossing >> ta) & 1);
-    const bool second = tb >= 0 && tb < 64 && ((crossing >> tb) & 1);
+    const bool first = crossing.contains(ta);
+    const bool second = crossing.contains(tb);
     r.copies = (uint8_t)((int)first + (int)second);
     if (r.copies == 2) {
         r.carrying_trav = -2;
@@ -1446,8 +1446,12 @@ uint32_t EntryTable::contig_id(const string& contig) {
 }
 
 void EntryTable::add(Entry e, const CompactSite& cs, const vector<int>& haplotype_traversal,
-                     const vector<int>& traversal_to_allele) {
+                     const vector<int>& traversal_to_allele, const CrossingSet& crossing) {
     append_site_data(e, cs, haplotype_traversal, traversal_to_allele);
+    check_narrow(e, crossing_arena.size(), -1);
+    e.crossing_offset = (uint32_t)crossing_arena.size();
+    e.crossing_words = (uint32_t)crossing.words().size();
+    crossing_arena.insert(crossing_arena.end(), crossing.words().begin(), crossing.words().end());
 
     const auto at = (uint32_t)entries.size();
     const size_t record_key = e.record_key;
@@ -1469,7 +1473,7 @@ void EntryTable::add(Entry e, const CompactSite& cs, const vector<int>& haplotyp
     entries.push_back(e);
 }
 
-string narrow_field_error(const string& site, size_t offset, int trav) {
+string narrow_field_error(const string& site, size_t offset, int trav, int allele) {
     if (offset > numeric_limits<uint32_t>::max()) {
         return "the linkage model's arena offset " + std::to_string(offset) + " at site " + site
                + " passes its 32-bit limit of " + std::to_string(numeric_limits<uint32_t>::max());
@@ -1479,27 +1483,28 @@ string narrow_field_error(const string& site, size_t offset, int trav) {
                + " passes the linkage model's 16-bit limit of "
                + std::to_string(numeric_limits<uint16_t>::max());
     }
+    if (allele > numeric_limits<int16_t>::max()) {
+        return "allele " + std::to_string(allele) + " at site " + site
+               + " passes the linkage model's 16-bit limit of "
+               + std::to_string(numeric_limits<int16_t>::max());
+    }
     return "";
 }
 
-/// Stop the run at an offset past what an entry's 32-bit field holds, or a traversal past what a
-/// 16-bit arena holds.
-void EntryTable::check_narrow(const Entry& e, size_t offset, int trav) const {
-    if (offset > numeric_limits<uint32_t>::max() || trav > numeric_limits<uint16_t>::max()) {
+/// Stop the run at an offset past what an entry's 32-bit field holds, a traversal past what a
+/// 16-bit arena holds, or an allele past what a signed 16-bit arena holds.
+void EntryTable::check_narrow(const Entry& e, size_t offset, int trav, int allele) const {
+    if (offset > numeric_limits<uint32_t>::max() || trav > numeric_limits<uint16_t>::max()
+        || allele > numeric_limits<int16_t>::max()) {
         const string site = (e.contig < contig_names.size() ? contig_names[e.contig] : "?") + ":"
                             + std::to_string(e.position);
-        logging::error("vg call") << narrow_field_error(site, offset, trav) << endl;
+        logging::error("vg call") << narrow_field_error(site, offset, trav, allele) << endl;
     }
 }
 
-void EntryTable::store_vcf_allele(size_t at, int allele) {
-    const bool too_large = allele >= 127;
-    allele_arena[at] = allele >= 0 && !too_large ? (int8_t)allele : (int8_t)-1;
-    // A slot is counted once, however often its record is rendered.
-    if (too_large && !allele_counted[at]) {
-        allele_counted[at] = true;
-        count_limit(Limit::linkage_vcf_allele, 0, (size_t)allele, 126);
-    }
+void EntryTable::store_vcf_allele(const Entry& e, size_t at, int allele) {
+    check_narrow(e, 0, -1, allele);
+    allele_arena[at] = allele >= 0 ? (int16_t)allele : (int16_t)-1;
 }
 
 void EntryTable::append_site_data(Entry& e, const CompactSite& cs,
@@ -1508,7 +1513,7 @@ void EntryTable::append_site_data(Entry& e, const CompactSite& cs,
     // The offsets stored are the slices' starts.
     check_narrow(e, std::max({gl_arena.size(), hap_arena.size(), trav_arena.size(),
                               allele_arena.size()}),
-                 -1);
+                 -1, cs.space.empty() ? -1 : (int)cs.space.size() - 1);
     e.gl_offset = (uint32_t)gl_arena.size();
     for (float v : cs.gls) {
         gl_arena.push_back(v);
@@ -1517,7 +1522,7 @@ void EntryTable::append_site_data(Entry& e, const CompactSite& cs,
     for (size_t h = 0; h < n_haplotypes; ++h) {
         const int trav = h < haplotype_traversal.size() ? haplotype_traversal[h] : -1;
         const int a = trav >= 0 ? cs.compact_of(trav) : -1;
-        hap_arena.push_back(a >= 0 ? (int8_t)a : (int8_t)-1);
+        hap_arena.push_back(a >= 0 ? (int16_t)a : (int16_t)-1);
     }
     e.trav_offset = (uint32_t)trav_arena.size();
     e.allele_offset = (uint32_t)allele_arena.size();
@@ -1527,8 +1532,7 @@ void EntryTable::append_site_data(Entry& e, const CompactSite& cs,
             (size_t)trav < traversal_to_allele.size() ? traversal_to_allele[trav] : -1;
         check_narrow(e, 0, trav);
         allele_arena.push_back(-1);
-        allele_counted.push_back(false);
-        store_vcf_allele(allele_arena.size() - 1, allele);
+        store_vcf_allele(e, allele_arena.size() - 1, allele);
     }
     e.num_alleles = (uint16_t)cs.space.size();
 }
@@ -1569,7 +1573,7 @@ void EntryTable::set_vcf_alleles(const Entry& e, const vector<int>& traversal_to
         }
         const size_t trav = trav_arena[at_trav];
         const int allele = trav < traversal_to_allele.size() ? traversal_to_allele[trav] : -1;
-        store_vcf_allele(at_allele, allele);
+        store_vcf_allele(e, at_allele, allele);
     }
 }
 
@@ -1618,9 +1622,10 @@ size_t EntryTable::bytes() const {
     // Every arena, and the key index, which costs two hash nodes per site.
     return entries.size() * sizeof(Entry)
            + gl_arena.size() * sizeof(float)
-           + hap_arena.size() * sizeof(int8_t)
+           + hap_arena.size() * sizeof(int16_t)
            + trav_arena.size() * sizeof(uint16_t)
-           + allele_arena.size() * sizeof(int8_t)
+           + allele_arena.size() * sizeof(int16_t)
+           + crossing_arena.size() * sizeof(uint64_t)
            + (first_by_key.size() + last_by_key.size())
                  * (sizeof(std::pair<const size_t, uint32_t>) + sizeof(void*));
 }
@@ -1656,10 +1661,7 @@ CompactSite LinkageCollector::compact_site(
         int called_trav_i, int called_trav_j, size_t ploidy) const {
     CompactSite cs;
     cs.space = compact_allele_space(haplotype_traversal, called_trav_i, called_trav_j);
-    if (cs.space.size() > 127) {
-        count_limit(Limit::linkage_alleles, 0, cs.space.size(), 127);
-    }
-    if (cs.space.empty() || cs.space.size() > 127) {
+    if (cs.space.empty()) {
         return cs;
     }
     cs.ci = cs.compact_of(called_trav_i);
@@ -1757,8 +1759,8 @@ void LinkageCollector::record(const SiteLocus& locus,
     if (genotype_ln_likelihood.empty() || call.called_i < 0) {
         return;
     }
-    // A site that cannot be described, such as one with more alleles than the int8 panel arena
-    // can name, loses its linkage rather than being mis-linked.
+    // A site that cannot be described, such as one with no candidates, loses its linkage rather
+    // than being mis-linked.
     const CompactSite cs = compact_site(genotype_ln_likelihood, haplotype_traversal,
                                         call.called_i, call.called_j, call.ploidy);
     if (!cs.ok) {
@@ -1782,12 +1784,11 @@ void LinkageCollector::record(const SiteLocus& locus,
     e.nested = ctx.nested;
     e.emitted = ctx.emitted;
     e.parent_record_key = ctx.parent_record_key;
-    e.parent_crossing = ctx.parent_crossing;
     e.unpositioned = ctx.unpositioned;
     e.chain_key = ctx.chain_key;
     e.level = (uint8_t)(ctx.level > 255 ? 255 : ctx.level);
     e.freq_prior = (float)ctx.freq_prior;
-    entries.add(e, cs, haplotype_traversal, traversal_to_allele);
+    entries.add(e, cs, haplotype_traversal, traversal_to_allele, ctx.parent_crossing);
 }
 
 size_t LinkageCollector::num_sites_at(size_t level) const {
@@ -1974,7 +1975,7 @@ LinkageCollector::Relation LinkageCollector::relation_to(const Entry& child,
                                                          const Entry& parent) const {
     const int ta = entries.traversal_at(parent, parent.final_i);
     const int tb = parent.ploidy == 2 ? entries.traversal_at(parent, parent.final_j) : -1;
-    return relate_to_parent(child.parent_crossing, ta, tb);
+    return relate_to_parent(entries.crossing_of(child), ta, tb);
 }
 
 bool LinkageCollector::before_in_position(size_t a, size_t b) const {

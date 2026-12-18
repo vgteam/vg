@@ -123,9 +123,7 @@ void DescentPolicy::place(const Parent& parent, bool off_reference, bool keep_un
             + entry_bases_along_genotype(*decomposition, *graph, travs, parent.genotype, child,
                                          offset_finders);
         next.chain_key = chain_key_of(*graph, out.chain);
-        bool crossing_known = true;
-        next.parent_crossing = crossing_mask(walks, child, &crossing_known);
-        next.crossing_known = crossing_known;
+        next.parent_crossing = crossing_set(walks, child);
         next.level = placement.level + 1;
         visit(out);
     }

@@ -61,15 +61,13 @@ struct NestingPlacement {
     /// It decides when in a linkage pass the site's genotype is chosen.
     size_t level = 0;
     /**
-     * The crossing mask, with one bit per candidate traversal of the parent, set where that
-     * traversal crosses this chain.
+     * The crossing set: the candidate traversals of the parent that cross this chain.
      *
      * It is indexed by traversal, because the linkage model chooses the parent's genotype as a
      * pair of traversals. The linkage pass reads it to find how many copies of the chain the
-     * parent's chosen genotype carries, and on which strand. It is 0 when `crossing_known` is
-     * false.
+     * parent's chosen genotype carries, and on which strand.
      */
-    uint64_t parent_crossing = 0;
+    CrossingSet parent_crossing;
     /**
      * Whether no called parent allele crosses the chain, under the linkage model.
      *
@@ -82,13 +80,11 @@ struct NestingPlacement {
      * site whose own bounds are on no reference path is filed anyway, and never gets a line.
      *
      * The linkage pass decides the fate of the chain from the parent's chosen pair:
-     * - If the pair carries no copy, or the crossing mask is 0, it drops the chain and everything
-     *   under it.
+     * - If the pair carries no copy, or the crossing set is empty, it drops the chain and
+     *   everything under it.
      * - If the pair carries copies, it files the chain at that many copies and renders it. If the
      *   direct pass scored no genotype at that ploidy, it renders the chain at the parent's ploidy
      *   instead, unfiled.
-     * - If `crossing_known` is false, it cannot compare the chain with the pair. It renders the
-     *   chain at the ploidy it was genotyped at, unfiled, and drops it only with an ancestor.
      *
      * A parent that the linkage model gave no phase call is read at its own chosen genotype.
      */
@@ -114,10 +110,6 @@ struct NestingPlacement {
     /// The linkage model groups the sites of a chain by it, and puts no transitions between
     /// chains under one parent.
     size_t chain_key = 0;
-    /// Whether `parent_crossing` is known.
-    ///
-    /// It is unknown when the parent has more than 64 candidate traversals, too many for the mask.
-    bool crossing_known = true;
 };
 
 /**

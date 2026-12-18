@@ -27,8 +27,6 @@ enum class Limit : size_t {
     offpanel_fragments,
     offpanel_share,
     offpanel_indel_length,
-    linkage_alleles,
-    linkage_vcf_allele,
     asm_read_window,
     scaffold_no_anchor,
     scaffold_min_anchors,

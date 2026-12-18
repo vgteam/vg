@@ -21,6 +21,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "crossing_set.hpp"
+
 namespace vg {
 
 using namespace std;
@@ -390,14 +392,16 @@ struct CompactSite {
 /**
  * Return the message that stops the run when a site's data does not fit an entry's narrow fields,
  * or an empty string when it fits. An arena offset past 32 bits would point into another site's
- * slices, and a traversal past 16 bits would be stored as, and compared equal to, another
- * traversal, so either would give wrong output.
+ * slices, a traversal past 16 bits would be stored as, and compared equal to, another traversal,
+ * and an allele past the signed 16-bit arenas would be stored as another allele, so any of them
+ * would give wrong output.
  *
  * @param site The site, as CONTIG:POSITION.
  * @param offset The largest arena offset the site needs.
  * @param trav A traversal of the site, or -1 for none.
+ * @param allele A compact or VCF allele of the site, or -1 for none.
  */
-string narrow_field_error(const string& site, size_t offset, int trav);
+string narrow_field_error(const string& site, size_t offset, int trav, int allele = -1);
 
 /**
  * The packed store of the linkage collector's site entries, found by record key or by level.
@@ -474,10 +478,10 @@ public:
         bool nested = false;
         /// For a nested site, the record key of its parent site.
         size_t parent_record_key = 0;
-        /// The crossing mask: one bit per parent candidate traversal, set where that traversal
-        /// crosses this child chain; 0 when descent could not tell. Placed after an 8-byte member
-        /// so that it needs no padding.
-        uint64_t parent_crossing = 0;
+        /// The crossing set (`SiteContext::parent_crossing`), as `crossing_words` words of
+        /// `crossing_arena` from `crossing_offset`. An empty set has no words.
+        uint32_t crossing_offset = 0;
+        uint32_t crossing_words = 0;
         /// The `LinkageCollector::DirectQuality` the site was recorded with, as floats.
         float explained_share = 1.0f;
         float gq_factor = 1.0f;
@@ -515,12 +519,12 @@ public:
 
     /// Append an entry for a site, with the site's data put in the arenas.
     ///
-    /// Fill every field of `e` but the offsets and `num_alleles`, which this sets from `cs`.
-    /// `haplotype_traversal` gives the candidate traversal each panel haplotype carries, or -1.
-    /// `traversal_to_allele` maps candidate traversals to VCF alleles, and may be empty while no
-    /// line exists.
+    /// Fill every field of `e` but the offsets and `num_alleles`, which this sets from `cs` and
+    /// `crossing`. `haplotype_traversal` gives the candidate traversal each panel haplotype
+    /// carries, or -1. `traversal_to_allele` maps candidate traversals to VCF alleles, and may be
+    /// empty while no line exists. `crossing` is the site's crossing set.
     void add(Entry e, const CompactSite& cs, const vector<int>& haplotype_traversal,
-             const vector<int>& traversal_to_allele);
+             const vector<int>& traversal_to_allele, const CrossingSet& crossing = {});
 
     /// Replace the likelihoods and panel alleles of an entry with those of `cs`.
     ///
@@ -565,12 +569,17 @@ public:
     /// Return the VCF allele that compact allele `compact` of an entry was written as, or -1.
     int vcf_allele_at(const Entry& e, size_t compact) const;
 
+    /// Return the crossing set an entry was added with.
+    CrossingSet crossing_of(const Entry& e) const {
+        return {crossing_arena.data() + e.crossing_offset, e.crossing_words};
+    }
+
     /// Return the log-likelihood of genotype `g` of an entry, in `LinkageModel::genotype_index`
     /// layout.
     float likelihood_at(const Entry& e, size_t g) const { return gl_arena[e.gl_offset + g]; }
 
     /// Return the compact allele panel haplotype `h` carries at an entry, or -1 for none.
-    int8_t haplotype_allele(const Entry& e, size_t h) const { return hap_arena[e.hap_offset + h]; }
+    int16_t haplotype_allele(const Entry& e, size_t h) const { return hap_arena[e.hap_offset + h]; }
 
     /// Return how many times `add` appended an entry under a key that already had a live entry.
     ///
@@ -587,12 +596,11 @@ private:
     /// point the entry's offsets and allele count at them.
     void append_site_data(Entry& e, const CompactSite& cs, const vector<int>& haplotype_traversal,
                           const vector<int>& traversal_to_allele);
-    /// Stop the run where `offset` or `trav` does not fit an entry's narrow fields (see
+    /// Stop the run where `offset`, `trav` or `allele` does not fit an entry's narrow fields (see
     /// `narrow_field_error`).
-    void check_narrow(const Entry& e, size_t offset, int trav) const;
-    /// Store `allele` as the VCF allele of `allele_arena[at]`, or none where it is negative or
-    /// past what the 8-bit arena names, which is counted once per slot.
-    void store_vcf_allele(size_t at, int allele);
+    void check_narrow(const Entry& e, size_t offset, int trav, int allele = -1) const;
+    /// Store `allele` as the VCF allele of `allele_arena[at]`, or none where it is negative.
+    void store_vcf_allele(const Entry& e, size_t at, int allele);
 
     size_t n_haplotypes;
 
@@ -604,13 +612,13 @@ private:
     /// `LinkageModel::genotype_index` layout at its ploidy.
     vector<float> gl_arena;
     /// Per entry, the compact allele each panel haplotype carries, or -1 for none.
-    vector<int8_t> hap_arena;
+    vector<int16_t> hap_arena;
     /// Per compact allele, the candidate traversal index it stands for.
     vector<uint16_t> trav_arena;
     /// Per compact allele, the VCF allele it was emitted as, or -1 for none.
-    vector<int8_t> allele_arena;
-    /// Per compact allele, whether a VCF allele past what `allele_arena` names was counted there.
-    vector<bool> allele_counted;
+    vector<int16_t> allele_arena;
+    /// Per entry, the words of its crossing set (`Entry::crossing_offset`).
+    vector<uint64_t> crossing_arena;
     /// Contig names, by contig number.
     vector<string> contig_names;
     /// Reverse of `contig_names`, so that numbering a contig does not scan it. A gRef cover can
@@ -727,9 +735,8 @@ public:
         bool nested = false;
         /// The record key of the site's parent, or 0 for none.
         size_t parent_record_key = 0;
-        /// The crossing mask, with bit t set iff the parent's candidate traversal t crosses this
-        /// chain.
-        uint64_t parent_crossing = 0;
+        /// The crossing set: the parent's candidate traversals that cross this chain.
+        CrossingSet parent_crossing;
         /// The level at which the linkage pass chooses the site's genotype.
         ///
         /// It is the parent's level plus 1 for a chain reached by descent, and 0 for a site the
@@ -798,7 +805,7 @@ public:
         /// The candidate traversal on strand 0, which is always known.
         ///
         /// A record's GT is phased from the traversals. A child chain's strand is found from them
-        /// too, since the parent's crossing mask is indexed by candidate traversal.
+        /// too, since the parent's crossing set is indexed by candidate traversal.
         int trav_first = -1;
         /// The candidate traversal on strand 1.
         int trav_second = -1;
@@ -937,13 +944,13 @@ public:
         bool known = false;
     };
 
-    /// Compute a Relation from the parent's crossing mask and chosen traversals.
+    /// Compute a Relation from the parent's crossing set and chosen traversals.
     ///
     /// The linkage pass uses the copy count to set a child chain's ploidy, and `resolve_level`
     /// uses the carrying traversal to put a ploidy-1 group on one of its parent's strands
     /// (`PhaseCall::nested_strand`). Both call this, so they cannot disagree. `trav_b` is -1 for a
     /// haploid parent.
-    static Relation relate_to_parent(uint64_t crossing, int trav_a, int trav_b);
+    static Relation relate_to_parent(const CrossingSet& crossing, int trav_a, int trav_b);
 
 
     /// Return whether a live entry exists for this key.
@@ -1019,12 +1026,11 @@ private:
     /// Set the traversal and the VCF allele on each strand of `pc`, from the compact alleles
     /// `c_first` and `c_second` chosen for its strands.
     ///
-    /// Crossing masks are tested against the traversals, and the record writes the VCF alleles.
+    /// Crossing sets are tested against the traversals, and the record writes the VCF alleles.
     void finish_phase_call(PhaseCall& pc, const Entry& e, size_t c_first, size_t c_second) const;
 
     /// Build the compact space and translate the likelihoods into it. `ok` is false where the site
-    /// cannot be described: no candidates, more than the 127 an int8 arena can name, or a called
-    /// traversal that is not in the space.
+    /// cannot be described: no candidates, or a called traversal that is not in the space.
     CompactSite compact_site(const map<vector<int>, double>& genotype_ln_likelihood,
                              const vector<int>& haplotype_traversal,
                              int called_trav_i, int called_trav_j, size_t ploidy) const;

@@ -1631,10 +1631,6 @@ void MultiPassCaller::report_linkage_pass(const GenotypeLinker::PassCounts& coun
          << (counts.levels + 1) << " levels; " << counts.revised << " revised, "
          << counts.gained << " reachable only under the chosen parent, " << counts.retracted
          << " retracted";
-    if (counts.crossing_unknown > 0) {
-        cerr << ", " << counts.crossing_unknown
-             << " with a crossing mask the direct pass could not compute";
-    }
     if (counts.unspecifiable > 0) {
         cerr << ", " << counts.unspecifiable << " dropped from the layer because the site's "
              << "compact allele space could not be built";

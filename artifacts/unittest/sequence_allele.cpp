@@ -439,10 +439,8 @@ TEST_CASE("A strand with a sequence allele crosses no site nested in its snarl",
             const net_handle_t child = find_snarl(fixture.overlay, fixture.nested.graph,
                                                   bounds.first, bounds.second);
             REQUIRE(walks[1].crossings(child).empty());
-            bool known = false;
-            const uint64_t mask = crossing_mask(walks, child, &known);
-            REQUIRE(known);
-            REQUIRE(mask == 0b01);
+            const CrossingSet mask = crossing_set(walks, child);
+            REQUIRE(mask.words() == vector<uint64_t>{0b01});
             // Genotype linking gives the child one copy, on the reference's strand, where the
             // other strand has the sequence allele, and none where both have it.
             const LinkageCollector::Relation het = LinkageCollector::relate_to_parent(mask, 1, 0);
@@ -453,7 +451,8 @@ TEST_CASE("A strand with a sequence allele crosses no site nested in its snarl",
         }
         // The same holds for the site inside node 4.
         fixture.index();
-        REQUIRE(crossing_mask(walks, fixture.site(fixture.edit_key).net) == 0b01);
+        REQUIRE(crossing_set(walks, fixture.site(fixture.edit_key).net).words()
+                == vector<uint64_t>{0b01});
     }
     SECTION("The splicer spells the allele as it is, and the other strand through its children") {
         // Strand 0 of the top site has the sequence allele. Strand 1 has the walk through node

@@ -89,8 +89,6 @@ public:
         /// Entries taken out of the model because the genotype chosen for the parent does not
         /// carry their chain.
         size_t retracted = 0;
-        /// Chains whose crossing mask the direct pass could not compute.
-        size_t crossing_unknown = 0;
         /// Chains the model could not file again, for want of a compact allele space.
         size_t unspecifiable = 0;
         /// Chains dropped because no candidate traversal of the parent crosses them.
@@ -167,7 +165,7 @@ private:
     /// parent.
     ///
     /// They come from the phase call of the parent if it has one, and else from its chosen
-    /// genotype. They are traversals, which the crossing mask of the chain is indexed by.
+    /// genotype. They are traversals, which the crossing set of the chain is indexed by.
     ///
     /// @return Whether a chosen traversal was found.
     bool chosen_pair_of_parent(const StagedSite& pr, const StagedSite* parent,
@@ -184,7 +182,7 @@ private:
     /// @return Whether the chain has an answer at that ploidy.
     static bool adopt_ploidy(StagedSite& pr, int copies, PassCounts& counts);
 
-    /// Compute the crossing masks of the children of a chain again, from its traversals.
+    /// Compute the crossing sets of the children of a chain again, from its traversals.
     void recompute_child_crossings(StagedSiteTable& sites, const StagedSite& pr) const;
 
     /// Drop the nested site `root` and its whole subtree.

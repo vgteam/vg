@@ -95,8 +95,8 @@ struct StagedSite {
      *
      * The linkage pass revises some fields of a nested chain from the genotype chosen for its
      * parent. It moves `parent_offset` to where the chain starts along that genotype, so that an
-     * off-reference chain is placed along an allele of it. It computes `parent_crossing` and
-     * `crossing_known` again for the children of a chain it revises or first files.
+     * off-reference chain is placed along an allele of it. It computes `parent_crossing`
+     * again for the children of a chain it revises or first files.
      *
      * Its `no_reference` says that an ancestor chain is off the reference, which can hold even
      * when a reference path visits this site (see `reference`).

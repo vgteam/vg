@@ -231,13 +231,7 @@ void GenotypeLinker::revise_chain(
         // The parent was placed when its own level was revised.
         place_chain(pr, *parent, crossing_finders);
     }
-    if (!pr.placement.crossing_known) {
-        // The parent has more candidate traversals than a 64-bit crossing mask can hold. Count the
-        // chain and leave it as it is, since its mask does not mean that no allele crosses it.
-        ++counts.crossing_unknown;
-        return;
-    }
-    if (pr.placement.parent_crossing == 0) {
+    if (pr.placement.parent_crossing.empty()) {
         // No candidate traversal of the parent crosses the chain, so the sample has no copy.
         ++counts.no_crossing;
         counts.retracted += drop_subtree(sites, index);
@@ -288,7 +282,7 @@ void GenotypeLinker::revise_chain(
     } else {
         ++counts.gained;
     }
-    // The chosen pair of this chain has changed, or the chain is new, so the crossing masks of
+    // The chosen pair of this chain has changed, or the chain is new, so the crossing sets of
     // its children are out of date.
     recompute_child_crossings(sites, pr);
 }
@@ -406,9 +400,7 @@ void GenotypeLinker::recompute_child_crossings(StagedSiteTable& sites,
     vector<StagedSite>& pending = sites.nested();
     for (size_t ci : *kids) {
         StagedSite& child = pending[ci];
-        bool known = true;
-        child.placement.parent_crossing = crossing_mask(pr_walks, child.net, &known);
-        child.placement.crossing_known = known;
+        child.placement.parent_crossing = crossing_set(pr_walks, child.net);
     }
 }
 

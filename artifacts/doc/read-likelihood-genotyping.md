@@ -1697,8 +1697,7 @@ holds it.
 | `ReadConsensusOptions::run_max_junction` | `artifacts/read_consensus_step.hpp` | for a [run](#runs-of-neighbouring-snarls): the most bases in a junction, and between two seeds that follow each other |
 | `max_yens_traversals` | `src/subcommand/call_main.cpp` | the most candidate alleles support enumeration keeps |
 | the difference limit in `LinkageModel::run_length_site` | `artifacts/linkage_model.cpp` | the largest homopolymer length difference to which `--hp-prior` applies |
-| the `int8_t` of `LinkageCollector::allele_arena` | `artifacts/linkage_model.hpp` | the most alleles a site's compact allele set may hold for the linkage model |
-| the 64-bit crossing mask of `crossing_mask` | `artifacts/child_crossing_finder.hpp` | the most candidate alleles a parent site can have for vg to tell which of them cross a child site |
+| the `int16_t` of `EntryTable::hap_arena` and `allele_arena`, and the `uint16_t` of `trav_arena` | `artifacts/linkage_model.hpp` | the most compact or VCF alleles (32,767) and candidate traversals (65,535) a site may have in the linkage model; past either the run stops (`narrow_field_error`) |
 | the `min_length` argument of `set_depth_quality` | `artifacts/read_likelihood_caller.hpp` | the change in allele length at which `--depth-quality` applies |
 | the minimum counted reads in `read_phase_flips` | `artifacts/read_phasing.cpp` | the reads a site needs before low coherence can remove it from the phase chain |
 | `RegenotypeParams::fit_bins`, `fit_min_per_bin`, and the grid in `fit_calibration` | `artifacts/regenotype.hpp`, `artifacts/regenotype.cpp` | the bins, the fewest observations per bin, and the candidate values used to fit $\tau$ |

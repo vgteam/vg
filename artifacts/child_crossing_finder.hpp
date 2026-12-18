@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "crossing_set.hpp"
 #include "edit_snarl_decomposition_overlay.hpp"
 #include "../src/handle.hpp"
 #include "../src/traversal_finder.hpp"
@@ -69,15 +70,9 @@ private:
 };
 
 /**
- * Make the crossing mask of `child`, with bit i set where the walk of `walks[i]` crosses it.
- *
- * The mask is indexed by candidate walk, since it is tested against a parent's chosen walks.
- *
- * @param known If not null, set to false when there are more than 64 walks, and true otherwise.
- * @return The mask, or 0 when there are more than 64 walks.
+ * Make the crossing set of `child`: the indices i where the walk of `walks[i]` crosses it.
  */
-uint64_t crossing_mask(const vector<ChildCrossingFinder>& walks, const net_handle_t& child,
-                       bool* known = nullptr);
+CrossingSet crossing_set(const vector<ChildCrossingFinder>& walks, const net_handle_t& child);
 
 /**
  * Find how far along the first walk of `genotype` that crosses `child` the walk first enters it,
