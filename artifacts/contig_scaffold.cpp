@@ -126,16 +126,8 @@ vector<uint64_t> kmers_not_in(const string& bases, const string* other) {
     return out;
 }
 
-/// Return how many distinct 31-mers of `bases`, in either orientation, are in `kmers`.
-size_t hits(const string& bases, const vector<uint64_t>& kmers) {
-    if (kmers.empty() || bases.size() < SCAFFOLD_KMER) {
-        return 0;
-    }
-    vector<uint64_t> codes = distinct_kmers(bases);
-    const vector<uint64_t> backward = distinct_kmers(reverse_complemented(bases));
-    codes.insert(codes.end(), backward.begin(), backward.end());
-    std::sort(codes.begin(), codes.end());
-    codes.erase(std::unique(codes.begin(), codes.end()), codes.end());
+/// Return how many of `codes` are in `kmers`, both in order.
+size_t hits_of(const vector<uint64_t>& codes, const vector<uint64_t>& kmers) {
     size_t found = 0;
     for (const uint64_t code : codes) {
         found += std::binary_search(kmers.begin(), kmers.end(), code) ? 1 : 0;
@@ -463,11 +455,40 @@ double share_in(const vector<uint64_t>& codes, const vector<uint64_t>& kmers) {
     return double(found) / double(codes.size());
 }
 
+/**
+ * What the scaffolder makes of a site's guides and contigs' bases alone, made once for all the
+ * scaffolds of one call of `scaffold_alleles`: they have the same guides and the same contigs in
+ * the same order, and differ only in the strands the contigs are fixed to.
+ */
+struct ScaffoldMemo {
+    /// Whether the guides' entries are made.
+    bool guides_made = false;
+    /// Each strand's guide, its anchors, and those of its flanks alone.
+    array<string, 2> joined;
+    array<Unique, 2> guide_kmers;
+    array<Unique, 2> before_kmers;
+    array<Unique, 2> after_kmers;
+    /// Each strand's guide near the site, where it starts on the guide, its anchors, and the
+    /// distinct 31-mers of it that the other strand's lacks.
+    array<string, 2> near;
+    array<int64_t, 2> near_offset{0, 0};
+    array<Unique, 2> near_kmers;
+    array<vector<uint64_t>, 2> specific;
+    bool specific_made = false;
+    /// Each contig's bases and anchors as given and reverse complemented, and its distinct 31-mers
+    /// in either orientation, made when first needed.
+    vector<array<optional<string>, 2>> oriented_bases;
+    vector<array<optional<Unique>, 2>> oriented_unique;
+    vector<optional<vector<uint64_t>>> either_orientation;
+    /// The anchors of each window of a guide a flank is cut in, by strand and window.
+    map<tuple<int, int64_t, int64_t>, Unique> windows;
+};
+
 /// The scaffolder at one site.
 class Scaffolder {
 public:
     Scaffolder(const array<optional<ScaffoldGuide>, 2>& guides, const vector<ScaffoldContig>& contigs,
-               const vector<ScaffoldBoundPair>& candidates, const ScaffoldOptions& options);
+               const vector<ScaffoldBoundPair>& candidates, const ScaffoldOptions& options, ScaffoldMemo& memo);
     ScaffoldResult run();
 
 private:
@@ -475,17 +496,16 @@ private:
     const vector<ScaffoldContig>& contigs;
     const vector<ScaffoldBoundPair>& candidates;
     const ScaffoldOptions options;
-    /// Each strand's guide, its anchors, and those of its flanks alone.
-    array<string, 2> joined;
-    array<Unique, 2> guide_kmers;
-    array<Unique, 2> before_kmers;
-    array<Unique, 2> after_kmers;
+    ScaffoldMemo& memo;
+    /// Each strand's guide, its anchors, and those of its flanks alone (`ScaffoldMemo`).
+    const array<string, 2>& joined;
+    const array<Unique, 2>& guide_kmers;
+    const array<Unique, 2>& before_kmers;
+    const array<Unique, 2>& after_kmers;
     /// The site's bounds on each strand's guide, as given.
     array<int64_t, 2> site_start{0, 0};
     array<int64_t, 2> site_end{0, 0};
     vector<array<optional<Placed>, 2>> placed;
-    vector<array<optional<string>, 2>> oriented_bases;
-    vector<array<optional<Unique>, 2>> oriented_unique;
     map<tuple<size_t, bool, int, int64_t, bool>, vector<Anchor>> cut_chains;
     ScaffoldCounters counted;
     vector<string> flankless;
@@ -509,24 +529,41 @@ private:
 };
 
 Scaffolder::Scaffolder(const array<optional<ScaffoldGuide>, 2>& guides, const vector<ScaffoldContig>& contigs,
-                       const vector<ScaffoldBoundPair>& candidates, const ScaffoldOptions& options)
-    : guides(guides), contigs(contigs), candidates(candidates), options(options), placed(contigs.size()),
-      oriented_bases(contigs.size()), oriented_unique(contigs.size()) {
+                       const vector<ScaffoldBoundPair>& candidates, const ScaffoldOptions& options,
+                       ScaffoldMemo& memo)
+    : guides(guides), contigs(contigs), candidates(candidates), options(options), memo(memo), joined(memo.joined),
+      guide_kmers(memo.guide_kmers), before_kmers(memo.before_kmers), after_kmers(memo.after_kmers),
+      placed(contigs.size()) {
+    if (!memo.guides_made) {
+        memo.guides_made = true;
+        for (int strand = 0; strand < 2; ++strand) {
+            if (guides[strand]) {
+                const ScaffoldGuide& guide = *guides[strand];
+                memo.joined[strand] = guide.before + guide.called + guide.after;
+                memo.guide_kmers[strand] = unique_kmers(memo.joined[strand]);
+                memo.before_kmers[strand] = unique_kmers(guide.before);
+                memo.after_kmers[strand] = unique_kmers(guide.after);
+                const size_t before = std::min(guide.before.size(), SCAFFOLD_NEAR_FLANK);
+                memo.near_offset[strand] = guide.before.size() - before;
+                memo.near[strand] = guide.before.substr(memo.near_offset[strand]) + guide.called
+                                    + guide.after.substr(0, SCAFFOLD_NEAR_FLANK);
+                memo.near_kmers[strand] = unique_kmers(memo.near[strand]);
+            }
+        }
+        memo.oriented_bases.resize(contigs.size());
+        memo.oriented_unique.resize(contigs.size());
+        memo.either_orientation.resize(contigs.size());
+    }
     for (int strand = 0; strand < 2; ++strand) {
         if (guides[strand]) {
-            const ScaffoldGuide& guide = *guides[strand];
-            joined[strand] = guide.before + guide.called + guide.after;
-            guide_kmers[strand] = unique_kmers(joined[strand]);
-            before_kmers[strand] = unique_kmers(guide.before);
-            after_kmers[strand] = unique_kmers(guide.after);
-            site_start[strand] = guide.before.size();
-            site_end[strand] = guide.before.size() + guide.called.size();
+            site_start[strand] = guides[strand]->before.size();
+            site_end[strand] = guides[strand]->before.size() + guides[strand]->called.size();
         }
     }
 }
 
 const string& Scaffolder::oriented(size_t contig, bool reverse) {
-    optional<string>& bases = oriented_bases[contig][reverse];
+    optional<string>& bases = memo.oriented_bases[contig][reverse];
     if (!bases) {
         bases = reverse ? reverse_complemented(contigs[contig].bases) : contigs[contig].bases;
     }
@@ -534,7 +571,7 @@ const string& Scaffolder::oriented(size_t contig, bool reverse) {
 }
 
 const Unique& Scaffolder::oriented_kmers(size_t contig, bool reverse) {
-    optional<Unique>& kmers = oriented_unique[contig][reverse];
+    optional<Unique>& kmers = memo.oriented_unique[contig][reverse];
     if (!kmers) {
         kmers = unique_kmers(oriented(contig, reverse));
     }
@@ -927,9 +964,11 @@ const vector<Anchor>& Scaffolder::cut_chain(const Item& item, int strand, int64_
         const string& guide = joined[strand];
         const int64_t from = left ? std::max<int64_t>(0, at - int64_t(SCAFFOLD_NEAR_FLANK)) : at;
         const int64_t to = left ? at : std::min<int64_t>(guide.size(), at + int64_t(SCAFFOLD_NEAR_FLANK));
-        vector<Anchor> anchors = best_run(chain(unique_kmers(guide.substr(from, to - from)),
-                                                oriented_kmers(item.contig, item.reverse)),
-                                          &counted);
+        auto window = memo.windows.find({strand, from, to});
+        if (window == memo.windows.end()) {
+            window = memo.windows.emplace(make_tuple(strand, from, to), unique_kmers(guide.substr(from, to - from))).first;
+        }
+        vector<Anchor> anchors = best_run(chain(window->second, oriented_kmers(item.contig, item.reverse)), &counted);
         // A chain that reaches the end of a guide window cut at the near flank.
         const int64_t kmer = SCAFFOLD_KMER;
         if (!anchors.empty()
@@ -1460,24 +1499,10 @@ ScaffoldResult Scaffolder::run() {
     std::stable_sort(order.begin(), order.end(),
                      [&](size_t a, size_t b) { return contigs[a].name < contigs[b].name; });
     // 1. Each contig's placement on each strand it may serve, on the near guide.
-    array<string, 2> near;
-    array<int64_t, 2> near_offset{0, 0};
-    for (int strand = 0; strand < 2; ++strand) {
-        if (guides[strand]) {
-            const ScaffoldGuide& guide = *guides[strand];
-            const size_t before = std::min(guide.before.size(), SCAFFOLD_NEAR_FLANK);
-            near_offset[strand] = guide.before.size() - before;
-            near[strand] = guide.before.substr(near_offset[strand]) + guide.called
-                           + guide.after.substr(0, SCAFFOLD_NEAR_FLANK);
-        }
-    }
+    const array<string, 2>& near = memo.near;
+    const array<int64_t, 2>& near_offset = memo.near_offset;
     {
-        array<Unique, 2> near_kmers;
-        for (int strand = 0; strand < 2; ++strand) {
-            if (guides[strand]) {
-                near_kmers[strand] = unique_kmers(near[strand]);
-            }
-        }
+        const array<Unique, 2>& near_kmers = memo.near_kmers;
         for (const size_t c : order) {
             // Whether the contig shares an anchor with a guide it may serve.
             bool anchored = false;
@@ -1550,16 +1575,24 @@ ScaffoldResult Scaffolder::run() {
     vector<int> strand_of(contigs.size(), 0);
     const bool free_contigs = std::ranges::any_of(on_guide, [&](size_t c) { return !contigs[c].strand; });
     if (free_contigs) {
-        array<vector<uint64_t>, 2> specific;
-        for (int strand = 0; strand < 2; ++strand) {
-            if (guides[strand]) {
-                specific[strand] = kmers_not_in(near[strand], guides[1 - strand] ? &near[1 - strand] : nullptr);
+        if (!memo.specific_made) {
+            memo.specific_made = true;
+            for (int strand = 0; strand < 2; ++strand) {
+                if (guides[strand]) {
+                    memo.specific[strand] = kmers_not_in(near[strand], guides[1 - strand] ? &near[1 - strand] : nullptr);
+                }
             }
         }
+        const array<vector<uint64_t>, 2>& specific = memo.specific;
         vector<array<int64_t, 2>> evidence(contigs.size(), {0, 0});
         for (const size_t c : on_guide) {
+            // The contig's distinct 31-mers in either orientation, found in each strand's.
+            optional<vector<uint64_t>>& codes = memo.either_orientation[c];
+            if (!codes) {
+                codes = both_orientations(contigs[c].bases);
+            }
             for (int strand = 0; strand < 2; ++strand) {
-                evidence[c][strand] = hits(contigs[c].bases, specific[strand]);
+                evidence[c][strand] = int64_t(hits_of(*codes, specific[strand]));
             }
         }
         // The guide positions each pair of contigs both anchor at.
@@ -1782,17 +1815,17 @@ struct ScaffoldTry {
  *
  * A try is better where its allele of that strand uses the contig, and it leaves fewer bases of
  * the contigs not in `flankless` out of both alleles. Return whether one was, after making it
- * `best`.
+ * `best`. The scaffolds share `memo`.
  */
 bool retry_on_each_strand(const array<optional<ScaffoldGuide>, 2>& guides,
                           const vector<ScaffoldBoundPair>& candidates,
                           const ScaffoldOptions& options, const vector<string>& flankless,
-                          size_t i, ScaffoldTry& best) {
+                          size_t i, ScaffoldTry& best, ScaffoldMemo& memo) {
     const string name = best.placed[i].name;
     for (int strand = 0; strand < 2; ++strand) {
         vector<ScaffoldContig> tried = best.placed;
         tried[i].strand = strand;
-        ScaffoldResult retry = Scaffolder(guides, tried, candidates, options).run();
+        ScaffoldResult retry = Scaffolder(guides, tried, candidates, options, memo).run();
         if (!uses_contig(retry.alleles[strand], name)) {
             continue;
         }
@@ -1811,7 +1844,9 @@ ScaffoldResult scaffold_alleles(const array<optional<ScaffoldGuide>, 2>& guides,
                                 const vector<ScaffoldContig>& contigs,
                                 const vector<ScaffoldBoundPair>& candidates,
                                 const ScaffoldOptions& options) {
-    ScaffoldResult result = Scaffolder(guides, contigs, candidates, options).run();
+    // The tries below change only which strands contigs are fixed to.
+    ScaffoldMemo memo;
+    ScaffoldResult result = Scaffolder(guides, contigs, candidates, options, memo).run();
     if (!guides[0] || !guides[1]) {
         return result;
     }
@@ -1836,7 +1871,7 @@ ScaffoldResult scaffold_alleles(const array<optional<ScaffoldGuide>, 2>& guides,
             alleles.push_back(allele ? allele->bases : string());
         }
         if (bases_not_in(contig.bases, alleles) >= SCAFFOLD_RETRY_MIN_BASES) {
-            retry_on_each_strand(guides, candidates, options, flankless, i, best);
+            retry_on_each_strand(guides, candidates, options, flankless, i, best, memo);
         }
     }
     return best.result;
