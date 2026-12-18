@@ -6,6 +6,7 @@
 #include "../contig_scaffold.hpp"
 
 #include <algorithm>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <string>
@@ -574,13 +575,10 @@ TEST_CASE("By the flank partition an overlap join does not override a contig's o
 TEST_CASE("Prefix edits are those of the whole alignment table", "[contig_scaffold]") {
     // The fewest edits of all of `x` against each prefix of `y`, by the whole table, and the
     // prefix taken: nearest `x`'s length, the shorter on a tie.
-    auto by_table = [](const string& x, const string& y, int64_t most) -> optional<pair<int64_t, int64_t>> {
-        const size_t n = x.size();
+    auto last_row = [](const string& x, const string& y) {
         vector<int64_t> row(y.size() + 1);
-        for (size_t j = 0; j <= y.size(); ++j) {
-            row[j] = int64_t(j);
-        }
-        for (size_t i = 1; i <= n; ++i) {
+        std::iota(row.begin(), row.end(), 0);
+        for (size_t i = 1; i <= x.size(); ++i) {
             vector<int64_t> next(y.size() + 1);
             next[0] = int64_t(i);
             for (size_t j = 1; j <= y.size(); ++j) {
@@ -588,6 +586,11 @@ TEST_CASE("Prefix edits are those of the whole alignment table", "[contig_scaffo
             }
             row = std::move(next);
         }
+        return row;
+    };
+    auto by_table = [&last_row](const string& x, const string& y, int64_t most) {
+        const size_t n = x.size();
+        const vector<int64_t> row = last_row(x, y);
         int64_t edits = most + 1;
         int64_t length = 0;
         for (size_t j = 0; j <= y.size(); ++j) {
@@ -597,7 +600,11 @@ TEST_CASE("Prefix edits are those of the whole alignment table", "[contig_scaffo
                 length = int64_t(j);
             }
         }
-        return edits <= most ? optional<pair<int64_t, int64_t>>(make_pair(edits, length)) : nullopt;
+        optional<pair<int64_t, int64_t>> found;
+        if (edits <= most) {
+            found = make_pair(edits, length);
+        }
+        return found;
     };
     std::mt19937 random(11);
     const string letters = "ACGTN";
@@ -615,7 +622,7 @@ TEST_CASE("Prefix edits are those of the whole alignment table", "[contig_scaffo
         if (trial % 3 == 0) {
             y = x.substr(0, x.size() / 2) + y;
         }
-        const int64_t most = int64_t(random() % (x.size() + 2));
+        const auto most = int64_t(random() % (x.size() + 2));
         REQUIRE(prefix_edits(x, y, most) == by_table(x, y, most));
     }
 }

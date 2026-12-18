@@ -270,7 +270,7 @@ optional<pair<int64_t, int64_t>> prefix_edits(const string& x, const string& y, 
     // grows by one each column, as every alignment starts at both strings' starts. Rows past `n`
     // in the last word match nothing and do not reach row `n`.
     constexpr int64_t width = 64;
-    const size_t words = size_t((n + width - 1) / width);
+    const auto words = size_t((n + width - 1) / width);
     // For each byte, the rows of `x` that hold it.
     array<vector<uint64_t>, 256> match;
     for (int64_t i = 0; i < n; ++i) {
@@ -280,7 +280,7 @@ optional<pair<int64_t, int64_t>> prefix_edits(const string& x, const string& y, 
         }
         rows[size_t(i / width)] |= uint64_t(1) << (i % width);
     }
-    vector<uint64_t> plus(words, ~uint64_t(0));
+    vector plus(words, ~uint64_t(0));
     vector<uint64_t> minus(words, 0);
     const vector<uint64_t> none(words, 0);
     const uint64_t high = uint64_t(1) << (width - 1);
@@ -305,9 +305,9 @@ optional<pair<int64_t, int64_t>> prefix_edits(const string& x, const string& y, 
             uint64_t ph = mv | ~(xh | pv);
             uint64_t mh = pv & xh;
             if (w + 1 == words) {
-                score += (ph & last) ? 1 : ((mh & last) ? -1 : 0);
+                score += int64_t((ph & last) != 0) - int64_t((mh & last) != 0);
             }
-            carry = (ph & high) ? 1 : ((mh & high) ? -1 : 0);
+            carry = int((ph & high) != 0) - int((mh & high) != 0);
             ph = (ph << 1) | in_plus;
             mh = (mh << 1) | in_minus;
             plus[w] = mh | ~(xv | ph);
@@ -474,7 +474,6 @@ struct ScaffoldMemo {
     array<int64_t, 2> near_offset{0, 0};
     array<Unique, 2> near_kmers;
     array<vector<uint64_t>, 2> specific;
-    bool specific_made = false;
     /// Each contig's bases and anchors as given and reverse complemented, and its distinct 31-mers
     /// in either orientation, made when first needed.
     vector<array<optional<string>, 2>> oriented_bases;
@@ -554,6 +553,12 @@ Scaffolder::Scaffolder(const array<optional<ScaffoldGuide>, 2>& guides, const ve
                 memo.near[strand] = guide.before.substr(memo.near_offset[strand]) + guide.called
                                     + guide.after.substr(0, SCAFFOLD_NEAR_FLANK);
                 memo.near_kmers[strand] = unique_kmers(memo.near[strand]);
+            }
+        }
+        for (int strand = 0; strand < 2; ++strand) {
+            if (guides[strand]) {
+                memo.specific[strand] = kmers_not_in(memo.near[strand],
+                                                     guides[1 - strand] ? &memo.near[1 - strand] : nullptr);
             }
         }
         memo.oriented_bases.resize(contigs.size());
@@ -972,7 +977,7 @@ const vector<Anchor>& Scaffolder::cut_chain(const Item& item, int strand, int64_
         const int64_t to = left ? at : std::min<int64_t>(guide.size(), at + int64_t(SCAFFOLD_NEAR_FLANK));
         auto window = memo.windows.find({strand, from, to});
         if (window == memo.windows.end()) {
-            window = memo.windows.emplace(make_tuple(strand, from, to), unique_kmers(guide.substr(from, to - from))).first;
+            window = memo.windows.try_emplace(make_tuple(strand, from, to), unique_kmers(guide.substr(from, to - from))).first;
         }
         vector<Anchor> anchors = best_run(chain(window->second, oriented_kmers(item.contig, item.reverse)), &counted);
         // A chain that reaches the end of a guide window cut at the near flank.
@@ -1030,7 +1035,7 @@ optional<pair<int64_t, ScaffoldJunction>> Scaffolder::item_flank_cut(const Item&
     if (found == memo.flank_cuts.end()) {
         ScaffoldCounters aligned;
         auto cut = flank_cut(anchors, oriented(item.contig, item.reverse), strand, at, left, aligned);
-        found = memo.flank_cuts.emplace(key, make_pair(cut, aligned.band)).first;
+        found = memo.flank_cuts.try_emplace(key, cut, aligned.band).first;
     }
     counts.band += found->second.second;
     return found->second.first;
@@ -1594,14 +1599,6 @@ ScaffoldResult Scaffolder::run() {
     vector<int> strand_of(contigs.size(), 0);
     const bool free_contigs = std::ranges::any_of(on_guide, [&](size_t c) { return !contigs[c].strand; });
     if (free_contigs) {
-        if (!memo.specific_made) {
-            memo.specific_made = true;
-            for (int strand = 0; strand < 2; ++strand) {
-                if (guides[strand]) {
-                    memo.specific[strand] = kmers_not_in(near[strand], guides[1 - strand] ? &near[1 - strand] : nullptr);
-                }
-            }
-        }
         const array<vector<uint64_t>, 2>& specific = memo.specific;
         vector<array<int64_t, 2>> evidence(contigs.size(), {0, 0});
         for (const size_t c : on_guide) {
