@@ -328,7 +328,8 @@ vector<int> ReadConsensusStep::strands_of(
 void ReadConsensusStep::test_strand(const Parts& parts,
                                     const vector<AlleleLikelihoodCalculator::SpanningRead>& reads,
                                     const vector<int>& strand_of, int strand,
-                                    const string& called, RunFinding& found) const {
+                                    const string& called, const string& before,
+                                    const string& after, RunFinding& found) const {
     const AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
     RunFinding::Strand& on = found.strands[strand];
     // The strand's reads. Each gains one read's say at most.
@@ -347,7 +348,7 @@ void ReadConsensusStep::test_strand(const Parts& parts,
     if (clamp * (double)on.reads < options.min_gain) {
         return;
     }
-    optional<string> consensus = read_consensus(bases, called, options.consensus);
+    optional<string> consensus = read_consensus(bases, called, options.consensus, before, after);
     if (!consensus || *consensus == called) {
         return;
     }
@@ -419,9 +420,14 @@ ReadConsensusStep::RunFinding ReadConsensusStep::examine_run(const Parts& parts,
         fetch_spanning(parts, snarls, run);
     found.fetched = true;
     const vector<int> strand_of = strands_of(parts, snarls, run, reads, crosses);
+    // Every sequence across the run passes through the two nodes it lies between.
+    const string before = parts.graph->get_sequence(
+        parts.sites->get_site_start(snarls[run.members.front()]->net));
+    const string after = parts.graph->get_sequence(
+        parts.sites->get_site_end(snarls[run.members.back()]->net));
     for (int strand = 0; strand < 2; ++strand) {
         if (crosses[strand]) {
-            test_strand(parts, reads, strand_of, strand, called[strand], found);
+            test_strand(parts, reads, strand_of, strand, called[strand], before, after, found);
         }
     }
     auto leave_alone = [&]() {

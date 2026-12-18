@@ -281,10 +281,28 @@ optional<string> keep_homopolymer_lengths(const string& sequence, const string& 
 }
 
 optional<string> read_consensus(const vector<string>& reads, const string& backbone,
-                                const ReadConsensusParams& params) {
+                                const ReadConsensusParams& params, const string& before,
+                                const string& after) {
     if (reads.size() < std::max<size_t>(params.min_reads, 1)) {
         return std::nullopt;
     }
+    // A run of one base is measured through the window's ends: with the bases beside the window,
+    // as many as the shortest run kept.
+    const string left = before.substr(before.size() - std::min(before.size(),
+                                                               params.homopolymer_min_run));
+    const string right = after.substr(0, params.homopolymer_min_run);
+    auto keep_lengths = [&](const string& sequence) -> optional<string> {
+        optional<string> kept = keep_homopolymer_lengths(left + sequence + right,
+                                                         left + backbone + right, params.aligner,
+                                                         params.homopolymer_min_run);
+        if (!kept || !kept->starts_with(left) || !kept->ends_with(right)
+            || kept->size() < left.size() + right.size()) {
+            // A gap left in the bases beside the window: the window alone is measured.
+            return keep_homopolymer_lengths(sequence, backbone, params.aligner,
+                                            params.homopolymer_min_run);
+        }
+        return kept->substr(left.size(), kept->size() - left.size() - right.size());
+    };
     vector<const string*> all;
     all.reserve(reads.size());
     for (const string& read : reads) {
@@ -303,8 +321,7 @@ optional<string> read_consensus(const vector<string>& reads, const string& backb
         if (!built || !params.keep_homopolymer_lengths) {
             return built;
         }
-        return keep_homopolymer_lengths(*built, backbone, params.aligner,
-                                        params.homopolymer_min_run);
+        return keep_lengths(*built);
     }
 
     // One round from the backbone. The backbone is the consensus where that round changes
@@ -323,8 +340,7 @@ optional<string> read_consensus(const vector<string>& reads, const string& backb
     if (within
         && (*first == backbone
             || (params.keep_homopolymer_lengths
-                && keep_homopolymer_lengths(*first, backbone, params.aligner,
-                                            params.homopolymer_min_run) == backbone))) {
+                && keep_lengths(*first) == backbone))) {
         return backbone;
     }
 
@@ -375,8 +391,7 @@ optional<string> read_consensus(const vector<string>& reads, const string& backb
         current = std::move(*next);
     }
     if (params.keep_homopolymer_lengths) {
-        return keep_homopolymer_lengths(current, backbone, params.aligner,
-                                        params.homopolymer_min_run);
+        return keep_lengths(current);
     }
     return current;
 }

@@ -78,11 +78,16 @@ struct ReadConsensusParams {
  * the reads used, `backbone` counting as one read, with what `params.keep_homopolymer_lengths`
  * undoes undone.
  *
+ * `before` and `after` are the bases every sequence across the window has just before and just
+ * after it. `params.keep_homopolymer_lengths` measures a run of one base through the window's
+ * ends with them, so a run that the window holds only part of keeps its length too.
+ *
  * @return Nothing if there are fewer than `params.min_reads` reads, or an alignment is not found
  * within the limits of `params.aligner`, or plegma gives no consensus.
  */
 optional<string> read_consensus(const vector<string>& reads, const string& backbone,
-                                const ReadConsensusParams& params = ReadConsensusParams());
+                                const ReadConsensusParams& params = ReadConsensusParams(),
+                                const string& before = "", const string& after = "");
 
 /**
  * Return one round of `read_consensus`: `backbone` with each base and each gap between bases set

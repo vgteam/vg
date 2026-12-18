@@ -145,6 +145,16 @@ TEST_CASE("A read consensus keeps the backbone's lengths of runs of one base whe
     params.homopolymer_min_run = 10;
     REQUIRE(read_consensus(reads, backbone, params) == changed);
 
+    // A run the window holds part of is measured with the bases beside the window.
+    const vector<string> shorter(6, "TTTCAG");
+    REQUIRE(read_consensus(shorter, "TTTTCAG", ReadConsensusParams()) == "TTTCAG");
+    REQUIRE(read_consensus(shorter, "TTTTCAG", ReadConsensusParams(), "GATTTTT", "") == "TTTTCAG");
+    REQUIRE(read_consensus(shorter, "TTTTCAG", ReadConsensusParams(), "GATTTT", "") == "TTTCAG");
+    // An empty window inside a run keeps it empty.
+    const vector<string> one(6, "A");
+    REQUIRE(read_consensus(one, "", ReadConsensusParams(), "CAAAAA", "AAAAG") == "");
+    REQUIRE(read_consensus(one, "", ReadConsensusParams(), "CAAAA", "AAAG") == "A");
+
     // A deleted base that is a whole run is not a change of length.
     REQUIRE(keep_homopolymer_lengths("ACTG", "ACGTG") == "ACTG");
     REQUIRE(keep_homopolymer_lengths("ACGGGTG", "ACGTG") == "ACGTG");

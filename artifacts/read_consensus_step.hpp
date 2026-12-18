@@ -305,11 +305,11 @@ private:
 
     /// Build the consensus of the reads `strand_of` puts on `strand`, with `called` as its
     /// backbone, and note in `found` whether it differs from `called` and whether it is to
-    /// become an allele.
+    /// become an allele. `before` and `after` are the bases of the nodes the run lies between.
     void test_strand(const Parts& parts,
                      const vector<AlleleLikelihoodCalculator::SpanningRead>& reads,
                      const vector<int>& strand_of, int strand, const string& called,
-                     RunFinding& found) const;
+                     const string& before, const string& after, RunFinding& found) const;
 
     /// Drop each consensus in `found` that an allele of `site` spells.
     void drop_spelled(const Parts& parts, const StagedSite& site, RunFinding& found) const;

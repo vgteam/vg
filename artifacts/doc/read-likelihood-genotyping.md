@@ -363,7 +363,8 @@ on each snarl that has a phase, at any level, and on each of its strands:
    base becomes whichever of a base or a deletion most reads have there, and an insertion is made
    where more than half the reads insert bases; the result is aligned to again until it stops
    changing. A difference that only changes the length of a run of one base is undone where the
-   run has at least nine bases in the sequence now called; a shorter run takes the reads' length.
+   run has at least nine bases in the sequence now called, counted through the ends of the window
+   into the two nodes it lies between; a shorter run takes the reads' length.
    The called sequence is the consensus where the first round changes nothing else and the
    reads are neither all longer than the called sequence nor all shorter. The strand is a
    **candidate** where the consensus differs from the called sequence.
