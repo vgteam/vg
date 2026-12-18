@@ -122,7 +122,7 @@ void SnarlDistanceIndexClusterer::fill_in_payloads(vector<vector<SeedCache>*>& a
     // Count up all the seeds to process
     size_t seed_count = 0;
     for (auto& read_seeds : all_seeds) {
-        seed_count += some_seeds.size();
+        seed_count += read_seeds.size();
     }
 
     // This maps from node to pair of (read number, seed index) for the first
