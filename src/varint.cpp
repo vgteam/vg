@@ -67,65 +67,11 @@ void varint_vector_t::add_value(size_t value) {
     return;
 }
 
-//TODO: What to do if its empty?
-std::pair<size_t, size_t> varint_vector_t::get_value_and_next_index(size_t index) const {
-#ifdef DEBUG_VARINT
-    size_t original_index = index;
-#endif
-    if (index >= data.size()) {
-        std::stringstream ss;
-        // Note that this is the address of the varint_vector_t and not its data.
-        ss << "Accessing value at " << index << " past the end of a varint vector size " << data.size() << " at " << (void*) this;
-        throw runtime_error(ss.str());
-    }
-
-    //Value to return
-    size_t value = 0;
-    //How many chunks have we seen so far
-    size_t chunk_count = 0;
-
-    //TODO: Shouldn't have to check the size of the array because the last thing should have a 0 in front of it anyway
-    while (index < (data.size()-1) && (data[index]>>USABLE_BITS) == 1) {
-#ifdef DEBUG_VARINT
-        cerr << "retrieving: " << index << ": ";
-        write_byte_as_bits_to_stderr(data[index]);
-        cerr << endl;
-#endif
-        //For each chunk, add the 7 bits from the current index to value
-        //TODO: I'd like to not have to explicitly make a new size_t but reinterpret_cast doesn't compile and it'll cut off after 32 bits otherwise
-        size_t to_add = (data[index] & MAX_VALUE);
-        value |= (to_add << (USABLE_BITS*chunk_count));
-
-        //Increment the current index and the number of things we've added
-        index++;
-        chunk_count++;
-    }
-
-    //After the loop, either the index points to the last thing or the current byte that index
-    //points to starts with a 0, indicating that it's the last chunk of the current value
-#ifdef DEBUG_VARINT
-    cerr << "retrieving: " << index << ": ";
-    write_byte_as_bits_to_stderr(data[index]);
-    cerr << endl;
-    write_byte_as_bits_to_stderr((data[index] & MAX_VALUE));
-    cerr << " " << (USABLE_BITS*chunk_count) << endl;
-#endif
-        size_t to_add = (data[index] & MAX_VALUE);
-        value |= (to_add << (USABLE_BITS*chunk_count));
-
-    index++;
-
-    //If this was the last thing in the list, then return std::numeric_limits<size_t>::max() as
-    //the next index
-    if (index == data.size()) {
-        index = std::numeric_limits<size_t>::max();
-    }
-
-#ifdef DEBUG_VARINT
-    cerr << "Found varint_vector(" << (void*)this << ")[" << original_index << "] = " << value << ", " << index << endl;
-#endif
-
-    return std::make_pair(value, index);
+void varint_vector_t::throw_past_end(size_t index) const {
+    std::stringstream ss;
+    // Note that this is the address of the varint_vector_t and not its data.
+    ss << "Accessing value at " << index << " past the end of a varint vector size " << data.size() << " at " << (void*) this;
+    throw runtime_error(ss.str());
 }
 
 void varint_vector_t::print_self() const {

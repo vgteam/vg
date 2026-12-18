@@ -29,35 +29,22 @@ vector<SnarlDistanceIndexClusterer::Cluster> SnarlDistanceIndexClusterer::cluste
     //Wrapper for single ended
 
     vector<SeedCache> seed_caches(seeds.size());
-
-    //Remember how to get the net handle from the connected component number so we don't need to look it up in the distance index
-    hash_map<size_t, net_handle_t> component_to_net_handle;
     for (size_t i = 0 ; i < seeds.size() ; i++) {
-#ifdef DEBUG_CLUSTER
-        assert (seeds[i].zipcode.byte_count() != 0) ;
-#endif
         seed_caches[i].seed = &(seeds[i]);
-        if (seeds[i].zipcode.byte_count() != 0) {
-            seed_caches[i].payload = seeds[i].zipcode.get_payload_from_zipcode(id(seeds[i].pos), distance_index, &component_to_net_handle);
-        } else {
-            throw std::runtime_error("error: snarl seed clusterer requires zipcodes in its seeds");
-        }
     }
     vector<vector<SeedCache>*> all_seed_caches = {&seed_caches};
+    fill_in_payloads(all_seed_caches);
 
     std::vector<std::vector<size_t>> all_clusters =
         std::get<0>(cluster_seeds_internal(all_seed_caches, read_distance_limit, 0))[0].all_groups();
 
+    // The clusters come ordered by their first seeds.
     std::vector<Cluster> result;
     result.reserve(all_clusters.size());
     for (auto& cluster : all_clusters) {
         result.emplace_back();
         result.back().seeds = std::move(cluster);
     }
-    //TODO: Sorting fixes determinism issues but seems unecessary
-    std::sort(result.begin(), result.end(), [&] (Cluster& cluster1, Cluster& cluster2) {
-        return cluster1.seeds.front() < cluster2.seeds.front();
-    });
 
     return result;
 };
@@ -75,43 +62,29 @@ vector<vector<SnarlDistanceIndexClusterer::Cluster>> SnarlDistanceIndexClusterer
     vector<vector<SeedCache>> all_seed_caches;
     all_seed_caches.reserve(all_seeds.size());
 
-    //Remember how to get the net handle from the connected component number so we don't need to look it up in the distance index
-    hash_map<size_t, net_handle_t> component_to_net_handle;
-
     for (size_t read_num = 0 ; read_num < all_seeds.size() ; read_num++) {
         all_seed_caches.emplace_back(all_seeds[read_num].size());
         for (size_t i = 0 ; i < all_seeds[read_num].size() ; i++) {
-#ifdef DEBUG_CLUSTER
-            //The zipcode should be filled in
-            assert(all_seeds[read_num][i].zipcode.byte_count() != 0);
-#endif
             all_seed_caches[read_num][i].seed = &(all_seeds[read_num][i]);
-            if (all_seeds[read_num][i].zipcode.byte_count() != 0) {
-                all_seed_caches[read_num][i].payload = all_seeds[read_num][i].zipcode.get_payload_from_zipcode(id(all_seeds[read_num][i].pos), distance_index, &component_to_net_handle);
-            } else {
-                throw std::runtime_error("error: snarl seed clusterer requires zipcodes in its seeds");
-            }
         }
     }
+    // TODO: Stop making extra vectors of pointers and just pass around a reference to the real storage.
     vector<vector<SeedCache>*> seed_cache_pointers;
-
     seed_cache_pointers.reserve(all_seed_caches.size());
-
     for (vector<SeedCache>& v : all_seed_caches) seed_cache_pointers.push_back(&v);
+    
+    fill_in_payloads(seed_cache_pointers);
 
     //Actually cluster the seeds
     auto union_finds = cluster_seeds_internal(seed_cache_pointers, read_distance_limit, fragment_distance_limit);
 
-    vector<structures::UnionFind>* read_union_finds = &std::get<0>(union_finds);
-    structures::UnionFind* fragment_union_find = &std::get<1>(union_finds);
+    vector<structures::FastUnionFind>* read_union_finds = &std::get<0>(union_finds);
+    structures::FastUnionFind* fragment_union_find = &std::get<1>(union_finds);
 
     std::vector<std::vector<Cluster>> result (all_seeds.size());
-    //Map the old group heads to new indices
-    size_t curr_index = 0;
-    size_t read_num_offset = 0;
-    hash_map<size_t, size_t> old_to_new_cluster_index;
-
+    size_t seed_count = 0;
     for (size_t read_num = 0 ; read_num < read_union_finds->size() ; read_num++) {
+        // The clusters come ordered by their first seeds.
         vector<vector<size_t>> read_clusters = read_union_finds->at(read_num).all_groups();
         result[read_num].reserve(read_clusters.size());
         for (vector<size_t>& cluster : read_clusters) {
@@ -119,23 +92,23 @@ vector<vector<SnarlDistanceIndexClusterer::Cluster>> SnarlDistanceIndexClusterer
             Cluster& curr = result[read_num].back();
             curr.seeds = std::move(cluster);
         }
-    //TODO: Sorting fixes determinism issues but seems unecessary
-        std::sort(result[read_num].begin(), result[read_num].end(), [&] (Cluster& cluster1, Cluster& cluster2) {
-            return cluster1.seeds.front() < cluster2.seeds.front();
-        });
+        seed_count += all_seeds[read_num].size();
     }
+    //Number the fragment clusters in the order their read clusters come in.
+    //For each head in fragment_union_find, this holds the number of its
+    //fragment cluster, or max() if it has none yet.
+    vector<size_t> fragment_cluster_numbers (seed_count, std::numeric_limits<size_t>::max());
+    size_t curr_index = 0;
+    size_t read_num_offset = 0;
     for (size_t read_num = 0 ; read_num < result.size() ; read_num++) {
         for (Cluster& cluster : result[read_num]) {
             size_t fragment_index = read_num_offset + cluster.seeds[0];
             size_t fragment_cluster_head = fragment_union_find->find_group(fragment_index);
-            if (old_to_new_cluster_index.count(fragment_cluster_head) == 0) {
-                old_to_new_cluster_index.emplace(fragment_cluster_head, curr_index);
-                fragment_cluster_head = curr_index;
+            if (fragment_cluster_numbers[fragment_cluster_head] == std::numeric_limits<size_t>::max()) {
+                fragment_cluster_numbers[fragment_cluster_head] = curr_index;
                 curr_index++;
-            } else {
-                fragment_cluster_head = old_to_new_cluster_index[fragment_cluster_head];
             }
-            cluster.fragment = fragment_cluster_head;
+            cluster.fragment = fragment_cluster_numbers[fragment_cluster_head];
         }
         read_num_offset += all_seeds[read_num].size();
     }
@@ -145,7 +118,52 @@ vector<vector<SnarlDistanceIndexClusterer::Cluster>> SnarlDistanceIndexClusterer
 }
 
 
-tuple<vector<structures::UnionFind>, structures::UnionFind> SnarlDistanceIndexClusterer::cluster_seeds_internal (
+void SnarlDistanceIndexClusterer::fill_in_payloads(vector<vector<SeedCache>*>& all_seeds) const {
+    // Count up all the seeds to process
+    size_t seed_count = 0;
+    for (auto& read_seeds : all_seeds) {
+        seed_count += read_seeds.size();
+    }
+
+    // This maps from node to pair of (read number, seed index) for the first
+    // seed on that node.
+    //
+    // We can use this to copy the payload information when there are multiple
+    // seeds on a node, instead of rebuilding it. (Note that the zipcodes for
+    // different seeds on the same node are always identical.)
+    hash_map<nid_t, pair<size_t, size_t>> first_seeds;
+    first_seeds.reserve(seed_count);
+
+    // Net handle cache to accelerate payload packing
+    hash_map<size_t, net_handle_t> component_to_net_handle;
+
+    for (size_t read_num = 0 ; read_num < all_seeds.size() ; read_num++) {
+        for (size_t i = 0 ; i < all_seeds[read_num]->size() ; i++) {
+            // Fill in the payload for each SeedCache.
+            SeedCache& seed_cache = all_seeds[read_num]->at(i);
+            const Seed& seed = *seed_cache.seed;
+            if (seed.zipcode.byte_count() == 0) {
+                throw std::runtime_error("error: snarl seed clusterer requires zipcodes in its seeds");
+            }
+            nid_t node = id(seed.pos);
+            // TODO: We should benchmark find/emplace_hint (which avoids a pair
+            // construction for the value but requires making an end iterator)
+            // against normal emplace() and checking the returned bool.
+            auto entry_and_added = first_seeds.emplace(node, make_pair(read_num, i));
+            if (entry_and_added.second) {
+                // This is the first seed on its node (and we just recorded that).
+                seed_cache.payload = seed.zipcode.get_payload_from_zipcode(node, distance_index, &component_to_net_handle);
+            } else {
+                // We already did a seed on this node, so we have the payload
+                // for the node's zipcode already packed.
+                const pair<size_t, size_t>& first_seed = entry_and_added.first->second
+                seed_cache.payload = all_seeds[first_seed.first]->at(first_seed.second).payload;
+            }
+        }
+    }
+}
+
+tuple<vector<structures::FastUnionFind>, structures::FastUnionFind> SnarlDistanceIndexClusterer::cluster_seeds_internal (
               vector<vector<SeedCache>*>& all_seeds, 
               size_t read_distance_limit, size_t fragment_distance_limit) const {
     /* Given a vector of seeds and a limit, find a clustering of seeds where
@@ -428,11 +446,12 @@ cerr << "Add all seeds to nodes: " << endl;
 
 
                 new_parent = false;
-                if (clustering_problem.net_handle_to_node_problem_index.count(seed.payload.parent_handle) == 0) {
+                auto parent_index = clustering_problem.net_handle_to_node_problem_index.find(seed.payload.parent_handle);
+                if (parent_index == clustering_problem.net_handle_to_node_problem_index.end()) {
                     //If we haven't seen the parent chain before, make a new SnarlTreeNodeProblem for it
                     new_parent = true;
+                    parent_index = clustering_problem.net_handle_to_node_problem_index.emplace(seed.payload.parent_handle, clustering_problem.all_node_problems.size()).first;
                     if (seed.payload.is_trivial_chain ) {
-                        clustering_problem.net_handle_to_node_problem_index.emplace(seed.payload.parent_handle, clustering_problem.all_node_problems.size());
                         clustering_problem.all_node_problems.emplace_back(seed.payload.parent_handle, clustering_problem.all_seeds->size(),
                                                      clustering_problem.seed_count_prefix_sum.back(),
                                                      false, seed.payload.node_length, std::numeric_limits<size_t>::max(), std::numeric_limits<size_t>::max(),
@@ -440,7 +459,6 @@ cerr << "Add all seeds to nodes: " << endl;
                         clustering_problem.all_node_problems.back().is_trivial_chain = true;
                     } else {
                         //The parent is an actual chain
-                        clustering_problem.net_handle_to_node_problem_index.emplace(seed.payload.parent_handle, clustering_problem.all_node_problems.size());
                         clustering_problem.all_node_problems.emplace_back(seed.payload.parent_handle, clustering_problem.all_seeds->size(),
                                                               clustering_problem.seed_count_prefix_sum.back(), distance_index,
                                                               &seed, seed.seed->zipcode.max_depth() - 1);
@@ -469,7 +487,7 @@ cerr << "Add all seeds to nodes: " << endl;
                                                                            : seed.payload.node_length- get_offset(pos);
 
                 //Add this seed to its parent cluster
-                SnarlTreeNodeProblem& parent_problem = clustering_problem.all_node_problems.at(clustering_problem.net_handle_to_node_problem_index.at(seed.payload.parent_handle));
+                SnarlTreeNodeProblem& parent_problem = clustering_problem.all_node_problems.at(parent_index->second);
                 parent_problem.children.emplace_back();
                 parent_problem.children.back().net_handle = seed.payload.node_handle;
                 parent_problem.children.back().seed_indices = {read_num, i};
@@ -534,10 +552,11 @@ cerr << "Add all seeds to nodes: " << endl;
 
                 //Create a new SnarlTreeNodeProblem for this node
                 bool new_node = false;
-                if (clustering_problem.net_handle_to_node_problem_index.count(seed.payload.node_handle) == 0) {
+                auto node_index = clustering_problem.net_handle_to_node_problem_index.find(seed.payload.node_handle);
+                if (node_index == clustering_problem.net_handle_to_node_problem_index.end()) {
                     new_node = true;
-                    clustering_problem.net_handle_to_node_problem_index.emplace(seed.payload.node_handle, 
-                                                                                clustering_problem.all_node_problems.size());
+                    node_index = clustering_problem.net_handle_to_node_problem_index.emplace(seed.payload.node_handle, 
+                                                                                clustering_problem.all_node_problems.size()).first;
                     clustering_problem.all_node_problems.emplace_back(seed.payload.node_handle, clustering_problem.all_seeds->size(),
                                              clustering_problem.seed_count_prefix_sum.back(),
                                              false, seed.payload.node_length, std::numeric_limits<size_t>::max(),
@@ -552,7 +571,7 @@ cerr << "Add all seeds to nodes: " << endl;
                 seed.distance_left = seed.payload.is_reversed != is_rev(pos) ? seed.payload.node_length- get_offset(pos) : get_offset(pos) + 1;
                 seed.distance_right = seed.payload.is_reversed != is_rev(pos) ? get_offset(pos) + 1 : seed.payload.node_length- get_offset(pos);
 
-                SnarlTreeNodeProblem& node_problem = clustering_problem.all_node_problems.at(clustering_problem.net_handle_to_node_problem_index.at(seed.payload.node_handle));
+                SnarlTreeNodeProblem& node_problem = clustering_problem.all_node_problems.at(node_index->second);
 
                 node_problem.children.emplace_back();
                 node_problem.children.back().net_handle = seed.payload.node_handle;
