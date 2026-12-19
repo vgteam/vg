@@ -195,6 +195,7 @@ struct CallOptions {
     double linkage_scale = 10000.0;
     double linkage_freq_prior = 5.0;
     double linkage_mutation = LinkageModel::Params().mutation;
+    size_t linkage_haplotypes = LinkageModel::Params().haplotypes;
     double hp_prior = 0.0;
     int hp_prior_run = 11;
     bool flat_mixture = false;
@@ -476,6 +477,9 @@ void help_call(char** argv) {
          << "                            haplotype it copies, so that an allele no haplotype" << endl
          << "                            carries is a mutation on one ["
          << LinkageModel::Params().mutation << "]" << endl
+         << "      --linkage-haps N      panel haplotypes the linkage model keeps at each" << endl
+         << "                            site; 0 keeps all [" << LinkageModel::Params().haplotypes
+         << "]" << endl
          << "      --hp-prior F          exponent used instead of --linkage-prior where an" << endl
          << "                            allele differs from the reference only in the" << endl
          << "                            length of a homopolymer run; 0 disables it [0]" << endl
@@ -811,6 +815,7 @@ constexpr int OPT_GRAPH_OUT_SPLIT = 1136;
 constexpr int OPT_GRAPH_OUT_UNCOMPRESSED = 1137;
 constexpr int OPT_CHECK_OUTPUT = 1138;
 constexpr int OPT_DIST_NAME = 1151;
+constexpr int OPT_LINKAGE_HAPLOTYPES = 1152;
 
 /// Return the long options of vg call, grouped by the subsystem they configure, by its name.
 /// Every subsystem with a switch is part of the read-likelihood genotyper.
@@ -902,6 +907,7 @@ static map<string, OptionGroup> call_option_groups() {
             {"linkage-scale", required_argument, nullptr, OPT_LINKAGE_SCALE},
             {"linkage-prior", required_argument, nullptr, OPT_LINKAGE_FREQ_PRIOR},
             {"linkage-mutation", required_argument, nullptr, OPT_LINKAGE_MUTATION},
+            {"linkage-haps", required_argument, nullptr, OPT_LINKAGE_HAPLOTYPES},
             {"off-panel", no_argument, nullptr, OPT_OFF_PANEL},
             {"no-off-panel", no_argument, nullptr, OPT_NO_OFF_PANEL},
             {"hp-prior", required_argument, nullptr, OPT_HP_PRIOR},
@@ -1425,6 +1431,9 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_LINKAGE_MUTATION:
         opts.linkage_mutation = parse<double>(optarg);
+        break;
+    case OPT_LINKAGE_HAPLOTYPES:
+        opts.linkage_haplotypes = parse<size_t>(optarg);
         break;
     case OPT_HP_PRIOR:
         opts.hp_prior = parse<double>(optarg);
@@ -2879,6 +2888,7 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
             linkage_params.scale = opts.linkage_scale;
             linkage_params.freq_prior = opts.linkage_freq_prior;
             linkage_params.mutation = opts.linkage_mutation;
+            linkage_params.haplotypes = opts.linkage_haplotypes;
             linkage_params.hp_prior = opts.hp_prior;
             linkage_params.hp_prior_run = (size_t)opts.hp_prior_run;
             collector.reset(new LinkageCollector(linkage_params, hap_index.size()));

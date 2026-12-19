@@ -2,7 +2,6 @@
 #include "../src/log.hpp"
 
 #include <map>
-#include <mutex>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -10,7 +9,6 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
-#include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <numeric>
@@ -558,7 +556,7 @@ public:
     }
 
     /// Add the mass alpha * beta of the ordered pairs of the haplotypes in `active` only, at
-    /// i * k + j for k active haplotypes (VG_LINK_TOPK).
+    /// i * k + j for k active haplotypes.
     ///
     /// The frequency prior's multiplicity is then set as the full model would count it, from the
     /// carriers over the whole panel, rather than from the active pairs alone: the full model
@@ -750,21 +748,38 @@ static vector<double> pair_backward_step(const LinkageModel& model,
     return next;
 }
 
-//------------------------------------------------------------------------------
-// The pruned pair model (VG_LINK_TOPK=k)
-//
-// At each site only the k haplotypes most likely on a single strand, plus any a pin names, enter
-// the pair model, so a site costs O(m + k^2) rather than O(m^2). The pair transition keeps its
-// factorised form over the active pairs; mass that would move to an inactive haplotype is dropped.
-
-/// Return k from VG_LINK_TOPK, or 0 when it is unset.
+/// Make every state of a site's emission impossible except `state`.
 ///
-/// Read on every window rather than once, which costs nothing beside a window's decode and lets a
-/// test switch it.
-static size_t link_topk() {
-    const char* v = getenv("VG_LINK_TOPK");
-    return v == nullptr ? (size_t)0 : (size_t)strtoull(v, nullptr, 10);
+/// Where `state` is out of range, or is itself impossible, the emission is left alone, since
+/// pinning it would leave the site with no state to be in.
+static void pin_to_state(vector<double>& emission, size_t state) {
+    const double keep = state < emission.size() ? emission[state] : 0.0;
+    if (keep > 0.0) {
+        const size_t states = emission.size();
+        emission.assign(states, 0.0);
+        emission[state] = keep;
+    }
 }
+
+/// Return the frequency-prior exponent of a diploid site on `n_hap` haplotypes.
+///
+/// A site's own exponent is bounded so that mass * multiplicity^(f - 1), with mass <= 1 and
+/// multiplicity <= n_hap^2, stays under e^690 and sums over genotypes cannot overflow. That bound
+/// is f 122 on 18 haplotypes, and 60 on about 400.
+static double diploid_freq_prior(const LinkageModel::Site& site, size_t n_hap,
+                                 const LinkageModel::Params& params) {
+    return site.freq_prior >= 0.0
+               ? std::min(site.freq_prior,
+                          1.0 + 690.0 / std::log(std::max(4.0, (double)n_hap * (double)n_hap)))
+               : params.freq_prior;
+}
+
+//------------------------------------------------------------------------------
+// The pruned pair model
+//
+// At each site only the k haplotypes most likely on a single strand (`Params::haplotypes`), plus
+// a carrier of each plausible allele and any haplotype a pin names, enter the pair model, so a site costs O(m + k^2) rather than O(m^2). The pair transition keeps its
+// factorised form over the active pairs; mass that would move to an inactive haplotype is dropped.
 
 /// A site's emission by pair of strand classes, at cx * (n + 1) + cy, with class 0 for a haplotype
 /// that does not pass through the site and x + 1 for allele x. Matches `build_emission`, or
@@ -1151,8 +1166,7 @@ static void pruned_window_posteriors(const LinkageModel& model,
                                      const vector<LinkageModel::Site>& sites, size_t from,
                                      size_t to, size_t m, size_t k,
                                      vector<vector<double>>& out, const vector<double>* alpha_in,
-                                     const vector<double>* beta_in, size_t out_base,
-                                     PrunedWindow* keep = nullptr) {
+                                     const vector<double>* beta_in, size_t out_base) {
     const size_t n = to - from;
     PrunedWindow w;
     w.table.resize(n);
@@ -1216,11 +1230,7 @@ static void pruned_window_posteriors(const LinkageModel& model,
     }
     for (size_t t = n; t-- > 0;) {
         const LinkageModel::Site& site = sites[from + t];
-        const double freq_prior =
-            site.freq_prior >= 0.0
-                ? std::min(site.freq_prior,
-                           1.0 + 690.0 / std::log(std::max(4.0, (double)m * (double)m)))
-                : params.freq_prior;
+        const double freq_prior = diploid_freq_prior(site, m, params);
         DiploidSiteMass mass(site, w.per_genotype[t], m, params.mutation, params.escape);
         mass.add_active_states(w.active[t], alpha[t], beta);
         mass.posterior(freq_prior, out[from + t - out_base]);
@@ -1239,9 +1249,6 @@ static void pruned_window_posteriors(const LinkageModel& model,
                           rho_a / (double)m, rho_b / (double)m, where, prev);
         rescale(prev);
         beta = std::move(prev);
-    }
-    if (keep != nullptr) {
-        *keep = std::move(w);
     }
 }
 
@@ -1438,11 +1445,7 @@ static void pruned_window_phasing(const LinkageModel& model, const LinkageModel:
             }
             unmark(act, where);
         }
-        const double keep = state < q * q ? w.emission[t][state] : 0.0;
-        if (keep > 0.0) {
-            w.emission[t].assign(q * q, 0.0);
-            w.emission[t][state] = keep;
-        }
+        pin_to_state(w.emission[t], state);
     };
     for (size_t t = 0; t < n; ++t) {
         if (pinned[t].first < m) {
@@ -1453,183 +1456,6 @@ static void pruned_window_phasing(const LinkageModel& model, const LinkageModel:
         pin_site(pin_index - from, pin.first, pin.second);
     }
     out = pruned_viterbi(model, sites, from, w, m);
-}
-
-//------------------------------------------------------------------------------
-// Audit of the pruned model against the full one (VG_LINK_TOPK_AUDIT=1)
-
-/// Return whether VG_LINK_TOPK_AUDIT=1 asks for the audit.
-static bool link_topk_audit_enabled() {
-    const char* v = getenv("VG_LINK_TOPK_AUDIT");
-    return v != nullptr && string(v) == "1";
-}
-
-/// Audit totals, over the audited windows of the whole run.
-struct LinkTopkAudit {
-    std::mutex lock;
-    size_t windows = 0;
-    size_t sites = 0;
-    size_t differ = 0;
-    size_t coverage = 0;
-    size_t continuity = 0;
-    size_t neither = 0;
-    /// Per site and strand, the haplotypes needed to hold 99% of the full posterior.
-    vector<uint32_t> need99;
-};
-
-static LinkTopkAudit& link_topk_audit() {
-    static LinkTopkAudit audit;
-    return audit;
-}
-
-string link_topk_audit_summary() {
-    LinkTopkAudit& a = link_topk_audit();
-    std::lock_guard<std::mutex> guard(a.lock);
-    if (a.windows == 0) {
-        return "";
-    }
-    vector<uint32_t> v = a.need99;
-    std::sort(v.begin(), v.end());
-    const auto q = [&](double f) { return v.empty() ? 0u : v[(size_t)(f * (double)(v.size() - 1))]; };
-    return "[vg call] topk audit: windows " + to_string(a.windows) + " sites " + to_string(a.sites)
-           + " best-genotype differs " + to_string(a.differ) + " (a coverage "
-           + to_string(a.coverage) + ", b continuity " + to_string(a.continuity)
-           + ", c neither " + to_string(a.neither) + "); haplotypes per strand for 99% mass: median "
-           + to_string(q(0.5)) + " p95 " + to_string(q(0.95)) + " max " + to_string(q(1.0));
-}
-
-static vector<LinkageModel::Phase> pair_viterbi(const LinkageModel& model,
-                                                const vector<LinkageModel::Site>& sites,
-                                                size_t from,
-                                                const vector<vector<double>>& emissions, size_t m);
-
-/// Return the number of entries of `mass`, largest first, that hold 99% of its sum.
-static uint32_t count_for_99(vector<double> mass) {
-    double total = 0.0;
-    for (double x : mass) {
-        total += x;
-    }
-    std::sort(mass.begin(), mass.end(), std::greater<double>());
-    double run = 0.0;
-    uint32_t c = 0;
-    for (double x : mass) {
-        if (run >= 0.99 * total) {
-            break;
-        }
-        run += x;
-        ++c;
-    }
-    return c;
-}
-
-/// Decode one window with the full and the pruned model, and classify the sites where their best
-/// genotypes differ.
-static void audit_pruned_window(const LinkageModel& model, const LinkageModel::Params& params,
-                                const vector<LinkageModel::Site>& sites, size_t from, size_t to,
-                                size_t m, size_t k, const vector<double>* alpha_in,
-                                const vector<double>* beta_in) {
-    const size_t n = to - from;
-    vector<vector<double>> emissions(n);
-    vector<vector<double>> per_genotype(n);
-    for (size_t t = 0; t < n; ++t) {
-        build_emission(sites[from + t], m, params.escape, params.mutation, emissions[t],
-                       per_genotype[t]);
-    }
-    const vector<vector<double>> alpha = pair_forward(model, sites, from, emissions, m, alpha_in);
-    vector<vector<double>> full(n);
-    vector<uint32_t> need;
-    vector beta(m * m, 1.0);
-    if (beta_in != nullptr && beta_in->size() == m * m) {
-        beta = *beta_in;
-    }
-    for (size_t t = n; t-- > 0;) {
-        const LinkageModel::Site& site = sites[from + t];
-        const double freq_prior =
-            site.freq_prior >= 0.0
-                ? std::min(site.freq_prior,
-                           1.0 + 690.0 / std::log(std::max(4.0, (double)m * (double)m)))
-                : params.freq_prior;
-        DiploidSiteMass mass(site, per_genotype[t], m, params.mutation, params.escape);
-        mass.add_states(alpha[t], beta);
-        mass.posterior(freq_prior, full[t]);
-        vector<double> ma(m, 0.0);
-        vector<double> mb(m, 0.0);
-        for (size_t a = 0; a < m; ++a) {
-            for (size_t b = 0; b < m; ++b) {
-                const double g = alpha[t][a * m + b] * beta[a * m + b];
-                ma[a] += g;
-                mb[b] += g;
-            }
-        }
-        need.push_back(count_for_99(ma));
-        need.push_back(count_for_99(mb));
-        if (t == 0) {
-            break;
-        }
-        beta = pair_backward_step(model, sites, from + t, beta, emissions[t], m);
-    }
-    const vector<LinkageModel::Phase> path = pair_viterbi(model, sites, from, emissions, m);
-
-    vector<vector<double>> pruned(n);
-    PrunedWindow w;
-    pruned_window_posteriors(model, params, sites, from, to, m, k, pruned, alpha_in, beta_in, from,
-                             &w);
-
-    size_t differ = 0;
-    size_t coverage = 0;
-    size_t continuity = 0;
-    size_t neither = 0;
-    auto active = [&](size_t t, size_t h) {
-        return h < m && std::binary_search(w.active[t].begin(), w.active[t].end(), (uint32_t)h);
-    };
-    for (size_t t = 0; t < n; ++t) {
-        if (full[t].empty() || pruned[t].empty()) {
-            continue;
-        }
-        const size_t fb = (size_t)(std::max_element(full[t].begin(), full[t].end()) - full[t].begin());
-        const size_t pb =
-            (size_t)(std::max_element(pruned[t].begin(), pruned[t].end()) - pruned[t].begin());
-        if (fb == pb) {
-            continue;
-        }
-        ++differ;
-        const LinkageModel::Site& site = sites[from + t];
-        size_t x = 0;
-        size_t y = 0;
-        genotype_alleles(fb, x, y);
-        auto carried = [&](size_t allele) {
-            for (uint32_t h : w.active[t]) {
-                if (allele_at(site, h, m) == (int)allele) {
-                    return true;
-                }
-            }
-            return false;
-        };
-        if (!carried(x) || !carried(y)) {
-            ++coverage;
-            continue;
-        }
-        bool broken = false;
-        for (size_t h : {path[t].first, path[t].second}) {
-            if (!active(t, h) || (t > 0 && !active(t - 1, h))) {
-                broken = true;
-            }
-        }
-        if (broken) {
-            ++continuity;
-        } else {
-            ++neither;
-        }
-    }
-    LinkTopkAudit& a = link_topk_audit();
-    std::lock_guard<std::mutex> guard(a.lock);
-    a.windows += 1;
-    a.sites += n;
-    a.differ += differ;
-    a.coverage += coverage;
-    a.continuity += continuity;
-    a.neither += neither;
-    a.need99.insert(a.need99.end(), need.begin(), need.end());
 }
 
 void LinkageModel::window_posteriors(const vector<Site>& sites, size_t from, size_t to,
@@ -1643,10 +1469,7 @@ void LinkageModel::window_posteriors(const vector<Site>& sites, size_t from, siz
     }
     const size_t n_hap = panel_width(sites, from, to);
     const size_t m = n_hap;
-    if (const size_t k = link_topk(); k > 0 && k < m) {
-        if (link_topk_audit_enabled() && (from / max<size_t>(params.window, 1)) % 10 == 0) {
-            audit_pruned_window(*this, params, sites, from, to, m, k, alpha_in, beta_in);
-        }
+    if (const size_t k = params.haplotypes; k > 0 && k < m) {
         pruned_window_posteriors(*this, params, sites, from, to, m, k, out, alpha_in, beta_in,
                                  out_base);
         return;
@@ -1668,14 +1491,7 @@ void LinkageModel::window_posteriors(const vector<Site>& sites, size_t from, siz
     }
     for (size_t t = n; t-- > 0;) {
         const Site& site = sites[from + t];
-        // A site's own exponent is bounded so that mass * multiplicity^(f - 1), with mass <= 1 and
-        // multiplicity <= n_hap^2, stays under e^690 and sums over genotypes cannot overflow.
-        // That bound is f 122 on 18 haplotypes, and 60 on about 400.
-        const double freq_prior =
-            site.freq_prior >= 0.0
-                ? std::min(site.freq_prior,
-                           1.0 + 690.0 / std::log(std::max(4.0, (double)n_hap * (double)n_hap)))
-                : params.freq_prior;
+        const double freq_prior = diploid_freq_prior(site, n_hap, params);
         DiploidSiteMass mass(site, per_genotype[t], n_hap, params.mutation, params.escape);
         mass.add_states(alpha[t], beta);
         mass.posterior(freq_prior, out[from + t - out_base]);
@@ -1807,19 +1623,6 @@ vector<LinkageModel::Phase> LinkageModel::phasing(const vector<Site>& sites,
                       window_phasing(sites, lo, hi, constraint, pin_index, pin, local);
                   });
     return out;
-}
-
-/// Make every state of a site's emission impossible except `state`.
-///
-/// Where `state` is out of range, or is itself impossible, the emission is left alone, since
-/// pinning it would leave the site with no state to be in.
-static void pin_to_state(vector<double>& emission, size_t state) {
-    const double keep = state < emission.size() ? emission[state] : 0.0;
-    if (keep > 0.0) {
-        const size_t states = emission.size();
-        emission.assign(states, 0.0);
-        emission[state] = keep;
-    }
 }
 
 /// Replace a diploid site's emission over ordered pairs with the probability that each pair
@@ -1972,7 +1775,7 @@ void LinkageModel::window_phasing(const vector<Site>& sites, size_t from, size_t
                             + to_string(MAX_PAIR_PANEL) + " haplotypes, but the panel has "
                             + to_string(m));
     }
-    if (const size_t k = link_topk(); k > 0 && k < m) {
+    if (const size_t k = params.haplotypes; k > 0 && k < m) {
         pruned_window_phasing(*this, params, counter_set, sites, from, to, m, k, constraint,
                               pin_index, pin, out);
         return;

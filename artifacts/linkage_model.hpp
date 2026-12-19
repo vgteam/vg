@@ -135,6 +135,12 @@ public:
         size_t window = 2000;
         /// Sites added to each end of a window, whose posteriors are discarded.
         size_t margin = 250;
+
+        /// Panel haplotypes a diploid site keeps in the pair model, or 0 for all of them.
+        ///
+        /// A site keeps the haplotypes most likely on either strand, plus a carrier of each allele
+        /// its reads could call, and its pair states are the ordered pairs of those.
+        size_t haplotypes = 40;
     };
 
     /// One site's input to the model.
@@ -1198,9 +1204,6 @@ private:
     /// Serialises the methods that may run on several threads at once. See `entries`.
     mutable std::mutex mutex;
 };
-
-/// Return the VG_LINK_TOPK_AUDIT totals as one stderr line, or empty when nothing was audited.
-string link_topk_audit_summary();
 
 }
 

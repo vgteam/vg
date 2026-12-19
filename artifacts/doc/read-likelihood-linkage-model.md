@@ -249,6 +249,26 @@ parent was not phased (see [Linkage chains](#linkage-chains)). Every later windo
 uniform distribution. A linkage chain at ploidy 2 that starts from its parent's panel haplotypes
 is decoded as one window, whatever its length.
 
+## Kept haplotypes
+
+At ploidy 2 each site keeps at most $k$ panel haplotypes, `--linkage-haps` (40 by default; 0
+keeps all $K$), and its states are the ordered pairs of its kept haplotypes, so a site costs
+$O(K + k^2)$ rather than $O(K^2)$. With $k \geq K$ every haplotype is kept and the model is as
+described above. A site keeps:
+
+- the haplotypes ranked highest, taken from the two strands in turn, by three single-strand
+  forward–backward passes over the window: each strand alone against the panel's allele
+  frequencies, then the second strand given that the first copies the first pass's most likely
+  haplotype, then the first strand given the second's posterior alleles;
+- the haplotype ranked highest among the carriers of each allele of a genotype whose
+  log-likelihood is within 6.9 of the site's best, at most 8 alleles, taken from the most likely
+  genotype down;
+- the haplotypes of the states a window starts or ends from, and of any pin.
+
+A transition keeps the form of [Transitions](#transitions) over the kept pairs of two consecutive
+sites, and drops the probability of moving to a haplotype the next site does not keep. A genotype's
+allele-frequency prior still counts the ordered pairs of the whole panel that spell it.
+
 ## Linkage chains
 
 The model runs on each linkage chain separately, one level of nested sites at a time, parents

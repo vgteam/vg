@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <stdexcept>
 #include <vector>
 
@@ -1080,7 +1079,14 @@ TEST_CASE("The pruned pair model matches the full model where it keeps the true 
     LinkageModel::Params p;
     p.freq_prior = 0.0;
     p.weight = 2.0;
+    p.haplotypes = 0;
     LinkageModel model(p);
+    // The same model, keeping k haplotypes per site.
+    auto keeping = [&](size_t k) {
+        LinkageModel::Params pk = p;
+        pk.haplotypes = k;
+        return LinkageModel(pk);
+    };
     const size_t m = 12;
     vector<LinkageModel::Site> sites;
     uint32_t state = 12345;
@@ -1094,15 +1100,13 @@ TEST_CASE("The pruned pair model matches the full model where it keeps the true 
         sites.push_back(biallelic(1000 + i * 100, g == 0 ? 0.0 : -15.0, g == 1 ? 0.0 : -15.0,
                                   g == 2 ? 0.0 : -15.0, haps));
     }
-    unsetenv("VG_LINK_TOPK");
     const auto full_phase = model.phasing(sites, unconstrained(sites.size()));
     const auto full_post = model.posteriors(sites);
 
     SECTION("k at least the panel width is the full model") {
-        setenv("VG_LINK_TOPK", "12", 1);
-        const auto ph = model.phasing(sites, unconstrained(sites.size()));
-        const auto post = model.posteriors(sites);
-        unsetenv("VG_LINK_TOPK");
+        const LinkageModel pruned = keeping(12);
+        const auto ph = pruned.phasing(sites, unconstrained(sites.size()));
+        const auto post = pruned.posteriors(sites);
         for (size_t t = 0; t < sites.size(); ++t) {
             REQUIRE(ph[t].first == full_phase[t].first);
             REQUIRE(ph[t].second == full_phase[t].second);
@@ -1110,10 +1114,9 @@ TEST_CASE("The pruned pair model matches the full model where it keeps the true 
         }
     }
     SECTION("a pruned panel returns the full model's phasing and calls") {
-        setenv("VG_LINK_TOPK", "4", 1);
-        const auto ph = model.phasing(sites, unconstrained(sites.size()));
-        const auto post = model.posteriors(sites);
-        unsetenv("VG_LINK_TOPK");
+        const LinkageModel pruned = keeping(4);
+        const auto ph = pruned.phasing(sites, unconstrained(sites.size()));
+        const auto post = pruned.posteriors(sites);
         for (size_t t = 0; t < sites.size(); ++t) {
             REQUIRE(ph[t].first == full_phase[t].first);
             REQUIRE(ph[t].second == full_phase[t].second);
@@ -1131,7 +1134,10 @@ TEST_CASE("The pruned pair model keeps a carrier of every plausible allele", "[l
     // With one active haplotype by ranking, the other allele's only carrier must still be added.
     LinkageModel::Params p;
     p.freq_prior = 0.0;
+    p.haplotypes = 0;
     LinkageModel model(p);
+    p.haplotypes = 1;
+    LinkageModel pruned_model(p);
     LinkageModel::Site site;
     site.position = 1000;
     site.num_alleles = 3;
@@ -1139,12 +1145,9 @@ TEST_CASE("The pruned pair model keeps a carrier of every plausible allele", "[l
     site.genotype_ln_likelihood = {-30.0, -20.0, -20.0, -20.0, 0.0, -20.0};
     site.haplotype_allele = {0, 0, 0, 0, 0, 0, 1, 2};
     vector<LinkageModel::Site> sites{site};
-    unsetenv("VG_LINK_TOPK");
     const auto full = model.posteriors(sites);
-    setenv("VG_LINK_TOPK", "1", 1);
-    const auto pruned = model.posteriors(sites);
-    const auto ph = model.phasing(sites, {LinkageModel::genotype_index(1, 2)});
-    unsetenv("VG_LINK_TOPK");
+    const auto pruned = pruned_model.posteriors(sites);
+    const auto ph = pruned_model.phasing(sites, {LinkageModel::genotype_index(1, 2)});
     REQUIRE(best_genotype(full[0]) == LinkageModel::genotype_index(1, 2));
     REQUIRE(best_genotype(pruned[0]) == LinkageModel::genotype_index(1, 2));
     REQUIRE(std::min(ph[0].first, ph[0].second) == 6);

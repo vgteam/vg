@@ -1,5 +1,4 @@
 #include <atomic>
-#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <limits>
@@ -1640,17 +1639,7 @@ void MultiPassCaller::report_linkage_pass(const GenotypeLinker::PassCounts& coun
 }
 
 void MultiPassCaller::run_linkage_pass() {
-    const auto started = std::chrono::steady_clock::now();
     const GenotypeLinker::PassCounts counts = linker.link(staged_sites, phase_table, emit_phasing);
-    if (stage_times_enabled()) {
-        const double linkage =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        cerr << "[vg call] stage times: linkage " << linkage << " s wall, panel lookup "
-             << panel_lookup_seconds() << " s summed over threads" << endl;
-    }
-    if (const string audit = link_topk_audit_summary(); !audit.empty()) {
-        cerr << audit << endl;
-    }
     if (show_progress) {
         report_linkage_pass(counts);
     }

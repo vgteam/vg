@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 252
+plan tests 255
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -249,6 +249,15 @@ vg call x.gbz --read-likelihood --gam sim.gam -z --linkage-weight 0 2>/dev/null 
 grep -v "^#" callrl_nopack_z.vcf > rl_link_default.vcf
 diff -q rl_link_default.vcf rl_link_off.vcf > /dev/null
 is "$?" "1" "the default --linkage-weight changes calls that --linkage-weight 0 leaves alone"
+# Keeping every haplotype is the default where the panel is narrower than --linkage-haps.
+vg call x.gbz --read-likelihood --gam sim.gam -z --linkage-haps 0 2>/dev/null | grep -v "^#" > rl_keep_all.vcf
+is "$(/usr/bin/cmp rl_link_default.vcf rl_keep_all.vcf && echo same)" "same" \
+   "--linkage-haps 0 keeps the whole panel, as the default does on a narrow one"
+vg call x.gbz --read-likelihood --gam sim.gam -z --linkage-haps 2 2>/dev/null | grep -v "^#" > rl_keep_2.vcf
+is "$(test -s rl_keep_2.vcf && echo nonempty)" "nonempty" "--linkage-haps 2 calls variants"
+vg call x.vg -k x.pack --linkage-haps 2 > /dev/null 2> rl_keep_refused.err
+is $(grep -c -- "--linkage-haps only applies to the read-likelihood genotyper" rl_keep_refused.err) "1" \
+   "--linkage-haps without --read-likelihood is refused"
 # --preset illumina calls variants, and its output is that of the options the help lists for it.
 # Two empty outputs would also compare equal, so the preset's output must be non-empty.
 vg call x.gbz --read-likelihood --gam sim.gam -z --preset illumina 2>/dev/null | grep -v "^#" > rl_illumina.vcf
@@ -522,7 +531,7 @@ is "$(calls_of nest_off_walks.vcf)" "29:2|1 47:1|2 71:1|2 " \
 
 rm -f x.vg x.gbz x.gbwt sim.gam x.pack call.vcf callg.vcf callz.vcf callg.6 callz.6 \
       callrl_nopack.vcf callrl_nopack_z.vcf rl_autoz_full.vcf rl_autoz.vcf rl_explicit_z.vcf rl_noflag_full.vcf noinput_err.txt \
-      rl_t1.vcf rl_t4.vcf rl_link_off.vcf rl_link_default.vcf rl_illumina.vcf rl_illumina_explicit.vcf \
+      rl_t1.vcf rl_t4.vcf rl_link_off.vcf rl_link_default.vcf rl_keep_all.vcf rl_keep_2.vcf rl_keep_refused.err rl_illumina.vcf rl_illumina_explicit.vcf \
       rl_default.vcf rl_nopanel.gbz rl_nopanel.vcf rl_nopanel_bad.gbz rl_nopanel_bad.err rl_marks_bad.err \
       rl_nopanel.marks rl_nopanel_marks.vcf \
       rl_nopanel_span.gbz rl_nopanel_span.vcf rl_nopanel_ploidy.bed rl_nopanel_ploidy.vcf \

@@ -2,9 +2,6 @@
 
 #include "panel_lookup.hpp"
 
-#include <atomic>
-#include <chrono>
-#include <cstdlib>
 #include <set>
 #include <unordered_set>
 
@@ -13,26 +10,8 @@
 
 namespace vg {
 
-/// Nanoseconds spent in `PanelLookup::alleles`, summed over threads.
-static std::atomic<uint64_t> lookup_nanos{0};
-
-double panel_lookup_seconds() {
-    return (double)lookup_nanos.load() * 1e-9;
-}
-
-bool stage_times_enabled() {
-    static const bool on = std::getenv("VG_STAGE_TIMES") != nullptr;
-    return on;
-}
-
-/// Whether VG_LOCATE_MEMO=1 asks for the memoised locate.
-static bool locate_memo_enabled() {
-    static const bool on = [] {
-        const char* v = std::getenv("VG_LOCATE_MEMO");
-        return v != nullptr && std::string(v) == "1";
-    }();
-    return on;
-}
+/// Positions a thread's locate memo holds before it is cleared.
+static constexpr size_t LOCATE_MEMO_LIMIT = 8000000;
 
 PanelLookup::PanelLookup(const HandleGraph* graph, const gbwt::GBWT* gbwt,
                          const vector<size_t>* sequence_to_haplotype, size_t panel_size)
@@ -90,7 +69,7 @@ vector<gbwt::size_type> PanelLookup::sequences_following(const Traversal& walk) 
             return {};
         }
     }
-    if (cached && locate_memo_enabled() && (size_t)thread < locate_memo.size()) {
+    if (cached && (size_t)thread < locate_memo.size()) {
         return memo_locate(cache[thread], state, thread);
     }
     return cached ? cache[thread].locate(state) : index->locate(state);
@@ -103,8 +82,7 @@ vector<gbwt::size_type> PanelLookup::memo_locate(const gbwt::CachedGBWT& c,
         return result;
     }
     auto& memo = locate_memo[thread];
-    // Bound the memo between clears, since a thread may stay near one anchor for long.
-    if (memo.size() > 8000000) {
+    if (memo.size() > LOCATE_MEMO_LIMIT) {
         memo.clear();
     }
     vector<gbwt::edge_type> walked;
@@ -151,9 +129,6 @@ vector<int> PanelLookup::alleles(const CandidateAlleles& candidates) const {
     // from carrying the reference.
     const size_t row = panel_size > 0 ? panel_size : haplotype_of_sequence->size();
     out.assign(row, -1);
-    const bool timed = stage_times_enabled();
-    const auto started = timed ? std::chrono::steady_clock::now()
-                               : std::chrono::steady_clock::time_point{};
 
     recenter_cache(travs);
 
@@ -173,10 +148,6 @@ vector<int> PanelLookup::alleles(const CandidateAlleles& candidates) const {
                 out[hap] = (int)a;
             }
         }
-    }
-    if (timed) {
-        lookup_nanos += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
-                            std::chrono::steady_clock::now() - started).count();
     }
     return out;
 }

@@ -69,7 +69,7 @@ private:
 
     /// Return the sequences of the positions of `state`, as `CachedGBWT::locate` does, walking
     /// each position by LF to a sample or to a position the thread's memo already knows, and
-    /// remembering every position walked (VG_LOCATE_MEMO=1).
+    /// remembering every position walked.
     vector<gbwt::size_type> memo_locate(const gbwt::CachedGBWT& c, gbwt::SearchState state,
                                         int thread) const;
 
@@ -100,12 +100,6 @@ private:
     /// Per thread, the sequence at each position a locate walk visited. Cleared with `cache`.
     mutable vector<unordered_map<gbwt::edge_type, gbwt::size_type, EdgeHash>> locate_memo;
 };
-
-/// Return the wall seconds spent in `PanelLookup::alleles`, summed over threads.
-double panel_lookup_seconds();
-
-/// Return whether VG_STAGE_TIMES is set, asking for stage times on stderr.
-bool stage_times_enabled();
 
 /// Count the haplotypes of the HAPLOTYPE-sense paths of a graph.
 ///
