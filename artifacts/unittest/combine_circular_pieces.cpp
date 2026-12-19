@@ -48,14 +48,21 @@ TEST_CASE("validate_input rejects a circular path with a subrange", "[combine]")
                                 subrange_t{100, 104});
     REQUIRE_THROWS_AS(combiner.validate_input(input), InputConflictError);
     REQUIRE_THROWS_WITH(combiner.validate_input(input),
-                        Catch::Contains("is a piece of a longer path, so it cannot be circular"));
+                        Catch::Contains("is part of a longer path, so it cannot be circular"));
 }
 
 TEST_CASE("validate_input rejects a circular haplotype whose phase block is read as its start coordinate", "[combine]") {
     CircularPieceCombiner combiner(true);
-    auto input = circular_input(PathSense::HAPLOTYPE, "HG002", 1, 0, PathMetadata::NO_SUBRANGE);
+    auto input = circular_input(PathSense::HAPLOTYPE, "HG002", 1, 5, PathMetadata::NO_SUBRANGE);
     REQUIRE_THROWS_AS(combiner.validate_input(input), InputConflictError);
-    REQUIRE_THROWS_WITH(combiner.validate_input(input), Catch::Contains("HG002#1#chrM#0"));
+    REQUIRE_THROWS_WITH(combiner.validate_input(input), Catch::Contains("HG002#1#chrM#5"));
+    REQUIRE_THROWS_WITH(combiner.validate_input(input), Catch::Contains("cannot be circular"));
+}
+
+TEST_CASE("validate_input accepts a circular haplotype whose phase block is read as a start coordinate of 0", "[combine]") {
+    CircularPieceCombiner combiner(true);
+    auto input = circular_input(PathSense::HAPLOTYPE, "HG002", 1, 0, PathMetadata::NO_SUBRANGE);
+    REQUIRE_NOTHROW(combiner.validate_input(input));
 }
 
 TEST_CASE("validate_input accepts a circular haplotype whose phase block is only a number", "[combine]") {

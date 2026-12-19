@@ -9,7 +9,7 @@
  * Path: a whole path, which the inputs hold in pieces; the pieces of one path share
  *       its sense, sample, locus and haplotype, and its phase block unless the phase
  *       block is read as a start coordinate.
- * Piece: one path stored in one graph, holding part of a path.
+ * Piece: one path stored in one graph, holding part or all of a path.
  * Base path: the whole contig a reference path is a piece of.
  * Chunk: an input graph, plus where its one reference path lies on the base path.
  * Seam: where two neighbouring chunks are joined, after their overlap is trimmed off.
@@ -106,7 +106,7 @@ protected:
     struct SeamState {
         handle_t end;                                ///< The node in dest the base path so far ends on, in its orientation.
         std::string last_input_name;                 ///< Name of the input that last extended this base path, for error messages.
-        std::map<GroupKey, path_handle_t> path_ends; ///< Each path's last piece in dest.
+        std::map<GroupKey, path_handle_t> path_ends; ///< Each path's last piece in dest, for paths with a piece in the input that last extended this base path.
     };
 
     /// Metadata about an input's reference path.
@@ -140,7 +140,8 @@ protected:
     static std::string path_suffix(const PathHandleGraph& graph, const path_handle_t& path,
                                    size_t length);
 
-    /// Ensure each path's subrange length matches its actual sequence length, and reject any piece of a path that is circular.
+    /// Ensure each path's subrange length matches its actual sequence length, and reject a circular path that has a subrange,
+    /// or a phase block other than 0 read as its start coordinate, since only a whole path can be circular.
     void validate_input(const Input& input) const;
     /// Ensure `chunks` can be trimmed and joined end to end. Throw InputConflictError or ChunkOverlapError if not.
     /// `chunks` must already be grouped by base path and sorted by start offset.
@@ -196,7 +197,7 @@ protected:
     bool decide_fusing(const Chunk& chunk, const SeamState& left,
                        const std::vector<path_handle_t>& crossing_paths) const;
 
-    /// Shift the start offset of each path in `chunk` by its amount in `shifts`, and return the paths, which may have new handles.
+    /// Shift the start offset of each path in `shifts` by its amount, and return the paths, which may have new handles.
     /// Throws ChunkOverlapError if a start offset would go below 0.
     std::vector<path_handle_t> shift_starts(Chunk& chunk, const std::map<path_handle_t, int64_t>& shifts) const;
 
@@ -226,7 +227,8 @@ protected:
                           handle_t chunk_end, bool fusing);
 
     /// Merge each run of a path's pieces in dest into one path.
-    /// Throw PieceMergeError on a gap in a reference path, or InputConflictError if a circular path has other pieces.
+    /// Throw PieceMergeError on a gap in a reference path or if a merged path's sequence length does not match its coordinates,
+    /// or InputConflictError if a circular path has other pieces.
     void merge_pieces();
 
     /// Sort one path's `pieces` in dest by start, and cut them into runs wherever there is a gap.
@@ -252,7 +254,7 @@ protected:
 
     std::unique_ptr<MutablePathDeletableHandleGraph> dest;  ///< The combined graph built so far.
     int64_t max_node_id = 0;     ///< Largest node ID used in dest so far.
-    std::map<BasePathKey, SeamState> seams;  ///< For each base path, the node, orientation, offset and input it ends at so far.
+    std::map<BasePathKey, SeamState> seams;  ///< Where each base path ends so far in dest.
 };
 
 }

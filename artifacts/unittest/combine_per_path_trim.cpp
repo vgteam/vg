@@ -34,20 +34,11 @@ public:
     using GraphCombiner::group_key_of;
     using GraphCombiner::last_pieces;
     using GraphCombiner::dest;
-    /// Trim `chunk`'s overlap with `left`, shift the paths' start offsets, and shift them back by `left_end_node_len`
-    /// if the seam fuses, as combine_chunks does. Return the paths that cross the seam.
-    std::vector<path_handle_t> trim_then_shift(Chunk& chunk, const SeamState& left, size_t left_end_node_len) {
+    /// Trim `chunk`'s overlap with `left` and shift the paths' start offsets to match. Return the paths that cross the seam.
+    std::vector<path_handle_t> trim_then_shift(Chunk& chunk, const SeamState& left) {
         std::map<path_handle_t, int64_t> overlaps = path_overlaps(chunk, left);
         trim_overlap(chunk, overlaps);
-        std::vector<path_handle_t> crossing = shift_starts(chunk, overlaps);
-        if (decide_fusing(chunk, left, crossing)) {
-            std::map<path_handle_t, int64_t> back_shifts;
-            for (path_handle_t p : crossing) {
-                back_shifts[p] = -(int64_t)left_end_node_len;
-            }
-            crossing = shift_starts(chunk, back_shifts);
-        }
-        return crossing;
+        return shift_starts(chunk, overlaps);
     }
 };
 
@@ -258,7 +249,7 @@ TEST_CASE("last_pieces keeps each path's piece that ends last", "[combine]") {
     REQUIRE(last.at(combiner.group_key_of(*chunk.graph, ref)) == ref);
 }
 
-TEST_CASE("trim_overlap and shift_starts trims an overlap that spans several nodes", "[combine]") {
+TEST_CASE("trim_overlap and shift_starts trim an overlap that spans several nodes", "[combine]") {
     PerPathTrimCombiner combiner;
     PerPathTrimCombiner::Chunk chunk = make_chunk("span.pg");
     handle_t n1 = chunk.graph->create_handle("AA");
@@ -270,14 +261,14 @@ TEST_CASE("trim_overlap and shift_starts trims an overlap that spans several nod
 
     // The 6 bp overlap covers AA, CC and the GG at the front of GGTT.
     vector<path_handle_t> crossing = combiner.trim_then_shift(
-        chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-108]", 106}}), 0);
+        chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-108]", 106}}));
 
     REQUIRE(chunk.graph->get_node_count() == 1);
     REQUIRE(sorted_sequences(*chunk.graph, first_nodes(*chunk.graph, crossing)) == vector<string>{"TT"});
     REQUIRE(spell_path(*chunk.graph, "GRCh38#0#chr1[106-108]") == "TT");
 }
 
-TEST_CASE("trim_overlap and shift_starts trims each path by its own overlap, dividing a shared node once", "[combine]") {
+TEST_CASE("trim_overlap and shift_starts trim each path by its own overlap, dividing a shared node once", "[combine]") {
     PerPathTrimCombiner combiner;
     PerPathTrimCombiner::Chunk chunk = make_chunk("own.pg");
     handle_t n1 = chunk.graph->create_handle("AAAACCCC");
@@ -290,7 +281,7 @@ TEST_CASE("trim_overlap and shift_starts trims each path by its own overlap, div
     // is cut into AA, AAC and CCC; only AA is left with no path on it.
     vector<path_handle_t> crossing = combiner.trim_then_shift(
         chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-110]", 102},
-                                           {"HG002#1#chr1#0[100-110]", 105}}), 0);
+                                           {"HG002#1#chr1#0[100-110]", 105}}));
 
     REQUIRE(chunk.graph->get_node_count() == 3);
     REQUIRE(sorted_sequences(*chunk.graph, first_nodes(*chunk.graph, crossing)) == vector<string>{"AAC", "CCC"});
@@ -298,7 +289,7 @@ TEST_CASE("trim_overlap and shift_starts trims each path by its own overlap, div
     REQUIRE(spell_path(*chunk.graph, "HG002#1#chr1#0[105-110]") == "CCCGG");
 }
 
-TEST_CASE("trim_overlap and shift_starts leaves alone a path with a gap before it", "[combine]") {
+TEST_CASE("trim_overlap and shift_starts leave alone a path with a gap before it", "[combine]") {
     PerPathTrimCombiner combiner;
     PerPathTrimCombiner::Chunk chunk = make_chunk("gap.pg");
     add_ref_path(*chunk.graph, subrange_t{100, 110}, {chunk.graph->create_handle("AAAACCCCGG")});
@@ -307,7 +298,7 @@ TEST_CASE("trim_overlap and shift_starts leaves alone a path with a gap before i
     // The reference path overlaps by 2 bp. The haplotype's left piece ends at 98, 2 bp before its piece here starts at 100.
     vector<path_handle_t> crossing = combiner.trim_then_shift(
         chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-110]", 102},
-                                           {"HG002#1#chr1#0[100-110]", 98}}), 0);
+                                           {"HG002#1#chr1#0[100-110]", 98}}));
 
     // Only the reference path crosses the seam; the haplotype keeps its name and all its sequence.
     REQUIRE(crossing.size() == 1);
@@ -315,7 +306,7 @@ TEST_CASE("trim_overlap and shift_starts leaves alone a path with a gap before i
     REQUIRE(spell_path(*chunk.graph, "HG002#1#chr1#0[100-110]") == "TTTTTTTTTT");
 }
 
-TEST_CASE("trim_overlap and shift_starts cuts a node that a path visits in reverse from that path's side", "[combine]") {
+TEST_CASE("trim_overlap and shift_starts cut a node that a path visits in reverse from that path's side", "[combine]") {
     PerPathTrimCombiner combiner;
     PerPathTrimCombiner::Chunk chunk = make_chunk("reverse.pg");
     add_ref_path(*chunk.graph, subrange_t{100, 106}, {chunk.graph->create_handle("CCCCCC")});
@@ -326,13 +317,13 @@ TEST_CASE("trim_overlap and shift_starts cuts a node that a path visits in rever
     // The haplotype overlaps by 2 bp, its AC, which is the GT at the forward end of the node.
     vector<path_handle_t> crossing = combiner.trim_then_shift(
         chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-106]", 100},
-                                           {"HG002#1#chr1#0[100-106]", 102}}), 0);
+                                           {"HG002#1#chr1#0[100-106]", 102}}));
 
     REQUIRE(spell_path(*chunk.graph, "HG002#1#chr1#0[102-106]") == "TTTT");
     REQUIRE(crossing.size() == 2);
 }
 
-TEST_CASE("trim_overlap and shift_starts keeps a trimmed node that another path still visits", "[combine]") {
+TEST_CASE("trim_overlap and shift_starts keep a trimmed node that another path still visits", "[combine]") {
     PerPathTrimCombiner combiner;
     PerPathTrimCombiner::Chunk chunk = make_chunk("keep.pg");
     // The haplotype starts on its own node, then visits the reference path's first node.
@@ -348,7 +339,7 @@ TEST_CASE("trim_overlap and shift_starts keeps a trimmed node that another path 
     // only the front 2 bp of its own node, and still visits AAAA after that.
     vector<path_handle_t> crossing = combiner.trim_then_shift(
         chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-106]", 104},
-                                           {"HG002#1#chr1#0[200-212]", 202}}), 0);
+                                           {"HG002#1#chr1#0[200-212]", 202}}));
 
     REQUIRE(chunk.graph->get_node_count() == 3);
     REQUIRE(sorted_sequences(*chunk.graph, first_nodes(*chunk.graph, crossing)) == vector<string>{"CC", "GGGG"});

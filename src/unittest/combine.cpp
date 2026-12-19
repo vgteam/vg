@@ -45,20 +45,11 @@ public:
     using GraphCombiner::dest;
     using GraphCombiner::max_node_id;
     using GraphCombiner::seams;
-    /// Trim `chunk`'s overlap with `left`, shift the paths' start offsets, and shift them back by `left_end_node_len`
-    /// if the seam fuses, as combine_chunks does. Return the paths that cross the seam.
-    std::vector<path_handle_t> trim_then_shift(Chunk& chunk, const SeamState& left, size_t left_end_node_len) {
+    /// Trim `chunk`'s overlap with `left` and shift the paths' start offsets to match. Return the paths that cross the seam.
+    std::vector<path_handle_t> trim_then_shift(Chunk& chunk, const SeamState& left) {
         std::map<path_handle_t, int64_t> overlaps = path_overlaps(chunk, left);
         trim_overlap(chunk, overlaps);
-        std::vector<path_handle_t> crossing = shift_starts(chunk, overlaps);
-        if (decide_fusing(chunk, left, crossing)) {
-            std::map<path_handle_t, int64_t> back_shifts;
-            for (path_handle_t p : crossing) {
-                back_shifts[p] = -(int64_t)left_end_node_len;
-            }
-            crossing = shift_starts(chunk, back_shifts);
-        }
-        return crossing;
+        return shift_starts(chunk, overlaps);
     }
 };
 
@@ -553,7 +544,7 @@ TEST_CASE("validate_chunks rejects a path running against the reference path", "
                         Catch::Contains("runs against the reference path"));
 }
 
-TEST_CASE("trim_overlap and shift_starts with no overlap and no fusing leaves the chunk unchanged", "[combine]") {
+TEST_CASE("trim_overlap and shift_starts with no overlap and no fusing leave the chunk unchanged", "[combine]") {
     TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
     TestGraphCombiner::Chunk chunk = make_chunk("clean.pg");
     handle_t n1 = chunk.graph->create_handle("AAAA");
@@ -562,7 +553,7 @@ TEST_CASE("trim_overlap and shift_starts with no overlap and no fusing leaves th
     add_ref_path(*chunk.graph, "GRCh38", "chr1", subrange_t{100, 107}, {n1, n2});
     nid_t before = chunk.graph->get_id(n1);
 
-    vector<path_handle_t> crossing = combiner.trim_then_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-107]", 100}}), 5);
+    vector<path_handle_t> crossing = combiner.trim_then_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-107]", 100}}));
 
     REQUIRE(crossing.size() == 1);
     REQUIRE(chunk.graph->get_id(first_node(*chunk.graph, crossing[0])) == before);
@@ -570,7 +561,7 @@ TEST_CASE("trim_overlap and shift_starts with no overlap and no fusing leaves th
     REQUIRE(sorted_path_names(*chunk.graph) == vector<string>{"GRCh38#0#chr1[100-107]"});
 }
 
-TEST_CASE("trim_overlap and shift_starts splits the first node at the overlap and shifts coordinates", "[combine]") {
+TEST_CASE("trim_overlap and shift_starts split the first node at the overlap and shift coordinates", "[combine]") {
     TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
     TestGraphCombiner::Chunk chunk = make_chunk("overlap.pg");
     handle_t n1 = chunk.graph->create_handle("AAAACC");
@@ -580,7 +571,7 @@ TEST_CASE("trim_overlap and shift_starts splits the first node at the overlap an
     add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
              subrange_t{100, 109}, {n1, n2});
 
-    vector<path_handle_t> crossing = combiner.trim_then_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-109]", 104}, {"HG002#1#chr1#0[100-109]", 104}}), 5);
+    vector<path_handle_t> crossing = combiner.trim_then_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-109]", 104}, {"HG002#1#chr1#0[100-109]", 104}}));
 
     // The overlapping "AAAA" is gone; "CC" remains and is the new start.
     REQUIRE(chunk.graph->get_node_count() == 2);
@@ -592,19 +583,19 @@ TEST_CASE("trim_overlap and shift_starts splits the first node at the overlap an
     REQUIRE(spell_path(*chunk.graph, "HG002#1#chr1#0[104-109]") == "CCGGG");
 }
 
-TEST_CASE("trim_overlap and shift_starts shifts the phase block instead of a subrange when phase blocks are offsets", "[combine]") {
+TEST_CASE("trim_overlap and shift_starts shift the phase block instead of a subrange when phase blocks are offsets", "[combine]") {
     TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, true);
     TestGraphCombiner::Chunk chunk = make_chunk("pblock.pg");
     handle_t n1 = chunk.graph->create_handle("AAAACC");
     add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 100,
              PathMetadata::NO_SUBRANGE, {n1});
 
-    combiner.trim_then_shift(chunk, left_ends(combiner, chunk, {{"HG002#1#chr1#100", 104}}), 5);
+    combiner.trim_then_shift(chunk, left_ends(combiner, chunk, {{"HG002#1#chr1#100", 104}}));
 
     REQUIRE(sorted_path_names(*chunk.graph) == vector<string>{"HG002#1#chr1#104"});
 }
 
-TEST_CASE("trim_overlap and shift_starts adds a subrange starting at the trimmed length to a path with no subrange", "[combine]") {
+TEST_CASE("trim_overlap and shift_starts add a subrange starting at the trimmed length to a path with no subrange", "[combine]") {
     TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
     TestGraphCombiner::Chunk chunk = make_chunk("bare.pg");
     handle_t n1 = chunk.graph->create_handle("AAAACC");
@@ -612,12 +603,12 @@ TEST_CASE("trim_overlap and shift_starts adds a subrange starting at the trimmed
              PathMetadata::NO_HAPLOTYPE, PathMetadata::NO_PHASE_BLOCK,
              PathMetadata::NO_SUBRANGE, {n1});
 
-    combiner.trim_then_shift(chunk, left_ends(combiner, chunk, {{"scaffold", 4}}), 0);
+    combiner.trim_then_shift(chunk, left_ends(combiner, chunk, {{"scaffold", 4}}));
 
     REQUIRE(sorted_path_names(*chunk.graph) == vector<string>{"scaffold[4]"});
 }
 
-TEST_CASE("trim_overlap and shift_starts keeps each path on its own alleles through a bubble", "[combine]") {
+TEST_CASE("trim_overlap and shift_starts keep each path on its own alleles through a bubble", "[combine]") {
     TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
     TestGraphCombiner::Chunk chunk = make_chunk("bubble.pg");
     handle_t n1 = chunk.graph->create_handle("AAAACC");
@@ -632,13 +623,13 @@ TEST_CASE("trim_overlap and shift_starts keeps each path on its own alleles thro
     add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
              subrange_t{100, 112}, {n1, n3, n4});
 
-    combiner.trim_then_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-112]", 104}, {"HG002#1#chr1#0[100-112]", 104}}), 0);
+    combiner.trim_then_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-112]", 104}, {"HG002#1#chr1#0[100-112]", 104}}));
 
     REQUIRE(spell_path(*chunk.graph, "GRCh38#0#chr1[104-112]") == "CCGTTTTT");
     REQUIRE(spell_path(*chunk.graph, "HG002#1#chr1#0[104-112]") == "CCTTTTTT");
 }
 
-TEST_CASE("trim_overlap and shift_starts does not trim or shift a path with no piece in the left chunk", "[combine]") {
+TEST_CASE("trim_overlap and shift_starts do not trim or shift a path with no piece in the left chunk", "[combine]") {
     TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
     TestGraphCombiner::Chunk chunk = make_chunk("partial.pg");
     handle_t n1 = chunk.graph->create_handle("AAAACC");
@@ -650,7 +641,7 @@ TEST_CASE("trim_overlap and shift_starts does not trim or shift a path with no p
     add_path(*chunk.graph, PathSense::HAPLOTYPE, "HG002", "chr1", 1, 0,
              subrange_t{106, 110}, {n2, n3});
 
-    combiner.trim_then_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-110]", 104}}), 0);
+    combiner.trim_then_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-110]", 104}}));
     REQUIRE(spell_path(*chunk.graph, "GRCh38#0#chr1[104-110]") == "CCGGGT");
     REQUIRE(spell_path(*chunk.graph, "HG002#1#chr1#0[106-110]") == "GGGT");
 }

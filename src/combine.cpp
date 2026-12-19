@@ -106,7 +106,7 @@ unique_ptr<MutablePathDeletableHandleGraph> GraphCombiner::combine(vector<Input>
         return make_unique<bdsg::HashGraph>();
     }
 
-    // Check each input: every subrange end must match the path's sequence length, and no piece of a path is circular.
+    // Check each input: every subrange end must match the path's sequence length, and no piece of a longer path is circular.
     for (const Input& in : inputs) {
         validate_input(in);
     }
@@ -235,13 +235,14 @@ void GraphCombiner::validate_input(const Input& input) const {
     const MutablePathDeletableHandleGraph& graph = *input.graph;
     graph.for_each_path_handle([&](const path_handle_t& path) {
         subrange_t subrange = graph.get_subrange(path);
-        // A piece of a path cannot be circular; only the whole path can be.
-        bool is_piece = subrange != PathMetadata::NO_SUBRANGE
-            || (phase_block_is_offset && graph.get_phase_block(path) != PathMetadata::NO_PHASE_BLOCK);
-        if (is_piece && graph.get_is_circular(path)) {
+        // Only a whole path can be circular. A subrange, or a start past 0, marks a path as part of a longer one.
+        size_t phase_block = graph.get_phase_block(path);
+        bool is_part = subrange != PathMetadata::NO_SUBRANGE
+            || (phase_block_is_offset && phase_block != PathMetadata::NO_PHASE_BLOCK && phase_block != 0);
+        if (is_part && graph.get_is_circular(path)) {
             stringstream message;
             message << "Path \"" << graph.get_path_name(path) << "\" in \"" << input.name
-                    << "\" is a piece of a longer path, so it cannot be circular.";
+                    << "\" is part of a longer path, so it cannot be circular.";
             throw InputConflictError(message.str());
         }
 
@@ -843,7 +844,7 @@ void GraphCombiner::merge_pieces() {
             // Nothing to merge, and nothing to rename: a lone path is untouched.
             continue;
         }
-        // validate_input rejects a circular piece, but a whole circular path can still share its GroupKey with pieces.
+        // validate_input rejects a circular path with a subrange or a start past 0, but one starting at 0 can still share its GroupKey with other pieces.
         for (path_handle_t p : pieces) {
             if (dest->get_is_circular(p)) {
                 stringstream message;
@@ -909,7 +910,7 @@ void GraphCombiner::merge_run(const GroupKey& key, const vector<path_handle_t>& 
         throw std::logic_error("merged path name collides with a path outside its run");
     }
 
-    // Where pieces overlap on nodes they do not share, the overlap is spelled twice and the merged path is too long.
+    // Where pieces overlap on nodes they do not share, the overlap is spelled twice and the length does not match.
     vector<handle_t> steps = join_steps(run);
     size_t merged_length = 0;
     for (handle_t h : steps) {
