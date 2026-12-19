@@ -810,6 +810,56 @@ static inline size_t strand_class(const LinkageModel::Site& site, size_t h, size
     return (size_t)(allele_at(site, h, m) + 1);
 }
 
+/// The ln-likelihood margin under the site's best genotype within which a genotype's alleles are
+/// kept covered by the pruned model.
+static constexpr double PLAUSIBLE_LN_MARGIN = 6.9;
+/// The most alleles a site keeps covered, taken from its genotypes in order of likelihood.
+static constexpr size_t PLAUSIBLE_ALLELE_CAP = 8;
+
+/// Return the alleles of the genotypes within `PLAUSIBLE_LN_MARGIN` of a site's best, most likely
+/// first and at most `PLAUSIBLE_ALLELE_CAP`, or the alleles of its constrained genotype.
+static vector<size_t> plausible_alleles(const LinkageModel::Site& site, size_t index,
+                                        const vector<size_t>* constraint) {
+    vector<size_t> out;
+    auto add = [&](size_t g) {
+        size_t x = 0;
+        size_t y = 0;
+        genotype_alleles(g, x, y);
+        for (size_t a : {x, y}) {
+            if (a < site.num_alleles && std::find(out.begin(), out.end(), a) == out.end()
+                && out.size() < PLAUSIBLE_ALLELE_CAP) {
+                out.push_back(a);
+            }
+        }
+    };
+    if (constraint != nullptr && index < constraint->size()
+        && (*constraint)[index] != LinkageModel::NO_CONSTRAINT) {
+        add((*constraint)[index]);
+        return out;
+    }
+    const vector<double>& ll = site.genotype_ln_likelihood;
+    double best = -numeric_limits<double>::infinity();
+    for (double v : ll) {
+        if (std::isfinite(v)) {
+            best = max(best, v);
+        }
+    }
+    if (!std::isfinite(best)) {
+        return out;
+    }
+    vector<size_t> order;
+    for (size_t g = 0; g < ll.size(); ++g) {
+        if (std::isfinite(ll[g]) && ll[g] >= best - PLAUSIBLE_LN_MARGIN) {
+            order.push_back(g);
+        }
+    }
+    std::stable_sort(order.begin(), order.end(), [&](size_t x, size_t y) { return ll[x] > ll[y]; });
+    for (size_t g : order) {
+        add(g);
+    }
+    return out;
+}
+
 /// Choose each site's active haplotypes: the `k` with the highest single-strand posterior (ties
 /// to the lower index), plus those in `forced[t]`.
 ///
@@ -819,7 +869,8 @@ static inline size_t strand_class(const LinkageModel::Site& site, size_t h, size
 /// restarts the messages from uniform, so one impossible site does not blank the rest.
 static void choose_active(const LinkageModel& model, const vector<LinkageModel::Site>& sites,
                           size_t from, size_t m, size_t k, const vector<double>* single_in,
-                          const vector<vector<uint32_t>>& forced, PrunedWindow& w) {
+                          const vector<vector<uint32_t>>& forced, PrunedWindow& w,
+                          const vector<size_t>* constraint = nullptr) {
     const size_t n = w.table.size();
     vector<vector<double>> e(n, vector<double>(m, 0.0));
     for (size_t t = 0; t < n; ++t) {
@@ -891,6 +942,20 @@ static void choose_active(const LinkageModel& model, const vector<LinkageModel::
         vector<uint32_t>& act = w.active[t];
         act.assign(order.begin(), order.begin() + (ptrdiff_t)k);
         act.insert(act.end(), forced[t].begin(), forced[t].end());
+        // Coverage: every allele the site's reads could plausibly call keeps its best-ranked
+        // carrier, so a rare allele is not lost behind k common haplotypes.
+        for (size_t allele : plausible_alleles(sites[from + t], from + t, constraint)) {
+            size_t best_h = m;
+            for (size_t h = 0; h < m; ++h) {
+                if (allele_at(sites[from + t], h, m) == (int)allele
+                    && (best_h == m || post[h] > post[best_h])) {
+                    best_h = h;
+                }
+            }
+            if (best_h < m) {
+                act.push_back((uint32_t)best_h);
+            }
+        }
         std::sort(act.begin(), act.end());
         act.erase(std::unique(act.begin(), act.end()), act.end());
         if (t == 0) {
@@ -1291,7 +1356,7 @@ static void pruned_window_phasing(const LinkageModel& model, const LinkageModel:
         forced[pin_index - from].push_back((uint32_t)pin.first);
         forced[pin_index - from].push_back((uint32_t)pin.second);
     }
-    choose_active(model, sites, from, m, k, nullptr, forced, w);
+    choose_active(model, sites, from, m, k, nullptr, forced, w, &constraint);
     fill_active_emissions(sites, from, m, w);
 
     vector<int> where(m, -1);

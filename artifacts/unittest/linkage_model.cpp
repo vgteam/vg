@@ -1126,6 +1126,34 @@ TEST_CASE("The pruned pair model matches the full model where it keeps the true 
     }
 }
 
+TEST_CASE("The pruned pair model keeps a carrier of every plausible allele", "[linkage_model]") {
+    // Three alleles: haplotypes 0-5 carry 0, 6 carries 1, 7 carries 2, and the reads call 1/2.
+    // With one active haplotype by ranking, the other allele's only carrier must still be added.
+    LinkageModel::Params p;
+    p.freq_prior = 0.0;
+    LinkageModel model(p);
+    LinkageModel::Site site;
+    site.position = 1000;
+    site.num_alleles = 3;
+    // VCF order: 0/0 0/1 1/1 0/2 1/2 2/2.
+    site.genotype_ln_likelihood = {-30.0, -20.0, -20.0, -20.0, 0.0, -20.0};
+    site.haplotype_allele = {0, 0, 0, 0, 0, 0, 1, 2};
+    vector<LinkageModel::Site> sites{site};
+    unsetenv("VG_LINK_TOPK");
+    const auto full = model.posteriors(sites);
+    setenv("VG_LINK_TOPK", "1", 1);
+    const auto pruned = model.posteriors(sites);
+    const auto ph = model.phasing(sites, {LinkageModel::genotype_index(1, 2)});
+    unsetenv("VG_LINK_TOPK");
+    REQUIRE(best_genotype(full[0]) == LinkageModel::genotype_index(1, 2));
+    REQUIRE(best_genotype(pruned[0]) == LinkageModel::genotype_index(1, 2));
+    REQUIRE(std::min(ph[0].first, ph[0].second) == 6);
+    REQUIRE(std::max(ph[0].first, ph[0].second) == 7);
+    // The pruned posterior is close to the full one, since the pair (6, 7) holds nearly all mass.
+    REQUIRE(std::abs(pruned[0][LinkageModel::genotype_index(1, 2)]
+                     - full[0][LinkageModel::genotype_index(1, 2)]) < 1e-3);
+}
+
 TEST_CASE("Window seams do not manufacture switches", "[linkage_model]") {
     // Decoded independently, two windows could choose different states where they meet, putting a
     // switch at every window boundary.
