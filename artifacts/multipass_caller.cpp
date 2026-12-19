@@ -1648,6 +1648,9 @@ void MultiPassCaller::run_linkage_pass() {
         cerr << "[vg call] stage times: linkage " << linkage << " s wall, panel lookup "
              << panel_lookup_seconds() << " s summed over threads" << endl;
     }
+    if (const string audit = link_topk_audit_summary(); !audit.empty()) {
+        cerr << audit << endl;
+    }
     if (show_progress) {
         report_linkage_pass(counts);
     }

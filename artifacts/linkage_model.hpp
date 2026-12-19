@@ -1199,6 +1199,9 @@ private:
     mutable std::mutex mutex;
 };
 
+/// Return the VG_LINK_TOPK_AUDIT totals as one stderr line, or empty when nothing was audited.
+string link_topk_audit_summary();
+
 }
 
 #endif

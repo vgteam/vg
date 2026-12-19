@@ -2,6 +2,7 @@
 #include "../src/log.hpp"
 
 #include <map>
+#include <mutex>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -1020,7 +1021,8 @@ static void pruned_window_posteriors(const LinkageModel& model,
                                      const vector<LinkageModel::Site>& sites, size_t from,
                                      size_t to, size_t m, size_t k,
                                      vector<vector<double>>& out, const vector<double>* alpha_in,
-                                     const vector<double>* beta_in, size_t out_base) {
+                                     const vector<double>* beta_in, size_t out_base,
+                                     PrunedWindow* keep = nullptr) {
     const size_t n = to - from;
     PrunedWindow w;
     w.table.resize(n);
@@ -1107,6 +1109,9 @@ static void pruned_window_posteriors(const LinkageModel& model,
                           rho_a / (double)m, rho_b / (double)m, where, prev);
         rescale(prev);
         beta = std::move(prev);
+    }
+    if (keep != nullptr) {
+        *keep = std::move(w);
     }
 }
 
@@ -1320,6 +1325,183 @@ static void pruned_window_phasing(const LinkageModel& model, const LinkageModel:
     out = pruned_viterbi(model, sites, from, w, m);
 }
 
+//------------------------------------------------------------------------------
+// Audit of the pruned model against the full one (VG_LINK_TOPK_AUDIT=1)
+
+/// Return whether VG_LINK_TOPK_AUDIT=1 asks for the audit.
+static bool link_topk_audit_enabled() {
+    const char* v = getenv("VG_LINK_TOPK_AUDIT");
+    return v != nullptr && string(v) == "1";
+}
+
+/// Audit totals, over the audited windows of the whole run.
+struct LinkTopkAudit {
+    std::mutex lock;
+    size_t windows = 0;
+    size_t sites = 0;
+    size_t differ = 0;
+    size_t coverage = 0;
+    size_t continuity = 0;
+    size_t neither = 0;
+    /// Per site and strand, the haplotypes needed to hold 99% of the full posterior.
+    vector<uint32_t> need99;
+};
+
+static LinkTopkAudit& link_topk_audit() {
+    static LinkTopkAudit audit;
+    return audit;
+}
+
+string link_topk_audit_summary() {
+    LinkTopkAudit& a = link_topk_audit();
+    std::lock_guard<std::mutex> guard(a.lock);
+    if (a.windows == 0) {
+        return "";
+    }
+    vector<uint32_t> v = a.need99;
+    std::sort(v.begin(), v.end());
+    const auto q = [&](double f) { return v.empty() ? 0u : v[(size_t)(f * (double)(v.size() - 1))]; };
+    return "[vg call] topk audit: windows " + to_string(a.windows) + " sites " + to_string(a.sites)
+           + " best-genotype differs " + to_string(a.differ) + " (a coverage "
+           + to_string(a.coverage) + ", b continuity " + to_string(a.continuity)
+           + ", c neither " + to_string(a.neither) + "); haplotypes per strand for 99% mass: median "
+           + to_string(q(0.5)) + " p95 " + to_string(q(0.95)) + " max " + to_string(q(1.0));
+}
+
+static vector<LinkageModel::Phase> pair_viterbi(const LinkageModel& model,
+                                                const vector<LinkageModel::Site>& sites,
+                                                size_t from,
+                                                const vector<vector<double>>& emissions, size_t m);
+
+/// Return the number of entries of `mass`, largest first, that hold 99% of its sum.
+static uint32_t count_for_99(vector<double> mass) {
+    double total = 0.0;
+    for (double x : mass) {
+        total += x;
+    }
+    std::sort(mass.begin(), mass.end(), std::greater<double>());
+    double run = 0.0;
+    uint32_t c = 0;
+    for (double x : mass) {
+        if (run >= 0.99 * total) {
+            break;
+        }
+        run += x;
+        ++c;
+    }
+    return c;
+}
+
+/// Decode one window with the full and the pruned model, and classify the sites where their best
+/// genotypes differ.
+static void audit_pruned_window(const LinkageModel& model, const LinkageModel::Params& params,
+                                const vector<LinkageModel::Site>& sites, size_t from, size_t to,
+                                size_t m, size_t k, const vector<double>* alpha_in,
+                                const vector<double>* beta_in) {
+    const size_t n = to - from;
+    vector<vector<double>> emissions(n);
+    vector<vector<double>> per_genotype(n);
+    for (size_t t = 0; t < n; ++t) {
+        build_emission(sites[from + t], m, params.escape, params.mutation, emissions[t],
+                       per_genotype[t]);
+    }
+    const vector<vector<double>> alpha = pair_forward(model, sites, from, emissions, m, alpha_in);
+    vector<vector<double>> full(n);
+    vector<uint32_t> need;
+    vector beta(m * m, 1.0);
+    if (beta_in != nullptr && beta_in->size() == m * m) {
+        beta = *beta_in;
+    }
+    for (size_t t = n; t-- > 0;) {
+        const LinkageModel::Site& site = sites[from + t];
+        const double freq_prior =
+            site.freq_prior >= 0.0
+                ? std::min(site.freq_prior,
+                           1.0 + 690.0 / std::log(std::max(4.0, (double)m * (double)m)))
+                : params.freq_prior;
+        DiploidSiteMass mass(site, per_genotype[t], m, params.mutation, params.escape);
+        mass.add_states(alpha[t], beta);
+        mass.posterior(freq_prior, full[t]);
+        vector<double> ma(m, 0.0);
+        vector<double> mb(m, 0.0);
+        for (size_t a = 0; a < m; ++a) {
+            for (size_t b = 0; b < m; ++b) {
+                const double g = alpha[t][a * m + b] * beta[a * m + b];
+                ma[a] += g;
+                mb[b] += g;
+            }
+        }
+        need.push_back(count_for_99(ma));
+        need.push_back(count_for_99(mb));
+        if (t == 0) {
+            break;
+        }
+        beta = pair_backward_step(model, sites, from + t, beta, emissions[t], m);
+    }
+    const vector<LinkageModel::Phase> path = pair_viterbi(model, sites, from, emissions, m);
+
+    vector<vector<double>> pruned(n);
+    PrunedWindow w;
+    pruned_window_posteriors(model, params, sites, from, to, m, k, pruned, alpha_in, beta_in, from,
+                             &w);
+
+    size_t differ = 0;
+    size_t coverage = 0;
+    size_t continuity = 0;
+    size_t neither = 0;
+    auto active = [&](size_t t, size_t h) {
+        return h < m && std::binary_search(w.active[t].begin(), w.active[t].end(), (uint32_t)h);
+    };
+    for (size_t t = 0; t < n; ++t) {
+        if (full[t].empty() || pruned[t].empty()) {
+            continue;
+        }
+        const size_t fb = (size_t)(std::max_element(full[t].begin(), full[t].end()) - full[t].begin());
+        const size_t pb =
+            (size_t)(std::max_element(pruned[t].begin(), pruned[t].end()) - pruned[t].begin());
+        if (fb == pb) {
+            continue;
+        }
+        ++differ;
+        const LinkageModel::Site& site = sites[from + t];
+        size_t x = 0;
+        size_t y = 0;
+        genotype_alleles(fb, x, y);
+        auto carried = [&](size_t allele) {
+            for (uint32_t h : w.active[t]) {
+                if (allele_at(site, h, m) == (int)allele) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (!carried(x) || !carried(y)) {
+            ++coverage;
+            continue;
+        }
+        bool broken = false;
+        for (size_t h : {path[t].first, path[t].second}) {
+            if (!active(t, h) || (t > 0 && !active(t - 1, h))) {
+                broken = true;
+            }
+        }
+        if (broken) {
+            ++continuity;
+        } else {
+            ++neither;
+        }
+    }
+    LinkTopkAudit& a = link_topk_audit();
+    std::lock_guard<std::mutex> guard(a.lock);
+    a.windows += 1;
+    a.sites += n;
+    a.differ += differ;
+    a.coverage += coverage;
+    a.continuity += continuity;
+    a.neither += neither;
+    a.need99.insert(a.need99.end(), need.begin(), need.end());
+}
+
 void LinkageModel::window_posteriors(const vector<Site>& sites, size_t from, size_t to,
                                      vector<vector<double>>& out,
                                      const vector<double>* alpha_in,
@@ -1332,6 +1514,9 @@ void LinkageModel::window_posteriors(const vector<Site>& sites, size_t from, siz
     const size_t n_hap = panel_width(sites, from, to);
     const size_t m = n_hap;
     if (const size_t k = link_topk(); k > 0 && k < m) {
+        if (link_topk_audit_enabled() && (from / max<size_t>(params.window, 1)) % 10 == 0) {
+            audit_pruned_window(*this, params, sites, from, to, m, k, alpha_in, beta_in);
+        }
         pruned_window_posteriors(*this, params, sites, from, to, m, k, out, alpha_in, beta_in,
                                  out_base);
         return;
