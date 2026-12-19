@@ -863,33 +863,52 @@ static vector<size_t> plausible_alleles(const LinkageModel::Site& site, size_t i
 /// Choose each site's active haplotypes: the `k` with the highest single-strand posterior (ties
 /// to the lower index), plus those in `forced[t]`.
 ///
-/// A haplotype's single-strand emission is the pair emission averaged over the other strand drawn
-/// from the panel: e(h) = sum over classes c of (carriers of c / m) E(class(h), c). The forward
-/// and backward passes use the per-strand transition. A site where every state is impossible
+/// The ranking is three single-strand forward-backward passes, each with the per-strand
+/// transition: both strands against the panel's allele frequencies, then strand B given strand A
+/// copies pass 1's best haplotype, then strand A given B's posterior alleles. A haplotype's
+/// emission given the other strand's class distribution q is e(h) = sum_c q(c) E(class(h), c).
+/// The k are taken from the A and B rankings in turn. A site where every state is impossible
 /// restarts the messages from uniform, so one impossible site does not blank the rest.
 static void choose_active(const LinkageModel& model, const vector<LinkageModel::Site>& sites,
                           size_t from, size_t m, size_t k, const vector<double>* single_in,
                           const vector<vector<uint32_t>>& forced, PrunedWindow& w,
                           const vector<size_t>* constraint = nullptr) {
     const size_t n = w.table.size();
-    vector<vector<double>> e(n, vector<double>(m, 0.0));
-    for (size_t t = 0; t < n; ++t) {
-        const LinkageModel::Site& site = sites[from + t];
-        const size_t classes = site.num_alleles + 1;
-        vector<double> count(classes, 0.0);
-        for (size_t h = 0; h < m; ++h) {
-            count[strand_class(site, h, m)] += 1.0;
-        }
-        vector<double> by_class(classes, 0.0);
-        for (size_t cx = 0; cx < classes; ++cx) {
-            for (size_t cy = 0; cy < classes; ++cy) {
-                by_class[cx] += count[cy] / (double)m * w.table[t][cx * classes + cy];
+    // Each haplotype's single-strand emission, with the other strand's class drawn from
+    // `other[t]`, a distribution over the site's classes.
+    auto emissions_given = [&](const vector<vector<double>>& other) {
+        vector<vector<double>> e(n, vector<double>(m, 0.0));
+        for (size_t t = 0; t < n; ++t) {
+            const LinkageModel::Site& site = sites[from + t];
+            const size_t classes = site.num_alleles + 1;
+            vector<double> by_class(classes, 0.0);
+            for (size_t cx = 0; cx < classes; ++cx) {
+                for (size_t cy = 0; cy < classes; ++cy) {
+                    by_class[cx] += other[t][cy] * w.table[t][cx * classes + cy];
+                }
+            }
+            for (size_t h = 0; h < m; ++h) {
+                e[t][h] = by_class[strand_class(sites[from + t], h, m)];
             }
         }
-        for (size_t h = 0; h < m; ++h) {
-            e[t][h] = by_class[strand_class(site, h, m)];
+        return e;
+    };
+    // The class distribution of a per-haplotype distribution at each site.
+    auto classes_of = [&](const vector<vector<double>>& per_hap) {
+        vector<vector<double>> c(n);
+        for (size_t t = 0; t < n; ++t) {
+            c[t].assign(sites[from + t].num_alleles + 1, 0.0);
+            double s = 0.0;
+            for (size_t h = 0; h < m; ++h) {
+                c[t][strand_class(sites[from + t], h, m)] += per_hap[t][h];
+                s += per_hap[t][h];
+            }
+            for (double& x : c[t]) {
+                x = s > 0.0 ? x / s : 0.0;
+            }
         }
-    }
+        return c;
+    };
     auto normalise = [&](vector<double>& v) {
         double s = 0.0;
         for (double x : v) {
@@ -903,44 +922,104 @@ static void choose_active(const LinkageModel& model, const vector<LinkageModel::
             std::fill(v.begin(), v.end(), 1.0 / (double)m);
         }
     };
-    vector<vector<double>> alpha(n);
-    vector<double> a(m, 1.0 / (double)m);
-    if (single_in != nullptr && single_in->size() == m) {
-        a = *single_in;
-    }
-    for (size_t t = 0; t < n; ++t) {
-        if (t > 0) {
+    // Single-strand forward-backward posteriors under emissions `e`.
+    auto posterior_of = [&](const vector<vector<double>>& e) {
+        vector<vector<double>> alpha(n);
+        vector<double> a(m, 1.0 / (double)m);
+        if (single_in != nullptr && single_in->size() == m) {
+            a = *single_in;
+        }
+        for (size_t t = 0; t < n; ++t) {
+            if (t > 0) {
+                const double rho = model.switch_probability(
+                    site_gap(sites[from + t - 1], sites[from + t]).first);
+                double total = 0.0;
+                for (double x : a) {
+                    total += x;
+                }
+                for (double& x : a) {
+                    x = (1.0 - rho) * x + rho / (double)m * total;
+                }
+            }
+            for (size_t h = 0; h < m; ++h) {
+                a[h] *= e[t][h];
+            }
+            normalise(a);
+            alpha[t] = a;
+        }
+        vector<double> beta(m, 1.0 / (double)m);
+        for (size_t t = n; t-- > 0;) {
+            for (size_t h = 0; h < m; ++h) {
+                alpha[t][h] *= beta[h];
+            }
+            normalise(alpha[t]);
+            if (t == 0) {
+                break;
+            }
             const double rho =
                 model.switch_probability(site_gap(sites[from + t - 1], sites[from + t]).first);
             double total = 0.0;
-            for (double x : a) {
-                total += x;
+            for (size_t h = 0; h < m; ++h) {
+                beta[h] *= e[t][h];
+                total += beta[h];
             }
-            for (double& x : a) {
+            for (double& x : beta) {
                 x = (1.0 - rho) * x + rho / (double)m * total;
             }
+            normalise(beta);
         }
+        return alpha;
+    };
+
+    // Pass 1: each strand alone, the other strand drawn from the panel's allele frequencies.
+    vector<vector<double>> panel(n);
+    for (size_t t = 0; t < n; ++t) {
+        panel[t].assign(sites[from + t].num_alleles + 1, 0.0);
         for (size_t h = 0; h < m; ++h) {
-            a[h] *= e[t][h];
+            panel[t][strand_class(sites[from + t], h, m)] += 1.0 / (double)m;
         }
-        normalise(a);
-        alpha[t] = a;
     }
-    vector<double> beta(m, 1.0 / (double)m);
-    vector<uint32_t> order(m);
+    const vector<vector<double>> first = posterior_of(emissions_given(panel));
+    // Pass 2: strand B given strand A copies pass 1's best haplotype at each site. Conditioning
+    // on that hard choice breaks the symmetry between the strands, so B ranks the complement.
+    vector<vector<double>> a_top(n);
+    for (size_t t = 0; t < n; ++t) {
+        const size_t best = (size_t)(std::max_element(first[t].begin(), first[t].end())
+                                     - first[t].begin());
+        a_top[t].assign(sites[from + t].num_alleles + 1, 0.0);
+        a_top[t][strand_class(sites[from + t], best, m)] = 1.0;
+    }
+    const vector<vector<double>> post_b = posterior_of(emissions_given(a_top));
+    // Pass 3: strand A again, given B's posterior alleles.
+    const vector<vector<double>> post_a = posterior_of(emissions_given(classes_of(post_b)));
+
+    vector<uint32_t> order_a(m);
+    vector<uint32_t> order_b(m);
+    const size_t half = std::min(k, m);
     w.active.assign(n, {});
-    for (size_t t = n; t-- > 0;) {
-        vector<double> post(m);
-        for (size_t h = 0; h < m; ++h) {
-            post[h] = alpha[t][h] * beta[h];
-        }
-        std::iota(order.begin(), order.end(), 0);
-        std::partial_sort(order.begin(), order.begin() + (ptrdiff_t)k, order.end(),
-                          [&](uint32_t x, uint32_t y) {
-                              return post[x] > post[y] || (post[x] == post[y] && x < y);
-                          });
+    for (size_t t = 0; t < n; ++t) {
+        const vector<double>& pa = post_a[t];
+        const vector<double>& pb = post_b[t];
+        auto rank = [&](vector<uint32_t>& order, const vector<double>& post) {
+            std::iota(order.begin(), order.end(), 0);
+            std::partial_sort(order.begin(), order.begin() + (ptrdiff_t)half, order.end(),
+                              [&](uint32_t x, uint32_t y) {
+                                  return post[x] > post[y] || (post[x] == post[y] && x < y);
+                              });
+        };
+        rank(order_a, pa);
+        rank(order_b, pb);
+        // Take the two rankings in turn until k haplotypes are chosen.
         vector<uint32_t>& act = w.active[t];
-        act.assign(order.begin(), order.begin() + (ptrdiff_t)k);
+        vector<char> taken(m, 0);
+        for (size_t r = 0; r < half && act.size() < k; ++r) {
+            for (uint32_t h : {order_a[r], order_b[r]}) {
+                if (!taken[h] && act.size() < k) {
+                    taken[h] = 1;
+                    act.push_back(h);
+                }
+            }
+        }
         act.insert(act.end(), forced[t].begin(), forced[t].end());
         // Coverage: every allele the site's reads could plausibly call keeps its best-ranked
         // carrier, so a rare allele is not lost behind k common haplotypes.
@@ -948,7 +1027,7 @@ static void choose_active(const LinkageModel& model, const vector<LinkageModel::
             size_t best_h = m;
             for (size_t h = 0; h < m; ++h) {
                 if (allele_at(sites[from + t], h, m) == (int)allele
-                    && (best_h == m || post[h] > post[best_h])) {
+                    && (best_h == m || pa[h] + pb[h] > pa[best_h] + pb[best_h])) {
                     best_h = h;
                 }
             }
@@ -958,20 +1037,6 @@ static void choose_active(const LinkageModel& model, const vector<LinkageModel::
         }
         std::sort(act.begin(), act.end());
         act.erase(std::unique(act.begin(), act.end()), act.end());
-        if (t == 0) {
-            break;
-        }
-        const double rho =
-            model.switch_probability(site_gap(sites[from + t - 1], sites[from + t]).first);
-        double total = 0.0;
-        for (size_t h = 0; h < m; ++h) {
-            beta[h] *= e[t][h];
-            total += beta[h];
-        }
-        for (double& x : beta) {
-            x = (1.0 - rho) * x + rho / (double)m * total;
-        }
-        normalise(beta);
     }
 }
 
