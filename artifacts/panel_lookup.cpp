@@ -11,7 +11,7 @@
 namespace vg {
 
 /// Positions a thread's locate memo holds before it is cleared.
-static constexpr size_t LOCATE_MEMO_LIMIT = 8000000;
+static constexpr size_t LOCATE_MEMO_LIMIT = 1000000;
 
 PanelLookup::PanelLookup(const HandleGraph* graph, const gbwt::GBWT* gbwt,
                          const vector<size_t>* sequence_to_haplotype, size_t panel_size)
@@ -82,9 +82,6 @@ vector<gbwt::size_type> PanelLookup::memo_locate(const gbwt::CachedGBWT& c,
         return result;
     }
     auto& memo = locate_memo[thread];
-    if (memo.size() > LOCATE_MEMO_LIMIT) {
-        memo.clear();
-    }
     vector<gbwt::edge_type> walked;
     for (gbwt::size_type i = state.range.first; i <= state.range.second; ++i) {
         gbwt::edge_type pos(state.node, i);
@@ -110,6 +107,9 @@ vector<gbwt::size_type> PanelLookup::memo_locate(const gbwt::CachedGBWT& c,
             continue;
         }
         for (const gbwt::edge_type& w : walked) {
+            if (memo.size() >= LOCATE_MEMO_LIMIT) {
+                memo.clear();
+            }
             memo.emplace(w, seq);
         }
         result.push_back(seq);
