@@ -554,6 +554,12 @@ int main_depth(int argc, char** argv) {
             omp_set_max_active_levels(1);
         }
 
+        // Count path coverage of every node once, and share it across the selected paths
+        unique_ptr<vg::algorithms::NodePathCoverage> node_coverage;
+        if (pack_filename.empty() && !ordered_paths.empty()) {
+            node_coverage = make_unique<vg::algorithms::NodePathCoverage>(*graph, count_cycles);
+        }
+
         // Collect each path's output into its own slot so threads never block
         // on emission.  Avoids the `#pragma omp ordered` pitfall where a thread
         // that finishes a short iteration has to wait for earlier (potentially
@@ -574,7 +580,7 @@ int main_depth(int argc, char** argv) {
                 if (!pack_filename.empty()) {
                     binned_depth = vg::algorithms::binned_packed_depth(*packer, ref_path, bin_size, min_coverage, count_dels);
                 } else {
-                    binned_depth = vg::algorithms::binned_path_depth(*graph, ref_path, bin_size, min_coverage, count_cycles);
+                    binned_depth = vg::algorithms::binned_path_depth(*graph, *node_coverage, ref_path, bin_size, min_coverage);
                 }
                 for (auto& bin_cov : binned_depth) {
                     // bins can be nan if min_coverage filters everything out.  just skip
@@ -590,7 +596,7 @@ int main_depth(int argc, char** argv) {
                 if (!pack_filename.empty()) {
                     vg::algorithms::packed_depths(*packer, ref_path, min_coverage, buf);
                 } else {
-                    vg::algorithms::path_depths(*graph, ref_path, min_coverage, count_cycles, buf);
+                    vg::algorithms::path_depths(*graph, *node_coverage, ref_path, min_coverage, buf);
                 }
             }
 

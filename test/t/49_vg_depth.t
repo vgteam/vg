@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 33
+plan tests 38
 
 vg construct -m 10 -r tiny/tiny.fa >flat.vg
 vg view flat.vg| sed 's/CAAATAAGGCTTGGAAATTTTCTGGAGTTCTATTATATTCCAACTCTCTG/CAAATAAGGCTTGGAAATTTTCTGGAGATCTATTATACTCCAACTCTCTG/' | vg view -Fv - >2snp.vg
@@ -55,7 +55,37 @@ P	x[0-4]	1+	*
 P	y	1+,2+	*
 EOF
 is "$(vg depth same_start.gfa -p x | cut -f 2 | tr '\n' ' ')" "1 2 3 4 5 6 7 8 1 2 3 4 " "vg depth reports a full path and a subrange of it with the same start"
+is "$(vg depth same_start.gfa -p x | cut -f 3 | uniq | tr '\n' ' ')" "1 " "vg depth counts a path and its subrange as one path"
 rm -f same_start.gfa
+
+# Give the nodes IDs more than 2^20 apart, so that the counts go in a hash map rather than an array
+# indexed by ID.
+cat > sparse_ids.gfa <<'EOF'
+H	VN:Z:1.0
+S	1	AAAA
+S	5000000	CCCC
+L	1	+	5000000	+	0M
+P	x	1+,5000000+	*
+P	y	1+	*
+EOF
+is "$(vg depth sparse_ids.gfa -p x -m 0 | cut -f 2,3 | tr '\t\n' ' ;')" "1 1;2 1;3 1;4 1;5 0;6 0;7 0;8 0;" "vg depth counts the paths on nodes whose IDs are far apart"
+is "$(vg depth sparse_ids.gfa -p x -m 0 -b 4 | tr '\t\n' ' ;')" "x 1 4 1 0;x 5 8 0 0;" "vg depth bins the path coverage"
+rm -f sparse_ids.gfa
+
+# Make x visit node 11 twice, with node 12 between the visits, and y visit it once. The IDs
+# start above 1, so the counts indexed by ID are offset by the smallest ID.
+cat > two_visits.gfa <<'EOF'
+H	VN:Z:1.0
+S	11	AAAA
+S	12	CCCC
+L	11	+	12	+	0M
+L	12	+	11	+	0M
+P	x	11+,12+,11+	*
+P	y	11+	*
+EOF
+is "$(vg depth two_visits.gfa -p x -m 0 | cut -f 3 | uniq | tr '\n' ' ')" "1 0 1 " "vg depth counts a path once at a node it visits twice, with another node between"
+is "$(vg depth two_visits.gfa -c -p x -m 0 | cut -f 3 | uniq | tr '\n' ' ')" "2 0 2 " "vg depth counts both visits of a path to a node when counting cycles"
+rm -f two_visits.gfa
 
 # Build a GBZ with a generic reference 'x' and two haplotype paths from x.vcf samples
 vg autoindex -r small/x.fa -v small/x.vcf.gz -w giraffe -p depth_x 2>/dev/null
