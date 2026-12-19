@@ -764,8 +764,7 @@ static void pin_to_state(vector<double>& emission, size_t state) {
 /// Return the frequency-prior exponent of a diploid site on `n_hap` haplotypes.
 ///
 /// A site's own exponent is bounded so that mass * multiplicity^(f - 1), with mass <= 1 and
-/// multiplicity <= n_hap^2, stays under e^690 and sums over genotypes cannot overflow. That bound
-/// is f 122 on 18 haplotypes, and 60 on about 400.
+/// multiplicity <= n_hap^2, stays under e^690 and sums over genotypes cannot overflow.
 static double diploid_freq_prior(const LinkageModel::Site& site, size_t n_hap,
                                  const LinkageModel::Params& params) {
     return site.freq_prior >= 0.0
@@ -778,8 +777,9 @@ static double diploid_freq_prior(const LinkageModel::Site& site, size_t n_hap,
 // The pruned pair model
 //
 // At each site only the k haplotypes most likely on a single strand (`Params::haplotypes`), plus
-// a carrier of each plausible allele and any haplotype a pin names, enter the pair model, so a site costs O(m + k^2) rather than O(m^2). The pair transition keeps its
-// factorised form over the active pairs; mass that would move to an inactive haplotype is dropped.
+// a carrier of each plausible allele and any haplotype a pin names, enter the pair model, so a
+// site costs O(m + k^2) rather than O(m^2). The pair transition keeps its factorised form over the
+// active pairs; mass that would move to an inactive haplotype is dropped.
 
 /// A site's emission by pair of strand classes, at cx * (n + 1) + cy, with class 0 for a haplotype
 /// that does not pass through the site and x + 1 for allele x. Matches `build_emission`, or
@@ -1171,7 +1171,6 @@ static void pruned_window_posteriors(const LinkageModel& model,
     PrunedWindow w;
     w.table.resize(n);
     w.per_genotype.resize(n);
-    vector<double> scratch;
     for (size_t t = 0; t < n; ++t) {
         build_emission_scale(sites[from + t], w.per_genotype[t]);
         class_emission(sites[from + t], w.per_genotype[t], LinkageModel::NO_CONSTRAINT, params,
@@ -1346,15 +1345,19 @@ static vector<LinkageModel::Phase> pruned_viterbi(const LinkageModel& model,
                 }
             }
         }
-        unmark(prev, where);
         if (std::ranges::none_of(next_delta, [](double v) { return v > NEG_INF; })) {
-            // As in `pair_viterbi`: restart the path here.
+            // Restart the path here, as `pair_viterbi` does. A backpointer must name a haplotype
+            // the previous site keeps: the same haplotype where it is kept, and otherwise the
+            // strand's haplotype in the previous site's best state.
+            const size_t prev_best =
+                (size_t)(std::max_element(delta.begin(), delta.end()) - delta.begin());
             for (size_t s = 0; s < q * q; ++s) {
                 next_delta[s] = w.emission[t][s] > 0.0 ? log(w.emission[t][s]) : NEG_INF;
-                back_a[t][s] = next[s / q];
-                back_b[t][s] = next[s % q];
+                back_a[t][s] = where[next[s / q]] >= 0 ? next[s / q] : prev[prev_best / p];
+                back_b[t][s] = where[next[s % q]] >= 0 ? next[s % q] : prev[prev_best % p];
             }
         }
+        unmark(prev, where);
         delta = std::move(next_delta);
     }
     size_t best = delta.size();
@@ -1768,17 +1771,17 @@ void LinkageModel::window_phasing(const vector<Site>& sites, size_t from, size_t
     }
     const size_t n_hap = panel_width(sites, from, to);
     const size_t m = n_hap;
+    if (const size_t k = params.haplotypes; k > 0 && k < m) {
+        pruned_window_phasing(*this, params, counter_set, sites, from, to, m, k, constraint,
+                              pin_index, pin, out);
+        return;
+    }
     if (m > MAX_PAIR_PANEL) {
         // A wider panel would need at least 2^32 states per site, and its haplotype indices
         // would not fit in the backpointers of `pair_viterbi`.
         throw runtime_error("vg call: the diploid linkage model can phase against at most "
                             + to_string(MAX_PAIR_PANEL) + " haplotypes, but the panel has "
                             + to_string(m));
-    }
-    if (const size_t k = params.haplotypes; k > 0 && k < m) {
-        pruned_window_phasing(*this, params, counter_set, sites, from, to, m, k, constraint,
-                              pin_index, pin, out);
-        return;
     }
 
     // Emissions, with the constraint folded in.

@@ -1129,6 +1129,75 @@ TEST_CASE("The pruned pair model matches the full model where it keeps the true 
     }
 }
 
+/// A chain of `n` sites over 12 haplotypes with pseudo-random alleles, whose reads call the
+/// genotype that haplotypes `x` and `y` spell from site `from` on, and that 3 and 8 spell before.
+static vector<LinkageModel::Site> pair_chain(size_t n, size_t from = 0, size_t x = 3,
+                                             size_t y = 8) {
+    const size_t m = 12;
+    vector<LinkageModel::Site> sites;
+    uint32_t state = 12345;
+    for (size_t i = 0; i < n; ++i) {
+        vector<int> haps(m);
+        for (size_t h = 0; h < m; ++h) {
+            state = state * 1103515245u + 12345u;
+            haps[h] = (int)((state >> 16) & 1u);
+        }
+        const int g = i < from ? haps[3] + haps[8] : haps[x] + haps[y];
+        sites.push_back(biallelic(1000 + i * 100, g == 0 ? 0.0 : -15.0, g == 1 ? 0.0 : -15.0,
+                                  g == 2 ? 0.0 : -15.0, haps));
+    }
+    return sites;
+}
+
+TEST_CASE("Pruned phasing restarts after a site the constraint makes impossible",
+          "[linkage_model]") {
+    // Site 15 is constrained to a genotype with no likelihood, so no state survives it and the
+    // path restarts there and at the site after it. With 2 haplotypes kept, and the reads calling
+    // the pair (10, 11) after site 15, the restarted site keeps haplotypes site 15 does not, and
+    // every site must still name a panel haplotype.
+    LinkageModel::Params p;
+    p.freq_prior = 0.0;
+    p.window = 6;
+    p.margin = 2;
+    p.haplotypes = 2;
+    LinkageModel model(p);
+    vector<LinkageModel::Site> sites = pair_chain(30, 16, 10, 11);
+    vector<size_t> constraint = unconstrained(sites.size());
+    sites[15].genotype_ln_likelihood = {0.0, 0.0, -std::numeric_limits<double>::infinity()};
+    constraint[15] = LinkageModel::genotype_index(1, 1);
+    const auto ph = model.phasing(sites, constraint);
+    REQUIRE(ph.size() == sites.size());
+    for (size_t t = 0; t < sites.size(); ++t) {
+        REQUIRE(ph[t].first < 12);
+        REQUIRE(ph[t].second < 12);
+    }
+}
+
+TEST_CASE("Pruned phasing keeps pins and matches the full model across window seams",
+          "[linkage_model]") {
+    LinkageModel::Params p;
+    p.freq_prior = 0.0;
+    p.window = 10;
+    p.margin = 3;
+    p.haplotypes = 0;
+    vector<LinkageModel::Site> sites = pair_chain(60);
+    // Pin site 20 to the true pair with its strands swapped.
+    sites[20].pinned = true;
+    sites[20].pin_first = 8;
+    sites[20].pin_second = 3;
+    const LinkageModel full(p);
+    p.haplotypes = 4;
+    const LinkageModel pruned(p);
+    const auto full_ph = full.phasing(sites, unconstrained(sites.size()));
+    const auto ph = pruned.phasing(sites, unconstrained(sites.size()));
+    REQUIRE(ph[20].first == 8);
+    REQUIRE(ph[20].second == 3);
+    for (size_t t = 0; t < sites.size(); ++t) {
+        REQUIRE(ph[t].first == full_ph[t].first);
+        REQUIRE(ph[t].second == full_ph[t].second);
+    }
+}
+
 TEST_CASE("The pruned pair model keeps a carrier of every plausible allele", "[linkage_model]") {
     // Three alleles: haplotypes 0-5 carry 0, 6 carries 1, 7 carries 2, and the reads call 1/2.
     // With one active haplotype by ranking, the other allele's only carrier must still be added.
@@ -1349,15 +1418,21 @@ TEST_CASE("Haploid phasing traces haplotypes past index 65535", "[linkage_model]
     }
 }
 
-TEST_CASE("Diploid phasing refuses a panel too wide for its backpointers", "[linkage_model]") {
+TEST_CASE("The full diploid model refuses a panel too wide for its backpointers",
+          "[linkage_model]") {
     LinkageModel::Params p;
     p.freq_prior = 0.0;
     p.weight = 2.0;
+    p.haplotypes = 0;
     LinkageModel model(p);
     vector<int> haps(65537, 0);
     vector<LinkageModel::Site> sites{biallelic(1000, 0.0, -5.0, -10.0, haps),
                                      biallelic(1100, 0.0, -5.0, -10.0, haps)};
     REQUIRE_THROWS_AS(model.phasing(sites, unconstrained(sites.size())), runtime_error);
+    // Keeping fewer haplotypes per site, the same panel phases.
+    p.haplotypes = 4;
+    LinkageModel pruned(p);
+    REQUIRE(pruned.phasing(sites, unconstrained(sites.size())).size() == sites.size());
 }
 
 TEST_CASE("Phasing is deterministic", "[linkage_model]") {

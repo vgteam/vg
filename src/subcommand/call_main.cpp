@@ -195,7 +195,7 @@ struct CallOptions {
     double linkage_scale = 10000.0;
     double linkage_freq_prior = 5.0;
     double linkage_mutation = LinkageModel::Params().mutation;
-    size_t linkage_haplotypes = LinkageModel::Params().haplotypes;
+    int linkage_haplotypes = (int)LinkageModel::Params().haplotypes;
     double hp_prior = 0.0;
     int hp_prior_run = 11;
     bool flat_mixture = false;
@@ -1433,7 +1433,7 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         opts.linkage_mutation = parse<double>(optarg);
         break;
     case OPT_LINKAGE_HAPLOTYPES:
-        opts.linkage_haplotypes = parse<size_t>(optarg);
+        opts.linkage_haplotypes = parse<int>(optarg);
         break;
     case OPT_HP_PRIOR:
         opts.hp_prior = parse<double>(optarg);
@@ -1695,6 +1695,9 @@ static void check_call_options(CallOptions& opts, const Logger& logger) {
     }
     if (!(opts.linkage_mutation > 0.0 && opts.linkage_mutation <= 0.5)) {
         refuse("--linkage-mutation takes a probability above 0 and at most 0.5");
+    }
+    if (opts.linkage_haplotypes < 0) {
+        refuse("--linkage-haps takes a count >= 0");
     }
     if (opts.hp_prior < 0.0 || opts.hp_prior_run < 1) {
         refuse("--hp-prior takes a value >= 0, and --hp-prior-run a run of at least 1");
@@ -2888,7 +2891,7 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
             linkage_params.scale = opts.linkage_scale;
             linkage_params.freq_prior = opts.linkage_freq_prior;
             linkage_params.mutation = opts.linkage_mutation;
-            linkage_params.haplotypes = opts.linkage_haplotypes;
+            linkage_params.haplotypes = (size_t)opts.linkage_haplotypes;
             linkage_params.hp_prior = opts.hp_prior;
             linkage_params.hp_prior_run = (size_t)opts.hp_prior_run;
             collector.reset(new LinkageCollector(linkage_params, hap_index.size()));
