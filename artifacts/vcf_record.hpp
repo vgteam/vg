@@ -170,6 +170,10 @@ string unphased_gt_text(const vector<int>& site_genotype);
 /// Return the GT text of a genotype with no call: `ploidy` "." separated by "/".
 string no_call_gt_text(int ploidy);
 
+/// Return the contig a record on the path `path_name` is written on, the locus of the path's base
+/// name where it has one, and the offset of the path's subrange, 0 where it has none.
+pair<string, int64_t> record_contig(const string& path_name);
+
 /// Set the contig, position and ID of a record for `site`.
 void place_record(const PathPositionHandleGraph& graph, const CalledSite& site,
                   const NodeTranslation* translation, SiteRecord& record);

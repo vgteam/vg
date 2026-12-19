@@ -1,6 +1,8 @@
 #include "read_phasing.hpp"
+#include "limit_counts.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -174,6 +176,8 @@ struct PhaseSetResult {
     vector<size_t> read_ordered;
     /// For each site, its run (see `PhaseSite::run`).
     vector<size_t> run;
+    /// For each site, where it ended up (see `PhaseSite::chain_state`).
+    vector<PhaseSite::ChainState> chain_state;
     /// For each run, its `PhaseSite::run_correlation`.
     vector<double> run_correlation;
     /// For each pair of phase-chain sites of one piece that the panel orders, with no such site
@@ -396,7 +400,8 @@ PhaseSetPhaser::PhaseSetPhaser(const PhaseSite* first_site, size_t site_count,
     // rest of the chain, and `keep_panel_order` takes the panel's order only from sites the panel
     // orders.
     for (size_t t = 0; t < n; ++t) {
-        if (site(t).reliability >= params.reliability) {
+        if ((site(t).reliability >= params.reliability || site(t).assembled)
+            && site(t).gives_strands) {
             chain.push_back(t);
         } else {
             unchained.push_back(t);
@@ -431,6 +436,10 @@ void PhaseSetPhaser::phase(const PanelErrorModel& errors) {
     panel = errors;
     ++result.counters.chains;
     result.counters.reliable += chain.size();
+    result.chain_state.assign(n, PhaseSite::OFF_CHAIN);
+    for (const size_t t : chain) {
+        result.chain_state[t] = PhaseSite::ON_CHAIN;
+    }
 
     phase_chain();
     number_runs();
@@ -693,6 +702,9 @@ bool PhaseSetPhaser::remove_incoherent(bool final_round) {
         return false;
     }
     result.counters.demoted_incoherent += drop.size();
+    for (const size_t t : drop) {
+        result.chain_state[t] = PhaseSite::INCOHERENT;
+    }
     ++rounds;
     if (final_round) {
         // Still removing sites in the last allowed round, so the chain has not converged.
@@ -852,7 +864,7 @@ void PhaseSetPhaser::order_unlinked(const vector<size_t>& unlinked) {
     vector<size_t> known;
     known.reserve(n - unlinked.size());
     for (size_t t = 0; t < n; ++t) {
-        if (!is_unlinked[t]) {
+        if (!is_unlinked[t] && site(t).gives_strands) {
             known.push_back(t);
         }
     }
@@ -939,28 +951,56 @@ void fit_panel_errors(const vector<pair<size_t, bool>>& pairs, ReadPhasingCounte
     counters.panel_pairs = pairs.size();
     counters.panel_pairs_reversed = std::ranges::count(pairs, true, &pair<size_t, bool>::second);
     if (pairs.size() < PANEL_FIT_MIN_PAIRS) {
+        count_limit(Limit::phase_fit_pairs, 0, pairs.size(), PANEL_FIT_MIN_PAIRS);
         return;
     }
+    // The grid's rates, and for each flip rate the correlation that flips at that rate leave
+    // between the panel's order of two sites and the reads'.
+    constexpr int SWITCH_STEPS = 141;
+    constexpr int FLIP_STEPS = 31;
+    std::array<double, SWITCH_STEPS> switch_rates;
+    for (int s = 0; s < SWITCH_STEPS; ++s) {
+        switch_rates[s] = std::pow(10.0, -9.0 + s / 20.0);
+    }
+    std::array<double, FLIP_STEPS> flip_rates;
+    std::array<double, FLIP_STEPS> kept;
+    for (int f = 0; f < FLIP_STEPS; ++f) {
+        flip_rates[f] = std::pow(10.0, -4.0 + f / 10.0);
+        kept[f] = (1.0 - 2.0 * flip_rates[f]) * (1.0 - 2.0 * flip_rates[f]);
+    }
+    // The log-likelihood at each grid point. One thread sums all the points of a switch rate,
+    // each over the pairs in order, so the totals do not depend on the number of threads.
+    vector<double> totals((size_t)SWITCH_STEPS * FLIP_STEPS);
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int s = 0; s < SWITCH_STEPS; ++s) {
+        std::array<double, FLIP_STEPS> sums{};
+        for (const auto& [distance, reversed] : pairs) {
+            const double decay = std::exp(-2.0 * switch_rates[s] * (double)distance);
+            for (int f = 0; f < FLIP_STEPS; ++f) {
+                const double c = kept[f] * decay;
+                sums[f] += std::log((reversed ? 1.0 - c : 1.0 + c) / 2.0);
+            }
+        }
+        std::ranges::copy(sums, totals.begin() + (size_t)s * FLIP_STEPS);
+    }
+    // The first grid point with the highest log-likelihood, in the order of the switch rates and
+    // then of the flip rates.
     double best = -std::numeric_limits<double>::infinity();
-    vector<double> decay(pairs.size());
-    for (int s = 0; s <= 140; ++s) {
-        const double switch_rate = std::pow(10.0, -9.0 + s / 20.0);
-        for (size_t i = 0; i < pairs.size(); ++i) {
-            decay[i] = std::exp(-2.0 * switch_rate * (double)pairs[i].first);
-        }
-        for (int f = 0; f <= 30; ++f) {
-            const double flip_rate = std::pow(10.0, -4.0 + f / 10.0);
-            const double kept = (1.0 - 2.0 * flip_rate) * (1.0 - 2.0 * flip_rate);
-            double total = 0.0;
-            for (size_t i = 0; i < pairs.size(); ++i) {
-                const double c = kept * decay[i];
-                total += std::log((pairs[i].second ? 1.0 - c : 1.0 + c) / 2.0);
-            }
-            if (total > best) {
+    // The grid point fitted, to tell a fit at the grid's edge.
+    int best_s = 0;
+    int best_f = 0;
+    for (int s = 0; s < SWITCH_STEPS; ++s) {
+        for (int f = 0; f < FLIP_STEPS; ++f) {
+            if (const double total = totals[(size_t)s * FLIP_STEPS + f]; total > best) {
                 best = total;
-                counters.panel = PanelErrorModel{switch_rate, flip_rate, true};
+                counters.panel = PanelErrorModel{switch_rates[s], flip_rates[f], true};
+                best_s = s;
+                best_f = f;
             }
         }
+    }
+    if (best_s == 0 || best_s == SWITCH_STEPS - 1 || best_f == 0 || best_f == FLIP_STEPS - 1) {
+        count_limit(Limit::phase_fit_edge, 0, 0, 0);
     }
 }
 
@@ -1042,6 +1082,8 @@ unordered_set<size_t> read_phase_flips(vector<PhaseSite>& sites, const ReadPhasi
             PhaseSite& site = sites[phase_sets[i].first + t];
             site.run = result.run[t];
             site.run_correlation = site.run == NO_RUN ? 0.0 : result.run_correlation[site.run];
+            site.chain_state =
+                t < result.chain_state.size() ? result.chain_state[t] : PhaseSite::OFF_CHAIN;
         }
         add_phase_set_counters(result.counters, counters);
         // Insert one at a time, as the set's iteration order can depend on how it grew.

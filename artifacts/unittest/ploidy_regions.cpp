@@ -8,9 +8,47 @@
 
 #include "../../src/unittest/catch.hpp"
 #include "../ploidy_regions.hpp"
+#include "../limit_counts.hpp"
 
 namespace vg {
 namespace unittest {
+
+TEST_CASE("A reference path the ploidy regions name only with or without chr is counted",
+          "[ploidy_regions][limits]") {
+    istringstream bed("chrX\t10\t20\t1\nY\t0\t50\t1\n");
+    PloidyRegions table(bed, "test BED");
+    clear_limit_counts();
+    table.count_misnamed({"X", "chrY", "chrX", "chr1"});
+    // X and chrY are named only as chrX and Y; chrX matches, and chr1 is named in no form.
+    REQUIRE(limit_count(Limit::ploidy_name).times == 2);
+}
+
+TEST_CASE("The contigs a ploidy BED names are checked against the reference paths",
+          "[ploidy_regions][limits]") {
+    istringstream bed("chrX\t10\t20\t1\nchrY\t0\t50\t1\nchrM\t0\t5\t1\n");
+    PloidyRegions table(bed, "test BED");
+    SECTION("every contig matches, through a PanSN locus") {
+        ostringstream out;
+        REQUIRE(table.check_contigs({"CHM13#0#chrX", "chrY", "chrM[0-5]", "chr1"}, "BED", out)
+                == 0);
+        REQUIRE(out.str().empty());
+    }
+    SECTION("contigs absent from the graph are not warned of") {
+        ostringstream out;
+        REQUIRE(table.check_contigs({"chrX", "chr1"}, "--ploidy-bed b.bed", out) == 0);
+        REQUIRE(out.str().empty());
+        REQUIRE(table.check_contigs({"chr20"}, "--ploidy-bed b.bed", out) == 0);
+        REQUIRE(out.str().empty());
+    }
+    SECTION("contigs named only with or without chr are warned of") {
+        ostringstream out;
+        REQUIRE(table.check_contigs({"X", "GRCh38#0#Y", "chr1"}, "BED", out) == 2);
+        REQUIRE(out.str()
+                == "warning [vg call]: 2 of the 3 contigs BED names match a reference path of the "
+                   "graph only with \"chr\" added or taken off, so they take the fallback ploidy: "
+                   "chrX, chrY\n");
+    }
+}
 
 TEST_CASE("A ploidy BED read from a stream gives each region its ploidy", "[ploidy_regions]") {
     istringstream bed("# a comment\nx\t10\t20\t1\nx\t30\t40\t0\n");

@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -117,6 +118,19 @@ public:
      */
     double read_strand_log_odds(size_t record_key, std::string_view read_name,
                                 const unordered_map<uint64_t, double>* site_own = nullptr) const;
+
+    /**
+     * Return the strand a read came from, 0 or 1, and its phase set, by the sign of its strand
+     * log-odds over all its sites (see `read_strand`).
+     *
+     * @return Nothing where the read has no strand: it lies on no phased site, its sites are in
+     * more than one phase set, or its log-odds are 0, as they all are with no fitted temper.
+     */
+    optional<pair<int, size_t>> read_strand_of(std::string_view read_name) const;
+
+    /// Return the phase set of the site `record_key`, as `read_strand_of` numbers them, or
+    /// `NO_PHASE_SET` where it has none.
+    size_t phase_set_of(size_t record_key) const;
 
     /**
      * Fill `out` with the log-odds of each read at the site `record_key` alone.

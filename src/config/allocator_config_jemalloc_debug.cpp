@@ -124,6 +124,22 @@ void AllocatorConfig::set_profiling(bool should_profile) {
     }
 }
 
+void AllocatorConfig::set_background_purging(bool should_purge) {
+    // jemalloc's background threads hand pages of freed memory back to the
+    // system once they have gone unused for its decay time (10 s by default).
+    // Without them, jemalloc hands pages back only as threads allocate and
+    // free in the same arena, so memory freed by one step of a program can
+    // stay counted against it through the next.
+    //
+    // This switches them on or off in the running process only. The same
+    // setting given to jemalloc at build time, or made in configure(), would
+    // apply to every vg command.
+    //
+    // Errors are ignored: a jemalloc built without background threads keeps
+    // its default.
+    (void) mallctl("background_thread", nullptr, nullptr, &should_purge, sizeof(should_purge));
+}
+
 void AllocatorConfig::snapshot() {
     // Ask to dump a profile now.
     //

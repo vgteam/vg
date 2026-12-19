@@ -25,6 +25,10 @@ void AllocatorConfig::set_profiling(bool should_profile) {
     // Nothing to do! There is no standard profiling interface.
 }
 
+void AllocatorConfig::set_background_purging(bool should_purge) {
+    // Nothing to do! There is no standard switch for this.
+}
+
 void AllocatorConfig::snapshot() {
 #ifdef __GLIBC__
     // Track snapshot number so each snapshot is distinct.

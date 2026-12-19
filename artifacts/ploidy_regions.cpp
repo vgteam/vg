@@ -3,8 +3,10 @@
 #include <iostream>
 #include <map>
 #include <sstream>
+#include <unordered_set>
 
 #include "ploidy_regions.hpp"
+#include "limit_counts.hpp"
 #include "../src/path.hpp"
 
 namespace vg {
@@ -246,10 +248,64 @@ vector<string> PloidyRegions::preset_names() {
     return names;
 }
 
-int PloidyRegions::region_ploidy(const string& ref_path_name, size_t position,
-                                 int fallback) const {
+void PloidyRegions::count_misnamed(const vector<string>& ref_path_names) const {
+    for (const string& name : ref_path_names) {
+        string contig = Paths::strip_subrange(name);
+        if (string locus = PathMetadata::parse_locus_name(contig);
+            locus != PathMetadata::NO_LOCUS_NAME) {
+            contig = locus;
+        }
+        if (by_contig.contains(contig)) {
+            continue;
+        }
+        const bool prefixed = contig.rfind("chr", 0) == 0;
+        if (by_contig.contains(prefixed ? contig.substr(3) : "chr" + contig)) {
+            count_limit(Limit::ploidy_name, 0, 0, 0);
+        }
+    }
+}
+
+size_t PloidyRegions::check_contigs(const vector<string>& ref_path_names, const string& source,
+                                    ostream& out) const {
+    unordered_set<string> ref_contigs;
+    for (const string& name : ref_path_names) {
+        string contig = Paths::strip_subrange(name);
+        if (string locus = PathMetadata::parse_locus_name(contig);
+            locus != PathMetadata::NO_LOCUS_NAME) {
+            contig = locus;
+        }
+        ref_contigs.insert(contig);
+    }
+    // A contig absent from the graph is expected, as where a whole-genome table serves a run on
+    // one contig. Only a contig that a reference path names with "chr" added or taken off is a
+    // naming mismatch.
+    vector<string> misnamed;
+    for (const auto& [contig, regions] : by_contig) {
+        if (ref_contigs.contains(contig)) {
+            continue;
+        }
+        const bool prefixed = contig.rfind("chr", 0) == 0;
+        if (ref_contigs.contains(prefixed ? contig.substr(3) : "chr" + contig)) {
+            misnamed.push_back(contig);
+        }
+    }
+    if (!misnamed.empty()) {
+        std::ranges::sort(misnamed);
+        out << "warning [vg call]: " << misnamed.size() << " of the " << by_contig.size()
+            << " contigs " << source
+            << " names match a reference path of the graph only with \"chr\" added or taken off,"
+            << " so they take the fallback ploidy:";
+        for (size_t i = 0; i < misnamed.size() && i < 5; ++i) {
+            out << (i == 0 ? " " : ", ") << misnamed[i];
+        }
+        out << (misnamed.size() > 5 ? ", ..." : "") << endl;
+    }
+    return misnamed.size();
+}
+
+const vector<PloidyRegions::Region>* PloidyRegions::regions_of(const string& ref_path_name) const {
     if (by_contig.empty()) {
-        return fallback;
+        return nullptr;
     }
     // Match on the contig as the VCF names it, so that a BED written against the output works.
     string contig = Paths::strip_subrange(ref_path_name);
@@ -257,10 +313,16 @@ int PloidyRegions::region_ploidy(const string& ref_path_name, size_t position,
         contig = locus;
     }
     auto found = by_contig.find(contig);
-    if (found == by_contig.end()) {
+    return found == by_contig.end() ? nullptr : &found->second;
+}
+
+int PloidyRegions::region_ploidy(const string& ref_path_name, size_t position,
+                                 int fallback) const {
+    const vector<Region>* found = regions_of(ref_path_name);
+    if (found == nullptr) {
         return fallback;
     }
-    const vector<Region>& regions = found->second;
+    const vector<Region>& regions = *found;
     // Find the first region that starts after the position. The regions do not overlap, so only
     // the region before it can cover the position.
     auto it = std::ranges::upper_bound(regions, position, std::less<>{}, &Region::start);
@@ -269,6 +331,20 @@ int PloidyRegions::region_ploidy(const string& ref_path_name, size_t position,
     }
     --it;
     return (position >= it->start && position < it->end) ? it->ploidy : fallback;
+}
+
+size_t PloidyRegions::next_boundary(const string& ref_path_name, size_t position) const {
+    const vector<Region>* regions = regions_of(ref_path_name);
+    if (regions == nullptr) {
+        return SIZE_MAX;
+    }
+    // The first region that ends after the position either holds it, and changes the ploidy at
+    // its end, or starts after it. The regions do not overlap, so their ends are sorted too.
+    auto it = std::ranges::upper_bound(*regions, position, std::less<>{}, &Region::end);
+    if (it == regions->end()) {
+        return SIZE_MAX;
+    }
+    return it->start > position ? it->start : it->end;
 }
 
 int PloidyRegions::ploidy_at(const string& ref_path_name, int64_t interval_start,

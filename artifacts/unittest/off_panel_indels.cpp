@@ -3,8 +3,10 @@
 /// Unit tests for off-panel indel detection: a read's indels along its walk, stitched across nodes
 /// and left-aligned, the classes a read falls into for one indel, the key an indel is counted
 /// under, which does not depend on where the aligner put it or on which window counts it, and the
-/// classes a read falls into for an indel of 50 bases or more, which is matched loosely.
+/// classes a read falls into for an indel of 50 bases or more, which is matched loosely, and the
+/// call bar's fragment floors, which the sample's coverage can lower.
 
+#include <algorithm>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -13,6 +15,7 @@
 
 #include "../../src/unittest/catch.hpp"
 #include "../../src/alignment.hpp"
+#include "../limit_counts.hpp"
 #include "../off_panel.hpp"
 #include "../site_values.hpp"
 
@@ -225,6 +228,105 @@ TEST_CASE("An indel is counted under its left-aligned anchor, whichever window c
     }
 }
 
+TEST_CASE("The floors of off-panel counting are counted where they set evidence aside",
+          "[off_panel][limits]") {
+    bdsg::HashGraph graph;
+    make_run_graph(graph);
+    // The reads of the test above: three fragments delete one A, one reads the REF, and one
+    // deletes two A.
+    vector<Alignment> reads;
+    reads.push_back(run_read("a", {{{7, 7, ""}}, {{1, 1, ""}, {1, 0, ""}, {5, 5, ""}},
+                                   {{5, 5, ""}}}));
+    reads.push_back(run_read("b", {{{4, 4, ""}, {1, 0, ""}, {2, 2, ""}}, {{7, 7, ""}},
+                                   {{5, 5, ""}}}));
+    reads.push_back(run_read("c", {{{6, 6, ""}, {1, 0, ""}}, {{7, 7, ""}}, {{5, 5, ""}}}));
+    reads.push_back(run_read("d", {{{7, 7, ""}}, {{7, 7, ""}}, {{5, 5, ""}}}));
+    reads.push_back(run_read("e", {{{5, 5, ""}, {2, 0, ""}}, {{7, 7, ""}}, {{5, 5, ""}}}));
+    auto count = [&](const vector<Alignment>& counted, const EditCountParams& params) {
+        clear_limit_counts();
+        return count_edits(
+            graph,
+            [&](const function<void(const Alignment&)>& visit) {
+                for (const Alignment& aln : counted) {
+                    visit(aln);
+                }
+            },
+            [](nid_t) { return true; }, params);
+    };
+    EditCountParams params;
+    params.min_fraction = 0.0;
+
+    SECTION("reads below the mapping quality floor") {
+        params.min_mapq = 61;
+        REQUIRE(count(reads, params).empty());
+        const LimitCount below = limit_count(Limit::offpanel_mapq);
+        REQUIRE(below.times == reads.size());
+        REQUIRE(below.largest == 60);
+        REQUIRE(below.limit == 61);
+    }
+    SECTION("a read below the mapping quality floor is counted only where its start is owned") {
+        params.min_mapq = 61;
+        const nid_t start = reads[0].path().mapping(0).position().node_id();
+        clear_limit_counts();
+        count_edits(
+            graph,
+            [&](const function<void(const Alignment&)>& visit) {
+                for (const Alignment& aln : reads) {
+                    visit(aln);
+                }
+            },
+            [&](nid_t id) { return id != start; }, params);
+        const size_t elsewhere = std::ranges::count_if(reads, [&](const Alignment& aln) {
+            return aln.path().mapping(0).position().node_id() != start;
+        });
+        REQUIRE(elsewhere < reads.size());
+        REQUIRE(limit_count(Limit::offpanel_mapq).times == elsewhere);
+    }
+    SECTION("bases below the quality floor") {
+        vector<Alignment> with_quality = reads;
+        with_quality[3].set_quality(string(with_quality[3].sequence().size(), (char)10));
+        count(with_quality, params);
+        const LimitCount low = limit_count(Limit::offpanel_base_quality);
+        REQUIRE(low.times == 1);
+        REQUIRE(low.amount == with_quality[3].sequence().size());
+        REQUIRE(limit_count(Limit::offpanel_mapq).times == 0);
+        // The other four carry no qualities, so the floor cannot test them.
+        REQUIRE(limit_count(Limit::offpanel_no_base_quality).times == reads.size() - 1);
+    }
+    SECTION("an indel longer than the longest counted") {
+        params.max_indel_length = 1;
+        count(reads, params);
+        const LimitCount longer = limit_count(Limit::offpanel_indel_length);
+        REQUIRE(longer.times == 1);
+        REQUIRE(longer.largest == 2);
+        REQUIRE(longer.limit == 1);
+    }
+    SECTION("a candidate below the share floor") {
+        params.min_fraction = 0.9;
+        REQUIRE(count(reads, params).empty());
+        // Three of five fragments carry the deletion of one A.
+        const LimitCount share = limit_count(Limit::offpanel_share);
+        REQUIRE(share.times == 1);
+        REQUIRE(share.largest == 600);
+        REQUIRE(share.limit == 900);
+    }
+    SECTION("substitutions carried by too few fragments") {
+        // Four fragments change the T at node 2 offset 3: three to G, which makes the position
+        // recur, and one to C, which is too few.
+        vector<Alignment> changed;
+        for (const string& alt : {"G", "G", "G", "C"}) {
+            changed.push_back(run_read("s" + std::to_string(changed.size()),
+                                       {{{7, 7, ""}}, {{3, 3, ""}, {1, 1, alt}, {3, 3, ""}},
+                                        {{5, 5, ""}}}));
+        }
+        REQUIRE(count(changed, params).size() == 1);
+        const LimitCount few = limit_count(Limit::offpanel_fragments);
+        REQUIRE(few.times == 1);
+        REQUIRE(few.largest == 1);
+        REQUIRE(few.limit == 3);
+    }
+}
+
 TEST_CASE("A large deletion's reads fall into their classes", "[off_panel]") {
     WalkIndel deletion;
     deletion.at = 100;
@@ -273,6 +375,60 @@ TEST_CASE("A large deletion's reads fall into their classes", "[off_panel]") {
     aln = alignment(0, 300, {other}, 0, 0);
     REQUIRE(observe_large_indel(aln, deletion, after, params, aln.begin, aln.end)
             == IndelObservation::OTHER);
+}
+
+TEST_CASE("The sample's coverage lowers the call bar's fragment floors to what its reads can give",
+          "[off_panel]") {
+    EditCallBar fixed;
+    // A substitution and an indel each on 3 of 6 fragments: a heterozygous ALT at about 6x.
+    EditCandidate substitution;
+    substitution.kind = 'S';
+    substitution.alt_fragments = 3;
+    substitution.ref_fragments = 3;
+    EditCandidate indel = substitution;
+    indel.kind = 'D';
+    const size_t candidate_floor = EditCountParams().min_fragments;
+
+    SECTION("At low coverage the scaled floor admits what the fixed floor refuses") {
+        REQUIRE(!fixed.admits(substitution));
+        REQUIRE(!fixed.admits(indel));
+        EditCallBar scaled = fixed;
+        scaled.scale_to_coverage(10, candidate_floor);
+        REQUIRE(scaled.min_alt_fragments == 3);
+        REQUIRE(scaled.indel_min_alt_fragments == 3);
+        REQUIRE(scaled.admits(substitution));
+        REQUIRE(scaled.admits(indel));
+    }
+
+    SECTION("The floor rounds F x X up, and never drops below the candidate floor") {
+        EditCallBar scaled = fixed;
+        scaled.scale_to_coverage(15, candidate_floor);
+        REQUIRE(scaled.min_alt_fragments == 4);
+        scaled = fixed;
+        scaled.scale_to_coverage(5, candidate_floor);
+        REQUIRE(scaled.min_alt_fragments == candidate_floor);
+    }
+
+    SECTION("Each bar is scaled with its own K and F") {
+        EditCallBar bar = fixed;
+        bar.indel_min_alt_fragments = 9;
+        bar.indel_min_fraction = 0.5;
+        bar.scale_to_coverage(16, candidate_floor);
+        REQUIRE(bar.min_alt_fragments == 4);
+        REQUIRE(bar.indel_min_alt_fragments == 8);
+        REQUIRE(bar.min_fraction == fixed.min_fraction);
+        REQUIRE(bar.indel_min_fraction == 0.5);
+    }
+
+    SECTION("At high coverage the bar is unchanged") {
+        for (double coverage : {30.0, 43.0, 100.0}) {
+            EditCallBar scaled = fixed;
+            scaled.scale_to_coverage(coverage, candidate_floor);
+            REQUIRE(scaled.min_alt_fragments == fixed.min_alt_fragments);
+            REQUIRE(scaled.indel_min_alt_fragments == fixed.indel_min_alt_fragments);
+            REQUIRE(!scaled.admits(substitution));
+        }
+    }
 }
 
 }

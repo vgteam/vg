@@ -106,9 +106,11 @@ transition_iterator zip_tree_transition_iterator(const std::vector<SnarlDistance
                                                  const ZipCodeTree& zip_code_tree,
                                                  size_t max_graph_lookback_bases,
                                                  size_t max_read_lookback_bases,
-                                                 bool allow_seed_overlaps) {
+                                                 bool allow_seed_overlaps,
+                                                 size_t max_predecessors) {
     
-    return [&seeds, &zip_code_tree, max_graph_lookback_bases, max_read_lookback_bases, allow_seed_overlaps](
+    return [&seeds, &zip_code_tree, max_graph_lookback_bases, max_read_lookback_bases, allow_seed_overlaps,
+            max_predecessors](
         const VectorView<Anchor>& to_chain,
         size_t max_indel_bases,
         const transition_iteratee& callback
@@ -128,27 +130,170 @@ transition_iterator zip_tree_transition_iterator(const std::vector<SnarlDistance
         // to the read, we need to defer transitions from source on the read
         // forward strand to dest on the read forward strand, so we can go them
         // in order along the read forward strand.
-        // This holds source, dest, and graph distance.
-        // We will fill it all in and then sort it by destination read position.
-        std::vector<transition_info> all_transitions = 
-            generate_zip_tree_transitions(seeds, zip_code_tree, max_graph_lookback_bases,
-                                          max_read_lookback_bases, max_indel_bases, allow_seed_overlaps,
-                                          to_chain, seed_to_starting, seed_to_ending);
+        // So we collect them all, compactly.
+        std::vector<compact_transition> forward_transitions;
+        std::vector<compact_transition> reverse_transitions;
+        generate_zip_tree_transitions(seeds, zip_code_tree, max_graph_lookback_bases,
+                                      max_read_lookback_bases, max_indel_bases, allow_seed_overlaps,
+                                      to_chain, seed_to_starting, seed_to_ending,
+                                      forward_transitions, reverse_transitions, max_predecessors);
+        // The anchor indexes are no longer needed.
+        std::vector<size_t>().swap(seed_to_starting);
+        std::vector<size_t>().swap(seed_to_ending);
 
-        // Sort the transitions so we handle them in an allowed order for dynamic programming.
-        std::sort(all_transitions.begin(), all_transitions.end(), 
-            [&](const transition_info& a, const transition_info& b) {
-            // Return true if a's destination seed is before b's in the read, and false otherwise.
-            return to_chain[a.to_anchor].read_start() < to_chain[b.to_anchor].read_start();
-        });
-
-        for (auto& transition : all_transitions) {
-            callback(transition); 
+        // Forward transitions were found in zip tree order, so each source
+        // anchor usually has all its incoming transitions before its outgoing
+        // ones. Reverse transitions are the other way around, so they usually
+        // work backward. The two sets never connect. Check that this order
+        // is one the DP can use (no transition into an anchor that has
+        // already been a source); if not, sort by destination read position.
+        bool usable = true;
+        {
+            std::vector<bool> used_as_source(to_chain.size(), false);
+            for (auto& t : forward_transitions) {
+                if (used_as_source[t.to_anchor]) {
+                    usable = false;
+                    break;
+                }
+                used_as_source[t.from_anchor] = true;
+            }
+            for (auto it = reverse_transitions.rbegin(); usable && it != reverse_transitions.rend(); ++it) {
+                if (used_as_source[it->to_anchor]) {
+                    usable = false;
+                    break;
+                }
+                used_as_source[it->from_anchor] = true;
+            }
+        }
+        if (usable) {
+            for (auto& t : forward_transitions) {
+                callback(transition_info(t.from_anchor, t.to_anchor, (size_t) t.indel_size));
+            }
+            std::vector<compact_transition>().swap(forward_transitions);
+            for (auto it = reverse_transitions.rbegin(); it != reverse_transitions.rend(); ++it) {
+                callback(transition_info(it->from_anchor, it->to_anchor, (size_t) it->indel_size));
+            }
+        } else {
+            forward_transitions.insert(forward_transitions.end(), reverse_transitions.begin(), reverse_transitions.end());
+            std::vector<compact_transition>().swap(reverse_transitions);
+            // Order the transitions so we handle them in an allowed order for dynamic programming.
+            sort_transitions_by_destination(forward_transitions, to_chain);
+            for (auto& t : forward_transitions) {
+                callback(transition_info(t.from_anchor, t.to_anchor, (size_t) t.indel_size));
+            }
         }
     };
 }
 
-std::vector<transition_info> generate_zip_tree_transitions(
+/// In-place MSD radix sort (American flag sort, 8-bit digits) of transitions
+/// on the rank of their destination anchor.
+static void radix_sort_transitions(compact_transition* begin, compact_transition* end,
+                                   const uint32_t* rank, int shift) {
+    size_t n = end - begin;
+    if (n < 64) {
+        // Insertion sort on the full rank
+        for (compact_transition* i = begin + 1; i < end; ++i) {
+            compact_transition v = *i;
+            uint32_t k = rank[v.to_anchor];
+            compact_transition* j = i;
+            while (j > begin && rank[(j - 1)->to_anchor] > k) {
+                *j = *(j - 1);
+                --j;
+            }
+            *j = v;
+        }
+        return;
+    }
+    size_t head[256] = {0};
+    for (compact_transition* p = begin; p < end; ++p) {
+        head[(rank[p->to_anchor] >> shift) & 0xFF]++;
+    }
+    size_t tail[256];
+    size_t total = 0;
+    for (size_t d = 0; d < 256; d++) {
+        size_t c = head[d];
+        head[d] = total;
+        total += c;
+        tail[d] = total;
+    }
+    size_t bucket_start[257];
+    for (size_t d = 0; d < 256; d++) {
+        bucket_start[d] = head[d];
+    }
+    bucket_start[256] = n;
+    for (size_t d = 0; d < 256; d++) {
+        while (head[d] < tail[d]) {
+            size_t to = (rank[begin[head[d]].to_anchor] >> shift) & 0xFF;
+            if (to == d) {
+                head[d]++;
+            } else {
+                std::swap(begin[head[d]], begin[head[to]++]);
+            }
+        }
+    }
+    if (shift > 0) {
+        for (size_t d = 0; d < 256; d++) {
+            if (bucket_start[d + 1] - bucket_start[d] > 1) {
+                radix_sort_transitions(begin + bucket_start[d], begin + bucket_start[d + 1], rank, shift - 8);
+            }
+        }
+    }
+}
+
+void sort_transitions_by_destination(std::vector<compact_transition>& transitions,
+                                     const VectorView<Anchor>& to_chain) {
+    size_t anchor_count = to_chain.size();
+    if (transitions.size() < 2 || anchor_count < 2) {
+        return;
+    }
+    // Rank anchors by read start; equal starts keep index order.
+    std::vector<uint32_t> rank(anchor_count);
+    {
+        std::vector<uint32_t> order(anchor_count);
+        for (size_t i = 0; i < anchor_count; i++) {
+            order[i] = i;
+        }
+        std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+            return to_chain[a].read_start() < to_chain[b].read_start();
+        });
+        for (size_t i = 0; i < anchor_count; i++) {
+            rank[order[i]] = i;
+        }
+    }
+    // Start at the highest 8-bit digit any rank uses.
+    int bits = 64 - __builtin_clzll((unsigned long long) (anchor_count - 1));
+    int shift = ((bits - 1) / 8) * 8;
+    radix_sort_transitions(transitions.data(), transitions.data() + transitions.size(), rank.data(), shift);
+}
+
+/// The read coordinates of an anchor that transition legality needs, kept together so that
+/// checking many sources against one destination reads little memory.
+struct AnchorReadInfo {
+    size_t read_start;
+    size_t read_end;
+    size_t read_exclusion_start;
+    size_t read_exclusion_end;
+    size_t start_hint_offset;
+    size_t end_hint_offset;
+
+    explicit AnchorReadInfo(const Anchor& anchor)
+        : read_start(anchor.read_start()), read_end(anchor.read_end()),
+          read_exclusion_start(anchor.read_exclusion_start()),
+          read_exclusion_end(anchor.read_exclusion_end()),
+          start_hint_offset(anchor.start_hint_offset()), end_hint_offset(anchor.end_hint_offset()) {}
+};
+
+/// Add the transition from anchor `from_anchor`, read as `source_anchor`, to anchor
+/// `to_anchor`, read as `dest_anchor`, if it is legal: add_transition_if_legal() on the read
+/// coordinates alone.
+static inline void add_transition_if_legal(vector<compact_transition>& transitions,
+                                           const AnchorReadInfo& source_anchor,
+                                           const AnchorReadInfo& dest_anchor,
+                                           size_t max_read_lookback_bases, size_t max_indel_bases,
+                                           bool allow_seed_overlaps, size_t from_anchor,
+                                           size_t to_anchor, size_t graph_distance);
+
+void generate_zip_tree_transitions(
     const std::vector<SnarlDistanceIndexClusterer::Seed>& seeds,
     const ZipCodeTree& zip_code_tree,
     size_t max_graph_lookback_bases,
@@ -157,16 +302,27 @@ std::vector<transition_info> generate_zip_tree_transitions(
     bool allow_seed_overlaps,
     const VectorView<Anchor>& to_chain,
     const std::vector<size_t>& seed_to_starting, 
-    const std::vector<size_t>& seed_to_ending) {
+    const std::vector<size_t>& seed_to_ending,
+    std::vector<compact_transition>& forward_transitions,
+    std::vector<compact_transition>& reverse_transitions,
+    size_t max_predecessors) {
 
-    std::vector<transition_info> all_transitions;
-    // Save hopefully enough space for the transitions
-    all_transitions.reserve(zip_code_tree.get_tree_size());
+    crash_unless(to_chain.size() < std::numeric_limits<uint32_t>::max());
+    forward_transitions.clear();
+    reverse_transitions.clear();
+    // Each anchor's read coordinates, in one array: legality is checked for every source of
+    // every destination, and the anchors themselves are large and behind the view's index.
+    std::vector<AnchorReadInfo> read_info;
+    read_info.reserve(to_chain.size());
+    for (size_t i = 0; i < to_chain.size(); i++) {
+        read_info.emplace_back(to_chain[i]);
+    }
 
+    // Might be the start of an anchor if forward relative to the read,
+    // or the end of an anchor if reverse relative to the read
+    vector<pair<ZipCodeTree::oriented_seed_t, size_t>> dest_anchors;
     for (auto seed_itr = zip_code_tree.begin(); seed_itr != zip_code_tree.end(); ++seed_itr) {
-        // Might be the start of an anchor if forward relative to the read,
-        // or the end of an anchor if reverse relative to the read
-        vector<pair<ZipCodeTree::oriented_seed_t, size_t>> dest_anchors;
+        dest_anchors.clear();
         for (const auto& dest_seed : *seed_itr) {
             auto anchor = dest_seed.is_reversed ? seed_to_ending[dest_seed.seed]
                                                 : seed_to_starting[dest_seed.seed];
@@ -196,8 +352,15 @@ std::vector<transition_info> generate_zip_tree_transitions(
         std::cerr  << " at " << cur_pos << rev_string << std::endl;
 #endif
 
+        // With a predecessor cap, sources come nearest first in the graph, and
+        // we stop after max_predecessors in a row that give no transition with
+        // a smaller indel than the best so far.
+        size_t without_improvement = 0;
+        size_t best_indel = std::numeric_limits<size_t>::max();
         for (auto source = zip_code_tree.find_distances(seed_itr, max_graph_lookback_bases); 
              !source.done(); ++source) {
+            size_t forward_before = forward_transitions.size();
+            size_t reverse_before = reverse_transitions.size();
             // For each source seed right to left
             ZipCodeTree::seed_result_t source_seed = *source;
             for (const auto& cur_dest_anchor : dest_anchors) {
@@ -218,7 +381,9 @@ std::vector<transition_info> generate_zip_tree_transitions(
                         std::cerr << "\t\tFound transition from #" << source_anchor
                                   << " to #" << cur_dest_anchor.second << std::endl;
 #endif
-                        add_transition_if_legal(all_transitions, to_chain, max_read_lookback_bases, max_indel_bases,
+                        add_transition_if_legal(forward_transitions, read_info[source_anchor],
+                                                read_info[cur_dest_anchor.second],
+                                                max_read_lookback_bases, max_indel_bases,
                                                 allow_seed_overlaps, source_anchor,
                                                 cur_dest_anchor.second, source_seed.distance);
                     } else {
@@ -240,7 +405,10 @@ std::vector<transition_info> generate_zip_tree_transitions(
                         std::cerr << "\t\tFound backward transition from #" << cur_dest_anchor.second << " to #"
                                   << source_anchor << std::endl;
 #endif
-                        add_transition_if_legal(all_transitions, to_chain, max_read_lookback_bases, max_indel_bases,
+                        add_transition_if_legal(reverse_transitions,
+                                                read_info[cur_dest_anchor.second],
+                                                read_info[source_anchor],
+                                                max_read_lookback_bases, max_indel_bases,
                                                 allow_seed_overlaps, cur_dest_anchor.second,
                                                 source_anchor, source_seed.distance);
                     } else {
@@ -254,113 +422,102 @@ std::vector<transition_info> generate_zip_tree_transitions(
                     crash_unless(source_seed.is_reversed == cur_dest_anchor.first.is_reversed);
                 }
             }
+            if (max_predecessors != 0) {
+                bool improved = false;
+                for (size_t i = forward_before; i < forward_transitions.size(); i++) {
+                    if (forward_transitions[i].indel_size < best_indel) {
+                        best_indel = forward_transitions[i].indel_size;
+                        improved = true;
+                    }
+                }
+                for (size_t i = reverse_before; i < reverse_transitions.size(); i++) {
+                    if (reverse_transitions[i].indel_size < best_indel) {
+                        best_indel = reverse_transitions[i].indel_size;
+                        improved = true;
+                    }
+                }
+                if (improved) {
+                    without_improvement = 0;
+                } else if (++without_improvement >= max_predecessors) {
+                    break;
+                }
+            }
         }
     }
 
-    return all_transitions;
 }
 
-void add_transition_if_legal(vector<transition_info>& transitions, const VectorView<Anchor>& to_chain,
-                             size_t max_read_lookback_bases, size_t max_indel_bases, bool allow_seed_overlaps,
-                             size_t from_anchor, size_t to_anchor, size_t graph_distance) {
-    auto& source_anchor = to_chain[from_anchor];
-    auto& dest_anchor = to_chain[to_anchor];
+/// Append a transition in compact form, clamping the indel size to 32 bits.
+static inline void push_compact(vector<compact_transition>& transitions, size_t from, size_t to, size_t indel) {
+    transitions.push_back({(uint32_t) from, (uint32_t) to,
+                           (uint32_t) std::min<size_t>(indel, std::numeric_limits<uint32_t>::max())});
+}
 
-#ifdef debug_transition
-    std::cerr << "Handle transition #" << from_anchor << " " << source_anchor
-              << " to #" << to_anchor << " " << dest_anchor << std::endl;
-    assert(graph_distance != std::numeric_limits<size_t>::max());
-#endif
-
-    size_t read_distance = get_read_distance(source_anchor, dest_anchor);
+/// Add the transition from anchor `from_anchor`, read as `source_anchor`, to anchor
+/// `to_anchor`, read as `dest_anchor`, if it is legal: add_transition_if_legal() on the read
+/// coordinates alone.
+static inline void add_transition_if_legal(vector<compact_transition>& transitions,
+                                           const AnchorReadInfo& source_anchor,
+                                           const AnchorReadInfo& dest_anchor,
+                                           size_t max_read_lookback_bases, size_t max_indel_bases,
+                                           bool allow_seed_overlaps, size_t from_anchor,
+                                           size_t to_anchor, size_t graph_distance) {
+    size_t read_distance = dest_anchor.read_start < source_anchor.read_end
+                               ? std::numeric_limits<size_t>::max()
+                               : dest_anchor.read_start - source_anchor.read_end;
     // Do these anchors participate in a no-indel overlap?
-    bool perfect_overlap = (dest_anchor.read_start() + dest_anchor.start_hint_offset()) \
-                               - (source_anchor.read_start() + source_anchor.start_hint_offset()) == graph_distance;
+    bool perfect_overlap = (dest_anchor.read_start + dest_anchor.start_hint_offset)
+                           - (source_anchor.read_start + source_anchor.start_hint_offset) == graph_distance;
     if (read_distance == std::numeric_limits<size_t>::max()) {
         if (allow_seed_overlaps && perfect_overlap) {
-#ifdef debug_transition
-            std::cerr << "\tPerfectly overlapping anchors." << std::endl;
-#endif
-            transitions.emplace_back(from_anchor < to_anchor ? from_anchor : to_anchor,
-                                     from_anchor < to_anchor ? to_anchor : from_anchor, 0);
-        } else {
-#ifdef debug_transition
-            std::cerr << "\tNot reachable in read." << std::endl;
-#endif
+            push_compact(transitions, from_anchor < to_anchor ? from_anchor : to_anchor,
+                         from_anchor < to_anchor ? to_anchor : from_anchor, 0);
         }
         return;
     }
 
     if (read_distance > max_read_lookback_bases) {
         // Too far in read to consider
-#ifdef debug_transition
-        std::cerr << "\tToo far apart in read (" << read_distance
-                  << "/" << max_read_lookback_bases << ")." << std::endl;
-#endif
         return;
     }
 
-    if (source_anchor.read_exclusion_end() > dest_anchor.read_exclusion_start()) {
+    if (source_anchor.read_exclusion_end > dest_anchor.read_exclusion_start) {
         // The actual core anchor part is reachable in the read,
         // but we cut these down from overlapping minimizers.
         if (allow_seed_overlaps && perfect_overlap) {
-#ifdef debug_transition
-            std::cerr << "\tPerfectly overlapping anchors." << std::endl;
-#endif
-            transitions.emplace_back(from_anchor < to_anchor ? from_anchor : to_anchor,
-                                     from_anchor < to_anchor ? to_anchor : from_anchor, 0);
-        } else {
-#ifdef debug_transition
-            std::cerr << "\tOriginally overlapped in read." << std::endl;
-#endif
+            push_compact(transitions, from_anchor < to_anchor ? from_anchor : to_anchor,
+                         from_anchor < to_anchor ? to_anchor : from_anchor, 0);
         }
         return;
     }
 
-    // The zipcode tree is about point positions,
-    // but we need distances between whole anchors.
-    // The stored zipcode positions will be at distances
-    // from the start/end of the associated anchor.
-    
-    // If the offset between the zip code point
-    // and the start of the destination is 0,
-    // and between the zip code point and the end of the source is 0,
-    // we subtract 0 from the measured distance.
-    // Otherwise we need to subtract something.
-    size_t distance_to_remove = dest_anchor.start_hint_offset() + source_anchor.end_hint_offset();
-
-#ifdef debug_transition
-    std::cerr << "\tZip code tree sees " << graph_distance
-              << " but we should back out " << distance_to_remove << std::endl;
-#endif
-
+    // The zipcode tree is about point positions, but we need distances between whole anchors.
+    // The stored zipcode positions will be at distances from the start/end of the associated
+    // anchor, so back those out.
+    size_t distance_to_remove = dest_anchor.start_hint_offset + source_anchor.end_hint_offset;
     if (distance_to_remove > graph_distance) {
-        // We actually end further along the graph path to the next
-        // thing than where the next thing starts, so we can't actually
-        // get there.
-#ifdef debug_transition
-        std::cerr << "\tBacked out too much" << std::endl;
-#endif
+        // We actually end further along the graph path to the next thing than where the next
+        // thing starts, so we can't actually get there.
         return;
     }
-    // Consume the length. 
+    // Consume the length.
     graph_distance -= distance_to_remove;
 
-    size_t indel_size = (read_distance > graph_distance) ? read_distance - graph_distance 
+    size_t indel_size = (read_distance > graph_distance) ? read_distance - graph_distance
                                                          : graph_distance - read_distance;
-
     if (indel_size > max_indel_bases) {
-#ifdef debug_transition
-        std::cerr << "\tIndel size " << indel_size << " over max of " << max_indel_bases << std::endl;
-#endif 
         return;
     }
-#ifdef debug_transition
-    std::cerr << "\tZip code tree sees " << source_anchor << " and "
-              << dest_anchor << " as " << graph_distance << " apart; "
-              << indel_size << " indel" << std::endl;
-#endif
-    transitions.emplace_back(from_anchor, to_anchor, indel_size);
+    push_compact(transitions, from_anchor, to_anchor, indel_size);
+}
+
+void add_transition_if_legal(vector<compact_transition>& transitions, const VectorView<Anchor>& to_chain,
+                             size_t max_read_lookback_bases, size_t max_indel_bases, bool allow_seed_overlaps,
+                             size_t from_anchor, size_t to_anchor, size_t graph_distance) {
+    add_transition_if_legal(transitions, AnchorReadInfo(to_chain[from_anchor]),
+                            AnchorReadInfo(to_chain[to_anchor]), max_read_lookback_bases,
+                            max_indel_bases, allow_seed_overlaps, from_anchor, to_anchor,
+                            graph_distance);
 }
 
 /// Compute a gap score like minimap2.

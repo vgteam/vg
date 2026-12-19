@@ -1,6 +1,7 @@
 #include <algorithm>
 
 #include "edit_site_placer.hpp"
+#include "limit_counts.hpp"
 #include "../src/utility.hpp"
 
 namespace vg::multipass {
@@ -226,7 +227,8 @@ void EditSitePlacer::free_nodes_along_reference(nid_t bound, vector<nid_t>& out)
         }
         for (bool forward : {true, false}) {
             step_handle_t at = step;
-            for (size_t k = 0; k < limit; ++k) {
+            size_t k = 0;
+            for (; k < limit; ++k) {
                 if (forward ? !graph.has_next_step(at) : !graph.has_previous_step(at)) {
                     break;
                 }
@@ -237,6 +239,10 @@ void EditSitePlacer::free_nodes_along_reference(nid_t bound, vector<nid_t>& out)
                     break;
                 }
                 out.push_back(node);
+            }
+            if (k == limit) {
+                // The search stopped at the limit, with free nodes perhaps beyond it.
+                count_limit(Limit::edit_free_steps, 0, limit, limit);
             }
         }
         // One reference step is enough.

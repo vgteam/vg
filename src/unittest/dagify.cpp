@@ -13,6 +13,9 @@
 #include "bdsg/hash_graph.hpp"
 
 #include "handlegraph/algorithms/find_tips.hpp"
+#include "../algorithms/dagify_single_stranded.hpp"
+
+#include <random>
 
 namespace vg {
 namespace unittest {
@@ -512,6 +515,69 @@ namespace unittest {
             REQUIRE(tails.count(dagified.flip(embedded_starts.front())));
         }
     }
-}
 
+    TEST_CASE("dagify_from_single_stranded builds exactly what dagify_from builds", "[algorithms][dagify]") {
+        // Describe a graph as nodes in iteration order with sequences and all
+        // edges in follow_edges order, so equal descriptions mean the same
+        // IDs, edges and edge order.
+        auto describe = [](const HandleGraph& g) {
+            std::stringstream ss;
+            g.for_each_handle([&](const handle_t& h) {
+                ss << g.get_id(h) << ":" << g.get_sequence(h) << "[";
+                for (bool rev : {false, true}) {
+                    for (bool left : {false, true}) {
+                        g.follow_edges(rev ? g.flip(h) : h, left, [&](const handle_t& n) {
+                            ss << g.get_id(n) << (g.get_is_reverse(n) ? "-" : "+") << ",";
+                        });
+                        ss << "|";
+                    }
+                }
+                ss << "]";
+            });
+            return ss.str();
+        };
+
+        std::default_random_engine rng(5112);
+        size_t cyclic = 0;
+        for (size_t trial = 0; trial < 500; trial++) {
+            bdsg::HashGraph graph;
+            random_graph(60, 6, 6, &graph);
+            // Add some random edges, which can make cycles and reversals.
+            std::vector<handle_t> handles;
+            graph.for_each_handle([&](const handle_t& h) { handles.push_back(h); });
+            size_t extra = std::uniform_int_distribution<size_t>(0, 3)(rng);
+            for (size_t k = 0; k < extra; k++) {
+                handle_t a = handles[std::uniform_int_distribution<size_t>(0, handles.size() - 1)(rng)];
+                handle_t b = handles[std::uniform_int_distribution<size_t>(0, handles.size() - 1)(rng)];
+                if (rng() % 2) a = graph.flip(a);
+                if (rng() % 2) b = graph.flip(b);
+                graph.create_edge(a, b);
+            }
+            if (!handlealgs::is_directed_acyclic(&graph)) {
+                cyclic++;
+            }
+            StrandSplitGraph split(&graph);
+            handle_t start = handles[std::uniform_int_distribution<size_t>(0, handles.size() - 1)(rng)];
+            std::vector<handle_t> starts {split.get_overlay_handle(start)};
+            if (rng() % 2) {
+                handle_t end = handles[std::uniform_int_distribution<size_t>(0, handles.size() - 1)(rng)];
+                starts.push_back(split.flip(split.get_overlay_handle(end)));
+            }
+            size_t preserved = std::uniform_int_distribution<size_t>(1, 40)(rng);
+
+            bdsg::HashGraph expected_graph;
+            auto expected = handlealgs::dagify_from(&split, starts, &expected_graph, preserved);
+            bdsg::HashGraph got_graph;
+            auto got = algorithms::dagify_from_single_stranded(&split, starts, &got_graph, preserved);
+
+            REQUIRE(describe(got_graph) == describe(expected_graph));
+            REQUIRE(got.first == expected.first);
+            REQUIRE(got.second == expected.second);
+        }
+        // Make sure we actually tested cycles.
+        REQUIRE(cyclic > 50);
+    }
+
+
+}
 }

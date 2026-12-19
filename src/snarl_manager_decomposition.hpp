@@ -375,8 +375,12 @@ private:
             const TraversalSurvey& survey;
         };
 
-        /// The realizable traversals of each snarl.
-        std::unordered_map<const Snarl*, TraversalSet> snarls;
+        /// The manager whose snarls are surveyed, which numbers them.
+        const SnarlManager* manager;
+        /// The realizable traversals of each snarl, by the snarl's number in
+        /// the manager. A table by snarl pointer held one entry of tens of
+        /// bytes for each snarl, and could be filled only on one thread.
+        std::vector<TraversalSet> snarls;
         /// The realizable traversals of each chain.
         std::unordered_map<const Chain*, TraversalSet> chains;
     };

@@ -9,10 +9,12 @@
  * (`SiteChildren`). An allele of a site is a `Traversal`, a walk of handles from the start bound of
  * the site to its end bound.
  *
- * Namespace vg holds how edit sites are made. Namespace vg::multipass holds the caller's own types,
+ * Namespace vg holds how edit sites and sequence alleles are made. Namespace vg::multipass holds the caller's own types,
  * and the functions that read them from a decomposition.
  */
 
+#include <functional>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -20,6 +22,7 @@
 #include "edit_snarl_decomposition_overlay.hpp"
 #include "../src/handle.hpp"
 #include "materialized_site.hpp"
+#include "string_aligner.hpp"
 #include "../src/snarls.hpp"
 #include "../src/traversal_finder.hpp"
 #include <vg/vg.pb.h>
@@ -58,6 +61,51 @@ EditSite edit_site(const HandleGraph& graph, const Traversal& steps, uint32_t of
                    size_t length, const vector<string>& alts);
 
 /**
+ * Add a sequence allele to `alleles`, the alleles of a snarl: an allele that spells `interior`
+ * between the snarl's two bounds, whatever the graph has there.
+ *
+ * The allele's walk is the snarl's two boundary nodes alone, as the walks of `alleles` begin and
+ * end, and its one change puts `interior` after the last base of the first. So the allele spells
+ * the first boundary node, then `interior`, then the second boundary node. Its walk visits no
+ * node between the bounds, so it crosses no site nested in the snarl, and no panel haplotype
+ * carries it.
+ *
+ * @return The index of the new allele, or nothing, with `alleles` as it was, if `alleles` has no
+ * walk of two or more steps to take the bounds from, or the two bounds are on one node.
+ */
+optional<size_t> add_sequence_allele(const HandleGraph& graph, CandidateAlleles& alleles,
+                                     const string& interior);
+
+/**
+ * Get the changes to the steps of a walk that make it spell `interior` between its first step and
+ * its last, where `runs` aligns the bases the walk has between them to `interior`, as in
+ * `add_walk_allele`.
+ *
+ * @param starts The first base of each step in the bases the walk spells, and so at least two.
+ */
+vector<AlleleEdit> walk_edits(const vector<size_t>& starts, const string& interior,
+                              const vector<AlignmentRun>& runs);
+
+/**
+ * Add an allele to `alleles`, the alleles of a snarl: `walk`, a walk across the snarl, with
+ * changes to the sequences of its steps so that it spells `interior` between the snarl's two
+ * bounds.
+ *
+ * The bases `walk` spells between the bounds are aligned to `interior` with `aligner`, and the
+ * gaps moved left. Each difference becomes changes to the steps that hold its bases: a run of
+ * mismatches or a deletion changes each step it covers, so a node whose bases are all deleted
+ * stays in the walk with none, and an insertion goes after the base before it, or before the
+ * first base between the bounds where it comes first. So the two bound nodes keep their bases,
+ * unless the walk has no bases between the bounds and `interior` has some.
+ *
+ * @return The index of the new allele, or nothing, with `alleles` as it was, if `walk` has fewer
+ * than two steps or the alignment is not found.
+ */
+optional<size_t> add_walk_allele(const HandleGraph& graph, CandidateAlleles& alleles,
+                                 const Traversal& walk, const string& interior,
+                                 const StringAlignerParams& aligner);
+
+/**
  * Make the ID of an edit site, `op<node>.<offset>.<kind><alt>`.
  *
  * The offset and the ALT are along the forward strand of the node. A merged change has kind `M`,
@@ -71,7 +119,7 @@ namespace multipass {
 /**
  * A chain of sites nested in a site, as its boundary nodes.
  *
- * Each is read the way the decomposition orients the chain: `start` reads into the chain and `end`
+ * Each is read the way `oriented_ends` reads the chain: `start` reads into the chain and `end`
  * out of it. A chain of one site has that site's boundary nodes. A symbolic allele names a chain
  * by their node IDs.
  */
@@ -80,8 +128,8 @@ struct ChildChain {
     handle_t end;
 };
 
-/// Get the boundary nodes of the chain `chain` of `decomposition`, as the decomposition orients
-/// the chain, whichever way `chain` traverses it.
+/// Get the boundary nodes of the chain `chain` of `decomposition`, as `oriented_ends` reads the
+/// chain, whichever way `chain` traverses it.
 ChildChain chain_ends(const SnarlDecomposition& decomposition, const HandleGraph& graph,
                       const net_handle_t& chain);
 
@@ -97,8 +145,8 @@ struct SiteChildren {
     /// For a site it does not know, the table is empty, so every walk through the site is written
     /// as its plain node list.
     bool known = false;
-    /// Whether the decomposition knows the site only turned round, with its bounds swapped and
-    /// flipped.
+    /// Whether the caller has the site turned round from the way `oriented_ends` reads it, with
+    /// its bounds swapped and flipped.
     ///
     /// The caller turns a site round to run forward along the reference path.
     bool reversed = false;
@@ -115,8 +163,23 @@ struct SiteChildren {
     const ChildChain* entered_by(nid_t id, bool backward) const;
 };
 
-/// Get the nodes holding the start and end bounds of the site or chain `net`, read start to end as
-/// `decomposition` orients it, whichever way `net` traverses it.
+/// Get the IDs of the nodes holding the two bounds of the site or chain `net`, the lower first.
+pair<nid_t, nid_t> boundary_ids(const SnarlDecomposition& decomposition, const HandleGraph& graph,
+                                const net_handle_t& net);
+
+/**
+ * Get the nodes holding the two bounds of the site or chain `net`, the first read into `net` and
+ * the second out of it. A chain is read from its end node with the lower ID to the other, and a
+ * site the way its chain is, so that the sites of a chain follow one another.
+ *
+ * A decomposition orients each chain, and the sites in it, in one of two directions, and two
+ * decompositions of one graph need not choose the same one. This reading depends on neither that
+ * choice nor the way `net` traverses it, so the caller reads a site with no reference path
+ * through it, which nothing else turns round, the same way from any decomposition. Where both
+ * ends of a chain are on one node, as those of a looping chain are, it is read forward along
+ * that node: a decomposition chooses which node of a looping chain that is, so the reading of
+ * such a chain, and of the sites in it, does still depend on the decomposition.
+ */
 pair<handle_t, handle_t> oriented_ends(const SnarlDecomposition& decomposition,
                                        const HandleGraph& graph, const net_handle_t& net);
 
@@ -126,11 +189,14 @@ pair<handle_t, handle_t> oriented_ends(const SnarlDecomposition& decomposition,
  * Every two consecutive nodes of a child chain have a site between them, which the decomposition
  * may show as a trivial snarl or leave out. Both ways into that site are entries.
  *
+ * The chains come in the order of the nodes they start at, as `chain_ends` reads them, whatever
+ * order the decomposition lists them in.
+ *
  * @param called_start The node holding the start bound of the site, as the caller has the site:
- * read the way the decomposition orients the site, or turned round.
+ * read the way `oriented_ends` reads the site, or turned round.
  * @param called_end The node holding the end bound of the site, as the caller has it.
- * @param child_sites If not null, gets the child sites other than trivial snarls appended, in the
- * order of the decomposition.
+ * @param child_sites If not null, gets the child sites other than trivial snarls appended, chain
+ * by chain, those of a chain in the order they come in along it from its start.
  */
 SiteChildren site_children(const SnarlDecomposition& decomposition, const HandleGraph& graph,
                            const net_handle_t& site, const handle_t& called_start,
@@ -170,6 +236,22 @@ NodePlacement placement_of_node(const SnarlDecomposition& decomposition, const H
 /// The key is the ID of the chain's first node. A trivial chain, of a node that bounds no site,
 /// has a key like any other chain. A key is never 0, since node IDs start at 1.
 size_t chain_key_of(const HandleGraph& graph, const ChildChain& chain);
+
+/**
+ * Walk from `end`, the end bound node of a site, to the start bound node of the next site of its
+ * chain.
+ *
+ * The walk goes on from a node where every walk of the chain takes the same node next. `nodes`
+ * is set to the nodes from `end` to the node the walk stops at, both included, and `bases` to
+ * the bases they have. They are the one node where the two sites share a bound.
+ *
+ * @param max_bases The most bases the nodes may have.
+ * @param starts_site Return whether a site starts at a node.
+ * @return Whether the walk stopped at a node that a site starts at.
+ */
+bool walk_to_next_site(const HandleGraph& graph, const handle_t& end, size_t max_bases,
+                       const function<bool(const handle_t&)>& starts_site,
+                       vector<handle_t>& nodes, size_t& bases);
 
 }
 }

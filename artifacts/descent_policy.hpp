@@ -8,7 +8,6 @@
 #include <unordered_map>
 #include <vector>
 
-#include "block_records.hpp"
 #include "child_crossing_finder.hpp"
 #include "../src/handle.hpp"
 #include "site_values.hpp"
@@ -62,15 +61,13 @@ struct NestingPlacement {
     /// It decides when in a linkage pass the site's genotype is chosen.
     size_t level = 0;
     /**
-     * The crossing mask, with one bit per candidate traversal of the parent, set where that
-     * traversal crosses this chain.
+     * The crossing set: the candidate traversals of the parent that cross this chain.
      *
      * It is indexed by traversal, because the linkage model chooses the parent's genotype as a
      * pair of traversals. The linkage pass reads it to find how many copies of the chain the
-     * parent's chosen genotype carries, and on which strand. It is 0 when `crossing_known` is
-     * false.
+     * parent's chosen genotype carries, and on which strand.
      */
-    uint64_t parent_crossing = 0;
+    CrossingSet parent_crossing;
     /**
      * Whether no called parent allele crosses the chain, under the linkage model.
      *
@@ -83,13 +80,11 @@ struct NestingPlacement {
      * site whose own bounds are on no reference path is filed anyway, and never gets a line.
      *
      * The linkage pass decides the fate of the chain from the parent's chosen pair:
-     * - If the pair carries no copy, or the crossing mask is 0, it drops the chain and everything
-     *   under it.
+     * - If the pair carries no copy, or the crossing set is empty, it drops the chain and
+     *   everything under it.
      * - If the pair carries copies, it files the chain at that many copies and renders it. If the
      *   direct pass scored no genotype at that ploidy, it renders the chain at the parent's ploidy
      *   instead, unfiled.
-     * - If `crossing_known` is false, it cannot compare the chain with the pair. It renders the
-     *   chain at the ploidy it was genotyped at, unfiled, and drops it only with an ancestor.
      *
      * A parent that the linkage model gave no phase call is read at its own chosen genotype.
      */
@@ -110,21 +105,11 @@ struct NestingPlacement {
     /// candidate finder still looks for a reference path through each site, since a descendant's
     /// bounds may lie on a reference path even when its parent's do not.
     bool no_reference = false;
-    /// Whether, under block emission, an enclosing block's ALT already spells the variation in
-    /// this chain.
-    ///
-    /// The chain is still genotyped and filed, and its line is held back when records are
-    /// rendered. Children inherit it.
-    bool reported_inline = false;
     /// The key of the chain (`chain_key_of`).
     ///
     /// The linkage model groups the sites of a chain by it, and puts no transitions between
     /// chains under one parent.
     size_t chain_key = 0;
-    /// Whether `parent_crossing` is known.
-    ///
-    /// It is unknown when the parent has more than 64 candidate traversals, too many for the mask.
-    bool crossing_known = true;
 };
 
 /**
@@ -153,21 +138,20 @@ public:
 
     /// Place children in `graph`, as `decomposition` nests them.
     ///
-    /// Test each against the difference blocks of `blocks`, and count what descent does in
-    /// `counters`. None is owned.
+    /// Count what descent does in `counters`. None is owned.
     void configure(const HandleGraph* graph, const EditSnarlDecompositionOverlay* decomposition,
-                   const BlockRecordWriter* blocks, DescentCounters* counters);
+                   DescentCounters* counters);
 
     /// The sites nested in a site.
     struct Nested {
         /// What the records of the site need to know of its children.
         SiteChildren children;
-        /// The child sites, in the order of the decomposition.
+        /// The child sites, in the order `site_children` gives them.
         vector<net_handle_t> sites;
     };
 
     /// Get the sites nested in `site`, which the caller has with start bound `called_start` and
-    /// end bound `called_end`: read the way the decomposition orients it, or turned round.
+    /// end bound `called_end`: read the way `oriented_ends` reads it, or turned round.
     Nested nested_in(const net_handle_t& site, const handle_t& called_start,
                      const handle_t& called_end) const;
 
@@ -195,8 +179,8 @@ public:
     };
 
     /**
-     * Call `visit` with each child chain to genotype under `parent`, in the order of the
-     * decomposition.
+     * Call `visit` with each child chain to genotype under `parent`, in the order of
+     * `Nested::sites`.
      *
      * Place each child just before its visit, so the placement work and the genotyping of
      * children interleave.
@@ -226,8 +210,6 @@ private:
     const HandleGraph* graph = nullptr;
     /// Gives the children of each site.
     const EditSnarlDecompositionOverlay* decomposition = nullptr;
-    /// Says which child chains a difference block already spells.
-    const BlockRecordWriter* blocks = nullptr;
     /// Tallies what descent does.
     DescentCounters* counters = nullptr;
 };

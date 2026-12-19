@@ -395,6 +395,10 @@ constexpr size_t ANCHOR_KIND_COUNT = 7;
 /// Return the name the anchor file writes for an anchor kind.
 const char* anchor_kind_name(AnchorKind kind);
 
+/// Append `value` to `text` with `places` digits after the point, as an ostream set to
+/// `std::fixed` with that precision writes it, as `printf` does with `%.*f`.
+void append_fixed(string& text, double value, int places);
+
 /**
  * A collector of anchors, which writes them to the anchor TSV once all are in.
  *

@@ -1,4 +1,5 @@
 #include "site_emitter.hpp"
+#include "../artifacts/limit_counts.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -25,8 +26,12 @@ int SiteEmitter::write_blocks(const PathPositionHandleGraph&, const CalledSite&,
     return -1;
 }
 
-void SiteEmitter::finish_record(const CalledSite&, vcflib::Variant&) {
+void SiteEmitter::finish_record(const CalledSite&, SiteRecord&) {
     // The record is written as emit built it.
+}
+
+bool SiteEmitter::withholds_record(const CalledSite&) {
+    return false;
 }
 
 void SiteEmitter::on_site_done(const CalledSite&, const map<int, int>&, bool) {
@@ -203,14 +208,17 @@ SiteEmitter::Outcome SiteEmitter::file_record(const PathPositionHandleGraph& gra
     // written too.
     bool hidden = !genotype_snarls && out_variant.alt.empty();
     if (!hidden) {
-        finish_record(site, out_variant);
+        finish_record(site, record);
     }
-    bool added = output.add_variant(out_variant, 0, hidden);
+    // A record kept out of the output goes to the writer as a hidden one does.
+    bool added = output.add_variant(out_variant, 0, hidden || withholds_record(site));
     const bool has_line = added && !hidden;
     on_site_done(site, record.trav_to_allele, has_line);
     if (!added) {
         stringstream ss;
         ss << out_variant;
+        count_limit(Limit::vcf_line, 0, ss.str().size(),
+                    (size_t)SortedVCFWriter::max_vcf_line_length);
         cerr << "Warning [vg call]: Skipping variant at " << out_variant.sequenceName << ":"
              << out_variant.position << " with ID=" << out_variant.id
              << " because its line length of " << ss.str().length()

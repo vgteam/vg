@@ -29,6 +29,19 @@ struct AllocatorConfig {
     static void set_profiling(bool should_profile);
 
     /**
+     * Turn returning freed memory to the system in the background on or off,
+     * if the allocator can. With it on, memory that is freed and not used
+     * again stops counting against the process after a few seconds. Without
+     * it, the allocator returns such memory only as a side effect of later
+     * allocations and frees.
+     *
+     * This is not part of configure(), which runs for every vg command: a
+     * subcommand that wants background purging calls this itself, so that the
+     * setting applies to that command only. vg call does.
+     */
+    static void set_background_purging(bool should_purge);
+
+    /**
      * Dump a memory profiling snapshot, if available in the allocator.
      */
     static void snapshot();

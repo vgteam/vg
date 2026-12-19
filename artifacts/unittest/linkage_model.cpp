@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../../src/unittest/catch.hpp"
+#include "../limit_counts.hpp"
 #include "../linkage_model.hpp"
 
 namespace vg {
@@ -36,6 +37,11 @@ static size_t best_genotype(const vector<double>& post) {
     return best;
 }
 
+/// Return the crossing set whose first word is `mask`.
+static CrossingSet mask_set(uint64_t mask) {
+    return {&mask, 1};
+}
+
 /// Record a site from a dense likelihood vector in genotype-index order and a panel in allele
 /// numbering. The collector takes candidate traversal indices; these tests use the identity case,
 /// where a traversal index equals its allele number, since they exercise the model and the arenas
@@ -46,7 +52,7 @@ static void record_dense(LinkageCollector& c, const string& contig, size_t posit
                          const vector<int>& panel, size_t called_i, size_t called_j,
                          size_t record_key, double share, size_t ploidy = 2,
                          int64_t start_node = 0, int64_t end_node = 0,
-                         bool nested = false, size_t parent_record_key = 0, uint64_t parent_crossing = 0, size_t level = 0,
+                         bool nested = false, size_t parent_record_key = 0, const CrossingSet& parent_crossing = {}, size_t level = 0,
                          bool emitted = true, size_t chain_key = 0, bool unpositioned = false) {
     map<vector<int>, double> gls;
     if (ploidy == 1) {
@@ -92,7 +98,7 @@ static bool respecify_dense(LinkageCollector& c, size_t record_key,
                             const string& contig, size_t position, size_t num_alleles,
                             const vector<double>& dense_gls, const vector<int>& panel,
                             size_t called_i, size_t called_j, size_t ploidy,
-                            bool nested, uint64_t parent_crossing,
+                            bool nested, const CrossingSet& parent_crossing,
                             bool emitted = true,
                             int64_t start_node = 0, int64_t end_node = 0,
                             size_t parent_record_key = 0) {
@@ -379,6 +385,121 @@ static CompactSite biallelic_compact(float ln_het) {
     return cs;
 }
 
+TEST_CASE("Sites with many alleles keep every allele, and only overflowing fields stop the run",
+          "[linkage_model][limits]") {
+    SECTION("a site with more than 127 alleles is filed with every allele") {
+        const size_t alleles = 300;
+        EntryTable table(alleles);
+        EntryTable::Entry e;
+        e.record_key = 7;
+        e.contig = table.contig_id("chr1");
+        CompactSite cs;
+        vector<int> panel(alleles);
+        vector<int> to_allele(alleles);
+        for (size_t a = 0; a < alleles; ++a) {
+            cs.space.push_back((int)a);
+            panel[a] = (int)a;
+            to_allele[a] = (int)a;
+        }
+        cs.gls.assign(alleles * (alleles + 1) / 2, -1.0f);
+        cs.ci = 0;
+        cs.cj = (int)alleles - 1;
+        cs.site_ploidy = 2;
+        cs.ok = true;
+        table.add(e, cs, panel, to_allele);
+        REQUIRE(table[0].num_alleles == alleles);
+        REQUIRE(table.haplotype_allele(table[0], 200) == 200);
+        REQUIRE(table.vcf_allele_at(table[0], 299) == 299);
+        // Rendering the record again rewrites its VCF alleles in place.
+        to_allele[299] = 250;
+        table.set_vcf_alleles(table[0], to_allele);
+        REQUIRE(table.vcf_allele_at(table[0], 299) == 250);
+    }
+    SECTION("an entry keeps a crossing set of any width") {
+        EntryTable table(1);
+        EntryTable::Entry e;
+        e.record_key = 7;
+        CrossingSet wide;
+        wide.insert(3);
+        wide.insert(130);
+        table.add(e, biallelic_compact(-1.0f), {3}, {}, wide);
+        table.add(e, biallelic_compact(-1.0f), {3}, {});
+        REQUIRE(table.crossing_of(table[0]) == wide);
+        REQUIRE(table.crossing_of(table[1]).empty());
+    }
+    SECTION("an offset past 32 bits, a traversal past 65,535 or an allele past 32,767 stops the run") {
+        // Any of them would name another site's slices, another traversal or another allele.
+        REQUIRE(narrow_field_error("chr1:100", numeric_limits<uint32_t>::max(), 65535, 32767)
+                    .empty());
+        REQUIRE(narrow_field_error("chr1:100", (size_t)numeric_limits<uint32_t>::max() + 1, -1)
+                == "the linkage model's arena offset 4294967296 at site chr1:100 passes its "
+                   "32-bit limit of 4294967295");
+        REQUIRE(narrow_field_error("chr1:100", 0, 70000)
+                == "traversal 70000 at site chr1:100 passes the linkage model's 16-bit limit of "
+                   "65535");
+        REQUIRE(narrow_field_error("chr1:100", 0, -1, 40000)
+                == "allele 40000 at site chr1:100 passes the linkage model's 16-bit limit of "
+                   "32767");
+    }
+}
+
+TEST_CASE("A site with more than 127 alleles links, and places a child its 130th walk crosses",
+          "[linkage_model]") {
+    LinkageModel::Params p;
+    p.freq_prior = 0.0;
+    p.weight = 1.0;
+    p.scale = 100000.0;
+    p.rho_min = 1e-4;
+
+    const size_t PARENT = 9, CHILD = 91;
+    const size_t alleles = 130;
+    const int last = (int)alleles - 1;
+    // One panel haplotype per allele, and a parent decisively 0/129.
+    vector<int> panel(alleles);
+    for (size_t h = 0; h < alleles; ++h) {
+        panel[h] = (int)h;
+    }
+    vector<double> gls(alleles * (alleles + 1) / 2, -30.0);
+    gls[LinkageModel::genotype_index(0, (size_t)last)] = 0.0;
+    CrossingSet crossing;
+    crossing.insert((size_t)last);
+
+    LinkageCollector collector(p, alleles);
+    record_dense(collector, "chr1", 1000, alleles, gls, panel, 0, (size_t)last, PARENT,
+                 /*share*/ 1.0, /*ploidy*/ 2, /*start*/ 10, /*end*/ 20);
+    vector<int> child_panel(alleles, 0);
+    record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, child_panel, 0, 0, CHILD,
+                 /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
+                 /*nested*/ true, PARENT, crossing, /*level*/ 1);
+    REQUIRE(collector.has_entry(PARENT));
+
+    vector<LinkageCollector::PhaseCall> phased;
+    for (size_t level = 0; level <= 1; ++level) {
+        collector.resolve_level(level, level == 1, &phased);
+    }
+    const LinkageCollector::PhaseCall* child = nullptr;
+    const LinkageCollector::PhaseCall* parent = nullptr;
+    for (const auto& pc : phased) {
+        if (pc.record_key == CHILD) {
+            child = &pc;
+        } else if (pc.record_key == PARENT) {
+            parent = &pc;
+        }
+    }
+    REQUIRE(parent != nullptr);
+    REQUIRE(child != nullptr);
+    REQUIRE(((parent->trav_first == 0 && parent->trav_second == last)
+             || (parent->trav_first == last && parent->trav_second == 0)));
+    // The child sits on the strand of the parent's walk 129.
+    REQUIRE(child->nested_strand == (parent->trav_first == last ? 0 : 1));
+    // Haplotype h carries allele h, so the strand with walk 129 copies haplotype 129.
+    if (child->nested_strand == 0) {
+        REQUIRE(parent->hap_first == (size_t)last);
+    } else {
+        REQUIRE(parent->hap_second == (size_t)last);
+    }
+}
+
 TEST_CASE("An entry table finds each key's live entry and keeps every slice in place",
           "[linkage_model]") {
     EntryTable table(2);
@@ -600,16 +721,16 @@ TEST_CASE("respecify moves a site to the ploidy its chosen parent implies", "[li
                      1.0, 2, 10, 20);
     // Recorded haploid, as descent would: one allele, one likelihood per allele.
     record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, CHILD,
-                     1.0, 1, 11, 12, true, PARENT, /*crossing*/ (uint64_t)1 << 1);
+                     1.0, 1, 11, 12, true, PARENT, /*crossing*/ mask_set((uint64_t)1 << 1));
 
     // The chosen parent crosses the child on both strands, so the child is diploid, and its
     // likelihoods are the triangular vector.
     REQUIRE(respecify_dense(collector, CHILD, "chr1", 1010, 2, {-30.0, -30.0, 0.0}, {1, 1}, 1, 1, 2,
-                                /*nested*/ false, 0, 0));
+                                /*nested*/ false, CrossingSet(), 0));
     // An unknown key is recorded, not refused: this is how a chain reachable only under a chosen
     // parent enters the collector.
     REQUIRE(respecify_dense(collector, 12345, "chr1", 1010, 2, {0.0, -30.0, -30.0}, {0, 0},
-                            0, 0, 1, true, 0, 0));
+                            0, 0, 1, true, CrossingSet(), 0));
     REQUIRE(collector.has_entry(12345));
 
     vector<LinkageCollector::PhaseCall> phased;
@@ -648,7 +769,7 @@ TEST_CASE("retract drops a site the chosen parent does not carry", "[linkage_mod
     record_dense(collector, "chr1", 1000, 2, {-30.0, -30.0, 0.0}, {1, 1}, 1, 1, PARENT,
                      1.0, 2, 10, 20);
     record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, CHILD,
-                     1.0, 1, 11, 12, true, PARENT, /*crossing*/ (uint64_t)1 << 0);
+                     1.0, 1, 11, 12, true, PARENT, /*crossing*/ mask_set((uint64_t)1 << 0));
     // A neighbour recorded *after* the retracted one, so its arena offsets sit beyond the hole.
     record_dense(collector, "chr1", 1020, 2, {-30.0, -30.0, 0.0}, {1, 1}, 1, 1, SIBLING,
                      1.0, 2, 13, 14);
@@ -710,7 +831,7 @@ TEST_CASE("A nested site takes its strand from the parent traversal that carries
         record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, CHILD,
                          /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
                          /*nested*/ true, PARENT,
-                         /*crossing*/ (uint64_t)1 << c.carrying_trav, /*level*/ 1);
+                         /*crossing*/ mask_set((uint64_t)1 << c.carrying_trav), /*level*/ 1);
 
         vector<LinkageCollector::PhaseCall> phased;
         for (size_t gen = 0; gen <= 1; ++gen) {
@@ -776,7 +897,7 @@ TEST_CASE("The phasing comes back in reference order even with nested sites in i
                      /*share*/ 1.0, /*ploidy*/ 2, /*start*/ 90, /*end*/ 100);
     record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, /*key*/ 3,
                      /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
-                     /*nested*/ true, /*parent*/ 1, /*crossing*/ 1, /*level*/ 1);
+                     /*nested*/ true, /*parent*/ 1, /*crossing*/ mask_set(1), /*level*/ 1);
 
     vector<LinkageCollector::PhaseCall> phased;
     for (size_t gen = 0; gen <= 1; ++gen) {
@@ -1200,12 +1321,12 @@ TEST_CASE("A site below depth 1 inherits its parent's strand, not strand 0",
         record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, MID,
                      /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 30,
                      /*nested*/ true, TOP,
-                     /*crossing*/ (uint64_t)1 << which, /*level*/ 1);
+                     /*crossing*/ mask_set((uint64_t)1 << which), /*level*/ 1);
         // And a grandchild hanging off the child's own single traversal.
         record_dense(collector, "chr1", 1020, 2, {0.0, -30.0}, {0, 0}, 0, 0, DEEP,
                      /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 12, /*end*/ 20,
                      /*nested*/ true, MID,
-                     /*crossing*/ (uint64_t)1 << 0, /*level*/ 2);
+                     /*crossing*/ mask_set((uint64_t)1 << 0), /*level*/ 2);
 
         // Each level in turn, accumulating -- a nested site is only produced by the pass for
         // its own level, and a deeper site needs its parent already phased.
@@ -1265,7 +1386,7 @@ TEST_CASE("A child of a haploid locus gets no strand, so it is not written as a 
     record_dense(collector, "chrX", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, KID,
                  /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 30,
                  /*nested*/ true, TOP,
-                 /*crossing*/ (uint64_t)1 << 0, /*level*/ 1);
+                 /*crossing*/ mask_set((uint64_t)1 << 0), /*level*/ 1);
 
     vector<LinkageCollector::PhaseCall> phased;
     for (size_t gen = 0; gen <= 1; ++gen) {
@@ -1416,7 +1537,7 @@ TEST_CASE("Every level is resolved, not only the first", "[linkage_model]") {
                  /*share*/ 1.0, /*ploidy*/ 2, /*start*/ 10, /*end*/ 20);
     record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, DEEP,
                  /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
-                 /*nested*/ true, TOP, /*crossing*/ (uint64_t)1 << 0,
+                 /*nested*/ true, TOP, /*crossing*/ mask_set((uint64_t)1 << 0),
                  /*level*/ 1);
 
     // resolve() is level 0 only, by contract. The level-1 site must not appear.
@@ -1467,7 +1588,7 @@ TEST_CASE("A nested site names the haplotype its strand copies, in its strand's 
         // want different answers and one of them has to give.
         record_dense(collector, "chr1", 1010, 2, {-margin, 0.0}, {0, 0}, 1, 1, CHILD,
                      /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
-                     /*nested*/ true, PARENT, /*crossing*/ (uint64_t)1 << 0, /*level*/ 1);
+                     /*nested*/ true, PARENT, /*crossing*/ mask_set((uint64_t)1 << 0), /*level*/ 1);
 
         vector<LinkageCollector::PhaseCall> phased;
         for (size_t gen = 0; gen <= 1; ++gen) {
@@ -1528,7 +1649,7 @@ TEST_CASE("An off-reference child is linked to its positioned parent by its offs
         // A het diploid child 5 bp along the parent, where the panel carries the same alleles.
         record_dense(collector, "chr1", 1005, 2, {-30.0, 0.0, -30.0}, {0, 1}, 0, 1, CHILD,
                      /*share*/ 1.0, /*ploidy*/ 2, /*start*/ 11, /*end*/ 20,
-                     /*nested*/ false, PARENT, /*crossing*/ 3, /*level*/ 1,
+                     /*nested*/ false, PARENT, /*crossing*/ mask_set(3), /*level*/ 1,
                      /*emitted*/ true, /*chain_key*/ 0, unpositioned);
 
         vector<LinkageCollector::PhaseCall> phased;
@@ -1576,7 +1697,7 @@ TEST_CASE("A nested site that cannot be grouped is still phased when no site can
     // The only site of level 1, under a parent that was never recorded.
     record_dense(collector, "chr1", 1010, 2, {-30.0, 0.0, -30.0}, {0, 1}, 0, 1, ORPHAN,
                  /*share*/ 1.0, /*ploidy*/ 2, /*start*/ 11, /*end*/ 20,
-                 /*nested*/ false, MISSING, /*crossing*/ 3, /*level*/ 1);
+                 /*nested*/ false, MISSING, /*crossing*/ mask_set(3), /*level*/ 1);
 
     vector<LinkageCollector::PhaseCall> phased;
     for (size_t gen = 0; gen <= 1; ++gen) {
@@ -1609,11 +1730,11 @@ TEST_CASE("Ploidy-1 sites of one chain on different parent strands are placed ap
     // The first site is crossed by the parent's traversal 0 only, the second by traversal 1 only.
     record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, FIRST,
                  /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
-                 /*nested*/ true, PARENT, /*crossing*/ (uint64_t)1 << 0, /*level*/ 1,
+                 /*nested*/ true, PARENT, /*crossing*/ mask_set((uint64_t)1 << 0), /*level*/ 1,
                  /*emitted*/ true, CHAIN);
     record_dense(collector, "chr1", 1020, 2, {0.0, -30.0}, {0, 0}, 0, 0, SECOND,
                  /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 13, /*end*/ 14,
-                 /*nested*/ true, PARENT, /*crossing*/ (uint64_t)1 << 1, /*level*/ 1,
+                 /*nested*/ true, PARENT, /*crossing*/ mask_set((uint64_t)1 << 1), /*level*/ 1,
                  /*emitted*/ true, CHAIN);
 
     vector<LinkageCollector::PhaseCall> phased;
@@ -1660,7 +1781,7 @@ TEST_CASE("A nested haploid chain its parent carries TWICE names no haplotype",
     record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, CHILD,
                  /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
                  /*nested*/ true, PARENT,
-                 /*crossing*/ ((uint64_t)1 << 0) | ((uint64_t)1 << 1), /*level*/ 1);
+                 /*crossing*/ mask_set(0b11), /*level*/ 1);
 
     vector<LinkageCollector::PhaseCall> phased;
     for (size_t gen = 0; gen <= 1; ++gen) {
@@ -1703,14 +1824,14 @@ TEST_CASE("A revised site stops being unemitted when the revision writes a line"
     // Recorded with no line of its own, as a chain nothing was written for during the direct pass.
     record_dense(collector, "chr1", 1010, 2, {-30.0, 0.0, -30.0}, {1, 0}, 0, 1, B,
                  /*share*/ 1.0, /*ploidy*/ 2, /*start*/ 11, /*end*/ 12,
-                 /*nested*/ false, /*parent*/ 0, /*crossing*/ 0,
+                 /*nested*/ false, /*parent*/ 0, /*crossing*/ CrossingSet(),
                  /*level*/ 0, /*emitted*/ false);
 
     // The linkage pass revises it, and this time a line is written, 3 bp along, since changing the
     // written alleles moves POS.
     REQUIRE(respecify_dense(collector, B, "chr1", 1013, 2, {-30.0, 0.0, -30.0}, {1, 0}, 0, 1,
                             /*ploidy*/ 2, /*nested*/ false,
-                            /*crossing*/ 0, /*emitted*/ true));
+                            /*crossing*/ CrossingSet(), /*emitted*/ true));
 
     vector<LinkageCollector::PhaseCall> phased;
     collector.resolve(&phased);

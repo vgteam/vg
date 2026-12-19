@@ -6,6 +6,7 @@
 
 #include "../../src/unittest/catch.hpp"
 #include "../child_crossing_finder.hpp"
+#include "../linkage_model.hpp"
 #include "support/decomposition_pair.hpp"
 #include "../edit_snarl_decomposition_overlay.hpp"
 #include "../../src/integrated_snarl_finder.hpp"
@@ -123,7 +124,7 @@ TEST_CASE("A walk crosses an edit inside a node at each visit to the node",
     }
 }
 
-TEST_CASE("The crossing mask and the entry along a genotype read the walks that cross a child",
+TEST_CASE("The crossing set and the entry along a genotype read the walks that cross a child",
           "[child_crossing_finder]") {
     NestedSites sites;
     const net_handle_t edit =
@@ -136,17 +137,34 @@ TEST_CASE("The crossing mask and the entry along a genotype read the walks that 
         walks.emplace_back(sites.overlay, sites.nested.graph, t);
     }
 
-    SECTION("The mask sets the bit of each walk that crosses the child") {
-        bool known = false;
-        REQUIRE(multipass::crossing_mask(walks, edit, &known) == 0b110);
-        REQUIRE(known);
-        REQUIRE(multipass::crossing_mask(walks, inner, &known) == 0b111);
+    SECTION("The set holds each walk that crosses the child") {
+        const CrossingSet on_edit = multipass::crossing_set(walks, edit);
+        REQUIRE(on_edit.words() == vector<uint64_t>{0b110});
+        REQUIRE_FALSE(on_edit.contains(0));
+        REQUIRE(on_edit.contains(2));
+        REQUIRE(multipass::crossing_set(walks, inner).words() == vector<uint64_t>{0b111});
     }
-    SECTION("More than 64 walks make the mask unknown") {
-        const vector<ChildCrossingFinder> many(65, walks.front());
-        bool known = true;
-        REQUIRE(multipass::crossing_mask(many, inner, &known) == 0);
-        REQUIRE_FALSE(known);
+    SECTION("The set holds walks past 64") {
+        // 130 walks that cross only the inner site, then one that crosses the edit site too.
+        vector<ChildCrossingFinder> many(130, walks.front());
+        many.push_back(walks[1]);
+        const CrossingSet on_edit = multipass::crossing_set(many, edit);
+        REQUIRE(on_edit.words().size() == 3);
+        REQUIRE(on_edit.contains(130));
+        REQUIRE_FALSE(on_edit.contains(129));
+        REQUIRE_FALSE(on_edit.contains(0));
+        REQUIRE_FALSE(on_edit.contains(-1));
+        const CrossingSet on_inner = multipass::crossing_set(many, inner);
+        for (int walk : {0, 63, 64, 127, 128, 130}) {
+            REQUIRE(on_inner.contains(walk));
+        }
+        REQUIRE_FALSE(on_inner.contains(131));
+        // The parent's chosen walks 0 and 130 carry two copies of the inner site and one of the
+        // edit site, on walk 130's strand.
+        REQUIRE(LinkageCollector::relate_to_parent(on_inner, 0, 130).copies == 2);
+        const LinkageCollector::Relation one = LinkageCollector::relate_to_parent(on_edit, 0, 130);
+        REQUIRE(one.copies == 1);
+        REQUIRE(one.carrying_trav == 130);
     }
     SECTION("The entry is along the first walk of the genotype that crosses the child") {
         unordered_map<const Traversal*, ChildCrossingFinder> finders;
