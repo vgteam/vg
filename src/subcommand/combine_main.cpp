@@ -43,7 +43,7 @@ void help_combine(char** argv) {
          << "                        the same two nodes of the reference path." << endl
          << "  -P, --phase-block-is-offset" << endl
          << "                        treat a path's phase block as a start coordinate, so" << endl
-         << "                        fragments differing only by phase block are merged." << endl
+         << "                        path pieces differing only by phase block are merged." << endl
          << "  -h, --help            print this help message to stderr and exit" << endl;
 }
 

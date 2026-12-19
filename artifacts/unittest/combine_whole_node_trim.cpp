@@ -9,6 +9,7 @@
 #include <bdsg/hash_graph.hpp>
 
 #include <algorithm>
+#include <memory>
 #include <stdexcept>
 
 namespace vg {
@@ -31,12 +32,24 @@ public:
     using GraphCombiner::Chunk;
     using GraphCombiner::SeamState;
     using GraphCombiner::GroupKey;
-    using GraphCombiner::PathAtSeam;
-    using GraphCombiner::TrimResult;
     using GraphCombiner::group_key_of;
-    using GraphCombiner::trim_and_shift;
     using GraphCombiner::connect_seam;
     using GraphCombiner::dest;
+    /// Trim `chunk`'s overlap with `left`, shift the paths' start offsets, and shift them back by `left_end_node_len`
+    /// if the seam fuses, as combine_chunks does. Return the paths that cross the seam.
+    std::vector<path_handle_t> trim_then_shift(Chunk& chunk, const SeamState& left, size_t left_end_node_len) {
+        std::map<path_handle_t, int64_t> overlaps = path_overlaps(chunk, left);
+        trim_overlap(chunk, overlaps);
+        std::vector<path_handle_t> crossing = shift_starts(chunk, overlaps);
+        if (decide_fusing(chunk, left, crossing)) {
+            std::map<path_handle_t, int64_t> back_shifts;
+            for (path_handle_t p : crossing) {
+                back_shifts[p] = -(int64_t)left_end_node_len;
+            }
+            crossing = shift_starts(chunk, back_shifts);
+        }
+        return crossing;
+    }
 };
 
 /// Make a chunk holding an empty HashGraph.
@@ -122,19 +135,28 @@ vector<handle_t> first_nodes(const PathHandleGraph& graph, const vector<path_han
     return nodes;
 }
 
-/// The left side of a seam, where each named path of `chunk` has a piece ending at the given offset.
-WholeNodeTrimCombiner::SeamState left_ends(const WholeNodeTrimCombiner& combiner,
+/// The left side of a seam: for each named path of `chunk`, a piece of that path in dest that ends at the given offset.
+WholeNodeTrimCombiner::SeamState left_ends(WholeNodeTrimCombiner& combiner,
                                            const WholeNodeTrimCombiner::Chunk& chunk,
                                            const vector<pair<string, offset_t>>& ends) {
-    WholeNodeTrimCombiner::SeamState left{0, false, "left.pg"};
-    for (const auto& end : ends) {
-        path_handle_t p = chunk.graph->get_path_handle(end.first);
-        left.path_ends[combiner.group_key_of(*chunk.graph, p)] = WholeNodeTrimCombiner::PathAtSeam{end.second, end.first};
+    if (!combiner.dest) {
+        combiner.dest = make_unique<bdsg::HashGraph>();
+    }
+    MutablePathDeletableHandleGraph& dest = *combiner.dest;
+    WholeNodeTrimCombiner::SeamState left{dest.create_handle("A"), "left.pg"};
+    for (const auto& [name, end] : ends) {
+        // A one-base piece on [end - 1, end) with the path's identity, so it ends at `end`.
+        path_handle_t p = chunk.graph->get_path_handle(name);
+        path_handle_t piece = dest.create_path(chunk.graph->get_sense(p), chunk.graph->get_sample_name(p),
+                                               chunk.graph->get_locus_name(p), chunk.graph->get_haplotype(p),
+                                               chunk.graph->get_phase_block(p), subrange_t{end - 1, end}, false);
+        dest.append_step(piece, dest.create_handle("A"));
+        left.path_ends[combiner.group_key_of(dest, piece)] = piece;
     }
     return left;
 }
 
-TEST_CASE("trim_and_shift removing a first node that is all overlap starts each path on its own next node", "[combine]") {
+TEST_CASE("trim_overlap and shift_starts removing a first node that is all overlap starts each path on its own next node", "[combine]") {
     WholeNodeTrimCombiner combiner(false);
     WholeNodeTrimCombiner::Chunk chunk = make_chunk("bubble.pg");
     handle_t n1 = chunk.graph->create_handle("AAAA");
@@ -149,17 +171,17 @@ TEST_CASE("trim_and_shift removing a first node that is all overlap starts each 
     add_hap_path(*chunk.graph, 1, subrange_t{100, 110}, {n1, n3, n4});
     vector<nid_t> expected_starts = sorted_ids(*chunk.graph, {n2, n3});
 
-    WholeNodeTrimCombiner::TrimResult trimmed = combiner.trim_and_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-110]", 104}, {"HG002#1#chr1#0[100-110]", 104}}), 0);
+    vector<path_handle_t> crossing = combiner.trim_then_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-110]", 104}, {"HG002#1#chr1#0[100-110]", 104}}), 0);
 
     REQUIRE(chunk.graph->get_node_count() == 3);
-    REQUIRE(sorted_ids(*chunk.graph, first_nodes(*chunk.graph, trimmed.paths)) == expected_starts);
-    REQUIRE(sorted_names(*chunk.graph, trimmed.paths)
+    REQUIRE(sorted_ids(*chunk.graph, first_nodes(*chunk.graph, crossing)) == expected_starts);
+    REQUIRE(sorted_names(*chunk.graph, crossing)
             == vector<string>{"GRCh38#0#chr1[104-110]", "HG002#1#chr1#0[104-110]"});
     REQUIRE(spell_path(*chunk.graph, "GRCh38#0#chr1[104-110]") == "GTTTTT");
     REQUIRE(spell_path(*chunk.graph, "HG002#1#chr1#0[104-110]") == "TTTTTT");
 }
 
-TEST_CASE("trim_and_shift drops a path that lies entirely in its overlap", "[combine]") {
+TEST_CASE("trim_overlap and shift_starts drops a path that lies entirely in its overlap", "[combine]") {
     WholeNodeTrimCombiner combiner(false);
     WholeNodeTrimCombiner::Chunk chunk = make_chunk("drop.pg");
     handle_t n1 = chunk.graph->create_handle("AAAA");
@@ -168,14 +190,14 @@ TEST_CASE("trim_and_shift drops a path that lies entirely in its overlap", "[com
     add_ref_path(*chunk.graph, subrange_t{100, 107}, {n1, n2});
     add_hap_path(*chunk.graph, 1, subrange_t{100, 104}, {n1});
 
-    WholeNodeTrimCombiner::TrimResult trimmed = combiner.trim_and_shift(
+    vector<path_handle_t> crossing = combiner.trim_then_shift(
         chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-107]", 104}, {"HG002#1#chr1#0[100-104]", 104}}), 0);
 
     REQUIRE(sorted_path_names(*chunk.graph) == vector<string>{"GRCh38#0#chr1[104-107]"});
-    REQUIRE(sorted_names(*chunk.graph, trimmed.paths) == vector<string>{"GRCh38#0#chr1[104-107]"});
+    REQUIRE(sorted_names(*chunk.graph, crossing) == vector<string>{"GRCh38#0#chr1[104-107]"});
 }
 
-TEST_CASE("trim_and_shift rejects a reference path that lies entirely in the overlap", "[combine]") {
+TEST_CASE("trim_overlap and shift_starts rejects a reference path that lies entirely in the overlap", "[combine]") {
     WholeNodeTrimCombiner combiner(false);
     WholeNodeTrimCombiner::Chunk chunk = make_chunk("nested.pg");
     handle_t n1 = chunk.graph->create_handle("AAAA");
@@ -183,9 +205,9 @@ TEST_CASE("trim_and_shift rejects a reference path that lies entirely in the ove
     chunk.graph->create_edge(n1, n2);
     add_ref_path(*chunk.graph, subrange_t{100, 104}, {n1});
 
-    REQUIRE_THROWS_AS(combiner.trim_and_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-104]", 104}}), 0),
+    REQUIRE_THROWS_AS(combiner.trim_then_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-104]", 104}}), 0),
                       ChunkOverlapError);
-    REQUIRE_THROWS_WITH(combiner.trim_and_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-104]", 104}}), 0),
+    REQUIRE_THROWS_WITH(combiner.trim_then_shift(chunk, left_ends(combiner, chunk, {{"GRCh38#0#chr1[100-104]", 104}}), 0),
                         Catch::Contains("lies entirely in the overlap"));
 }
 
