@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <numeric>
@@ -242,17 +243,8 @@ LinkageCollector::Relation LinkageCollector::relate_to_parent(const CrossingSet&
     return r;
 }
 
-/// Fill `e` with the relative P(reads | state) of every ordered pair of panel haplotypes, at
-/// a * n_hap + b.
-///
-/// Each strand carries an allele drawn from its `StrandEmission`, and the emission sums the
-/// genotype likelihood over them. `per_genotype` gets the site's genotype likelihoods, scaled so
-/// that the best is 1.
-static void build_emission(const LinkageModel::Site& site, size_t n_hap, double escape,
-                           double mutation, vector<double>& e, vector<double>& per_genotype) {
-    const size_t m = n_hap;
-
-    // Genotype likelihoods, shifted so the best is exp(0) = 1.
+/// Fill `per_genotype` with a site's genotype likelihoods, shifted so the best is exp(0) = 1.
+static void build_emission_scale(const LinkageModel::Site& site, vector<double>& per_genotype) {
     double best = -numeric_limits<double>::infinity();
     for (double v : site.genotype_ln_likelihood) {
         if (std::isfinite(v)) {
@@ -266,6 +258,19 @@ static void build_emission(const LinkageModel::Site& site, size_t n_hap, double 
             per_genotype[g] = std::isfinite(v) ? exp(v - best) : 0.0;
         }
     }
+}
+
+/// Fill `e` with the relative P(reads | state) of every ordered pair of panel haplotypes, at
+/// a * n_hap + b.
+///
+/// Each strand carries an allele drawn from its `StrandEmission`, and the emission sums the
+/// genotype likelihood over them. `per_genotype` gets the site's genotype likelihoods, scaled so
+/// that the best is 1.
+static void build_emission(const LinkageModel::Site& site, size_t n_hap, double escape,
+                           double mutation, vector<double>& e, vector<double>& per_genotype) {
+    const size_t m = n_hap;
+
+    build_emission_scale(site, per_genotype);
 
     const MutationTerms mt = mutation_terms(site.num_alleles, per_genotype, mutation, escape);
     e.assign(m * m, 0.0);
@@ -551,6 +556,39 @@ public:
         }
     }
 
+    /// Add the mass alpha * beta of the ordered pairs of the haplotypes in `active` only, at
+    /// i * k + j for k active haplotypes (VG_LINK_TOPK).
+    ///
+    /// The frequency prior's multiplicity is then set as the full model would count it, from the
+    /// carriers over the whole panel, rather than from the active pairs alone: the full model
+    /// counts every pair with positive mass, which is every pair whose emission is positive.
+    void add_active_states(const vector<uint32_t>& active, const vector<double>& alpha,
+                           const vector<double>& beta) {
+        const size_t n = site.num_alleles;
+        if (n == 0) {
+            return;
+        }
+        const size_t k = active.size();
+        for (size_t i = 0; i < k; ++i) {
+            const int ai = allele_at(site, active[i], n_hap);
+            for (size_t j = 0; j < k; ++j) {
+                const double g = alpha[i * k + j] * beta[i * k + j];
+                if (g > 0.0) {
+                    add_state(ai, allele_at(site, active[j], n_hap), g);
+                }
+            }
+        }
+        const vector<size_t> carriers = allele_carriers(site, n_hap);
+        std::fill(multiplicity.begin(), multiplicity.end(), 0);
+        for (size_t x = 0; x < n; ++x) {
+            for (size_t y = 0; y < n; ++y) {
+                if (mt.emission((int)x, (int)y) > 0.0) {
+                    multiplicity[LinkageModel::genotype_index(x, y)] += carriers[x] * carriers[y];
+                }
+            }
+        }
+    }
+
     /// Write the site's posterior over genotypes to `post`, with the frequency exponent
     /// `freq_prior` applied, or leave `post` empty where the site has no mass.
     void posterior(double freq_prior, vector<double>& post) const {
@@ -711,6 +749,577 @@ static vector<double> pair_backward_step(const LinkageModel& model,
     return next;
 }
 
+//------------------------------------------------------------------------------
+// The pruned pair model (VG_LINK_TOPK=k)
+//
+// At each site only the k haplotypes most likely on a single strand, plus any a pin names, enter
+// the pair model, so a site costs O(m + k^2) rather than O(m^2). The pair transition keeps its
+// factorised form over the active pairs; mass that would move to an inactive haplotype is dropped.
+
+/// Return k from VG_LINK_TOPK, or 0 when it is unset.
+///
+/// Read on every window rather than once, which costs nothing beside a window's decode and lets a
+/// test switch it.
+static size_t link_topk() {
+    const char* v = getenv("VG_LINK_TOPK");
+    return v == nullptr ? (size_t)0 : (size_t)strtoull(v, nullptr, 10);
+}
+
+/// A site's emission by pair of strand classes, at cx * (n + 1) + cy, with class 0 for a haplotype
+/// that does not pass through the site and x + 1 for allele x. Matches `build_emission`, or
+/// `constrain_pair_emission` when `want` is a genotype.
+static void class_emission(const LinkageModel::Site& site, const vector<double>& per_genotype,
+                           size_t want, const LinkageModel::Params& params, vector<double>& table) {
+    const size_t n = site.num_alleles;
+    if (want == LinkageModel::NO_CONSTRAINT) {
+        table = mutation_terms(n, per_genotype, params.mutation, params.escape).table;
+        return;
+    }
+    size_t wi = 0;
+    size_t wj = 0;
+    genotype_alleles(want, wi, wj);
+    vector<StrandEmission> strand(n + 1);
+    for (size_t c = 0; c <= n; ++c) {
+        strand[c] = strand_emission((int)c - 1, n, params.mutation, params.escape);
+    }
+    const double l = want < per_genotype.size() ? per_genotype[want] : 0.0;
+    table.assign((n + 1) * (n + 1), 0.0);
+    for (size_t cx = 0; cx <= n; ++cx) {
+        for (size_t cy = 0; cy <= n; ++cy) {
+            double p = strand[cx].p(wi) * strand[cy].p(wj);
+            if (wi != wj) {
+                p += strand[cx].p(wj) * strand[cy].p(wi);
+            }
+            table[cx * (n + 1) + cy] = p * l;
+        }
+    }
+}
+
+/// One window of the pruned model: per site, its class table, active haplotypes and the emission
+/// of their ordered pairs at i * k + j.
+struct PrunedWindow {
+    vector<vector<double>> table;
+    vector<vector<double>> per_genotype;
+    vector<vector<uint32_t>> active;
+    vector<vector<double>> emission;
+};
+
+/// Return the class of haplotype `h` at a site.
+static inline size_t strand_class(const LinkageModel::Site& site, size_t h, size_t m) {
+    return (size_t)(allele_at(site, h, m) + 1);
+}
+
+/// Choose each site's active haplotypes: the `k` with the highest single-strand posterior (ties
+/// to the lower index), plus those in `forced[t]`.
+///
+/// A haplotype's single-strand emission is the pair emission averaged over the other strand drawn
+/// from the panel: e(h) = sum over classes c of (carriers of c / m) E(class(h), c). The forward
+/// and backward passes use the per-strand transition. A site where every state is impossible
+/// restarts the messages from uniform, so one impossible site does not blank the rest.
+static void choose_active(const LinkageModel& model, const vector<LinkageModel::Site>& sites,
+                          size_t from, size_t m, size_t k, const vector<double>* single_in,
+                          const vector<vector<uint32_t>>& forced, PrunedWindow& w) {
+    const size_t n = w.table.size();
+    vector<vector<double>> e(n, vector<double>(m, 0.0));
+    for (size_t t = 0; t < n; ++t) {
+        const LinkageModel::Site& site = sites[from + t];
+        const size_t classes = site.num_alleles + 1;
+        vector<double> count(classes, 0.0);
+        for (size_t h = 0; h < m; ++h) {
+            count[strand_class(site, h, m)] += 1.0;
+        }
+        vector<double> by_class(classes, 0.0);
+        for (size_t cx = 0; cx < classes; ++cx) {
+            for (size_t cy = 0; cy < classes; ++cy) {
+                by_class[cx] += count[cy] / (double)m * w.table[t][cx * classes + cy];
+            }
+        }
+        for (size_t h = 0; h < m; ++h) {
+            e[t][h] = by_class[strand_class(site, h, m)];
+        }
+    }
+    auto normalise = [&](vector<double>& v) {
+        double s = 0.0;
+        for (double x : v) {
+            s += x;
+        }
+        if (s > 0.0) {
+            for (double& x : v) {
+                x /= s;
+            }
+        } else {
+            std::fill(v.begin(), v.end(), 1.0 / (double)m);
+        }
+    };
+    vector<vector<double>> alpha(n);
+    vector<double> a(m, 1.0 / (double)m);
+    if (single_in != nullptr && single_in->size() == m) {
+        a = *single_in;
+    }
+    for (size_t t = 0; t < n; ++t) {
+        if (t > 0) {
+            const double rho =
+                model.switch_probability(site_gap(sites[from + t - 1], sites[from + t]).first);
+            double total = 0.0;
+            for (double x : a) {
+                total += x;
+            }
+            for (double& x : a) {
+                x = (1.0 - rho) * x + rho / (double)m * total;
+            }
+        }
+        for (size_t h = 0; h < m; ++h) {
+            a[h] *= e[t][h];
+        }
+        normalise(a);
+        alpha[t] = a;
+    }
+    vector<double> beta(m, 1.0 / (double)m);
+    vector<uint32_t> order(m);
+    w.active.assign(n, {});
+    for (size_t t = n; t-- > 0;) {
+        vector<double> post(m);
+        for (size_t h = 0; h < m; ++h) {
+            post[h] = alpha[t][h] * beta[h];
+        }
+        std::iota(order.begin(), order.end(), 0);
+        std::partial_sort(order.begin(), order.begin() + (ptrdiff_t)k, order.end(),
+                          [&](uint32_t x, uint32_t y) {
+                              return post[x] > post[y] || (post[x] == post[y] && x < y);
+                          });
+        vector<uint32_t>& act = w.active[t];
+        act.assign(order.begin(), order.begin() + (ptrdiff_t)k);
+        act.insert(act.end(), forced[t].begin(), forced[t].end());
+        std::sort(act.begin(), act.end());
+        act.erase(std::unique(act.begin(), act.end()), act.end());
+        if (t == 0) {
+            break;
+        }
+        const double rho =
+            model.switch_probability(site_gap(sites[from + t - 1], sites[from + t]).first);
+        double total = 0.0;
+        for (size_t h = 0; h < m; ++h) {
+            beta[h] *= e[t][h];
+            total += beta[h];
+        }
+        for (double& x : beta) {
+            x = (1.0 - rho) * x + rho / (double)m * total;
+        }
+        normalise(beta);
+    }
+}
+
+/// Fill each site's emission over its active pairs from its class table.
+static void fill_active_emissions(const vector<LinkageModel::Site>& sites, size_t from, size_t m,
+                                  PrunedWindow& w) {
+    const size_t n = w.table.size();
+    w.emission.assign(n, {});
+    for (size_t t = 0; t < n; ++t) {
+        const LinkageModel::Site& site = sites[from + t];
+        const size_t classes = site.num_alleles + 1;
+        const vector<uint32_t>& act = w.active[t];
+        const size_t k = act.size();
+        vector<size_t> cls(k);
+        for (size_t i = 0; i < k; ++i) {
+            cls[i] = strand_class(site, act[i], m);
+        }
+        w.emission[t].resize(k * k);
+        for (size_t i = 0; i < k; ++i) {
+            for (size_t j = 0; j < k; ++j) {
+                w.emission[t][i * k + j] = w.table[t][cls[i] * classes + cls[j]];
+            }
+        }
+    }
+}
+
+/// Return the index of each haplotype in `act` within `where`, a scratch vector of m entries of -1
+/// that the caller resets with `unmark`.
+static void mark(const vector<uint32_t>& act, vector<int>& where) {
+    for (size_t i = 0; i < act.size(); ++i) {
+        where[act[i]] = (int)i;
+    }
+}
+static void unmark(const vector<uint32_t>& act, vector<int>& where) {
+    for (uint32_t h : act) {
+        where[h] = -1;
+    }
+}
+
+/// Apply the factorised pair transition from `in` over `prev` x `prev` to `out` over `next` x
+/// `next`, with per-strand stay and jump weights. `in` may be a forward message or, run backward,
+/// a backward message times the emission.
+static void pruned_transition(const vector<double>& in, const vector<uint32_t>& prev,
+                              const vector<uint32_t>& next, double stay_a, double stay_b,
+                              double jump_a, double jump_b, vector<int>& where,
+                              vector<double>& out) {
+    const size_t p = prev.size();
+    const size_t q = next.size();
+    vector<double> row(p, 0.0);
+    vector<double> col(p, 0.0);
+    double total = 0.0;
+    for (size_t i = 0; i < p; ++i) {
+        for (size_t j = 0; j < p; ++j) {
+            const double v = in[i * p + j];
+            row[i] += v;
+            col[j] += v;
+            total += v;
+        }
+    }
+    mark(prev, where);
+    out.assign(q * q, 0.0);
+    for (size_t i = 0; i < q; ++i) {
+        const int ia = where[next[i]];
+        for (size_t j = 0; j < q; ++j) {
+            const int jb = where[next[j]];
+            double v = jump_a * jump_b * total;
+            if (ia >= 0) {
+                v += stay_a * jump_b * row[(size_t)ia];
+            }
+            if (jb >= 0) {
+                v += jump_a * stay_b * col[(size_t)jb];
+            }
+            if (ia >= 0 && jb >= 0) {
+                v += stay_a * stay_b * in[(size_t)ia * p + (size_t)jb];
+            }
+            out[i * q + j] = v;
+        }
+    }
+    unmark(prev, where);
+}
+
+/// Return a pair message over m * m states marginalised to one strand, for choosing active
+/// haplotypes, or empty if `pair` is not over m * m states.
+static vector<double> single_strand_marginal(const vector<double>* pair, size_t m) {
+    vector<double> out;
+    if (pair == nullptr || pair->size() != m * m) {
+        return out;
+    }
+    out.assign(m, 0.0);
+    for (size_t a = 0; a < m; ++a) {
+        for (size_t b = 0; b < m; ++b) {
+            out[a] += (*pair)[a * m + b];
+            out[b] += (*pair)[a * m + b];
+        }
+    }
+    return out;
+}
+
+/// Add the haplotypes of the largest entry of a pair message over m * m states to `forced`.
+static void force_message_argmax(const vector<double>* pair, size_t m, vector<uint32_t>& forced) {
+    if (pair == nullptr || pair->size() != m * m) {
+        return;
+    }
+    const size_t best = (size_t)(std::max_element(pair->begin(), pair->end()) - pair->begin());
+    forced.push_back((uint32_t)(best / m));
+    forced.push_back((uint32_t)(best % m));
+}
+
+/// Posteriors over one window of diploid sites under the pruned model; see `window_posteriors`.
+static void pruned_window_posteriors(const LinkageModel& model,
+                                     const LinkageModel::Params& params,
+                                     const vector<LinkageModel::Site>& sites, size_t from,
+                                     size_t to, size_t m, size_t k,
+                                     vector<vector<double>>& out, const vector<double>* alpha_in,
+                                     const vector<double>* beta_in, size_t out_base) {
+    const size_t n = to - from;
+    PrunedWindow w;
+    w.table.resize(n);
+    w.per_genotype.resize(n);
+    vector<double> scratch;
+    for (size_t t = 0; t < n; ++t) {
+        build_emission_scale(sites[from + t], w.per_genotype[t]);
+        class_emission(sites[from + t], w.per_genotype[t], LinkageModel::NO_CONSTRAINT, params,
+                       w.table[t]);
+    }
+    vector<vector<uint32_t>> forced(n);
+    force_message_argmax(alpha_in, m, forced[0]);
+    force_message_argmax(beta_in, m, forced[n - 1]);
+    const vector<double> single_in = single_strand_marginal(alpha_in, m);
+    choose_active(model, sites, from, m, k, single_in.empty() ? nullptr : &single_in, forced, w);
+    fill_active_emissions(sites, from, m, w);
+
+    vector<int> where(m, -1);
+    // Forward.
+    vector<vector<double>> alpha(n);
+    {
+        const vector<uint32_t>& act = w.active[0];
+        const size_t q = act.size();
+        vector<double> a(q * q, 1.0 / (double)(m * m));
+        if (alpha_in != nullptr && alpha_in->size() == m * m) {
+            for (size_t i = 0; i < q; ++i) {
+                for (size_t j = 0; j < q; ++j) {
+                    a[i * q + j] = (*alpha_in)[(size_t)act[i] * m + act[j]];
+                }
+            }
+        }
+        for (size_t s = 0; s < q * q; ++s) {
+            a[s] *= w.emission[0][s];
+        }
+        rescale(a);
+        alpha[0] = std::move(a);
+    }
+    for (size_t t = 1; t < n; ++t) {
+        const auto [gap_a, gap_b] = site_gap(sites[from + t - 1], sites[from + t]);
+        const double rho_a = model.switch_probability(gap_a);
+        const double rho_b = model.switch_probability(gap_b);
+        vector<double> moved;
+        pruned_transition(alpha[t - 1], w.active[t - 1], w.active[t], 1.0 - rho_a, 1.0 - rho_b,
+                          rho_a / (double)m, rho_b / (double)m, where, moved);
+        for (size_t s = 0; s < moved.size(); ++s) {
+            moved[s] *= w.emission[t][s];
+        }
+        rescale(moved);
+        alpha[t] = std::move(moved);
+    }
+    // Backward, combined as we go.
+    const vector<uint32_t>& last = w.active[n - 1];
+    vector<double> beta(last.size() * last.size(), 1.0);
+    if (beta_in != nullptr && beta_in->size() == m * m) {
+        const size_t q = last.size();
+        for (size_t i = 0; i < q; ++i) {
+            for (size_t j = 0; j < q; ++j) {
+                beta[i * q + j] = (*beta_in)[(size_t)last[i] * m + last[j]];
+            }
+        }
+    }
+    for (size_t t = n; t-- > 0;) {
+        const LinkageModel::Site& site = sites[from + t];
+        const double freq_prior =
+            site.freq_prior >= 0.0
+                ? std::min(site.freq_prior,
+                           1.0 + 690.0 / std::log(std::max(4.0, (double)m * (double)m)))
+                : params.freq_prior;
+        DiploidSiteMass mass(site, w.per_genotype[t], m, params.mutation, params.escape);
+        mass.add_active_states(w.active[t], alpha[t], beta);
+        mass.posterior(freq_prior, out[from + t - out_base]);
+        if (t == 0) {
+            break;
+        }
+        const auto [gap_a, gap_b] = site_gap(sites[from + t - 1], sites[from + t]);
+        const double rho_a = model.switch_probability(gap_a);
+        const double rho_b = model.switch_probability(gap_b);
+        vector<double> weighted(beta.size());
+        for (size_t s = 0; s < beta.size(); ++s) {
+            weighted[s] = beta[s] * w.emission[t][s];
+        }
+        vector<double> prev;
+        pruned_transition(weighted, w.active[t], w.active[t - 1], 1.0 - rho_a, 1.0 - rho_b,
+                          rho_a / (double)m, rho_b / (double)m, where, prev);
+        rescale(prev);
+        beta = std::move(prev);
+    }
+}
+
+/// The most probable path of ordered pairs through a window under the pruned model; see
+/// `pair_viterbi`, whose max-product step this restricts to the active pairs.
+static vector<LinkageModel::Phase> pruned_viterbi(const LinkageModel& model,
+                                                  const vector<LinkageModel::Site>& sites,
+                                                  size_t from, const PrunedWindow& w, size_t m) {
+    const size_t n = w.emission.size();
+    vector<LinkageModel::Phase> out(n);
+    vector<double> delta(w.emission[0].size(), NEG_INF);
+    for (size_t s = 0; s < delta.size(); ++s) {
+        if (w.emission[0][s] > 0.0) {
+            delta[s] = -log((double)(m * m)) + log(w.emission[0][s]);
+        }
+    }
+    vector<vector<uint32_t>> back_a(n);
+    vector<vector<uint32_t>> back_b(n);
+    vector<int> where(m, -1);
+    for (size_t t = 1; t < n; ++t) {
+        const vector<uint32_t>& prev = w.active[t - 1];
+        const vector<uint32_t>& next = w.active[t];
+        const size_t p = prev.size();
+        const size_t q = next.size();
+        const auto [gap_a, gap_b] = site_gap(sites[from + t - 1], sites[from + t]);
+        const double rho_a = model.switch_probability(gap_a);
+        const double rho_b = model.switch_probability(gap_b);
+        const double stay_a = 1.0 - rho_a + rho_a / (double)m;
+        const double stay_b = 1.0 - rho_b + rho_b / (double)m;
+        const double S_0 = stay_a > 0.0 ? log(stay_a) : NEG_INF;
+        const double S_1 = stay_b > 0.0 ? log(stay_b) : NEG_INF;
+        const double J_0 = rho_a > 0.0 ? log(rho_a / (double)m) : NEG_INF;
+        const double J_1 = rho_b > 0.0 ? log(rho_b / (double)m) : NEG_INF;
+        vector<Top2> rows(p);
+        vector<Top2> cols(p);
+        for (size_t i = 0; i < p; ++i) {
+            rows[i] = top2_of(&delta[i * p], p, 1);
+            cols[i] = top2_of(&delta[i], p, p);
+        }
+        mark(prev, where);
+        vector<double> next_delta(q * q, NEG_INF);
+        back_a[t].assign(q * q, 0);
+        back_b[t].assign(q * q, 0);
+        vector<double> row_excl(p);
+        vector<uint32_t> row_excl_arg(p);
+        for (size_t j = 0; j < q; ++j) {
+            const uint32_t bp = next[j];
+            for (size_t i = 0; i < p; ++i) {
+                const bool hit = prev[rows[i].arg] == bp;
+                row_excl[i] = hit ? rows[i].second : rows[i].best;
+                row_excl_arg[i] = prev[hit ? rows[i].arg2 : rows[i].arg];
+            }
+            const Top2 both = top2_of(row_excl.data(), p, 1);
+            const int jb = where[bp];
+            for (size_t i = 0; i < q; ++i) {
+                const uint32_t ap = next[i];
+                const double e = w.emission[t][i * q + j];
+                if (!(e > 0.0)) {
+                    continue;
+                }
+                double best = NEG_INF;
+                uint32_t ba = 0;
+                uint32_t bb = 0;
+                auto consider = [&](double score, double s0, double s1, uint32_t a, uint32_t b) {
+                    if (score > NEG_INF) {
+                        const double v = score + s0 + s1;
+                        if (v > best) {
+                            best = v;
+                            ba = a;
+                            bb = b;
+                        }
+                    }
+                };
+                const int ia = where[ap];
+                if (ia >= 0 && jb >= 0) {
+                    consider(delta[(size_t)ia * p + (size_t)jb], S_0, S_1, ap, bp);
+                }
+                if (ia >= 0) {
+                    consider(row_excl[(size_t)ia], S_0, J_1, ap, row_excl_arg[(size_t)ia]);
+                }
+                if (jb >= 0) {
+                    const Top2& c = cols[(size_t)jb];
+                    const bool col_hit = prev[c.arg] == ap;
+                    consider(col_hit ? c.second : c.best, J_0, S_1,
+                             prev[col_hit ? c.arg2 : c.arg], bp);
+                }
+                const bool both_hit = prev[both.arg] == ap;
+                const size_t moved = both_hit ? both.arg2 : both.arg;
+                consider(both_hit ? both.second : both.best, J_0, J_1, prev[moved],
+                         row_excl_arg[moved]);
+                if (best > NEG_INF) {
+                    next_delta[i * q + j] = best + log(e);
+                    back_a[t][i * q + j] = ba;
+                    back_b[t][i * q + j] = bb;
+                }
+            }
+        }
+        unmark(prev, where);
+        if (std::ranges::none_of(next_delta, [](double v) { return v > NEG_INF; })) {
+            // As in `pair_viterbi`: restart the path here.
+            for (size_t s = 0; s < q * q; ++s) {
+                next_delta[s] = w.emission[t][s] > 0.0 ? log(w.emission[t][s]) : NEG_INF;
+                back_a[t][s] = next[s / q];
+                back_b[t][s] = next[s % q];
+            }
+        }
+        delta = std::move(next_delta);
+    }
+    size_t best = delta.size();
+    double best_v = NEG_INF;
+    for (size_t s = 0; s < delta.size(); ++s) {
+        if (delta[s] > best_v) {
+            best_v = delta[s];
+            best = s;
+        }
+    }
+    if (best == delta.size()) {
+        return out;
+    }
+    size_t q = w.active[n - 1].size();
+    size_t a = w.active[n - 1][best / q];
+    size_t b = w.active[n - 1][best % q];
+    for (size_t t = n; t-- > 0;) {
+        out[t].first = a;
+        out[t].second = b;
+        if (t > 0) {
+            const vector<uint32_t>& act = w.active[t];
+            q = act.size();
+            mark(act, where);
+            const size_t s = (size_t)where[a] * q + (size_t)where[b];
+            unmark(act, where);
+            a = back_a[t][s];
+            b = back_b[t][s];
+        }
+    }
+    return out;
+}
+
+/// One window of `phasing` under the pruned model; see `window_phasing`.
+static void pruned_window_phasing(const LinkageModel& model, const LinkageModel::Params& params,
+                                  LinkageCounters& counters,
+                                  const vector<LinkageModel::Site>& sites, size_t from, size_t to,
+                                  size_t m, size_t k, const vector<size_t>& constraint,
+                                  size_t pin_index, const LinkageModel::Phase& pin,
+                                  vector<LinkageModel::Phase>& out) {
+    const size_t n = to - from;
+    PrunedWindow w;
+    w.table.resize(n);
+    w.per_genotype.resize(n);
+    vector<vector<uint32_t>> forced(n);
+    // The pinned pair of each site whose pin applies, or (m, m).
+    vector<pair<size_t, size_t>> pinned(n, {m, m});
+    for (size_t t = 0; t < n; ++t) {
+        const LinkageModel::Site& site = sites[from + t];
+        build_emission_scale(site, w.per_genotype[t]);
+        const size_t want =
+            (from + t) < constraint.size() ? constraint[from + t] : LinkageModel::NO_CONSTRAINT;
+        class_emission(site, w.per_genotype[t], want, params, w.table[t]);
+        if (site.pinned) {
+            const size_t pa = site.pin_first;
+            const size_t pb = site.pin_second;
+            const size_t classes = site.num_alleles + 1;
+            if (pa >= m || pb >= m
+                || w.table[t][strand_class(site, pa, m) * classes + strand_class(site, pb, m)]
+                       <= 0.0) {
+                ++counters.pin_declined;
+            } else {
+                ++counters.pin_applied;
+                pinned[t] = {pa, pb};
+                forced[t].push_back((uint32_t)pa);
+                forced[t].push_back((uint32_t)pb);
+            }
+        }
+    }
+    const bool seam = pin_index != (size_t)-1 && pin_index >= from && pin_index < to;
+    if (seam && pin.first < m && pin.second < m) {
+        forced[pin_index - from].push_back((uint32_t)pin.first);
+        forced[pin_index - from].push_back((uint32_t)pin.second);
+    }
+    choose_active(model, sites, from, m, k, nullptr, forced, w);
+    fill_active_emissions(sites, from, m, w);
+
+    vector<int> where(m, -1);
+    // Pin a site to the state of pair (pa, pb), or leave it alone where that pair is impossible
+    // or absent, as `pin_to_state` does.
+    auto pin_site = [&](size_t t, size_t pa, size_t pb) {
+        const vector<uint32_t>& act = w.active[t];
+        const size_t q = act.size();
+        size_t state = q * q;
+        if (pa < m && pb < m) {
+            mark(act, where);
+            if (where[pa] >= 0 && where[pb] >= 0) {
+                state = (size_t)where[pa] * q + (size_t)where[pb];
+            }
+            unmark(act, where);
+        }
+        const double keep = state < q * q ? w.emission[t][state] : 0.0;
+        if (keep > 0.0) {
+            w.emission[t].assign(q * q, 0.0);
+            w.emission[t][state] = keep;
+        }
+    };
+    for (size_t t = 0; t < n; ++t) {
+        if (pinned[t].first < m) {
+            pin_site(t, pinned[t].first, pinned[t].second);
+        }
+    }
+    if (seam) {
+        pin_site(pin_index - from, pin.first, pin.second);
+    }
+    out = pruned_viterbi(model, sites, from, w, m);
+}
+
 void LinkageModel::window_posteriors(const vector<Site>& sites, size_t from, size_t to,
                                      vector<vector<double>>& out,
                                      const vector<double>* alpha_in,
@@ -722,6 +1331,11 @@ void LinkageModel::window_posteriors(const vector<Site>& sites, size_t from, siz
     }
     const size_t n_hap = panel_width(sites, from, to);
     const size_t m = n_hap;
+    if (const size_t k = link_topk(); k > 0 && k < m) {
+        pruned_window_posteriors(*this, params, sites, from, to, m, k, out, alpha_in, beta_in,
+                                 out_base);
+        return;
+    }
 
     vector<vector<double>> emissions(n);
     vector<vector<double>> per_genotype(n);
@@ -1042,6 +1656,11 @@ void LinkageModel::window_phasing(const vector<Site>& sites, size_t from, size_t
         throw runtime_error("vg call: the diploid linkage model can phase against at most "
                             + to_string(MAX_PAIR_PANEL) + " haplotypes, but the panel has "
                             + to_string(m));
+    }
+    if (const size_t k = link_topk(); k > 0 && k < m) {
+        pruned_window_phasing(*this, params, counter_set, sites, from, to, m, k, constraint,
+                              pin_index, pin, out);
+        return;
     }
 
     // Emissions, with the constraint folded in.

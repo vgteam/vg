@@ -3,7 +3,9 @@
 /// note (planning/vg-call-linkage-hmm.md, section 8) named in advance, and two of them exist to
 /// catch harm rather than to confirm gain.
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <stdexcept>
 #include <vector>
 
@@ -1069,6 +1071,59 @@ TEST_CASE("Phasing stays feasible where the panel cannot spell the call", "[link
     REQUIRE(ph.size() == 2);
     REQUIRE(ph[0].first != LinkageModel::NO_HAPLOTYPE);
     REQUIRE(ph[0].second != LinkageModel::NO_HAPLOTYPE);
+}
+
+TEST_CASE("The pruned pair model matches the full model where it keeps the true pair",
+          "[linkage_model]") {
+    // Twelve haplotypes with pseudo-random alleles over 60 sites; the reads call the genotype
+    // that haplotypes 3 and 8 spell, so the pair (3, 8) is among the few that explain the chain.
+    LinkageModel::Params p;
+    p.freq_prior = 0.0;
+    p.weight = 2.0;
+    LinkageModel model(p);
+    const size_t m = 12;
+    vector<LinkageModel::Site> sites;
+    uint32_t state = 12345;
+    for (size_t i = 0; i < 60; ++i) {
+        vector<int> haps(m);
+        for (size_t h = 0; h < m; ++h) {
+            state = state * 1103515245u + 12345u;
+            haps[h] = (int)((state >> 16) & 1u);
+        }
+        const int g = haps[3] + haps[8];
+        sites.push_back(biallelic(1000 + i * 100, g == 0 ? 0.0 : -15.0, g == 1 ? 0.0 : -15.0,
+                                  g == 2 ? 0.0 : -15.0, haps));
+    }
+    unsetenv("VG_LINK_TOPK");
+    const auto full_phase = model.phasing(sites, unconstrained(sites.size()));
+    const auto full_post = model.posteriors(sites);
+
+    SECTION("k at least the panel width is the full model") {
+        setenv("VG_LINK_TOPK", "12", 1);
+        const auto ph = model.phasing(sites, unconstrained(sites.size()));
+        const auto post = model.posteriors(sites);
+        unsetenv("VG_LINK_TOPK");
+        for (size_t t = 0; t < sites.size(); ++t) {
+            REQUIRE(ph[t].first == full_phase[t].first);
+            REQUIRE(ph[t].second == full_phase[t].second);
+            REQUIRE(post[t] == full_post[t]);
+        }
+    }
+    SECTION("a pruned panel returns the full model's phasing and calls") {
+        setenv("VG_LINK_TOPK", "4", 1);
+        const auto ph = model.phasing(sites, unconstrained(sites.size()));
+        const auto post = model.posteriors(sites);
+        unsetenv("VG_LINK_TOPK");
+        for (size_t t = 0; t < sites.size(); ++t) {
+            REQUIRE(ph[t].first == full_phase[t].first);
+            REQUIRE(ph[t].second == full_phase[t].second);
+            REQUIRE(post[t].size() == full_post[t].size());
+            const size_t best = std::max_element(post[t].begin(), post[t].end()) - post[t].begin();
+            const size_t full_best =
+                std::max_element(full_post[t].begin(), full_post[t].end()) - full_post[t].begin();
+            REQUIRE(best == full_best);
+        }
+    }
 }
 
 TEST_CASE("Window seams do not manufacture switches", "[linkage_model]") {
