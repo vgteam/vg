@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <vector>
 
@@ -1147,6 +1149,150 @@ static vector<LinkageModel::Site> pair_chain(size_t n, size_t from = 0, size_t x
                                   g == 2 ? 0.0 : -15.0, haps));
     }
     return sites;
+}
+
+TEST_CASE("The full pair model matches a brute-force pair HMM", "[linkage_model]") {
+    // 8 sites over 5 haplotypes, with a 3-allele site, a haplotype missing from a site, a genotype
+    // without likelihood, a constrained site, an impossible constrained site and two pins.
+    LinkageModel::Params p;
+    p.freq_prior = 1.0;
+    p.haplotypes = 0;
+    const LinkageModel model(p);
+    const size_t m = 5;
+    const size_t M = m * m;
+    const double inf = std::numeric_limits<double>::infinity();
+    uint32_t seed = 99;
+    auto rnd = [&]() { seed = seed * 1103515245u + 12345u; return (seed >> 16) & 0x7fffu; };
+    vector<LinkageModel::Site> sites(8);
+    for (size_t t = 0; t < sites.size(); ++t) {
+        LinkageModel::Site& s = sites[t];
+        s.position = 1000 + t * 700 + rnd() % 300;
+        s.num_alleles = t % 3 == 2 ? 3 : 2;
+        for (size_t h = 0; h < m; ++h) {
+            s.haplotype_allele.push_back((int)(rnd() % s.num_alleles));
+        }
+        for (size_t g = 0; g < s.num_alleles * (s.num_alleles + 1) / 2; ++g) {
+            s.genotype_ln_likelihood.push_back(-(double)(rnd() % 1000) / 100.0);
+        }
+    }
+    sites[3].haplotype_allele[1] = -1;
+    sites[5].genotype_ln_likelihood[0] = -inf;
+    vector<size_t> constraint(sites.size(), LinkageModel::NO_CONSTRAINT);
+    constraint[2] = LinkageModel::genotype_index(0, 2);
+    constraint[4] = LinkageModel::genotype_index(0, 0);
+    // Strand probability of allele i on haplotype h, and the scaled genotype likelihood.
+    auto strand_p = [&](const LinkageModel::Site& s, size_t h, size_t i) {
+        const int x = s.haplotype_allele[h];
+        const double base = x < 0 ? p.escape / s.num_alleles : p.mutation / (s.num_alleles - 1);
+        return base + (x >= 0 && (size_t)x == i ? 1.0 - p.mutation - base : 0.0);
+    };
+    auto like = [&](const LinkageModel::Site& s, size_t i, size_t j) {
+        const auto& ll = s.genotype_ln_likelihood;
+        return exp(ll[LinkageModel::genotype_index(min(i, j), max(i, j))]
+                   - *std::max_element(ll.begin(), ll.end()));
+    };
+    // Emission of the ordered pair (a, b), and its share for genotype {i, j} drawn in that order.
+    auto share = [&](size_t t, size_t a, size_t b, size_t i, size_t j, bool constrained) {
+        const LinkageModel::Site& s = sites[t];
+        if (constrained && constraint[t] != LinkageModel::NO_CONSTRAINT
+            && LinkageModel::genotype_index(min(i, j), max(i, j)) != constraint[t]) {
+            return 0.0;
+        }
+        return strand_p(s, a, i) * strand_p(s, b, j) * like(s, i, j);
+    };
+    auto emission = [&](size_t t, size_t k, bool constrained) {
+        double e = 0.0;
+        for (size_t i = 0; i < sites[t].num_alleles; ++i) {
+            for (size_t j = 0; j < sites[t].num_alleles; ++j) {
+                e += share(t, k / m, k % m, i, j, constrained);
+            }
+        }
+        return e;
+    };
+    auto trans = [&](size_t t, size_t from, size_t to) {
+        const double rho = model.switch_probability(sites[t].position - sites[t - 1].position);
+        auto one = [&](size_t x, size_t y) { return (x == y ? 1.0 - rho : 0.0) + rho / m; };
+        return one(from / m, to / m) * one(from % m, to % m);
+    };
+    // Forward-backward posteriors, unconstrained and unpinned.
+    const size_t n = sites.size();
+    vector<vector<double>> alpha(n, vector<double>(M)), beta(n, vector<double>(M, 1.0));
+    for (size_t t = 0; t < n; ++t) {
+        for (size_t k = 0; k < M; ++k) {
+            double prior = 0.0;
+            for (size_t j = 0; j < M; ++j) {
+                prior += t == 0 ? (j == k ? 1.0 : 0.0) : alpha[t - 1][j] * trans(t, j, k);
+            }
+            alpha[t][k] = prior * emission(t, k, false);
+        }
+    }
+    for (size_t t = n - 1; t-- > 0;) {
+        for (size_t k = 0; k < M; ++k) {
+            beta[t][k] = 0.0;
+            for (size_t j = 0; j < M; ++j) {
+                beta[t][k] += trans(t + 1, k, j) * emission(t + 1, j, false) * beta[t + 1][j];
+            }
+        }
+    }
+    const auto post = model.posteriors(sites);
+    for (size_t t = 0; t < n; ++t) {
+        vector<double> want(sites[t].genotype_ln_likelihood.size(), 0.0);
+        for (size_t k = 0; k < M; ++k) {
+            const double w = alpha[t][k] * beta[t][k] / emission(t, k, false);
+            for (size_t i = 0; i < sites[t].num_alleles; ++i) {
+                for (size_t j = 0; j < sites[t].num_alleles; ++j) {
+                    want[LinkageModel::genotype_index(min(i, j), max(i, j))] +=
+                        w * share(t, k / m, k % m, i, j, false);
+                }
+            }
+        }
+        const double total = std::accumulate(want.begin(), want.end(), 0.0);
+        REQUIRE(post[t].size() == want.size());
+        for (size_t g = 0; g < want.size(); ++g) {
+            REQUIRE(std::abs(post[t][g] - want[g] / total) <= 1e-9 * want[g] / total + 1e-15);
+        }
+    }
+    // Viterbi with the constraints and two pins, restarting where no state survives.
+    sites[1].pinned = true;
+    sites[1].pin_first = 2;
+    sites[1].pin_second = 0;
+    sites[6].pinned = true;
+    sites[6].pin_first = 0;
+    sites[6].pin_second = 3;
+    auto pinned_e = [&](size_t t, size_t k) {
+        const LinkageModel::Site& s = sites[t];
+        return s.pinned && k != s.pin_first * m + s.pin_second ? 0.0 : emission(t, k, true);
+    };
+    vector<double> delta(M);
+    vector<vector<size_t>> back(n, vector<size_t>(M));
+    for (size_t k = 0; k < M; ++k) {
+        delta[k] = pinned_e(0, k) > 0.0 ? log(pinned_e(0, k)) - log((double)M) : -inf;
+    }
+    for (size_t t = 1; t < n; ++t) {
+        vector<double> next(M, -inf);
+        for (size_t k = 0; k < M; ++k) {
+            for (size_t j = 0; j < M && pinned_e(t, k) > 0.0; ++j) {
+                const double v = delta[j] + log(trans(t, j, k)) + log(pinned_e(t, k));
+                if (v > next[k]) {
+                    next[k] = v;
+                    back[t][k] = j;
+                }
+            }
+        }
+        if (std::ranges::none_of(next, [&](double v) { return v > -inf; })) {
+            for (size_t k = 0; k < M; ++k) {
+                next[k] = pinned_e(t, k) > 0.0 ? log(pinned_e(t, k)) : -inf;
+                back[t][k] = k;
+            }
+        }
+        delta = std::move(next);
+    }
+    const auto ph = model.phasing(sites, constraint);
+    size_t k = (size_t)(std::max_element(delta.begin(), delta.end()) - delta.begin());
+    for (size_t t = n; t-- > 0; k = t > 0 ? back[t][k] : k) {
+        REQUIRE(ph[t].first == k / m);
+        REQUIRE(ph[t].second == k % m);
+    }
 }
 
 TEST_CASE("Pruned phasing restarts after a site the constraint makes impossible",

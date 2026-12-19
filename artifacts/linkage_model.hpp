@@ -136,10 +136,11 @@ public:
         /// Sites added to each end of a window, whose posteriors are discarded.
         size_t margin = 250;
 
-        /// Panel haplotypes a diploid site keeps in the pair model, or 0 for all of them.
+        /// Panel haplotypes a diploid site keeps by rank in the pair model, or 0 to keep all.
         ///
-        /// A site keeps the haplotypes most likely on either strand, plus a carrier of each allele
-        /// its reads could call, and its pair states are the ordered pairs of those.
+        /// A site keeps this many haplotypes most likely on either strand, plus a carrier of each
+        /// allele its reads could plausibly call, plus the haplotypes its window starts or ends
+        /// from and any pin names; its pair states are the ordered pairs of those.
         size_t haplotypes = 40;
     };
 

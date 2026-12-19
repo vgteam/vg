@@ -814,7 +814,7 @@ static void choose_active(const LinkageModel& model, const vector<LinkageModel::
             panel[t][strand_class(sites[from + t], h, m)] += 1.0 / (double)m;
         }
     }
-    const vector<vector<double>> first = posterior_of(emissions_given(panel));
+    vector<vector<double>> first = posterior_of(emissions_given(panel));
     // Pass 2: strand B given strand A copies pass 1's best haplotype at each site. Conditioning
     // on that hard choice breaks the symmetry between the strands, so B ranks the complement.
     vector<vector<double>> a_top(n);
@@ -823,6 +823,7 @@ static void choose_active(const LinkageModel& model, const vector<LinkageModel::
                                      - first[t].begin());
         a_top[t].assign(sites[from + t].num_alleles + 1, 0.0);
         a_top[t][strand_class(sites[from + t], best, m)] = 1.0;
+        vector<double>().swap(first[t]);
     }
     const vector<vector<double>> post_b = posterior_of(emissions_given(a_top));
     // Pass 3: strand A again, given B's posterior alleles.

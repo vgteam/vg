@@ -478,7 +478,9 @@ void help_call(char** argv) {
          << "                            carries is a mutation on one ["
          << LinkageModel::Params().mutation << "]" << endl
          << "      --linkage-haps N      panel haplotypes the linkage model keeps at each" << endl
-         << "                            site; 0 keeps all [" << LinkageModel::Params().haplotypes
+         << "                            site by rank, plus a carrier of each plausible" << endl
+         << "                            allele and any pinned or window-edge haplotypes;" << endl
+         << "                            0 keeps all [" << LinkageModel::Params().haplotypes
          << "]" << endl
          << "      --hp-prior F          exponent used instead of --linkage-prior where an" << endl
          << "                            allele differs from the reference only in the" << endl
