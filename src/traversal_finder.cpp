@@ -914,6 +914,8 @@ pair<vector<Traversal>, vector<PathInterval>> PathTraversalFinder::find_path_tra
     vector<pair<step_handle_t, step_handle_t> > out_steps;
 
     // collect nodes on edges that lead out the snarl to make sure we don't search in the wrong direction
+    // (snarl_walks_may_share_alleles() in traversal_clusters.cpp follows the same rule, and the two
+    // must agree)
     unordered_set<nid_t> block_nodes;
     graph.follow_edges(snarl_start, true, [&](handle_t prev) {
         block_nodes.insert(graph.get_id(prev));
