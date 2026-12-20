@@ -24,10 +24,9 @@ public:
         : GraphCombiner(seam_policy, fuse, phase_block_is_offset, "test") {
     }
     using GraphCombiner::Chunk;
-    using GraphCombiner::SeamState;
     using GraphCombiner::BasePathKey;
     using GraphCombiner::GroupKey;
-    using GraphCombiner::path_start_offset;
+    using GraphCombiner::piece_start_offset;
     using GraphCombiner::shift_ids_above;
     using GraphCombiner::group_key_of;
     using GraphCombiner::path_prefix;
@@ -44,9 +43,8 @@ public:
     using GraphCombiner::merge_pieces;
     using GraphCombiner::dest;
     using GraphCombiner::max_node_id;
-    using GraphCombiner::seams;
     /// Trim `chunk`'s overlap with `left` and shift the paths' start offsets to match. Return the paths that cross the seam.
-    std::vector<path_handle_t> trim_then_shift(Chunk& chunk, const SeamState& left) {
+    std::vector<path_handle_t> trim_then_shift(Chunk& chunk, const std::map<GroupKey, path_handle_t>& left) {
         std::map<path_handle_t, int64_t> overlaps = path_overlaps(chunk, left);
         trim_overlap(chunk, overlaps);
         return shift_starts(chunk, overlaps);
@@ -78,14 +76,14 @@ static TestGraphCombiner::Chunk make_chunk(const string& name) {
 }
 
 /// The left side of a seam: for each named path of `chunk`, a piece of that path in dest that ends at the given offset.
-static TestGraphCombiner::SeamState left_ends(TestGraphCombiner& combiner,
+static std::map<TestGraphCombiner::GroupKey, path_handle_t> left_ends(TestGraphCombiner& combiner,
                                               const TestGraphCombiner::Chunk& chunk,
                                               const vector<pair<string, offset_t>>& ends) {
     if (!combiner.dest) {
         combiner.dest = make_unique<bdsg::HashGraph>();
     }
     MutablePathDeletableHandleGraph& dest = *combiner.dest;
-    TestGraphCombiner::SeamState left{dest.create_handle("A"), "left.pg"};
+    std::map<TestGraphCombiner::GroupKey, path_handle_t> left;
     for (const auto& [name, end] : ends) {
         // A one-base piece on [end - 1, end) with the path's identity, so it ends at `end`.
         path_handle_t p = chunk.graph->get_path_handle(name);
@@ -93,7 +91,7 @@ static TestGraphCombiner::SeamState left_ends(TestGraphCombiner& combiner,
                                                chunk.graph->get_locus_name(p), chunk.graph->get_haplotype(p),
                                                chunk.graph->get_phase_block(p), subrange_t{end - 1, end}, false);
         dest.append_step(piece, dest.create_handle("A"));
-        left.path_ends[combiner.group_key_of(dest, piece)] = piece;
+        left[combiner.group_key_of(dest, piece)] = piece;
     }
     return left;
 }
@@ -176,35 +174,35 @@ static vector<TestGraphCombiner::Chunk> with_neighbours(const TestGraphCombiner&
     return chunks;
 }
 
-TEST_CASE("path_start_offset reads the offset from a subrange", "[combine]") {
+TEST_CASE("piece_start_offset reads the offset from a subrange", "[combine]") {
     TestGraphCombiner offsets(SeamPolicy::RENUMBER, false, true);
     TestGraphCombiner not_offsets(SeamPolicy::RENUMBER, false, false);
-    REQUIRE(offsets.path_start_offset(subrange_t{100, 200}, 7) == 100);
-    REQUIRE(not_offsets.path_start_offset(subrange_t{100, 200}, 7) == 100);
+    REQUIRE(offsets.piece_start_offset(subrange_t{100, 200}, 7) == 100);
+    REQUIRE(not_offsets.piece_start_offset(subrange_t{100, 200}, 7) == 100);
 }
 
-TEST_CASE("path_start_offset prefers a subrange over a phase block when phase blocks are offsets", "[combine]") {
+TEST_CASE("piece_start_offset prefers a subrange over a phase block when phase blocks are offsets", "[combine]") {
     TestGraphCombiner offsets(SeamPolicy::RENUMBER, false, true);
-    REQUIRE(offsets.path_start_offset(subrange_t{100, PathMetadata::NO_END_POSITION},
+    REQUIRE(offsets.piece_start_offset(subrange_t{100, PathMetadata::NO_END_POSITION},
                                       7) == 100);
 }
 
-TEST_CASE("path_start_offset reads the phase block when there is no subrange and phase blocks are offsets", "[combine]") {
+TEST_CASE("piece_start_offset reads the phase block when there is no subrange and phase blocks are offsets", "[combine]") {
     TestGraphCombiner offsets(SeamPolicy::RENUMBER, false, true);
-    REQUIRE(offsets.path_start_offset(PathMetadata::NO_SUBRANGE, 7) == 7);
+    REQUIRE(offsets.piece_start_offset(PathMetadata::NO_SUBRANGE, 7) == 7);
 }
 
-TEST_CASE("path_start_offset ignores the phase block when phase blocks are not offsets", "[combine]") {
+TEST_CASE("piece_start_offset ignores the phase block when phase blocks are not offsets", "[combine]") {
     TestGraphCombiner not_offsets(SeamPolicy::RENUMBER, false, false);
-    REQUIRE(not_offsets.path_start_offset(PathMetadata::NO_SUBRANGE, 7) == 0);
+    REQUIRE(not_offsets.piece_start_offset(PathMetadata::NO_SUBRANGE, 7) == 0);
 }
 
-TEST_CASE("path_start_offset returns zero with no subrange and no phase block", "[combine]") {
+TEST_CASE("piece_start_offset returns zero with no subrange and no phase block", "[combine]") {
     TestGraphCombiner offsets(SeamPolicy::RENUMBER, false, true);
     TestGraphCombiner not_offsets(SeamPolicy::RENUMBER, false, false);
-    REQUIRE(offsets.path_start_offset(PathMetadata::NO_SUBRANGE,
+    REQUIRE(offsets.piece_start_offset(PathMetadata::NO_SUBRANGE,
                                       PathMetadata::NO_PHASE_BLOCK) == 0);
-    REQUIRE(not_offsets.path_start_offset(PathMetadata::NO_SUBRANGE,
+    REQUIRE(not_offsets.piece_start_offset(PathMetadata::NO_SUBRANGE,
                                           PathMetadata::NO_PHASE_BLOCK) == 0);
 }
 
@@ -684,9 +682,8 @@ TEST_CASE("ingest makes the first input dest unchanged", "[combine]") {
     chunk.graph->create_handle("AAAA", 5);
     chunk.graph->create_handle("CCC", 9);
 
-    int64_t shift = combiner.ingest(chunk);
+    combiner.ingest(chunk);
 
-    REQUIRE(shift == 0);
     REQUIRE(combiner.max_node_id == 9);
     REQUIRE(combiner.dest != nullptr);
     REQUIRE(combiner.dest->has_node(5));
@@ -708,16 +705,14 @@ TEST_CASE("ingest shifts a second input's IDs above the first when renumbering",
     right.graph->create_edge(r1, r2);
     add_ref_path(*right.graph, "GRCh38", "chr1", subrange_t{4, 9}, {r1, r2});
 
-    int64_t shift = combiner.ingest(right);
+    combiner.ingest(right);
 
-    REQUIRE(shift > 0);
-    // Both chunks' nodes are present and none was overwritten.
+    // Both chunks' nodes are present and none was overwritten; the right chunk's 1 and 2 move above the left's 1.
     REQUIRE(combiner.dest->get_node_count() == 3);
     REQUIRE(combiner.dest->get_sequence(combiner.dest->get_handle(1)) == "AAAA");
-    REQUIRE(combiner.dest->get_sequence(combiner.dest->get_handle(1 + shift)) == "CCC");
-    REQUIRE(combiner.dest->has_edge(combiner.dest->get_handle(1 + shift),
-                                    combiner.dest->get_handle(2 + shift)));
-    REQUIRE(combiner.max_node_id == 2 + shift);
+    REQUIRE(combiner.dest->get_sequence(combiner.dest->get_handle(2)) == "CCC");
+    REQUIRE(combiner.dest->has_edge(combiner.dest->get_handle(2), combiner.dest->get_handle(3)));
+    REQUIRE(combiner.max_node_id == 3);
     REQUIRE(sorted_path_names(*combiner.dest)
             == vector<string>{"GRCh38#0#chr1[0-4]", "GRCh38#0#chr1[4-9]"});
     // The source is released rather than held until combine finishes.
@@ -739,9 +734,8 @@ TEST_CASE("ingest does not shift node IDs when nodes are shared by ID", "[combin
     right.graph->create_edge(r2, r3);
     add_ref_path(*right.graph, "GRCh38", "chr1", subrange_t{4, 9}, {r2, r3});
 
-    int64_t shift = combiner.ingest(right);
+    combiner.ingest(right);
 
-    REQUIRE(shift == 0);
     REQUIRE(combiner.dest->get_node_count() == 3);
     REQUIRE(combiner.max_node_id == 3);
     REQUIRE(spell_path(*combiner.dest, "GRCh38#0#chr1[4-9]") == "CCCGG");
@@ -889,21 +883,19 @@ TEST_CASE("connect_seam without fusing joins each path's last node on the left t
     path_handle_t hap2_left = add_path(*combiner.dest, PathSense::HAPLOTYPE, "HG002", "chr1", 2, 0,
                                        subrange_t{0, 4}, {left});
 
-    TestGraphCombiner::SeamState base_path_end{left, "left.pg"};
-    base_path_end.path_ends[combiner.group_key_of(*combiner.dest, ref)] = ref_left;
-    base_path_end.path_ends[combiner.group_key_of(*combiner.dest, hap1)] = hap1_left;
-    base_path_end.path_ends[combiner.group_key_of(*combiner.dest, hap2)] = hap2_left;
+    std::map<TestGraphCombiner::GroupKey, path_handle_t> left_pieces;
+    left_pieces[combiner.group_key_of(*combiner.dest, ref)] = ref_left;
+    left_pieces[combiner.group_key_of(*combiner.dest, hap1)] = hap1_left;
+    left_pieces[combiner.group_key_of(*combiner.dest, hap2)] = hap2_left;
 
-    handle_t new_end = combiner.connect_seam(
-        base_path_end, {"GRCh38#0#chr1[4-9]", "HG002#1#chr1#0[6-11]", "HG002#2#chr1#0[4-9]"}, end, false);
+    combiner.connect_seam(
+        left_pieces, {"GRCh38#0#chr1[4-9]", "HG002#1#chr1#0[6-11]", "HG002#2#chr1#0[4-9]"}, false);
 
     REQUIRE(combiner.dest->has_edge(left, start));
     REQUIRE(combiner.dest->has_edge(hap_end, start));
     // CCC to GG, plus one edge from each of AAAA and TT.
     REQUIRE(combiner.dest->get_edge_count() == 3);
     REQUIRE(combiner.dest->get_node_count() == 4);
-    // Nothing was fused, so the chunk's own end is still the reference's end.
-    REQUIRE(new_end == end);
 }
 
 TEST_CASE("connect_seam with fusing merges the two seam nodes into one", "[combine]") {
@@ -915,35 +907,16 @@ TEST_CASE("connect_seam with fusing merges the two seam nodes into one", "[combi
     handle_t end = combiner.dest->create_handle("GG", 4);
     combiner.dest->create_edge(before, left);
     combiner.dest->create_edge(start, end);
-    add_ref_path(*combiner.dest, "GRCh38", "chr1", subrange_t{0, 6}, {before, left});
+    path_handle_t ref_left = add_ref_path(*combiner.dest, "GRCh38", "chr1", subrange_t{0, 6}, {before, left});
     add_ref_path(*combiner.dest, "GRCh38", "chr1", subrange_t{6, 11}, {start, end});
     combiner.max_node_id = 4;
 
-    TestGraphCombiner::SeamState base_path_end{left, "left.pg"};
-    handle_t new_end = combiner.connect_seam(base_path_end, {"GRCh38#0#chr1[6-11]"}, end, true);
+    std::map<TestGraphCombiner::GroupKey, path_handle_t> left_pieces{{combiner.group_key_of(*combiner.dest, ref_left), ref_left}};
+    combiner.connect_seam(left_pieces, {"GRCh38#0#chr1[6-11]"}, true);
 
     REQUIRE(combiner.dest->get_node_count() == 3);
     REQUIRE(spell_path(*combiner.dest, "GRCh38#0#chr1[0-6]") == "TTAAAACCC");
-    REQUIRE(new_end == end);
-    REQUIRE(combiner.max_node_id >= combiner.dest->max_node_id());
-}
-
-TEST_CASE("connect_seam fusing a single-node chunk returns the handle to the fused node", "[combine]") {
-    // When the chunk's reference ends on the very node being fused, the old
-    // handle is destroyed by the fuse; the caller must get the new one back.
-    TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, true, false);
-    combiner.dest = make_unique<bdsg::HashGraph>();
-    handle_t left = combiner.dest->create_handle("AAAA", 1);
-    handle_t start = combiner.dest->create_handle("CCC", 2);
-    add_ref_path(*combiner.dest, "GRCh38", "chr1", subrange_t{4, 7}, {start});
-    combiner.max_node_id = 2;
-
-    TestGraphCombiner::SeamState base_path_end{left, "left.pg"};
-    handle_t new_end = combiner.connect_seam(base_path_end, {"GRCh38#0#chr1[4-7]"}, start, true);
-
-    REQUIRE(combiner.dest->get_node_count() == 1);
-    REQUIRE(combiner.dest->has_node(combiner.dest->get_id(new_end)));
-    REQUIRE(combiner.dest->get_sequence(new_end) == "AAAACCC");
+    REQUIRE(spell_path(*combiner.dest, "GRCh38#0#chr1[6-11]") == "AAAACCCGG");
     REQUIRE(combiner.max_node_id >= combiner.dest->max_node_id());
 }
 
@@ -954,11 +927,12 @@ TEST_CASE("connect_seam refuses to fuse a seam node that has an edge on the side
     handle_t start = combiner.dest->create_handle("CCC", 2);
     handle_t other = combiner.dest->create_handle("GG", 3);
     combiner.dest->create_edge(left, other);
+    path_handle_t ref_left = add_ref_path(*combiner.dest, "GRCh38", "chr1", subrange_t{0, 4}, {left});
     add_ref_path(*combiner.dest, "GRCh38", "chr1", subrange_t{4, 7}, {start});
     combiner.max_node_id = 3;
 
-    TestGraphCombiner::SeamState base_path_end{left, "left.pg"};
-    REQUIRE_THROWS_AS(combiner.connect_seam(base_path_end, {"GRCh38#0#chr1[4-7]"}, start, true),
+    std::map<TestGraphCombiner::GroupKey, path_handle_t> left_pieces{{combiner.group_key_of(*combiner.dest, ref_left), ref_left}};
+    REQUIRE_THROWS_AS(combiner.connect_seam(left_pieces, {"GRCh38#0#chr1[4-7]"}, true),
                       std::logic_error);
 }
 

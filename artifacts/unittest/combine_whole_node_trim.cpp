@@ -30,13 +30,12 @@ public:
         : GraphCombiner(SeamPolicy::COORD_TRIM, fuse, false, "test") {
     }
     using GraphCombiner::Chunk;
-    using GraphCombiner::SeamState;
     using GraphCombiner::GroupKey;
     using GraphCombiner::group_key_of;
     using GraphCombiner::connect_seam;
     using GraphCombiner::dest;
     /// Trim `chunk`'s overlap with `left` and shift the paths' start offsets to match. Return the paths that cross the seam.
-    std::vector<path_handle_t> trim_then_shift(Chunk& chunk, const SeamState& left) {
+    std::vector<path_handle_t> trim_then_shift(Chunk& chunk, const std::map<GroupKey, path_handle_t>& left) {
         std::map<path_handle_t, int64_t> overlaps = path_overlaps(chunk, left);
         trim_overlap(chunk, overlaps);
         return shift_starts(chunk, overlaps);
@@ -127,14 +126,14 @@ vector<handle_t> first_nodes(const PathHandleGraph& graph, const vector<path_han
 }
 
 /// The left side of a seam: for each named path of `chunk`, a piece of that path in dest that ends at the given offset.
-WholeNodeTrimCombiner::SeamState left_ends(WholeNodeTrimCombiner& combiner,
+std::map<WholeNodeTrimCombiner::GroupKey, path_handle_t> left_ends(WholeNodeTrimCombiner& combiner,
                                            const WholeNodeTrimCombiner::Chunk& chunk,
                                            const vector<pair<string, offset_t>>& ends) {
     if (!combiner.dest) {
         combiner.dest = make_unique<bdsg::HashGraph>();
     }
     MutablePathDeletableHandleGraph& dest = *combiner.dest;
-    WholeNodeTrimCombiner::SeamState left{dest.create_handle("A"), "left.pg"};
+    std::map<WholeNodeTrimCombiner::GroupKey, path_handle_t> left;
     for (const auto& [name, end] : ends) {
         // A one-base piece on [end - 1, end) with the path's identity, so it ends at `end`.
         path_handle_t p = chunk.graph->get_path_handle(name);
@@ -142,7 +141,7 @@ WholeNodeTrimCombiner::SeamState left_ends(WholeNodeTrimCombiner& combiner,
                                                chunk.graph->get_locus_name(p), chunk.graph->get_haplotype(p),
                                                chunk.graph->get_phase_block(p), subrange_t{end - 1, end}, false);
         dest.append_step(piece, dest.create_handle("A"));
-        left.path_ends[combiner.group_key_of(dest, piece)] = piece;
+        left[combiner.group_key_of(dest, piece)] = piece;
     }
     return left;
 }
