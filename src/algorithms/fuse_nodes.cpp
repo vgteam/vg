@@ -6,6 +6,7 @@
 
 #include "fuse_nodes.hpp"
 
+#include <stdexcept>
 #include <unordered_set>
 #include <vector>
 
@@ -38,6 +39,10 @@ bool can_fuse_nodes(const HandleGraph& graph, handle_t left, handle_t right) {
 
 handle_t fuse_nodes(handlegraph::MutablePathDeletableHandleGraph* graph,
                     handle_t left, handle_t right) {
+
+    if (!can_fuse_nodes(*graph, left, right)) {
+        throw std::invalid_argument("cannot fuse nodes: an edge would be dropped");
+    }
 
     // Create the fused node.
     handle_t fused = graph->create_handle(graph->get_sequence(left)
