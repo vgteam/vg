@@ -369,8 +369,11 @@ on each snarl that has a phase, at any level, and on each of its strands:
    reads are neither all longer than the called sequence nor all shorter. The strand is a
    **candidate** where the consensus differs from the called sequence.
 
-   With `--consensus-method plegma`, in a vg built with
-   [plegma](https://github.com/kokyriakidis/plegma) (`make plegma=on PLEGMA_DIR=...`), the
+   [plegma](https://github.com/kokyriakidis/plegma) is enabled by default on Linux `x86_64`
+   (auto-fetching prebuilt `libplegma.a`; pass `make plegma=off` to disable, or
+   `PLEGMA_DIR=/path/to/plegma` for local/non-`x86_64` builds). In a vg built with plegma,
+   `--consensus-method` defaults to `plegma` (otherwise `vote`). With
+   `--consensus-method plegma`, the
    consensus is instead that of plegma's partial order alignment of the same reads and the called
    sequence, which counts as one read. `--consensus-hp-model FILE` gives plegma a shasta2-format
    CSV homopolymer error model scored with each read's strand orientation (unknown strand for

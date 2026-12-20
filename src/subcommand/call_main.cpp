@@ -412,7 +412,8 @@ void help_call(char** argv) {
          << "                            build a consensus as NAME does: vote, the vote of" << endl
          << "                            the reads aligned to what is called, or plegma," << endl
          << "                            plegma's partial order alignment of the reads," << endl
-         << "                            in a vg built with plegma [vote]" << endl
+         << "                            in a vg built with plegma" << endl
+         << "                            [plegma if built with plegma, else vote]" << endl
          << "      --consensus-hp-model=FILE" << endl
          << "                            shasta2 CSV homopolymer model for plegma consensus" << endl
          << "                            (needs --consensus-method plegma)" << endl
@@ -2617,7 +2618,7 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
     }
     if (opts.read_consensus.consensus.method == ConsensusMethod::plegma && !have_plegma()) {
         logger.error() << "--consensus-method plegma needs a vg built with plegma "
-                       << "(make plegma=on PLEGMA_DIR=...)" << endl;
+                       << "(make plegma=on)" << endl;
     }
     if (!opts.read_consensus.consensus.hp_model_path.empty()) {
         if (opts.read_consensus.consensus.method != ConsensusMethod::plegma) {
@@ -3335,6 +3336,9 @@ int main_call(int argc, char** argv) {
         if (opts.preset == "hifi" && !opts.is_explicit("consensus-hp-min-run")) {
             opts.read_consensus.consensus.homopolymer_min_run = 0;
             opts.read_consensus.consensus.keep_homopolymer_lengths = false;
+        }
+        if (!opts.is_explicit("consensus-method") && have_plegma()) {
+            opts.read_consensus.consensus.method = ConsensusMethod::plegma;
         }
         if (opts.read_consensus.consensus.method == ConsensusMethod::plegma) {
             if (!opts.is_explicit("consensus-max-reads")) {

@@ -325,13 +325,40 @@ else
 endif
 
 # Control variable for plegma, which `vg call --consensus-method plegma` builds a consensus with.
-# On the command line, you can `make plegma=on PLEGMA_DIR=/path/to/plegma`, where the plegma tree
-# has capi/plegma.h and build/libplegma.a (plegma's `pixi run build-static`).
-plegma = off
+# On Linux x86_64, `plegma` defaults to `on` and auto-fetches the prebuilt static release into
+# deps/plegma-prebuilt. Pass `make plegma=off` to disable it, or `PLEGMA_DIR=/path/to/plegma`
+# to link a local build (with capi/plegma.h and build/libplegma.a from plegma's
+# `pixi run build-static`).
+plegma ?= $(if $(filter Linux-x86_64,$(shell uname -s)-$(shell uname -m)),on,off)
+PLEGMA_VERSION ?= v0.5.0-vg1
+PLEGMA_TARBALL ?= plegma-0.5.0-vg1-linux-x86_64-v3.tar.gz
+PLEGMA_SHA256 ?= a46a5b81762ad95323185290bb01ba7f08e3f45ddf07ec796e1ea942aaea01da
+PLEGMA_URL ?= https://github.com/kokyriakidis/plegma/releases/download/$(PLEGMA_VERSION)/$(PLEGMA_TARBALL)
+PLEGMA_AUTO_FETCH := 0
 ifeq ($(plegma),on)
+    ifeq ($(strip $(PLEGMA_DIR)),)
+        PLEGMA_DIR := $(CWD)/deps/plegma-prebuilt
+        PLEGMA_AUTO_FETCH := 1
+    endif
     CXXFLAGS += -DVG_PLEGMA
     INCLUDE_FLAGS += -I$(PLEGMA_DIR)/capi
     LD_STATIC_LIB_DEPS += $(PLEGMA_DIR)/build/libplegma.a
+    $(ARTIFACTS_OBJ_DIR)/plegma_consensus.o $(ARTIFACTS_SHARED_OBJ_DIR)/plegma_consensus.o: | $(PLEGMA_DIR)/capi/plegma.h
+ifeq ($(PLEGMA_AUTO_FETCH),1)
+$(PLEGMA_DIR)/build/libplegma.a $(PLEGMA_DIR)/capi/plegma.h:
+	@if [ "$$(uname -s)" != "Linux" ] || [ "$$(uname -m)" != "x86_64" ]; then \
+		echo "Error: prebuilt plegma is Linux x86_64 only; pass PLEGMA_DIR=/path/to/plegma" >&2; \
+		exit 1; \
+	fi
+	@mkdir -p $(PLEGMA_DIR)
+	@tmp="$(PLEGMA_DIR)/$(PLEGMA_TARBALL)"; \
+		echo "Fetching $(PLEGMA_URL)"; \
+		curl -fsSL -o "$$tmp" "$(PLEGMA_URL)"; \
+		echo "$(PLEGMA_SHA256)  $$tmp" | sha256sum -c -; \
+		tar -xzf "$$tmp" -C $(PLEGMA_DIR); \
+		rm -f "$$tmp"; \
+		touch $(PLEGMA_DIR)/capi/plegma.h $(PLEGMA_DIR)/build/libplegma.a
+endif
 endif
 
 # Control variable for mimalloc allocator

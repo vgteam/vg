@@ -88,7 +88,7 @@ bool have_plegma() {
 }
 
 shared_ptr<const PlegmaModel> load_plegma_model(const string& /*path*/, string& error_out) {
-    error_out = "vg was built without plegma (make plegma=on PLEGMA_DIR=...)";
+    error_out = "vg was built without plegma (make plegma=on)";
     return nullptr;
 }
 
