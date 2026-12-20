@@ -2582,6 +2582,7 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
         if (!opts.read_consensus.consensus.hp_model) {
             logger.error() << model_error << endl;
         }
+        settings.read_consensus.consensus.hp_model = opts.read_consensus.consensus.hp_model;
     }
     if (opts.read_consensus.enabled && !opts.phased_output) {
         // The step compares the reads of a strand with what the phase puts on it.
