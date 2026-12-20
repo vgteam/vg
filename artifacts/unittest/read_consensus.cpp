@@ -337,6 +337,26 @@ TEST_CASE("plegma builds the consensus of the reads where vg has it", "[read_con
     } else {
         REQUIRE(!consensus);
     }
+
+    // Loading a missing homopolymer model fails cleanly with a message.
+    string error;
+    REQUIRE(!load_plegma_model("/nonexistent/plegma_hp_model.csv", error));
+    REQUIRE(!error.empty());
+
+    // homopolymer_min_run = 0 disables keeping the backbone's run length.
+    const vector<string> shorter(6, string("GCTAT") + string(9, 'A') + "TCGAG");
+    const string hp_backbone = string("GCTAT") + string(10, 'A') + "TCGAG";
+    ReadConsensusParams no_keep;
+    no_keep.homopolymer_min_run = 0;
+    REQUIRE(read_consensus(shorter, hp_backbone, no_keep) == shorter.front());
+    if (have_plegma()) {
+        ReadConsensusParams plegma_no_keep;
+        plegma_no_keep.method = ConsensusMethod::plegma;
+        plegma_no_keep.homopolymer_min_run = 0;
+        const vector<bool> strands(shorter.size(), false);
+        REQUIRE(read_consensus(shorter, hp_backbone, plegma_no_keep, "", "", strands)
+                == shorter.front());
+    }
 }
 
 }

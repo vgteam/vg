@@ -672,6 +672,8 @@ public:
         string name;
         /// The number of bases the read has between the bounds.
         size_t length = 0;
+        /// Whether the read was reverse-complemented to run the way the snarl's alleles do.
+        bool is_reverse = false;
         /// Those bases, in upper case, read the way the snarl's alleles are. Empty where the read
         /// has more of them than `AlleleLikelihoodParams::sequence_allele_max_bases`.
         string bases;

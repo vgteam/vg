@@ -282,7 +282,7 @@ optional<string> keep_homopolymer_lengths(const string& sequence, const string& 
 
 optional<string> read_consensus(const vector<string>& reads, const string& backbone,
                                 const ReadConsensusParams& params, const string& before,
-                                const string& after) {
+                                const string& after, const vector<bool>& is_reverse) {
     if (reads.size() < std::max<size_t>(params.min_reads, 1)) {
         return std::nullopt;
     }
@@ -308,17 +308,33 @@ optional<string> read_consensus(const vector<string>& reads, const string& backb
     for (const string& read : reads) {
         all.push_back(&read);
     }
+    const vector<size_t> selected = nearest_median_length(all, params.max_reads);
     vector<const string*> used;
-    for (size_t index : nearest_median_length(all, params.max_reads)) {
+    used.reserve(selected.size() + 1);
+    for (size_t index : selected) {
         used.push_back(all[index]);
     }
 
+    const bool keep_hp = params.keep_homopolymer_lengths && params.homopolymer_min_run > 0;
     if (params.method == ConsensusMethod::plegma) {
         // The backbone is one more sequence beside the reads: where they are split it decides,
         // as it does in the vote.
         used.insert(used.begin(), &backbone);
-        optional<string> built = plegma_consensus(used);
-        if (!built || !params.keep_homopolymer_lengths) {
+        vector<int32_t> strands;
+        const vector<int32_t>* strands_ptr = nullptr;
+        if (params.hp_model != nullptr) {
+            strands.reserve(selected.size() + 1);
+            strands.push_back(PLEGMA_READ_STRAND_UNKNOWN);
+            const bool have_strands = is_reverse.size() == reads.size();
+            for (size_t index : selected) {
+                strands.push_back(have_strands ? (is_reverse[index] ? PLEGMA_READ_STRAND_REVERSE
+                                                                    : PLEGMA_READ_STRAND_FORWARD)
+                                               : PLEGMA_READ_STRAND_UNKNOWN);
+            }
+            strands_ptr = &strands;
+        }
+        optional<string> built = plegma_consensus(used, strands_ptr, params.hp_model.get());
+        if (!built || !keep_hp) {
             return built;
         }
         return keep_lengths(*built);
@@ -339,8 +355,7 @@ optional<string> read_consensus(const vector<string>& reads, const string& backb
     }
     if (within
         && (*first == backbone
-            || (params.keep_homopolymer_lengths
-                && keep_lengths(*first) == backbone))) {
+            || (keep_hp && keep_lengths(*first) == backbone))) {
         return backbone;
     }
 
@@ -390,7 +405,7 @@ optional<string> read_consensus(const vector<string>& reads, const string& backb
         }
         current = std::move(*next);
     }
-    if (params.keep_homopolymer_lengths) {
+    if (keep_hp) {
         return keep_lengths(current);
     }
     return current;

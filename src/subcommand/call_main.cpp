@@ -409,6 +409,12 @@ void help_call(char** argv) {
          << "                            the reads aligned to what is called, or plegma," << endl
          << "                            plegma's partial order alignment of the reads," << endl
          << "                            in a vg built with plegma [vote]" << endl
+         << "      --consensus-hp-model=FILE" << endl
+         << "                            shasta2 CSV homopolymer model for plegma consensus" << endl
+         << "                            (needs --consensus-method plegma)" << endl
+         << "      --consensus-hp-min-run=N" << endl
+         << "                            keep the called length of homopolymer runs of at" << endl
+         << "                            least N bases; 0 disables the rule [9]" << endl
          << "  allele assembly:" << endl
          << "      --assemble-alleles    at a top-level snarl read consensus cannot take," << endl
          << "                            where a called haplotype's reads show a large" << endl
@@ -825,6 +831,8 @@ constexpr int OPT_CHECK_OUTPUT = 1138;
 constexpr int OPT_DIST_NAME = 1151;
 constexpr int OPT_LINKAGE_HAPLOTYPES = 1152;
 constexpr int OPT_CONSENSUS_METHOD = 1153;
+constexpr int OPT_CONSENSUS_HP_MODEL = 1154;
+constexpr int OPT_CONSENSUS_HP_MIN_RUN = 1155;
 
 /// Return the long options of vg call, grouped by the subsystem they configure, by its name.
 /// Every subsystem with a switch is part of the read-likelihood genotyper.
@@ -981,6 +989,8 @@ static map<string, OptionGroup> call_option_groups() {
          [](const CallOptions& opts) { return opts.read_consensus.enabled; }, {
             {"consensus-min-gain", required_argument, nullptr, OPT_CONSENSUS_MIN_GAIN},
             {"consensus-method", required_argument, nullptr, OPT_CONSENSUS_METHOD},
+            {"consensus-hp-model", required_argument, nullptr, OPT_CONSENSUS_HP_MODEL},
+            {"consensus-hp-min-run", required_argument, nullptr, OPT_CONSENSUS_HP_MIN_RUN},
         }}},
         {"the ONT preset", {"--preset ont", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.preset == "ont"; }, {
@@ -1217,6 +1227,18 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
             logger.error() << "--consensus-method must be vote or plegma" << endl;
         }
         break;
+    case OPT_CONSENSUS_HP_MODEL:
+        opts.read_consensus.consensus.hp_model_path = optarg;
+        break;
+    case OPT_CONSENSUS_HP_MIN_RUN: {
+        const int64_t min_run = parse<int64_t>(optarg);
+        if (min_run < 0) {
+            logger.error() << "--consensus-hp-min-run must be 0 or more" << endl;
+        }
+        opts.read_consensus.consensus.homopolymer_min_run = (size_t)min_run;
+        opts.read_consensus.consensus.keep_homopolymer_lengths = min_run > 0;
+        break;
+    }
     case OPT_ASSEMBLE_ALLELES:
         opts.assembly.enabled = true;
         break;
@@ -2549,6 +2571,17 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
     if (opts.read_consensus.consensus.method == ConsensusMethod::plegma && !have_plegma()) {
         logger.error() << "--consensus-method plegma needs a vg built with plegma "
                        << "(make plegma=on PLEGMA_DIR=...)" << endl;
+    }
+    if (!opts.read_consensus.consensus.hp_model_path.empty()) {
+        if (opts.read_consensus.consensus.method != ConsensusMethod::plegma) {
+            logger.error() << "--consensus-hp-model needs --consensus-method plegma" << endl;
+        }
+        string model_error;
+        opts.read_consensus.consensus.hp_model =
+            load_plegma_model(opts.read_consensus.consensus.hp_model_path, model_error);
+        if (!opts.read_consensus.consensus.hp_model) {
+            logger.error() << model_error << endl;
+        }
     }
     if (opts.read_consensus.enabled && !opts.phased_output) {
         // The step compares the reads of a strand with what the phase puts on it.

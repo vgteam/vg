@@ -3117,6 +3117,7 @@ GraphAlignedAlleleLikelihoodCalculator::spanning_reads(const MaterializedSite& s
         SpanningRead found;
         found.name = read.aln->name();
         found.length = to - from;
+        found.is_reverse = (aln == &flipped);
         if (found.length <= params.sequence_allele_max_bases) {
             found.bases = aln->sequence().substr(from, found.length);
             for (char& b : found.bases) {
@@ -3126,7 +3127,8 @@ GraphAlignedAlleleLikelihoodCalculator::spanning_reads(const MaterializedSite& s
         spanning.push_back(std::move(found));
     });
     std::ranges::sort(spanning, [](const SpanningRead& a, const SpanningRead& b) {
-        return std::tie(a.name, a.length, a.bases) < std::tie(b.name, b.length, b.bases);
+        return std::tie(a.name, a.length, a.is_reverse, a.bases)
+               < std::tie(b.name, b.length, b.is_reverse, b.bases);
     });
     return spanning;
 }

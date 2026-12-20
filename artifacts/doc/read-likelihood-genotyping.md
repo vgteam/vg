@@ -372,8 +372,10 @@ on each snarl that has a phase, at any level, and on each of its strands:
    With `--consensus-method plegma`, in a vg built with
    [plegma](https://github.com/kokyriakidis/plegma) (`make plegma=on PLEGMA_DIR=...`), the
    consensus is instead that of plegma's partial order alignment of the same reads and the called
-   sequence, which counts as one read. The lengths of runs of at least nine bases are kept as
-   above.
+   sequence, which counts as one read. `--consensus-hp-model FILE` gives plegma a shasta2-format
+   CSV homopolymer error model scored with each read's strand orientation (unknown strand for
+   the called sequence). `--consensus-hp-min-run N` sets the shortest homopolymer run whose
+   called length is kept (default 9; 0 disables the rule).
 5. A consensus by which the strand's reads gain `--consensus-min-gain` nats in all
    becomes an allele, unless one of the snarl's alleles spells it already. Two strands with the
    same consensus add one allele. No panel haplotype carries a consensus allele. A snarl that
@@ -1671,7 +1673,7 @@ The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `-
 | [Mismapping](read-likelihood-direct-genotyping.md#mismapping-probability) | `--mismap-min`, `--mismap-max`, `--no-mismap-term` |
 | [Mixture weights](read-likelihood-direct-genotyping.md#mixture-weights) | `--flat-mixture` |
 | [Depth term](read-likelihood-direct-genotyping.md#depth-term) | `--depth-term`, `--depth-count-raw` |
-| [Alleles built from the reads](#alleles-built-from-the-reads---read-consensus) | `--read-consensus`, `--consensus-min-gain`, `--consensus-method` |
+| [Alleles built from the reads](#alleles-built-from-the-reads---read-consensus) | `--read-consensus`, `--consensus-min-gain`, `--consensus-method`, `--consensus-hp-model`, `--consensus-hp-min-run` |
 | [Alleles assembled from the reads](#alleles-assembled-from-the-reads---assemble-alleles) | `--assemble-alleles` |
 | [Marked stretches](#marked-stretches---marks-out) | `--marks-out` |
 | [Linkage](read-likelihood-linkage-model.md) | `--linkage-weight`, `--linkage-scale`, `--linkage-prior`, `--linkage-mutation`, `--linkage-haps`, `--hp-prior`, `--hp-prior-run` |

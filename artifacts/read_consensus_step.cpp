@@ -334,6 +334,7 @@ void ReadConsensusStep::test_strand(const Parts& parts,
     RunFinding::Strand& on = found.strands[strand];
     // The strand's reads. Each gains one read's say at most.
     vector<string> bases;
+    vector<bool> is_reverse;
     for (size_t r = 0; r < reads.size(); ++r) {
         if (strand_of[r] != strand) {
             continue;
@@ -343,12 +344,14 @@ void ReadConsensusStep::test_strand(const Parts& parts,
             continue;
         }
         bases.push_back(reads[r].bases);
+        is_reverse.push_back(reads[r].is_reverse);
     }
     on.reads = bases.size();
     if (clamp * (double)on.reads < options.min_gain) {
         return;
     }
-    optional<string> consensus = read_consensus(bases, called, options.consensus, before, after);
+    optional<string> consensus = read_consensus(bases, called, options.consensus, before, after,
+                                                is_reverse);
     if (!consensus || *consensus == called) {
         return;
     }
