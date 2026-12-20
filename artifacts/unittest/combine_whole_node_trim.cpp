@@ -28,6 +28,8 @@ class WholeNodeTrimCombiner : public GraphCombiner {
 public:
     WholeNodeTrimCombiner(bool fuse)
         : GraphCombiner(SeamPolicy::COORD_TRIM, fuse, false, "test") {
+        // These tests trim each path by its own overlap.
+        set_lenient(true);
     }
     using GraphCombiner::Chunk;
     using GraphCombiner::GroupKey;
@@ -235,6 +237,7 @@ TEST_CASE("combine joins a chunk whose first node is all overlap onto every alle
     add_hap_path(right, 1, subrange_t{4, 12}, {r1, r3, r4});
 
     GraphCombiner combiner(SeamPolicy::COORD_TRIM, fuse, false, "test");
+    combiner.set_lenient(true);  // After trimming, the paths start on different nodes.
     unique_ptr<MutablePathDeletableHandleGraph> combined = combiner.combine(std::move(inputs));
 
     REQUIRE(combined->get_node_count() == 5);

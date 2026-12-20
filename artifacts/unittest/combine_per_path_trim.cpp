@@ -26,6 +26,8 @@ class PerPathTrimCombiner : public GraphCombiner {
 public:
     PerPathTrimCombiner()
         : GraphCombiner(SeamPolicy::COORD_TRIM, false, false, "test") {
+        // These tests trim each path by its own overlap.
+        set_lenient(true);
     }
     using GraphCombiner::Chunk;
     using GraphCombiner::GroupKey;
@@ -379,6 +381,7 @@ TEST_CASE("combine joins a path that goes past the reference path's end node fro
 
     // The haplotype does not end on the reference path's end node, so fusing falls back to edges.
     GraphCombiner combiner(SeamPolicy::COORD_TRIM, fuse, false, "test");
+    combiner.set_lenient(true);  // The haplotype overlaps by its own amount.
     unique_ptr<MutablePathDeletableHandleGraph> combined = combiner.combine(std::move(inputs));
 
     REQUIRE(spell_path(*combined, "GRCh38#0#chr1[0-12]") == "AAAACCCCGGGG");
