@@ -177,7 +177,9 @@ Called call_graph(const function<void(bdsg::HashGraph&)>& make,
         scoring.sequence_allele_max_alignments = scoring_max_alignments;
     }
     if (consensus) {
-        scoring.span_rank = options.run_reads_needed(-std::log(scoring.min_mismap_prob));
+        const double clamp = -std::log(scoring.min_mismap_prob);
+        scoring.span_rank = options.reads_needed(clamp);
+        scoring.run_span_rank = options.run_reads_needed(clamp);
         scoring.span_loss_cap = -std::log(scoring.min_mismap_prob);
         scoring.span_gap_reach = options.run_max_junction;
     }
@@ -756,6 +758,34 @@ TEST_CASE("Run seeding uses two-pass run_min_gain then min_gain", "[read_consens
         const Called called = call_graph(make_unique, THREE_PANEL, reads, options);
         REQUIRE(called.counts.tested == 0);
         require_first_two_merged(called, reads[0], reads[1]);
+    }
+
+    SECTION("pass 2 uses span_rank gaps when run_span_rank is higher") {
+        // Two strand-1 reads carry a boundary gap inside node 4 (between snarls 1 and 2).
+        // With min_mismap_prob = 0.02 (clamp ~= 3.91 nats), span_rank = ceil(5/3.91) = 2 sees the
+        // gap while run_span_rank = ceil(9/3.91) = 3 does not; Pass 2 still merges snarls 1 and 2.
+        const string novel = "TTGACCATGCGGATCTTACATTGACC";
+        vector<Alignment> reads;
+        for (size_t i = 0; i < 3; ++i) {
+            reads.push_back(read_with(graph, "x" + std::to_string(i), THREE_PANEL[0], {}));
+        }
+        for (size_t i = 0; i < 2; ++i) {
+            reads.push_back(read_with(graph, "y" + std::to_string(i), THREE_PANEL[1], {}, {},
+                                      {{4, {9, novel}}}));
+        }
+        ReadConsensusOptions options;
+        options.enabled = true;
+        options.min_gain = 5.0;
+        options.run_min_gain = 9.0;
+        options.consensus.min_reads = 2;
+        const Called called = call_graph(make_unique, THREE_PANEL, reads, options);
+        REQUIRE(called.counts.tested == 0);
+        REQUIRE(called.committed.runs_treated == 1);
+        REQUIRE(called.committed.runs_merged == 1);
+        REQUIRE(called.committed.sites_changed == 1);
+        REQUIRE(record_of(called.records, ">1>4").empty());
+        REQUIRE(record_of(called.records, ">4>7").empty());
+        REQUIRE(!record_of(called.records, ">1>7").empty());
     }
 }
 

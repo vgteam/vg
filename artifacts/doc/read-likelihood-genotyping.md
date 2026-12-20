@@ -376,7 +376,8 @@ on each snarl that has a phase, at any level, and on each of its strands:
    CSV homopolymer error model scored with each read's strand orientation (unknown strand for
    the called sequence). `--consensus-hp-min-run N` sets the shortest homopolymer run whose
    called length is kept (default 9; 0 on `--preset hifi`; 0 disables the rule).
-   With `--consensus-method plegma`, `--consensus-min-gain` defaults to 5 (otherwise 9) and
+   With `--consensus-method plegma`, `--consensus-min-gain` defaults to 5 (4 on
+   `--preset hifi`; otherwise 9) and
    `--consensus-max-reads` defaults to 64 (otherwise 12). `--consensus-run-min-gain` defaults
    to 9 (floored at `--consensus-min-gain`): Pass 1 seeds primary runs at that threshold so
    lowering `--consensus-min-gain` does not pull flanking snarls into them, and Pass 2 fills

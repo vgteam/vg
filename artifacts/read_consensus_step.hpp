@@ -232,6 +232,9 @@ public:
         /// after it (`SpanSummary::start_gap`, `end_gap`).
         size_t start_gap = 0;
         size_t end_gap = 0;
+        /// The same at `run_reads_needed` for Pass-1 primary run seeding.
+        size_t run_start_gap = 0;
+        size_t run_end_gap = 0;
     };
     /// A run of neighbouring sites of one chain, or one site.
     using Run = SiteRun;

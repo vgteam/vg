@@ -322,6 +322,10 @@ public:
         uint32_t start_gap = 0;
         /// The same inside the node of the end bound and in the nodes after it.
         uint32_t end_gap = 0;
+        /// The same at `AlleleLikelihoodParams::run_span_rank` (equal to `start_gap`/`end_gap`
+        /// when `run_span_rank` is 0 or matches `span_rank`).
+        uint32_t run_start_gap = 0;
+        uint32_t run_end_gap = 0;
     };
 
     /// Get the summary of the reads that span the site, which is empty unless the calculator
@@ -591,6 +595,12 @@ struct AlleleLikelihoodParams {
      * `AlleleReadLikelihoods::SpanSummary`).
      */
     size_t span_rank = 0;
+
+    /**
+     * Optional second rank for primary multi-snarl run seeding (`run_start_gap`, `run_end_gap`).
+     * When 0, `run_start_gap` and `run_end_gap` copy `start_gap` and `end_gap`.
+     */
+    size_t run_span_rank = 0;
 
     /// The most nats that one spanning read adds to `AlleleReadLikelihoods::SpanSummary::loss`:
     /// what its score between a snarl's bounds, under its best allele, is below that of a read

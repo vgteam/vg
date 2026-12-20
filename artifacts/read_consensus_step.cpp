@@ -74,6 +74,8 @@ ReadConsensusStep::Alone ReadConsensusStep::measure(const Parts& parts,
     alone.measured = true;
     alone.start_gap = spans.start_gap;
     alone.end_gap = spans.end_gap;
+    alone.run_start_gap = spans.run_start_gap;
+    alone.run_end_gap = spans.run_end_gap;
     // Each read can gain a new allele what it loses under the call, up to one read's say, as
     // the acceptance counts it.
     alone.signal = spans.loss;
@@ -176,7 +178,8 @@ vector<ReadConsensusStep::Run> ReadConsensusStep::find_runs(const Parts& parts,
     }
     // Collect runs seeded at `threshold`, skipping sites already in `blocked` and treating them
     // as hard barriers so a second pass cannot cross or absorb primary runs.
-    auto collect_runs = [&](double threshold, const vector<char>& blocked, vector<Run>& out) {
+    auto collect_runs = [&](double threshold, bool use_run_gaps, const vector<char>& blocked,
+                            vector<Run>& out) {
         // Return whether a gap of `bases` bases leaves a read unexplained: it costs the read
         // `threshold` nats.
         auto unexplained_gap = [&](size_t bases) {
@@ -197,7 +200,10 @@ vector<ReadConsensusStep::Run> ReadConsensusStep::find_runs(const Parts& parts,
             }
             // A gap that the reads have on the side of a bound that faces the other site is a
             // signal of both.
-            if (unexplained_gap(std::max(alone[i].end_gap, alone[next[i]].start_gap))) {
+            const size_t gap = use_run_gaps
+                                   ? std::max(alone[i].run_end_gap, alone[next[i]].run_start_gap)
+                                   : std::max(alone[i].end_gap, alone[next[i]].start_gap);
+            if (unexplained_gap(gap)) {
                 sig[i] = std::max(sig[i], gap_signal);
                 sig[next[i]] = std::max(sig[next[i]], gap_signal);
             }
@@ -272,14 +278,14 @@ vector<ReadConsensusStep::Run> ReadConsensusStep::find_runs(const Parts& parts,
     const double seed_gain = options.effective_run_min_gain();
     vector<Run> tested;
     vector<char> claimed(snarls.size(), 0);
-    collect_runs(seed_gain, claimed, tested);
+    collect_runs(seed_gain, true, claimed, tested);
     if (seed_gain > options.min_gain) {
         for (const Run& run : tested) {
             for (const size_t member : run.members) {
                 claimed[member] = 1;
             }
         }
-        collect_runs(options.min_gain, claimed, tested);
+        collect_runs(options.min_gain, false, claimed, tested);
     }
     return tested;
 }

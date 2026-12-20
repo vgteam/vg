@@ -403,7 +403,8 @@ void help_call(char** argv) {
          << "                            called, each read counting at most the say" << endl
          << "                            that --mismap-min leaves one read; test a snarl" << endl
          << "                            where its spanning reads lose N nats in all under" << endl
-         << "                            the call, counted the same way [9; 5 with plegma]" << endl
+         << "                            the call, counted the same way" << endl
+         << "                            [9; 5 with plegma, 4 on hifi]" << endl
          << "      --consensus-run-min-gain=N" << endl
          << "                            minimum nats to seed a primary multi-snarl run," << endl
          << "                            floored at --consensus-min-gain [9]" << endl
@@ -2424,9 +2425,10 @@ static void build_read_likelihood_genotyper(ReadLikelihoodGenotyper& built, Call
         // enough under the call. The direct pass sums what each spanning read loses, up to
         // one read's say, and keeps the gaps around the bounds of as many reads as can gain
         // the step's run-seeding gain.
-        likelihood_params.span_rank =
-            opts.read_consensus.run_reads_needed(-std::log(opts.min_mismap_prob));
-        likelihood_params.span_loss_cap = -std::log(opts.min_mismap_prob);
+        const double clamp = -std::log(opts.min_mismap_prob);
+        likelihood_params.span_rank = opts.read_consensus.reads_needed(clamp);
+        likelihood_params.run_span_rank = opts.read_consensus.run_reads_needed(clamp);
+        likelihood_params.span_loss_cap = clamp;
         likelihood_params.span_gap_reach = opts.read_consensus.run_max_junction;
     }
 
@@ -3339,7 +3341,7 @@ int main_call(int argc, char** argv) {
                 opts.read_consensus.consensus.max_reads = 64;
             }
             if (!opts.is_explicit("consensus-min-gain")) {
-                opts.read_consensus.min_gain = 5.0;
+                opts.read_consensus.min_gain = (opts.preset == "hifi") ? 4.0 : 5.0;
             }
             if (opts.preset == "hifi" && !opts.is_explicit("consensus-no-backbone")) {
                 opts.read_consensus.consensus.plegma_include_backbone = false;
