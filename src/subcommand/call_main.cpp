@@ -404,6 +404,9 @@ void help_call(char** argv) {
          << "                            that --mismap-min leaves one read; test a snarl" << endl
          << "                            where its spanning reads lose N nats in all under" << endl
          << "                            the call, counted the same way [9; 5 with plegma]" << endl
+         << "      --consensus-run-min-gain=N" << endl
+         << "                            minimum nats to seed a primary multi-snarl run," << endl
+         << "                            floored at --consensus-min-gain [9]" << endl
          << "      --consensus-method=NAME" << endl
          << "                            build a consensus as NAME does: vote, the vote of" << endl
          << "                            the reads aligned to what is called, or plegma," << endl
@@ -843,6 +846,7 @@ constexpr int OPT_CONSENSUS_HP_MIN_RUN = 1155;
 constexpr int OPT_CONSENSUS_MAX_READS = 1156;
 constexpr int OPT_CONSENSUS_FLANK = 1157;
 constexpr int OPT_CONSENSUS_NO_BACKBONE = 1158;
+constexpr int OPT_CONSENSUS_RUN_MIN_GAIN = 1159;
 
 /// Return the long options of vg call, grouped by the subsystem they configure, by its name.
 /// Every subsystem with a switch is part of the read-likelihood genotyper.
@@ -998,6 +1002,7 @@ static map<string, OptionGroup> call_option_groups() {
         {"read consensus", {"--read-consensus", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.read_consensus.enabled; }, {
             {"consensus-min-gain", required_argument, nullptr, OPT_CONSENSUS_MIN_GAIN},
+            {"consensus-run-min-gain", required_argument, nullptr, OPT_CONSENSUS_RUN_MIN_GAIN},
             {"consensus-method", required_argument, nullptr, OPT_CONSENSUS_METHOD},
             {"consensus-hp-model", required_argument, nullptr, OPT_CONSENSUS_HP_MODEL},
             {"consensus-hp-min-run", required_argument, nullptr, OPT_CONSENSUS_HP_MIN_RUN},
@@ -1230,6 +1235,9 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_CONSENSUS_MIN_GAIN:
         opts.read_consensus.min_gain = parse<double>(optarg);
+        break;
+    case OPT_CONSENSUS_RUN_MIN_GAIN:
+        opts.read_consensus.run_min_gain = parse<double>(optarg);
         break;
     case OPT_CONSENSUS_METHOD:
         if (string(optarg) == "vote") {
@@ -2415,9 +2423,9 @@ static void build_read_likelihood_genotyper(ReadLikelihoodGenotyper& built, Call
         // summaries count them. The read-consensus step tests the snarls whose reads lose
         // enough under the call. The direct pass sums what each spanning read loses, up to
         // one read's say, and keeps the gaps around the bounds of as many reads as can gain
-        // the step's least gain.
+        // the step's run-seeding gain.
         likelihood_params.span_rank =
-            opts.read_consensus.reads_needed(-std::log(opts.min_mismap_prob));
+            opts.read_consensus.run_reads_needed(-std::log(opts.min_mismap_prob));
         likelihood_params.span_loss_cap = -std::log(opts.min_mismap_prob);
         likelihood_params.span_gap_reach = opts.read_consensus.run_max_junction;
     }
@@ -2599,6 +2607,11 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
     }
     if (opts.read_consensus.enabled && opts.read_consensus.min_gain <= 0.0) {
         logger.error() << "--consensus-min-gain must be more than 0" << endl;
+    }
+    if (opts.read_consensus.enabled
+        && (!std::isfinite(opts.read_consensus.run_min_gain)
+            || opts.read_consensus.run_min_gain <= 0.0)) {
+        logger.error() << "--consensus-run-min-gain must be more than 0" << endl;
     }
     if (opts.read_consensus.consensus.method == ConsensusMethod::plegma && !have_plegma()) {
         logger.error() << "--consensus-method plegma needs a vg built with plegma "

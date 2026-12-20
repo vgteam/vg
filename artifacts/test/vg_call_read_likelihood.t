@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 342
+plan tests 343
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -2525,6 +2525,9 @@ is "$(grep -c -- '--consensus-min-gain only applies to read consensus, which --r
 vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-min-gain 0 >/dev/null 2>rcn.refuse.txt
 is "$(grep -c -- '--consensus-min-gain must be more than 0' rcn.refuse.txt)" "1" \
    "--consensus-min-gain is refused at 0"
+vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-run-min-gain 0 >/dev/null 2>rcn.refuse.txt
+is "$(grep -c -- '--consensus-run-min-gain must be more than 0' rcn.refuse.txt)" "1" \
+   "--consensus-run-min-gain is refused at 0"
 vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-method poa >/dev/null 2>rcn.refuse.txt
 is "$(grep -c -- '--consensus-method must be vote or plegma' rcn.refuse.txt)" "1" \
    "--consensus-method is refused with a name it does not know"

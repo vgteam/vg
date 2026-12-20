@@ -41,14 +41,36 @@ struct ReadConsensusOptions {
     /// what the strand is called as, and no more than one read's say
     /// (`AlleleLikelihoodCalculator::read_clamp`), and loses likewise.
     double min_gain = 9.0;
+    /// The fewest nats that a site's reads must lose, or that a gap between two sites must cost a
+    /// read, for the site to seed a primary run in Pass 1 of `find_runs`. Floored at `min_gain`.
+    /// When `run_min_gain > min_gain`, Pass 2 seeds additional runs at `min_gain` on unclaimed
+    /// snarls only, treating Pass-1 run members as barriers so flanking snarls do not bloat or
+    /// split primary runs.
+    double run_min_gain = 9.0;
     /// How a strand's consensus is built, and how it is aligned to the walk the strand is
     /// called as to become an allele.
     ReadConsensusParams consensus;
 
+    /// Return the effective threshold for seeding a multi-snarl run.
+    double effective_run_min_gain() const {
+        return std::max(min_gain, run_min_gain);
+    }
+
+    /// Return the fewest reads that can gain `gain` nats, where one read's say is `clamp`.
+    static size_t reads_needed_for(double gain, double clamp) {
+        return clamp > 0.0 ? (size_t)std::ceil(gain / clamp)
+                           : std::numeric_limits<size_t>::max();
+    }
+
     /// Return the fewest reads that can gain `min_gain` nats, where one read's say is `clamp`.
     size_t reads_needed(double clamp) const {
-        return clamp > 0.0 ? (size_t)std::ceil(min_gain / clamp)
-                           : std::numeric_limits<size_t>::max();
+        return reads_needed_for(min_gain, clamp);
+    }
+
+    /// Return the fewest reads that can gain `effective_run_min_gain()` nats, where one read's
+    /// say is `clamp`.
+    size_t run_reads_needed(double clamp) const {
+        return reads_needed_for(effective_run_min_gain(), clamp);
     }
 
     /// The most bases that lie between two neighbouring sites of a run, in their bound nodes
@@ -127,11 +149,11 @@ struct ReadConsensusCounts {
  *
  * A snarl's signal is the sum of its spanning reads' losses, each up to one read's say. A read's
  * gap is a run of bases it inserts in a node or beside it, or a run of a node's bases it
- * lacks. Where `reads_needed` of the reads that span a snarl have a gap inside the node of a
- * bound that faces a neighbour, or in the nodes of their junction beyond it
- * (`SpanSummary::start_gap`, `end_gap`), and a gap of that length costs a read `min_gain` nats,
- * the signal of both snarls is the say of that many reads at least. A seed is a snarl with a
- * signal of `min_gain` or more.
+ * lacks. Let `seed_gain` be `max(min_gain, run_min_gain)`. Run seeding runs in two passes:
+ * Pass 1 seeds primary runs at `seed_gain` (using `run_reads_needed` gap reads), and when
+ * `seed_gain > min_gain`, Pass 2 seeds additional runs at `min_gain` among unclaimed snarls
+ * only, treating Pass-1 run members as hard barriers. Single-site testing and consensus
+ * acceptance always use `min_gain`.
  *
  * A run begins and ends at a seed, and holds every snarl between two of its seeds. Two seeds
  * that follow each other in a sequence of neighbours are in one run where at most
