@@ -55,6 +55,11 @@ struct ReadConsensusParams {
     string hp_model_path;
     /// Immutable loaded homopolymer error model shared across threads, or null.
     shared_ptr<const PlegmaModel> hp_model;
+    /// Minimum flanking bases from `before`/`after` passed to plegma to anchor boundary alignment,
+    /// outlier filtering, and homopolymer context (0 disables flanking).
+    size_t plegma_flank = 24;
+    /// Whether plegma includes the called backbone as an extra sequence beside the reads.
+    bool plegma_include_backbone = true;
     /// The costs and limits of each alignment of a read to a backbone.
     StringAlignerParams aligner{.wavefront = true};
 };

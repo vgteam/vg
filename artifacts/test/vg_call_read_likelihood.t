@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 340
+plan tests 342
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -2539,6 +2539,12 @@ is "$(grep -cE 'failed|nonexistent|without plegma' rcn.refuse.txt)" "1" \
 vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-hp-min-run -1 >/dev/null 2>rcn.refuse.txt
 is "$(grep -c -- '--consensus-hp-min-run must be 0 or more' rcn.refuse.txt)" "1" \
    "--consensus-hp-min-run is refused when negative"
+vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-max-reads 0 >/dev/null 2>rcn.refuse.txt
+is "$(grep -c -- '--consensus-max-reads must be 1 or more' rcn.refuse.txt)" "1" \
+   "--consensus-max-reads is refused at 0"
+vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-flank -1 >/dev/null 2>rcn.refuse.txt
+is "$(grep -c -- '--consensus-flank must be 0 or more' rcn.refuse.txt)" "1" \
+   "--consensus-flank is refused when negative"
 
 # A difference inside the node between two snarls is in neither of them, so the two become one
 # site. Here strand Y takes the panel's walk >1>3>4>6>7>9>10, and has the 60 bases inside node 7,

@@ -375,7 +375,12 @@ on each snarl that has a phase, at any level, and on each of its strands:
    sequence, which counts as one read. `--consensus-hp-model FILE` gives plegma a shasta2-format
    CSV homopolymer error model scored with each read's strand orientation (unknown strand for
    the called sequence). `--consensus-hp-min-run N` sets the shortest homopolymer run whose
-   called length is kept (default 9; 0 disables the rule).
+   called length is kept (default 9; 0 on `--preset hifi`; 0 disables the rule).
+   With `--consensus-method plegma`, `--consensus-min-gain` defaults to 5 (otherwise 9) and
+   `--consensus-max-reads` defaults to 64 (otherwise 12). `--consensus-flank N` sets the minimum
+   flanking bases passed to plegma from the bounding nodes (default 24; 0 disables flanking), and
+   `--consensus-no-backbone` omits the called backbone from plegma's input sequences (on by
+   default with `--preset hifi`).
 5. A consensus by which the strand's reads gain `--consensus-min-gain` nats in all
    becomes an allele, unless one of the snarl's alleles spells it already. Two strands with the
    same consensus add one allele. No panel haplotype carries a consensus allele. A snarl that
@@ -1673,7 +1678,7 @@ The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `-
 | [Mismapping](read-likelihood-direct-genotyping.md#mismapping-probability) | `--mismap-min`, `--mismap-max`, `--no-mismap-term` |
 | [Mixture weights](read-likelihood-direct-genotyping.md#mixture-weights) | `--flat-mixture` |
 | [Depth term](read-likelihood-direct-genotyping.md#depth-term) | `--depth-term`, `--depth-count-raw` |
-| [Alleles built from the reads](#alleles-built-from-the-reads---read-consensus) | `--read-consensus`, `--consensus-min-gain`, `--consensus-method`, `--consensus-hp-model`, `--consensus-hp-min-run` |
+| [Alleles built from the reads](#alleles-built-from-the-reads---read-consensus) | `--read-consensus`, `--consensus-min-gain`, `--consensus-method`, `--consensus-hp-model`, `--consensus-hp-min-run`, `--consensus-max-reads`, `--consensus-flank`, `--consensus-no-backbone` |
 | [Alleles assembled from the reads](#alleles-assembled-from-the-reads---assemble-alleles) | `--assemble-alleles` |
 | [Marked stretches](#marked-stretches---marks-out) | `--marks-out` |
 | [Linkage](read-likelihood-linkage-model.md) | `--linkage-weight`, `--linkage-scale`, `--linkage-prior`, `--linkage-mutation`, `--linkage-haps`, `--hp-prior`, `--hp-prior-run` |

@@ -356,6 +356,23 @@ TEST_CASE("plegma builds the consensus of the reads where vg has it", "[read_con
         const vector<bool> strands(shorter.size(), false);
         REQUIRE(read_consensus(shorter, hp_backbone, plegma_no_keep, "", "", strands)
                 == shorter.front());
+
+        // Flanking context anchors a short window so a genuine 1 bp change is not dropped as an
+        // outlier (>30% edit distance of the bare window), and omits the backbone when asked.
+        const string flank_l = "GCTATGCAGTCAGTTCGTACGATGCG";
+        const string flank_r = "TCAGTACGTAGTCATGACGTCTAGCA";
+        const vector<string> short_reads(6, "AT");
+        ReadConsensusParams flanked;
+        flanked.method = ConsensusMethod::plegma;
+        flanked.homopolymer_min_run = 0;
+        flanked.plegma_flank = 24;
+        flanked.plegma_include_backbone = false;
+        REQUIRE(read_consensus(short_reads, "AGT", flanked, flank_l, flank_r) == "AT");
+
+        // Flanking context also keeps boundary-crossing homopolymer runs intact inside plegma.
+        const vector<string> hp_edge_reads(6, "TTTCAG");
+        REQUIRE(read_consensus(hp_edge_reads, "TTTTCAG", flanked, flank_l + "GAT", flank_r)
+                == "TTTCAG");
     }
 }
 

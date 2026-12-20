@@ -403,7 +403,7 @@ void help_call(char** argv) {
          << "                            called, each read counting at most the say" << endl
          << "                            that --mismap-min leaves one read; test a snarl" << endl
          << "                            where its spanning reads lose N nats in all under" << endl
-         << "                            the call, counted the same way [9]" << endl
+         << "                            the call, counted the same way [9; 5 with plegma]" << endl
          << "      --consensus-method=NAME" << endl
          << "                            build a consensus as NAME does: vote, the vote of" << endl
          << "                            the reads aligned to what is called, or plegma," << endl
@@ -414,7 +414,14 @@ void help_call(char** argv) {
          << "                            (needs --consensus-method plegma)" << endl
          << "      --consensus-hp-min-run=N" << endl
          << "                            keep the called length of homopolymer runs of at" << endl
-         << "                            least N bases; 0 disables the rule [9]" << endl
+         << "                            least N bases; 0 disables the rule [9; 0 on hifi]" << endl
+         << "      --consensus-max-reads=N" << endl
+         << "                            at most N reads used per strand consensus" << endl
+         << "                            [12; 64 with plegma]" << endl
+         << "      --consensus-flank=N   minimum flanking bases passed to plegma [24]" << endl
+         << "      --consensus-no-backbone" << endl
+         << "                            do not include the called backbone in plegma" << endl
+         << "                            (default on --preset hifi)" << endl
          << "  allele assembly:" << endl
          << "      --assemble-alleles    at a top-level snarl read consensus cannot take," << endl
          << "                            where a called haplotype's reads show a large" << endl
@@ -833,6 +840,9 @@ constexpr int OPT_LINKAGE_HAPLOTYPES = 1152;
 constexpr int OPT_CONSENSUS_METHOD = 1153;
 constexpr int OPT_CONSENSUS_HP_MODEL = 1154;
 constexpr int OPT_CONSENSUS_HP_MIN_RUN = 1155;
+constexpr int OPT_CONSENSUS_MAX_READS = 1156;
+constexpr int OPT_CONSENSUS_FLANK = 1157;
+constexpr int OPT_CONSENSUS_NO_BACKBONE = 1158;
 
 /// Return the long options of vg call, grouped by the subsystem they configure, by its name.
 /// Every subsystem with a switch is part of the read-likelihood genotyper.
@@ -991,6 +1001,9 @@ static map<string, OptionGroup> call_option_groups() {
             {"consensus-method", required_argument, nullptr, OPT_CONSENSUS_METHOD},
             {"consensus-hp-model", required_argument, nullptr, OPT_CONSENSUS_HP_MODEL},
             {"consensus-hp-min-run", required_argument, nullptr, OPT_CONSENSUS_HP_MIN_RUN},
+            {"consensus-max-reads", required_argument, nullptr, OPT_CONSENSUS_MAX_READS},
+            {"consensus-flank", required_argument, nullptr, OPT_CONSENSUS_FLANK},
+            {"consensus-no-backbone", no_argument, nullptr, OPT_CONSENSUS_NO_BACKBONE},
         }}},
         {"the ONT preset", {"--preset ont", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.preset == "ont"; }, {
@@ -1239,6 +1252,25 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         opts.read_consensus.consensus.keep_homopolymer_lengths = min_run > 0;
         break;
     }
+    case OPT_CONSENSUS_MAX_READS: {
+        const int64_t max_reads = parse<int64_t>(optarg);
+        if (max_reads < 1) {
+            logger.error() << "--consensus-max-reads must be 1 or more" << endl;
+        }
+        opts.read_consensus.consensus.max_reads = (size_t)max_reads;
+        break;
+    }
+    case OPT_CONSENSUS_FLANK: {
+        const int64_t flank = parse<int64_t>(optarg);
+        if (flank < 0) {
+            logger.error() << "--consensus-flank must be 0 or more" << endl;
+        }
+        opts.read_consensus.consensus.plegma_flank = (size_t)flank;
+        break;
+    }
+    case OPT_CONSENSUS_NO_BACKBONE:
+        opts.read_consensus.consensus.plegma_include_backbone = false;
+        break;
     case OPT_ASSEMBLE_ALLELES:
         opts.assembly.enabled = true;
         break;
@@ -2582,7 +2614,9 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
         if (!opts.read_consensus.consensus.hp_model) {
             logger.error() << model_error << endl;
         }
-        settings.read_consensus.consensus.hp_model = opts.read_consensus.consensus.hp_model;
+    }
+    if (opts.read_consensus.enabled) {
+        settings.read_consensus = opts.read_consensus;
     }
     if (opts.read_consensus.enabled && !opts.phased_output) {
         // The step compares the reads of a strand with what the phase puts on it.
@@ -3282,6 +3316,23 @@ int main_call(int argc, char** argv) {
         opts.max_snarl_edges_opt = (opts.read_likelihood && gbwt_enumeration) ? 0 : 10000;
     }
     multipass_settings.max_snarl_edges = opts.max_snarl_edges_opt;
+    if (opts.read_consensus.enabled) {
+        if (opts.preset == "hifi" && !opts.is_explicit("consensus-hp-min-run")) {
+            opts.read_consensus.consensus.homopolymer_min_run = 0;
+            opts.read_consensus.consensus.keep_homopolymer_lengths = false;
+        }
+        if (opts.read_consensus.consensus.method == ConsensusMethod::plegma) {
+            if (!opts.is_explicit("consensus-max-reads")) {
+                opts.read_consensus.consensus.max_reads = 64;
+            }
+            if (!opts.is_explicit("consensus-min-gain")) {
+                opts.read_consensus.min_gain = 5.0;
+            }
+            if (opts.preset == "hifi" && !opts.is_explicit("consensus-no-backbone")) {
+                opts.read_consensus.consensus.plegma_include_backbone = false;
+            }
+        }
+    }
     // Only a run with --read-likelihood has a MultiPassCaller.
     resolve_call_settings(opts, opts.read_likelihood ? &multipass_settings : nullptr);
     if (!opts.gaf_output) {
