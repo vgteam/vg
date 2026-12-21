@@ -127,6 +127,11 @@ public:
         /// Shortest run, measured in the alleles' own sequence, to which `hp_prior` applies.
         size_t hp_prior_run = 11;
 
+        /// Exponent used instead of `freq_prior`, and instead of `hp_prior`, at a site whose
+        /// longest and shortest candidate alleles differ in length by at least
+        /// `SV_PRIOR_MIN_SPREAD` bp, or 0 for none.
+        double sv_prior = 0.0;
+
         /// Sites per window of exact inference.
         ///
         /// A long linkage chain is decoded as overlapping windows, each on its own, and only the
@@ -995,11 +1000,13 @@ public:
     size_t mutated_strands() const { return model.counters().mutated_strands.load(); }
 
     /// Return how many live entries decode with a site-specific frequency exponent
-    /// (`SiteContext::freq_prior`), for reporting.
-    size_t num_site_prior_entries() const {
+    /// (`SiteContext::freq_prior`), or only with the given one if it is not negative, for
+    /// reporting.
+    size_t num_site_prior_entries(double exponent = -1.0) const {
         size_t n = 0;
         for (const Entry& e : entries) {
-            if (!e.retracted && e.freq_prior >= 0.0f) {
+            if (!e.retracted && e.freq_prior >= 0.0f
+                && (exponent < 0.0 || e.freq_prior == (float)exponent)) {
                 ++n;
             }
         }

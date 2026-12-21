@@ -198,6 +198,7 @@ struct CallOptions {
     int linkage_haplotypes = (int)LinkageModel::Params().haplotypes;
     double hp_prior = 0.0;
     int hp_prior_run = 11;
+    double sv_prior = 0.0;
     bool flat_mixture = false;
     double depth_weight = 0.1;
     bool depth_count_raw = false;
@@ -304,7 +305,7 @@ static const vector<pair<string, vector<PresetSetting>>> PRESETS = {
               {"gap-extend", "1"}, {"mismap-min", "0.05"}, {"read-min-mapq", "5"},
               {"insertion-nats", "-1.8"}, {"hp-prior", "0"}, {"linkage-weight", "1"},
               {"off-panel-indels", "7,0.25,5"}}},
-    {"illumina", {{"linkage-prior", "2"}}},
+    {"illumina", {{"linkage-prior", "2"}, {"sv-prior", "4"}}},
 };
 
 /// Return the settings of each preset for the --preset help, wrapped at the description column of
@@ -486,6 +487,11 @@ void help_call(char** argv) {
          << "                            allele differs from the reference only in the" << endl
          << "                            length of a homopolymer run; 0 disables it [0]" << endl
          << "      --hp-prior-run N      shortest homopolymer run for --hp-prior [11]" << endl
+         << "      --sv-prior F          exponent used instead of --linkage-prior, and of" << endl
+         << "                            --hp-prior, where the longest and shortest" << endl
+         << "                            candidate alleles differ in length by "
+         << multipass::SV_PRIOR_MIN_SPREAD << " bp or" << endl
+         << "                            more; 0 disables it [0]" << endl
          << "      --no-phased           write unphased genotypes, without FORMAT/PS" << endl
          << "      --phased              write phased genotypes, failing if the linkage" << endl
          << "                            model cannot run [on when the linkage model runs]" << endl
@@ -736,6 +742,7 @@ constexpr int OPT_FLAT_MIXTURE = 1023;
 constexpr int OPT_MAX_SNARL_EDGES = 1109;
 constexpr int OPT_HP_PRIOR = 1110;
 constexpr int OPT_HP_PRIOR_RUN = 1111;
+constexpr int OPT_SV_PRIOR = 1153;
 constexpr int OPT_LINKAGE_MUTATION = 1113;
 constexpr int OPT_OFF_PANEL = 1114;
 constexpr int OPT_OFF_PANEL_BAR = 1116;
@@ -914,6 +921,7 @@ static map<string, OptionGroup> call_option_groups() {
             {"no-off-panel", no_argument, nullptr, OPT_NO_OFF_PANEL},
             {"hp-prior", required_argument, nullptr, OPT_HP_PRIOR},
             {"hp-prior-run", required_argument, nullptr, OPT_HP_PRIOR_RUN},
+            {"sv-prior", required_argument, nullptr, OPT_SV_PRIOR},
             {"enumerate-support", no_argument, nullptr, OPT_ENUMERATE_SUPPORT},
             {"dist-name", required_argument, nullptr, OPT_DIST_NAME},
             {"nested", no_argument, nullptr, OPT_NESTED},
@@ -1443,6 +1451,9 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
     case OPT_HP_PRIOR_RUN:
         opts.hp_prior_run = parse<int>(optarg);
         break;
+    case OPT_SV_PRIOR:
+        opts.sv_prior = parse<double>(optarg);
+        break;
     case OPT_NO_SHARE_QUALITY:
         opts.no_share_quality = true;
         break;
@@ -1703,6 +1714,9 @@ static void check_call_options(CallOptions& opts, const Logger& logger) {
     }
     if (opts.hp_prior < 0.0 || opts.hp_prior_run < 1) {
         refuse("--hp-prior takes a value >= 0, and --hp-prior-run a run of at least 1");
+    }
+    if (opts.sv_prior < 0.0) {
+        refuse("--sv-prior takes a value >= 0");
     }
 
     if (!opts.vcf_filename.empty() && opts.genotype_snarls) {
@@ -2896,6 +2910,7 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
             linkage_params.haplotypes = (size_t)opts.linkage_haplotypes;
             linkage_params.hp_prior = opts.hp_prior;
             linkage_params.hp_prior_run = (size_t)opts.hp_prior_run;
+            linkage_params.sv_prior = opts.sv_prior;
             collector.reset(new LinkageCollector(linkage_params, hap_index.size()));
             settings.linkage = collector.get();
             settings.gbwt = loaded.gbwt_index;

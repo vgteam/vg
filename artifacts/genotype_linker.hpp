@@ -17,6 +17,10 @@ namespace vg::multipass {
 
 using namespace std;
 
+/// Smallest difference in length, in bp, between a site's longest and shortest candidate alleles
+/// at which the site decodes with `LinkageModel::Params::sv_prior`.
+constexpr size_t SV_PRIOR_MIN_SPREAD = 50;
+
 /**
  * A linker that files the caller's sites in the linkage model and applies the model's choices.
  *
@@ -71,7 +75,9 @@ public:
 
     /// Return the frequency exponent a site decodes with, or -1 for the model's own.
     ///
-    /// A run-length site takes `LinkageModel::Params::hp_prior` when that is on.
+    /// A site whose candidate alleles differ in length by `SV_PRIOR_MIN_SPREAD` bp or more takes
+    /// `LinkageModel::Params::sv_prior` when that is on; otherwise a run-length site takes
+    /// `LinkageModel::Params::hp_prior` when that is on.
     double freq_prior(const CandidateAlleles& candidates) const;
 
     /// Return the genotype the linkage model chose for a staged site, or else its direct-pass
