@@ -3117,6 +3117,7 @@ GraphAlignedAlleleLikelihoodCalculator::spanning_reads(const MaterializedSite& s
         SpanningRead found;
         found.name = read.aln->name();
         found.length = to - from;
+        found.is_reverse = (aln == &flipped);
         if (found.length <= params.sequence_allele_max_bases) {
             found.bases = aln->sequence().substr(from, found.length);
             for (char& b : found.bases) {
@@ -3126,7 +3127,8 @@ GraphAlignedAlleleLikelihoodCalculator::spanning_reads(const MaterializedSite& s
         spanning.push_back(std::move(found));
     });
     std::ranges::sort(spanning, [](const SpanningRead& a, const SpanningRead& b) {
-        return std::tie(a.name, a.length, a.bases) < std::tie(b.name, b.length, b.bases);
+        return std::tie(a.name, a.length, a.is_reverse, a.bases)
+               < std::tie(b.name, b.length, b.is_reverse, b.bases);
     });
     return spanning;
 }
@@ -3250,7 +3252,8 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
     vector<uint32_t> start_gaps;
     vector<uint32_t> end_gaps;
     SnarlBounds bounds;
-    const bool summarise_spans = params.span_rank > 0 && !boundary_nodes.empty()
+    const bool summarise_spans = (params.span_rank > 0 || params.run_span_rank > 0)
+                                 && !boundary_nodes.empty()
                                  && graph.get_id(site.start) != graph.get_id(site.end);
     if (summarise_spans) {
         bounds.set(graph, site);
@@ -3455,13 +3458,23 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
         AlleleReadLikelihoods::SpanSummary summary;
         summary.reads = spanning_reads;
         summary.loss = loss_nats;
-        if (start_gaps.size() >= params.span_rank) {
-            std::ranges::nth_element(start_gaps, start_gaps.begin() + (params.span_rank - 1),
-                                     std::greater<>());
-            summary.start_gap = start_gaps[params.span_rank - 1];
-            std::ranges::nth_element(end_gaps, end_gaps.begin() + (params.span_rank - 1),
-                                     std::greater<>());
-            summary.end_gap = end_gaps[params.span_rank - 1];
+        auto nth_gap = [](vector<uint32_t>& gaps, size_t rank) -> uint32_t {
+            if (rank == 0 || gaps.size() < rank) {
+                return 0;
+            }
+            std::ranges::nth_element(gaps, gaps.begin() + (rank - 1), std::greater<>());
+            return gaps[rank - 1];
+        };
+        const size_t primary_rank = params.run_span_rank > 0 ? params.run_span_rank
+                                                             : params.span_rank;
+        summary.start_gap = nth_gap(start_gaps, params.span_rank);
+        summary.end_gap = nth_gap(end_gaps, params.span_rank);
+        if (primary_rank == params.span_rank) {
+            summary.run_start_gap = summary.start_gap;
+            summary.run_end_gap = summary.end_gap;
+        } else {
+            summary.run_start_gap = nth_gap(start_gaps, primary_rank);
+            summary.run_end_gap = nth_gap(end_gaps, primary_rank);
         }
         result.set_span_summary(summary);
     }

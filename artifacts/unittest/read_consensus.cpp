@@ -10,6 +10,7 @@
 #include <random>
 
 #include "../../src/unittest/catch.hpp"
+#include "../plegma_consensus.hpp"
 #include "../read_consensus.hpp"
 
 namespace vg {
@@ -143,6 +144,16 @@ TEST_CASE("A read consensus keeps the backbone's lengths of runs of one base whe
     // A run shorter than the least kept takes the reads' length.
     params.homopolymer_min_run = 10;
     REQUIRE(read_consensus(reads, backbone, params) == changed);
+
+    // A run the window holds part of is measured with the bases beside the window.
+    const vector<string> shorter(6, "TTTCAG");
+    REQUIRE(read_consensus(shorter, "TTTTCAG", ReadConsensusParams()) == "TTTCAG");
+    REQUIRE(read_consensus(shorter, "TTTTCAG", ReadConsensusParams(), "GATTTTT", "") == "TTTTCAG");
+    REQUIRE(read_consensus(shorter, "TTTTCAG", ReadConsensusParams(), "GATTTT", "") == "TTTCAG");
+    // An empty window inside a run keeps it empty.
+    const vector<string> one(6, "A");
+    REQUIRE(read_consensus(one, "", ReadConsensusParams(), "CAAAAA", "AAAAG") == "");
+    REQUIRE(read_consensus(one, "", ReadConsensusParams(), "CAAAA", "AAAG") == "A");
 
     // A deleted base that is a whole run is not a change of length.
     REQUIRE(keep_homopolymer_lengths("ACTG", "ACGTG") == "ACTG");
@@ -305,6 +316,64 @@ TEST_CASE("The read consensus is compared with recorded consensuses", "[.][read_
               - as_near_reads << std::endl;
     std::cout << "failed " << failed << " seconds " << total_seconds << " worst_seconds "
               << worst_seconds << std::endl;
+}
+
+
+TEST_CASE("plegma builds the consensus of the reads where vg has it", "[read_consensus][plegma]") {
+    std::mt19937 generator(7);
+    const string truth = random_bases(300, generator);
+    // The backbone lacks 20 bases that every read has.
+    const string backbone = truth.substr(0, 140) + truth.substr(160);
+    vector<string> reads;
+    for (size_t i = 0; i < 10; ++i) {
+        reads.push_back(with_errors(truth, 40, generator));
+    }
+    ReadConsensusParams params;
+    params.method = ConsensusMethod::plegma;
+    const optional<string> consensus = read_consensus(reads, backbone, params);
+    if (have_plegma()) {
+        REQUIRE(consensus);
+        REQUIRE(*consensus == truth);
+    } else {
+        REQUIRE(!consensus);
+    }
+
+    // Loading a missing homopolymer model fails cleanly with a message.
+    string error;
+    REQUIRE(!load_plegma_model("/nonexistent/plegma_hp_model.csv", error));
+    REQUIRE(!error.empty());
+
+    // homopolymer_min_run = 0 disables keeping the backbone's run length.
+    const vector<string> shorter(6, string("GCTAT") + string(9, 'A') + "TCGAG");
+    const string hp_backbone = string("GCTAT") + string(10, 'A') + "TCGAG";
+    ReadConsensusParams no_keep;
+    no_keep.homopolymer_min_run = 0;
+    REQUIRE(read_consensus(shorter, hp_backbone, no_keep) == shorter.front());
+    if (have_plegma()) {
+        ReadConsensusParams plegma_no_keep;
+        plegma_no_keep.method = ConsensusMethod::plegma;
+        plegma_no_keep.homopolymer_min_run = 0;
+        const vector<bool> strands(shorter.size(), false);
+        REQUIRE(read_consensus(shorter, hp_backbone, plegma_no_keep, "", "", strands)
+                == shorter.front());
+
+        // Flanking context anchors a short window so a genuine 1 bp change is not dropped as an
+        // outlier (>30% edit distance of the bare window), and omits the backbone when asked.
+        const string flank_l = "GCTATGCAGTCAGTTCGTACGATGCG";
+        const string flank_r = "TCAGTACGTAGTCATGACGTCTAGCA";
+        const vector<string> short_reads(6, "AT");
+        ReadConsensusParams flanked;
+        flanked.method = ConsensusMethod::plegma;
+        flanked.homopolymer_min_run = 0;
+        flanked.plegma_flank = 24;
+        flanked.plegma_include_backbone = false;
+        REQUIRE(read_consensus(short_reads, "AGT", flanked, flank_l, flank_r) == "AT");
+
+        // Flanking context also keeps boundary-crossing homopolymer runs intact inside plegma.
+        const vector<string> hp_edge_reads(6, "TTTCAG");
+        REQUIRE(read_consensus(hp_edge_reads, "TTTTCAG", flanked, flank_l + "GAT", flank_r)
+                == "TTTCAG");
+    }
 }
 
 }

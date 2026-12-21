@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 335
+plan tests 343
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -2525,6 +2525,33 @@ is "$(grep -c -- '--consensus-min-gain only applies to read consensus, which --r
 vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-min-gain 0 >/dev/null 2>rcn.refuse.txt
 is "$(grep -c -- '--consensus-min-gain must be more than 0' rcn.refuse.txt)" "1" \
    "--consensus-min-gain is refused at 0"
+vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-run-min-gain 0 >/dev/null 2>rcn.refuse.txt
+is "$(grep -c -- '--consensus-run-min-gain must be more than 0' rcn.refuse.txt)" "1" \
+   "--consensus-run-min-gain is refused at 0"
+vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-method poa >/dev/null 2>rcn.refuse.txt
+is "$(grep -c -- '--consensus-method must be vote or plegma' rcn.refuse.txt)" "1" \
+   "--consensus-method is refused with a name it does not know"
+RCN_DEF_METHOD=vote
+if ! vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-method plegma --consensus-hp-model nonexistent.csv 2>&1 >/dev/null | grep -qE 'built with plegma|without plegma'; then
+    RCN_DEF_METHOD=plegma
+fi
+is "$($RCN_CALL --read-consensus --consensus-method "$RCN_DEF_METHOD" 2>/dev/null | grep -v '^#' | md5sum)" "$($RCN_CALL --read-consensus 2>/dev/null | grep -v '^#' | md5sum)" \
+   "--consensus-method defaults to $RCN_DEF_METHOD for this build"
+vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-method vote --consensus-hp-model nonexistent.csv >/dev/null 2>rcn.refuse.txt
+is "$(grep -c -- '--consensus-hp-model needs --consensus-method plegma' rcn.refuse.txt)" "1" \
+   "--consensus-hp-model is refused without --consensus-method plegma"
+vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-method plegma --consensus-hp-model nonexistent.csv >/dev/null 2>rcn.refuse.txt
+is "$(grep -cE 'failed|nonexistent|built with plegma|without plegma' rcn.refuse.txt)" "1" \
+   "--consensus-hp-model fails cleanly on a missing file"
+vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-hp-min-run -1 >/dev/null 2>rcn.refuse.txt
+is "$(grep -c -- '--consensus-hp-min-run must be 0 or more' rcn.refuse.txt)" "1" \
+   "--consensus-hp-min-run is refused when negative"
+vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-max-reads 0 >/dev/null 2>rcn.refuse.txt
+is "$(grep -c -- '--consensus-max-reads must be 1 or more' rcn.refuse.txt)" "1" \
+   "--consensus-max-reads is refused at 0"
+vg call rcn.gbz --read-likelihood --gam rcn.gam -t 1 -s samp --phased --read-consensus --consensus-flank -1 >/dev/null 2>rcn.refuse.txt
+is "$(grep -c -- '--consensus-flank must be 0 or more' rcn.refuse.txt)" "1" \
+   "--consensus-flank is refused when negative"
 
 # A difference inside the node between two snarls is in neither of them, so the two become one
 # site. Here strand Y takes the panel's walk >1>3>4>6>7>9>10, and has the 60 bases inside node 7,

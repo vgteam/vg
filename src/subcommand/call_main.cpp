@@ -23,6 +23,7 @@
 #include "../../artifacts/external_program.hpp"
 #include "../../artifacts/limit_counts.hpp"
 #include "../../artifacts/multipass_caller.hpp"
+#include "../../artifacts/plegma_consensus.hpp"
 #include "../snarl_distance_index.hpp"
 #include "../snarl_manager_decomposition.hpp"
 #include "../nested_flow_caller.hpp"
@@ -403,7 +404,30 @@ void help_call(char** argv) {
          << "                            called, each read counting at most the say" << endl
          << "                            that --mismap-min leaves one read; test a snarl" << endl
          << "                            where its spanning reads lose N nats in all under" << endl
-         << "                            the call, counted the same way [9]" << endl
+         << "                            the call, counted the same way" << endl
+         << "                            [9; 5 with plegma, 4 on hifi]" << endl
+         << "      --consensus-run-min-gain=N" << endl
+         << "                            minimum nats to seed a primary multi-snarl run," << endl
+         << "                            floored at --consensus-min-gain [9]" << endl
+         << "      --consensus-method=NAME" << endl
+         << "                            build a consensus as NAME does: vote, the vote of" << endl
+         << "                            the reads aligned to what is called, or plegma," << endl
+         << "                            plegma's partial order alignment of the reads," << endl
+         << "                            in a vg built with plegma" << endl
+         << "                            [plegma if built with plegma, else vote]" << endl
+         << "      --consensus-hp-model=FILE" << endl
+         << "                            shasta2 CSV homopolymer model for plegma consensus" << endl
+         << "                            (needs --consensus-method plegma)" << endl
+         << "      --consensus-hp-min-run=N" << endl
+         << "                            keep the called length of homopolymer runs of at" << endl
+         << "                            least N bases; 0 disables the rule [9; 0 on hifi]" << endl
+         << "      --consensus-max-reads=N" << endl
+         << "                            at most N reads used per strand consensus" << endl
+         << "                            [12; 64 with plegma]" << endl
+         << "      --consensus-flank=N   minimum flanking bases passed to plegma [24]" << endl
+         << "      --consensus-no-backbone" << endl
+         << "                            do not include the called backbone in plegma" << endl
+         << "                            (default on --preset hifi)" << endl
          << "  allele assembly:" << endl
          << "      --assemble-alleles    at a top-level snarl read consensus cannot take," << endl
          << "                            where a called haplotype's reads show a large" << endl
@@ -742,7 +766,7 @@ constexpr int OPT_FLAT_MIXTURE = 1023;
 constexpr int OPT_MAX_SNARL_EDGES = 1109;
 constexpr int OPT_HP_PRIOR = 1110;
 constexpr int OPT_HP_PRIOR_RUN = 1111;
-constexpr int OPT_SV_PRIOR = 1153;
+constexpr int OPT_SV_PRIOR = 1160;
 constexpr int OPT_LINKAGE_MUTATION = 1113;
 constexpr int OPT_OFF_PANEL = 1114;
 constexpr int OPT_OFF_PANEL_BAR = 1116;
@@ -825,6 +849,13 @@ constexpr int OPT_GRAPH_OUT_UNCOMPRESSED = 1137;
 constexpr int OPT_CHECK_OUTPUT = 1138;
 constexpr int OPT_DIST_NAME = 1151;
 constexpr int OPT_LINKAGE_HAPLOTYPES = 1152;
+constexpr int OPT_CONSENSUS_METHOD = 1153;
+constexpr int OPT_CONSENSUS_HP_MODEL = 1154;
+constexpr int OPT_CONSENSUS_HP_MIN_RUN = 1155;
+constexpr int OPT_CONSENSUS_MAX_READS = 1156;
+constexpr int OPT_CONSENSUS_FLANK = 1157;
+constexpr int OPT_CONSENSUS_NO_BACKBONE = 1158;
+constexpr int OPT_CONSENSUS_RUN_MIN_GAIN = 1159;
 
 /// Return the long options of vg call, grouped by the subsystem they configure, by its name.
 /// Every subsystem with a switch is part of the read-likelihood genotyper.
@@ -981,6 +1012,13 @@ static map<string, OptionGroup> call_option_groups() {
         {"read consensus", {"--read-consensus", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.read_consensus.enabled; }, {
             {"consensus-min-gain", required_argument, nullptr, OPT_CONSENSUS_MIN_GAIN},
+            {"consensus-run-min-gain", required_argument, nullptr, OPT_CONSENSUS_RUN_MIN_GAIN},
+            {"consensus-method", required_argument, nullptr, OPT_CONSENSUS_METHOD},
+            {"consensus-hp-model", required_argument, nullptr, OPT_CONSENSUS_HP_MODEL},
+            {"consensus-hp-min-run", required_argument, nullptr, OPT_CONSENSUS_HP_MIN_RUN},
+            {"consensus-max-reads", required_argument, nullptr, OPT_CONSENSUS_MAX_READS},
+            {"consensus-flank", required_argument, nullptr, OPT_CONSENSUS_FLANK},
+            {"consensus-no-backbone", no_argument, nullptr, OPT_CONSENSUS_NO_BACKBONE},
         }}},
         {"the ONT preset", {"--preset ont", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.preset == "ont"; }, {
@@ -1207,6 +1245,49 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_CONSENSUS_MIN_GAIN:
         opts.read_consensus.min_gain = parse<double>(optarg);
+        break;
+    case OPT_CONSENSUS_RUN_MIN_GAIN:
+        opts.read_consensus.run_min_gain = parse<double>(optarg);
+        break;
+    case OPT_CONSENSUS_METHOD:
+        if (string(optarg) == "vote") {
+            opts.read_consensus.consensus.method = ConsensusMethod::vote;
+        } else if (string(optarg) == "plegma") {
+            opts.read_consensus.consensus.method = ConsensusMethod::plegma;
+        } else {
+            logger.error() << "--consensus-method must be vote or plegma" << endl;
+        }
+        break;
+    case OPT_CONSENSUS_HP_MODEL:
+        opts.read_consensus.consensus.hp_model_path = optarg;
+        break;
+    case OPT_CONSENSUS_HP_MIN_RUN: {
+        const int64_t min_run = parse<int64_t>(optarg);
+        if (min_run < 0) {
+            logger.error() << "--consensus-hp-min-run must be 0 or more" << endl;
+        }
+        opts.read_consensus.consensus.homopolymer_min_run = (size_t)min_run;
+        opts.read_consensus.consensus.keep_homopolymer_lengths = min_run > 0;
+        break;
+    }
+    case OPT_CONSENSUS_MAX_READS: {
+        const int64_t max_reads = parse<int64_t>(optarg);
+        if (max_reads < 1) {
+            logger.error() << "--consensus-max-reads must be 1 or more" << endl;
+        }
+        opts.read_consensus.consensus.max_reads = (size_t)max_reads;
+        break;
+    }
+    case OPT_CONSENSUS_FLANK: {
+        const int64_t flank = parse<int64_t>(optarg);
+        if (flank < 0) {
+            logger.error() << "--consensus-flank must be 0 or more" << endl;
+        }
+        opts.read_consensus.consensus.plegma_flank = (size_t)flank;
+        break;
+    }
+    case OPT_CONSENSUS_NO_BACKBONE:
+        opts.read_consensus.consensus.plegma_include_backbone = false;
         break;
     case OPT_ASSEMBLE_ALLELES:
         opts.assembly.enabled = true;
@@ -2358,10 +2439,11 @@ static void build_read_likelihood_genotyper(ReadLikelihoodGenotyper& built, Call
         // summaries count them. The read-consensus step tests the snarls whose reads lose
         // enough under the call. The direct pass sums what each spanning read loses, up to
         // one read's say, and keeps the gaps around the bounds of as many reads as can gain
-        // the step's least gain.
-        likelihood_params.span_rank =
-            opts.read_consensus.reads_needed(-std::log(opts.min_mismap_prob));
-        likelihood_params.span_loss_cap = -std::log(opts.min_mismap_prob);
+        // the step's run-seeding gain.
+        const double clamp = -std::log(opts.min_mismap_prob);
+        likelihood_params.span_rank = opts.read_consensus.reads_needed(clamp);
+        likelihood_params.run_span_rank = opts.read_consensus.run_reads_needed(clamp);
+        likelihood_params.span_loss_cap = clamp;
         likelihood_params.span_gap_reach = opts.read_consensus.run_max_junction;
     }
 
@@ -2542,6 +2624,29 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
     }
     if (opts.read_consensus.enabled && opts.read_consensus.min_gain <= 0.0) {
         logger.error() << "--consensus-min-gain must be more than 0" << endl;
+    }
+    if (opts.read_consensus.enabled
+        && (!std::isfinite(opts.read_consensus.run_min_gain)
+            || opts.read_consensus.run_min_gain <= 0.0)) {
+        logger.error() << "--consensus-run-min-gain must be more than 0" << endl;
+    }
+    if (opts.read_consensus.consensus.method == ConsensusMethod::plegma && !have_plegma()) {
+        logger.error() << "--consensus-method plegma needs a vg built with plegma "
+                       << "(make plegma=on)" << endl;
+    }
+    if (!opts.read_consensus.consensus.hp_model_path.empty()) {
+        if (opts.read_consensus.consensus.method != ConsensusMethod::plegma) {
+            logger.error() << "--consensus-hp-model needs --consensus-method plegma" << endl;
+        }
+        string model_error;
+        opts.read_consensus.consensus.hp_model =
+            load_plegma_model(opts.read_consensus.consensus.hp_model_path, model_error);
+        if (!opts.read_consensus.consensus.hp_model) {
+            logger.error() << model_error << endl;
+        }
+    }
+    if (opts.read_consensus.enabled) {
+        settings.read_consensus = opts.read_consensus;
     }
     if (opts.read_consensus.enabled && !opts.phased_output) {
         // The step compares the reads of a strand with what the phase puts on it.
@@ -3242,6 +3347,26 @@ int main_call(int argc, char** argv) {
         opts.max_snarl_edges_opt = (opts.read_likelihood && gbwt_enumeration) ? 0 : 10000;
     }
     multipass_settings.max_snarl_edges = opts.max_snarl_edges_opt;
+    if (opts.read_consensus.enabled) {
+        if (opts.preset == "hifi" && !opts.is_explicit("consensus-hp-min-run")) {
+            opts.read_consensus.consensus.homopolymer_min_run = 0;
+            opts.read_consensus.consensus.keep_homopolymer_lengths = false;
+        }
+        if (!opts.is_explicit("consensus-method") && have_plegma()) {
+            opts.read_consensus.consensus.method = ConsensusMethod::plegma;
+        }
+        if (opts.read_consensus.consensus.method == ConsensusMethod::plegma) {
+            if (!opts.is_explicit("consensus-max-reads")) {
+                opts.read_consensus.consensus.max_reads = 64;
+            }
+            if (!opts.is_explicit("consensus-min-gain")) {
+                opts.read_consensus.min_gain = (opts.preset == "hifi") ? 4.0 : 5.0;
+            }
+            if (opts.preset == "hifi" && !opts.is_explicit("consensus-no-backbone")) {
+                opts.read_consensus.consensus.plegma_include_backbone = false;
+            }
+        }
+    }
     // Only a run with --read-likelihood has a MultiPassCaller.
     resolve_call_settings(opts, opts.read_likelihood ? &multipass_settings : nullptr);
     if (!opts.gaf_output) {

@@ -363,10 +363,31 @@ on each snarl that has a phase, at any level, and on each of its strands:
    base becomes whichever of a base or a deletion most reads have there, and an insertion is made
    where more than half the reads insert bases; the result is aligned to again until it stops
    changing. A difference that only changes the length of a run of one base is undone where the
-   run has at least nine bases in the sequence now called; a shorter run takes the reads' length.
+   run has at least nine bases in the sequence now called, counted through the ends of the window
+   into the two nodes it lies between; a shorter run takes the reads' length.
    The called sequence is the consensus where the first round changes nothing else and the
    reads are neither all longer than the called sequence nor all shorter. The strand is a
    **candidate** where the consensus differs from the called sequence.
+
+   [plegma](https://github.com/kokyriakidis/plegma) is enabled by default on Linux `x86_64`
+   (auto-fetching prebuilt `libplegma.a`; pass `make plegma=off` to disable, or
+   `PLEGMA_DIR=/path/to/plegma` for local/non-`x86_64` builds). In a vg built with plegma,
+   `--consensus-method` defaults to `plegma` (otherwise `vote`). With
+   `--consensus-method plegma`, the
+   consensus is instead that of plegma's partial order alignment of the same reads and the called
+   sequence, which counts as one read. `--consensus-hp-model FILE` gives plegma a shasta2-format
+   CSV homopolymer error model scored with each read's strand orientation (unknown strand for
+   the called sequence). `--consensus-hp-min-run N` sets the shortest homopolymer run whose
+   called length is kept (default 9; 0 on `--preset hifi`; 0 disables the rule).
+   With `--consensus-method plegma`, `--consensus-min-gain` defaults to 5 (4 on
+   `--preset hifi`; otherwise 9) and
+   `--consensus-max-reads` defaults to 64 (otherwise 12). `--consensus-run-min-gain` defaults
+   to 9 (floored at `--consensus-min-gain`): Pass 1 seeds primary runs at that threshold so
+   lowering `--consensus-min-gain` does not pull flanking snarls into them, and Pass 2 fills
+   unclaimed snarls at `--consensus-min-gain`. `--consensus-flank N` sets the minimum
+   flanking bases passed to plegma from the bounding nodes (default 24; 0 disables flanking), and
+   `--consensus-no-backbone` omits the called backbone from plegma's input sequences (on by
+   default with `--preset hifi`).
 5. A consensus by which the strand's reads gain `--consensus-min-gain` nats in all
    becomes an allele, unless one of the snarl's alleles spells it already. Two strands with the
    same consensus add one allele. No panel haplotype carries a consensus allele. A snarl that
@@ -414,12 +435,14 @@ inside a snarl too large to be treated itself is a run of the snarls of a chain 
    losses, each no more than one read's say: the most its reads could gain by a new allele, as
    step 5 above sums their gains. A read's **gap** is a
    run of bases it inserts in a node or beside it, or a run of a node's bases it lacks. Where
-   enough of the reads that span a snarl to gain `--consensus-min-gain` nats have a gap inside
+   enough of the reads that span a snarl to gain the pass threshold have a gap inside
    the node of its bound that faces a neighbour, or in the nodes of their junction beyond that
-   node, and a gap of that length costs a read `--consensus-min-gain` nats, the signal of both
+   node, and a gap of that length costs a read that many nats, the signal of both
    snarls is the say of that many reads at least. So a difference that lies in the nodes
-   between two snarls, in no snarl, makes a run of the two. A **seed** is a snarl with a signal
-   of `--consensus-min-gain` or more.
+   between two snarls, in no snarl, makes a run of the two. Pass 1 seeds primary runs at
+   `max(--consensus-min-gain, --consensus-run-min-gain)` (default 9); when that exceeds
+   `--consensus-min-gain`, Pass 2 seeds runs at `--consensus-min-gain` on unclaimed snarls
+   only, treating Pass-1 members as barriers.
 3. A run begins and ends at a seed, and holds every snarl between two of its seeds. Two seeds
    that follow each other in a sequence of neighbours are in one run where at most 1,000 bases
    lie between them, in the nodes of the junctions and in the snarls that are no seeds, and the
@@ -1664,7 +1687,7 @@ The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `-
 | [Mismapping](read-likelihood-direct-genotyping.md#mismapping-probability) | `--mismap-min`, `--mismap-max`, `--no-mismap-term` |
 | [Mixture weights](read-likelihood-direct-genotyping.md#mixture-weights) | `--flat-mixture` |
 | [Depth term](read-likelihood-direct-genotyping.md#depth-term) | `--depth-term`, `--depth-count-raw` |
-| [Alleles built from the reads](#alleles-built-from-the-reads---read-consensus) | `--read-consensus`, `--consensus-min-gain` |
+| [Alleles built from the reads](#alleles-built-from-the-reads---read-consensus) | `--read-consensus`, `--consensus-min-gain`, `--consensus-run-min-gain`, `--consensus-method`, `--consensus-hp-model`, `--consensus-hp-min-run`, `--consensus-max-reads`, `--consensus-flank`, `--consensus-no-backbone` |
 | [Alleles assembled from the reads](#alleles-assembled-from-the-reads---assemble-alleles) | `--assemble-alleles` |
 | [Marked stretches](#marked-stretches---marks-out) | `--marks-out` |
 | [Linkage](read-likelihood-linkage-model.md) | `--linkage-weight`, `--linkage-scale`, `--linkage-prior`, `--linkage-mutation`, `--linkage-haps`, `--hp-prior`, `--hp-prior-run`, `--sv-prior` |

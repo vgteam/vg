@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -17,8 +18,20 @@ namespace vg {
 
 using namespace std;
 
+struct PlegmaModel;
+
+/// What builds a consensus of reads.
+enum class ConsensusMethod {
+    /// The vote of the reads aligned to a backbone, round after round (`read_consensus`).
+    vote,
+    /// plegma's partial order alignment of the reads (`plegma_consensus`).
+    plegma
+};
+
 /// How a consensus of reads is built.
 struct ReadConsensusParams {
+    /// What builds the consensus.
+    ConsensusMethod method = ConsensusMethod::vote;
     /// The most reads the consensus is built from. With more, those whose lengths are nearest
     /// the median length are used.
     size_t max_reads = 12;
@@ -38,6 +51,15 @@ struct ReadConsensusParams {
     /// The fewest bases a run of one base has in the backbone for the consensus to keep its
     /// length. A shorter run takes the length the reads give it.
     size_t homopolymer_min_run = 9;
+    /// Path to a shasta2-format CSV homopolymer error model for plegma consensus, or empty.
+    string hp_model_path;
+    /// Immutable loaded homopolymer error model shared across threads, or null.
+    shared_ptr<const PlegmaModel> hp_model;
+    /// Minimum flanking bases from `before`/`after` passed to plegma to anchor boundary alignment,
+    /// outlier filtering, and homopolymer context (0 disables flanking).
+    size_t plegma_flank = 24;
+    /// Whether plegma includes the called backbone as an extra sequence beside the reads.
+    bool plegma_include_backbone = true;
     /// The costs and limits of each alignment of a read to a backbone.
     StringAlignerParams aligner{.wavefront = true};
 };
@@ -64,11 +86,26 @@ struct ReadConsensusParams {
  * returned where a read it did not align has no alignment within the limits of
  * `params.aligner`.
  *
+ * With `ConsensusMethod::plegma` the consensus is instead `plegma_consensus` of `backbone` and
+ * the reads used, `backbone` counting as one read (with unknown strand when `params.hp_model` is
+ * set), with what `params.keep_homopolymer_lengths` undoes undone (skipped when
+ * `params.homopolymer_min_run` is 0).
+ *
+ * `before` and `after` are the bases every sequence across the window has just before and just
+ * after it. `params.keep_homopolymer_lengths` measures a run of one base through the window's
+ * ends with them, so a run that the window holds only part of keeps its length too.
+ *
+ * `is_reverse`, when non-empty and the same size as `reads`, gives whether each read was
+ * reverse-complemented into the window's orientation, for plegma's strand-specific homopolymer
+ * model.
+ *
  * @return Nothing if there are fewer than `params.min_reads` reads, or an alignment is not found
- * within the limits of `params.aligner`.
+ * within the limits of `params.aligner`, or plegma gives no consensus.
  */
 optional<string> read_consensus(const vector<string>& reads, const string& backbone,
-                                const ReadConsensusParams& params = ReadConsensusParams());
+                                const ReadConsensusParams& params = ReadConsensusParams(),
+                                const string& before = "", const string& after = "",
+                                const vector<bool>& is_reverse = {});
 
 /**
  * Return one round of `read_consensus`: `backbone` with each base and each gap between bases set

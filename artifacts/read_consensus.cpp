@@ -3,6 +3,7 @@
  */
 
 #include "read_consensus.hpp"
+#include "plegma_consensus.hpp"
 
 #include <algorithm>
 #include <array>
@@ -193,6 +194,44 @@ bool all_are(const string& bases, size_t from, size_t length, char base) {
     return true;
 }
 
+/// Return a suffix of `before` of at least `min_flank` bases for plegma, extending past any
+/// homopolymer run straddling the cut plus one anchor base (capped at 64 bases).
+string plegma_flank_left(const string& before, size_t min_flank) {
+    if (min_flank == 0 || before.empty()) {
+        return "";
+    }
+    constexpr size_t MAX_FLANK = 64;
+    const size_t cap = std::min(before.size(), MAX_FLANK);
+    size_t len = std::min(cap, min_flank);
+    const char run_base = before[before.size() - len];
+    while (len < cap && before[before.size() - len - 1] == run_base) {
+        ++len;
+    }
+    if (len < cap && before[before.size() - len] == run_base) {
+        ++len;
+    }
+    return before.substr(before.size() - len);
+}
+
+/// Return a prefix of `after` of at least `min_flank` bases for plegma, extending past any
+/// homopolymer run straddling the cut plus one anchor base (capped at 64 bases).
+string plegma_flank_right(const string& after, size_t min_flank) {
+    if (min_flank == 0 || after.empty()) {
+        return "";
+    }
+    constexpr size_t MAX_FLANK = 64;
+    const size_t cap = std::min(after.size(), MAX_FLANK);
+    size_t len = std::min(cap, min_flank);
+    const char run_base = after[len - 1];
+    while (len < cap && after[len] == run_base) {
+        ++len;
+    }
+    if (len < cap && after[len - 1] == run_base) {
+        ++len;
+    }
+    return after.substr(0, len);
+}
+
 }
 
 optional<string> consensus_round(const vector<string>& reads, const string& backbone,
@@ -280,18 +319,96 @@ optional<string> keep_homopolymer_lengths(const string& sequence, const string& 
 }
 
 optional<string> read_consensus(const vector<string>& reads, const string& backbone,
-                                const ReadConsensusParams& params) {
+                                const ReadConsensusParams& params, const string& before,
+                                const string& after, const vector<bool>& is_reverse) {
     if (reads.size() < std::max<size_t>(params.min_reads, 1)) {
         return std::nullopt;
     }
+    // A run of one base is measured through the window's ends: with the bases beside the window,
+    // as many as the shortest run kept.
+    const string left = before.substr(before.size() - std::min(before.size(),
+                                                               params.homopolymer_min_run));
+    const string right = after.substr(0, params.homopolymer_min_run);
+    auto keep_lengths = [&](const string& sequence) -> optional<string> {
+        optional<string> kept = keep_homopolymer_lengths(left + sequence + right,
+                                                         left + backbone + right, params.aligner,
+                                                         params.homopolymer_min_run);
+        if (!kept || !kept->starts_with(left) || !kept->ends_with(right)
+            || kept->size() < left.size() + right.size()) {
+            // A gap left in the bases beside the window: the window alone is measured.
+            return keep_homopolymer_lengths(sequence, backbone, params.aligner,
+                                            params.homopolymer_min_run);
+        }
+        return kept->substr(left.size(), kept->size() - left.size() - right.size());
+    };
     vector<const string*> all;
     all.reserve(reads.size());
     for (const string& read : reads) {
         all.push_back(&read);
     }
+    const vector<size_t> selected = nearest_median_length(all, params.max_reads);
     vector<const string*> used;
-    for (size_t index : nearest_median_length(all, params.max_reads)) {
+    used.reserve(selected.size() + 1);
+    for (size_t index : selected) {
         used.push_back(all[index]);
+    }
+
+    const bool keep_hp = params.keep_homopolymer_lengths && params.homopolymer_min_run > 0;
+    if (params.method == ConsensusMethod::plegma) {
+        // Optionally include the backbone as one more sequence beside the reads.
+        if (params.plegma_include_backbone) {
+            used.insert(used.begin(), &backbone);
+        }
+        vector<int32_t> strands;
+        const vector<int32_t>* strands_ptr = nullptr;
+        if (params.hp_model != nullptr) {
+            strands.reserve(used.size());
+            if (params.plegma_include_backbone) {
+                strands.push_back(PLEGMA_READ_STRAND_UNKNOWN);
+            }
+            const bool have_strands = is_reverse.size() == reads.size();
+            for (size_t index : selected) {
+                strands.push_back(have_strands ? (is_reverse[index] ? PLEGMA_READ_STRAND_REVERSE
+                                                                    : PLEGMA_READ_STRAND_FORWARD)
+                                               : PLEGMA_READ_STRAND_UNKNOWN);
+            }
+            strands_ptr = &strands;
+        }
+        const string flank_left = plegma_flank_left(before, params.plegma_flank);
+        const string flank_right = plegma_flank_right(after, params.plegma_flank);
+        optional<string> built;
+        if (!flank_left.empty() || !flank_right.empty()) {
+            vector<string> padded;
+            vector<const string*> padded_ptrs;
+            padded.reserve(used.size());
+            padded_ptrs.reserve(used.size());
+            for (const string* seq : used) {
+                string full;
+                full.reserve(flank_left.size() + seq->size() + flank_right.size());
+                full += flank_left;
+                full += *seq;
+                full += flank_right;
+                padded.push_back(std::move(full));
+            }
+            for (const string& seq : padded) {
+                padded_ptrs.push_back(&seq);
+            }
+            optional<string> padded_built =
+                plegma_consensus(padded_ptrs, strands_ptr, params.hp_model.get());
+            if (padded_built && padded_built->size() >= flank_left.size() + flank_right.size()
+                && padded_built->starts_with(flank_left) && padded_built->ends_with(flank_right)) {
+                built = padded_built->substr(
+                    flank_left.size(),
+                    padded_built->size() - flank_left.size() - flank_right.size());
+            }
+        }
+        if (!built) {
+            built = plegma_consensus(used, strands_ptr, params.hp_model.get());
+        }
+        if (!built || !keep_hp) {
+            return built;
+        }
+        return keep_lengths(*built);
     }
 
     // One round from the backbone. The backbone is the consensus where that round changes
@@ -309,9 +426,7 @@ optional<string> read_consensus(const vector<string>& reads, const string& backb
     }
     if (within
         && (*first == backbone
-            || (params.keep_homopolymer_lengths
-                && keep_homopolymer_lengths(*first, backbone, params.aligner,
-                                            params.homopolymer_min_run) == backbone))) {
+            || (keep_hp && keep_lengths(*first) == backbone))) {
         return backbone;
     }
 
@@ -361,9 +476,8 @@ optional<string> read_consensus(const vector<string>& reads, const string& backb
         }
         current = std::move(*next);
     }
-    if (params.keep_homopolymer_lengths) {
-        return keep_homopolymer_lengths(current, backbone, params.aligner,
-                                        params.homopolymer_min_run);
+    if (keep_hp) {
+        return keep_lengths(current);
     }
     return current;
 }

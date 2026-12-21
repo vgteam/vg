@@ -74,6 +74,8 @@ ReadConsensusStep::Alone ReadConsensusStep::measure(const Parts& parts,
     alone.measured = true;
     alone.start_gap = spans.start_gap;
     alone.end_gap = spans.end_gap;
+    alone.run_start_gap = spans.run_start_gap;
+    alone.run_end_gap = spans.run_end_gap;
     // Each read can gain a new allele what it loses under the call, up to one read's say, as
     // the acceptance counts it.
     alone.signal = spans.loss;
@@ -142,23 +144,7 @@ vector<ReadConsensusStep::Run> ReadConsensusStep::find_runs(const Parts& parts,
             by_start[parts.sites->get_site_start(snarls[i]->net)] = i;
         }
     }
-    // The signal of each site: the nats its spanning reads lose, from its own span summary, or
-    // those of the gap its reads have in a node between it and a neighbour, if that is more.
-    vector<double> signal(snarls.size());
     const AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
-    // Return whether a gap of `bases` bases leaves a read unexplained: it costs the read
-    // `min_gain` nats.
-    auto unexplained_gap = [&](size_t bases) {
-        const string gap(bases, 'A');
-        const optional<double> spelled = calculator.sequence_nats(gap, gap);
-        const optional<double> lacking = calculator.sequence_nats(gap, "");
-        return bases > 0 && spelled && lacking && *spelled - *lacking >= options.min_gain;
-    };
-    // The nats of a gap that enough reads to gain `min_gain` have.
-    const double gap_signal = clamp * (double)options.reads_needed(clamp);
-    for (size_t i = 0; i < snarls.size(); ++i) {
-        signal[i] = alone[i].signal;
-    }
     // The site after each site in its chain, where the two are neighbours, and the nodes from
     // the one's end bound to the other's start bound.
     vector<size_t> next(snarls.size(), none);
@@ -188,75 +174,118 @@ vector<ReadConsensusStep::Run> ReadConsensusStep::find_runs(const Parts& parts,
             follows[found] = 1;
             nodes_after[i] = nodes;
             bases_after[i] = bases;
-            // A gap that the reads have on the side of a bound that faces the other site is a
-            // signal of both.
-            if (unexplained_gap(std::max(alone[i].end_gap, alone[found].start_gap))) {
-                signal[i] = std::max(signal[i], gap_signal);
-                signal[found] = std::max(signal[found], gap_signal);
-            }
         }
     }
-    // A seed is a site whose reads have `min_gain` nats that nothing called explains.
-    auto is_seed = [&](size_t i) { return signal[i] >= options.min_gain; };
-
-    // A run begins and ends at a seed, and holds every site between two of its seeds. Two
-    // seeds that follow each other are in one run where at most `run_max_junction` bases lie
-    // between them, in the nodes of the junctions and in the sites that are no seeds, and the
-    // run has no more bases between its outer bounds than the scorer aligns of a read. The
-    // bases of a site are those of its longest called sequence. A run is tested where it has
-    // two or more members.
-    vector<Run> tested;
-    for (size_t i = 0; i < snarls.size(); ++i) {
-        if (!can_join(i) || follows[i]) {
-            continue;
-        }
-        Run run;
-        size_t bases = 0;
-        // The sites after the run's last seed, which are no seeds, and the bases after that
-        // seed: theirs, and those of the junctions.
-        vector<size_t> skipped;
-        size_t between = 0;
-        auto close = [&]() {
-            if (run.members.size() > 1) {
-                tested.push_back(std::move(run));
-            }
-            run = Run();
-            bases = 0;
-            skipped.clear();
-            between = 0;
+    // Collect runs seeded at `threshold`, skipping sites already in `blocked` and treating them
+    // as hard barriers so a second pass cannot cross or absorb primary runs.
+    auto collect_runs = [&](double threshold, bool use_run_gaps, const vector<char>& blocked,
+                            vector<Run>& out) {
+        // Return whether a gap of `bases` bases leaves a read unexplained: it costs the read
+        // `threshold` nats.
+        auto unexplained_gap = [&](size_t bases) {
+            const string gap(bases, 'A');
+            const optional<double> spelled = calculator.sequence_nats(gap, gap);
+            const optional<double> lacking = calculator.sequence_nats(gap, "");
+            return bases > 0 && spelled && lacking && *spelled - *lacking >= threshold;
         };
-        size_t before = none;
-        for (size_t at = i; at != none; before = at, at = next[at]) {
-            if (!run.members.empty()) {
-                between += bases_after[before];
-            }
-            if (!is_seed(at)) {
-                if (!run.members.empty()) {
-                    skipped.push_back(at);
-                    between += alone[at].longest;
-                }
+        // The nats of a gap that enough reads to gain `threshold` have.
+        const double gap_signal = clamp * (double)options.reads_needed_for(threshold, clamp);
+        vector<double> sig(snarls.size());
+        for (size_t i = 0; i < snarls.size(); ++i) {
+            sig[i] = alone[i].signal;
+        }
+        for (size_t i = 0; i < snarls.size(); ++i) {
+            if (next[i] == none || blocked[i] || blocked[next[i]]) {
                 continue;
             }
-            if (!run.members.empty()
-                && (between > options.run_max_junction
-                    || bases + between + alone[at].longest > max_bases)) {
-                close();
+            // A gap that the reads have on the side of a bound that faces the other site is a
+            // signal of both.
+            const size_t gap = use_run_gaps
+                                   ? std::max(alone[i].run_end_gap, alone[next[i]].run_start_gap)
+                                   : std::max(alone[i].end_gap, alone[next[i]].start_gap);
+            if (unexplained_gap(gap)) {
+                sig[i] = std::max(sig[i], gap_signal);
+                sig[next[i]] = std::max(sig[next[i]], gap_signal);
             }
-            if (!run.members.empty()) {
-                skipped.push_back(at);
-                for (const size_t member : skipped) {
-                    run.junctions.push_back(nodes_after[run.members.back()]);
-                    run.members.push_back(member);
+        }
+        // A seed is an unclaimed site whose reads have `threshold` nats that nothing called
+        // explains.
+        auto is_seed = [&](size_t i) { return !blocked[i] && sig[i] >= threshold; };
+
+        // A run begins and ends at a seed, and holds every site between two of its seeds. Two
+        // seeds that follow each other are in one run where at most `run_max_junction` bases lie
+        // between them, in the nodes of the junctions and in the sites that are no seeds, and the
+        // run has no more bases between its outer bounds than the scorer aligns of a read. The
+        // bases of a site are those of its longest called sequence. A run is tested where it has
+        // two or more members.
+        for (size_t i = 0; i < snarls.size(); ++i) {
+            if (!can_join(i) || follows[i]) {
+                continue;
+            }
+            Run run;
+            size_t bases = 0;
+            // The sites after the run's last seed, which are no seeds, and the bases after that
+            // seed: theirs, and those of the junctions.
+            vector<size_t> skipped;
+            size_t between = 0;
+            auto close = [&]() {
+                if (run.members.size() > 1) {
+                    out.push_back(std::move(run));
                 }
-                bases += between;
+                run = Run();
+                bases = 0;
                 skipped.clear();
                 between = 0;
-            } else {
-                run.members.push_back(at);
+            };
+            size_t before = none;
+            for (size_t at = i; at != none; before = at, at = next[at]) {
+                if (blocked[at]) {
+                    close();
+                    continue;
+                }
+                if (!run.members.empty()) {
+                    between += bases_after[before];
+                }
+                if (!is_seed(at)) {
+                    if (!run.members.empty()) {
+                        skipped.push_back(at);
+                        between += alone[at].longest;
+                    }
+                    continue;
+                }
+                if (!run.members.empty()
+                    && (between > options.run_max_junction
+                        || bases + between + alone[at].longest > max_bases)) {
+                    close();
+                }
+                if (!run.members.empty()) {
+                    skipped.push_back(at);
+                    for (const size_t member : skipped) {
+                        run.junctions.push_back(nodes_after[run.members.back()]);
+                        run.members.push_back(member);
+                    }
+                    bases += between;
+                    skipped.clear();
+                    between = 0;
+                } else {
+                    run.members.push_back(at);
+                }
+                bases += alone[at].longest;
             }
-            bases += alone[at].longest;
+            close();
         }
-        close();
+    };
+    const double seed_gain = options.effective_run_min_gain();
+    vector<Run> tested;
+    vector<char> claimed(snarls.size(), 0);
+    collect_runs(seed_gain, true, claimed, tested);
+    if (seed_gain > options.min_gain) {
+        for (const Run& run : tested) {
+            for (const size_t member : run.members) {
+                claimed[member] = 1;
+            }
+        }
+        collect_runs(options.min_gain, false, claimed, tested);
     }
     return tested;
 }
@@ -328,11 +357,13 @@ vector<int> ReadConsensusStep::strands_of(
 void ReadConsensusStep::test_strand(const Parts& parts,
                                     const vector<AlleleLikelihoodCalculator::SpanningRead>& reads,
                                     const vector<int>& strand_of, int strand,
-                                    const string& called, RunFinding& found) const {
+                                    const string& called, const string& before,
+                                    const string& after, RunFinding& found) const {
     const AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
     RunFinding::Strand& on = found.strands[strand];
     // The strand's reads. Each gains one read's say at most.
     vector<string> bases;
+    vector<bool> is_reverse;
     for (size_t r = 0; r < reads.size(); ++r) {
         if (strand_of[r] != strand) {
             continue;
@@ -342,12 +373,14 @@ void ReadConsensusStep::test_strand(const Parts& parts,
             continue;
         }
         bases.push_back(reads[r].bases);
+        is_reverse.push_back(reads[r].is_reverse);
     }
     on.reads = bases.size();
     if (clamp * (double)on.reads < options.min_gain) {
         return;
     }
-    optional<string> consensus = read_consensus(bases, called, options.consensus);
+    optional<string> consensus = read_consensus(bases, called, options.consensus, before, after,
+                                                is_reverse);
     if (!consensus || *consensus == called) {
         return;
     }
@@ -419,9 +452,14 @@ ReadConsensusStep::RunFinding ReadConsensusStep::examine_run(const Parts& parts,
         fetch_spanning(parts, snarls, run);
     found.fetched = true;
     const vector<int> strand_of = strands_of(parts, snarls, run, reads, crosses);
+    // Every sequence across the run passes through the two nodes it lies between.
+    const string before = parts.graph->get_sequence(
+        parts.sites->get_site_start(snarls[run.members.front()]->net));
+    const string after = parts.graph->get_sequence(
+        parts.sites->get_site_end(snarls[run.members.back()]->net));
     for (int strand = 0; strand < 2; ++strand) {
         if (crosses[strand]) {
-            test_strand(parts, reads, strand_of, strand, called[strand], found);
+            test_strand(parts, reads, strand_of, strand, called[strand], before, after, found);
         }
     }
     auto leave_alone = [&]() {
