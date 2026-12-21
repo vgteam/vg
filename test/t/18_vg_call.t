@@ -266,10 +266,10 @@ is $(grep -c -- "--linkage-haps only applies to the read-likelihood genotyper" r
 # --preset illumina calls variants, and its output is that of the options the help lists for it.
 # Two empty outputs would also compare equal, so the preset's output must be non-empty.
 vg call x.gbz --read-likelihood --gam sim.gam -z --preset illumina 2>/dev/null | grep -v "^#" > rl_illumina.vcf
-vg call x.gbz --read-likelihood --gam sim.gam -z --linkage-prior 2 2>/dev/null | grep -v "^#" > rl_illumina_explicit.vcf
+vg call x.gbz --read-likelihood --gam sim.gam -z --linkage-prior 2 --sv-prior 4 2>/dev/null | grep -v "^#" > rl_illumina_explicit.vcf
 is "$(test -s rl_illumina.vcf && echo nonempty)" "nonempty" "--preset illumina calls variants"
-is $(diff rl_illumina.vcf rl_illumina_explicit.vcf | wc -l | tr -d ' ') "0" "--preset illumina is --linkage-prior 2"
-is $(vg call --help 2>&1 | grep -c "illumina: --linkage-prior 2$") "1" "the help lists the illumina preset's settings"
+is $(diff rl_illumina.vcf rl_illumina_explicit.vcf | wc -l | tr -d ' ') "0" "--preset illumina is --linkage-prior 2 --sv-prior 4"
+is $(vg call --help 2>&1 | grep -c "illumina: --linkage-prior 2 --sv-prior 4$") "1" "the help lists the illumina preset's settings"
 vg call x.gbz --read-likelihood --gam sim.gam 2>/dev/null > rl_default.vcf
 is $(grep -c "FORMAT=<ID=PS" rl_default.vcf) "1" "phasing is on by default"
 is $(grep -v "^#" rl_default.vcf | cut -f10 | cut -d: -f1 | grep -c "/") "0" \
