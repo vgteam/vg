@@ -7,6 +7,7 @@
 #include <vg/io/vpkg.hpp>
 #include <vg/io/alignment_emitter.hpp>
 #include "../clip.hpp"
+#include <set>
 #include <bdsg/overlays/overlay_helper.hpp>
 
 #include <unistd.h>
@@ -55,13 +56,57 @@ void help_clip(char** argv) {
          << "  -L, --max-reflen N         ignore snarls with reference traversal span > N bp" << endl
          << "  -g, --net-edges            only clip net-edges inside snarls" << endl
          << "  -G, --top-net-edges        only clip net-edges inside top-level snarls" << endl
-         << "big deletion edge clipping options:" << endl
-         << "  -D, --max-deletion-edge N  clip out edges so that no jump found within the" << endl
-         << "                             -c context spans > N bp on a reference path" << endl
-         << "                             (one edge per jump, the one fewest paths cross;" << endl
-         << "                             edges that reference paths walk are never clipped)" << endl
-         << "  -c, --context N            search up to at most N steps from reference paths" << endl
-         << "                             for candidate deletion edges [the -D value]" << endl
+         << "long join clipping options:" << endl
+         << "  -D, --max-deletion-edge N  find joins: consecutive anchored steps of a path" << endl
+         << "                             N bp or more apart on the -P reference, or on two" << endl
+         << "                             of its contigs (measured on a contig both are on," << endl
+         << "                             if any). anchors are reference nodes, and nodes" << endl
+         << "                             other haplotypes carry at one reference place." << endl
+         << "                             cut the joins the support rule (and the gap rule," << endl
+         << "                             if --gap-span is given) chooses, one edge each," << endl
+         << "                             splitting the paths that use it, and repeat on" << endl
+         << "                             the cut graph until none is chosen. edges a" << endl
+         << "                             reference path walks are never cut" << endl
+         << "      --support-window N     a join's support: haplotypes with a join whose" << endl
+         << "                             ends are both within N bp of its ends [100000]" << endl
+         << "      --exposure-support N   a join's exposure: bp of its interval that no" << endl
+         << "                             join with support N or more spans [3]" << endl
+         << "      --min-place-haps N     a non-reference node anchors a path where N or" << endl
+         << "                             more other haplotypes carry it [1]" << endl
+         << "      --no-projection        only reference nodes are anchors" << endl
+         << "      --span N               support rule: cut joins of N bp or more" << endl
+         << "                             [-D value] (0: rule off) ..." << endl
+         << "      --max-support N        ... with support N or less [2] (0: any) ..." << endl
+         << "      --min-exposure N       ... exposure N bp or more [500000] (exposure is" << endl
+         << "                             at most a join's length, so with a --span below" << endl
+         << "                             N, only joins of N bp or more, or between" << endl
+         << "                             contigs, pass) ..." << endl
+         << "      --max-between-bp N     ... and N bp or less between the anchors [any]" << endl
+         << "      --gap-span N           gap rule, off unless given: cut joins of N bp or" << endl
+         << "                             more (at least the -D value) ..." << endl
+         << "      --gap-min-n N          ... with a run of N or more Ns at the join [10]" << endl
+         << "      --gap-max-support N    ... support N or less [2] (0: any) ..." << endl
+         << "      --gap-min-exposure N   ... and exposure N bp or more [0]" << endl
+         << "      --gap-flank N          look for Ns from N bp before to N bp after the" << endl
+         << "                             sequence between the anchors [5000]" << endl
+         << "      --span-only            cut every join, whatever its support, exposure" << endl
+         << "                             or collateral: --max-support 0 --min-exposure 0" << endl
+         << "                             --max-collateral -1, except those given" << endl
+         << "      --rule-edge            cut at the rule's edge (into the first N between" << endl
+         << "                             the anchors, else into anchor b), not at the" << endl
+         << "                             edge between the anchors fewest other paths use" << endl
+         << "      --max-collateral N     don't cut an edge that more than N paths with no" << endl
+         << "                             join across it use [5] (-1: any)" << endl
+         << "      --max-rounds N         cut at most N rounds [5]" << endl
+         << "      --protect-prefix STR   never split a path whose name begins with STR" << endl
+         << "                             (may repeat): cut no edge it walks, and none of" << endl
+         << "                             its own joins. it is a haplotype otherwise, and a" << endl
+         << "                             path -P selects stays a reference" << endl
+         << "      --join-table FILE      write every round's joins and choices to FILE" << endl
+         << "  -c, --context N            ignored (accepted for the -D before joins)" << endl
+         << "  -d, --depth N              with -D: don't cut an edge N or more paths use" << endl
+         << "                             (if that rules out the alternative edge but not" << endl
+         << "                             the rule's, cut at the rule's)" << endl
          << "general options: " << endl
          << "  -P, --path-prefix STR      do not clip out alleles on paths beginning with STR" << endl
          << "                             (specify such references with -P or -b; may repeat)" << endl
@@ -111,12 +156,46 @@ int main_clip(int argc, char** argv) {
     
     int64_t max_deletion = -1;
     int64_t context_steps = -1;
+    LongJoinOptions join_options;
+
+    constexpr int OPT_SUPPORT_WINDOW = 1000;
+    constexpr int OPT_EXPOSURE_SUPPORT = 1001;
+    constexpr int OPT_MIN_PLACE_HAPS = 1002;
+    constexpr int OPT_NO_PROJECTION = 1003;
+    constexpr int OPT_SPAN = 1004;
+    constexpr int OPT_MAX_SUPPORT = 1005;
+    constexpr int OPT_MIN_EXPOSURE = 1006;
+    constexpr int OPT_MAX_BETWEEN_BP = 1007;
+    constexpr int OPT_GAP_SPAN = 1008;
+    constexpr int OPT_GAP_MIN_N = 1009;
+    constexpr int OPT_GAP_MAX_SUPPORT = 1010;
+    constexpr int OPT_GAP_MIN_EXPOSURE = 1011;
+    constexpr int OPT_GAP_FLANK = 1012;
+    constexpr int OPT_SPAN_ONLY = 1013;
+    constexpr int OPT_RULE_EDGE = 1014;
+    constexpr int OPT_MAX_COLLATERAL = 1015;
+    constexpr int OPT_MAX_ROUNDS = 1016;
+    constexpr int OPT_JOIN_TABLE = 1017;
+    constexpr int OPT_PROTECT_PREFIX = 1018;
+    // whether a long join option was given, as they need -D, and which ones, as they win over --span-only
+    bool join_option = false;
+    bool span_only = false;
+    set<int> join_given;
 
     if (argc == 2) {
         help_clip(argv);
         return 1;
     }
-    
+
+    // a length or count, also as 1e6
+    auto parse_bp = [&](const char* arg, const string& option) -> int64_t {
+        double value = parse<double>(arg);
+        if (value != floor(value) || value < 0 || value > 9e18) {
+            logger.error() << option << " needs a whole number 0 or more, not " << arg << endl;
+        }
+        return (int64_t)value;
+    };
+
     int c;
     optind = 2; // force optind past command positional argument
     while (true) {
@@ -140,6 +219,25 @@ int main_clip(int argc, char** argv) {
             {"net-edges", no_argument, 0, 'g'},
             {"top-net-edges", no_argument, 0, 'G'},            
             {"max-deletion-edge", required_argument, 0, 'D'},
+            {"support-window", required_argument, 0, OPT_SUPPORT_WINDOW},
+            {"exposure-support", required_argument, 0, OPT_EXPOSURE_SUPPORT},
+            {"min-place-haps", required_argument, 0, OPT_MIN_PLACE_HAPS},
+            {"no-projection", no_argument, 0, OPT_NO_PROJECTION},
+            {"span", required_argument, 0, OPT_SPAN},
+            {"max-support", required_argument, 0, OPT_MAX_SUPPORT},
+            {"min-exposure", required_argument, 0, OPT_MIN_EXPOSURE},
+            {"max-between-bp", required_argument, 0, OPT_MAX_BETWEEN_BP},
+            {"gap-span", required_argument, 0, OPT_GAP_SPAN},
+            {"gap-min-n", required_argument, 0, OPT_GAP_MIN_N},
+            {"gap-max-support", required_argument, 0, OPT_GAP_MAX_SUPPORT},
+            {"gap-min-exposure", required_argument, 0, OPT_GAP_MIN_EXPOSURE},
+            {"gap-flank", required_argument, 0, OPT_GAP_FLANK},
+            {"span-only", no_argument, 0, OPT_SPAN_ONLY},
+            {"rule-edge", no_argument, 0, OPT_RULE_EDGE},
+            {"max-collateral", required_argument, 0, OPT_MAX_COLLATERAL},
+            {"max-rounds", required_argument, 0, OPT_MAX_ROUNDS},
+            {"join-table", required_argument, 0, OPT_JOIN_TABLE},
+            {"protect-prefix", required_argument, 0, OPT_PROTECT_PREFIX},
             {"context", required_argument, 0, 'c'},
             {"path-prefix", required_argument, 0, 'P'},
             {"snarls", required_argument, 0, 'r'},
@@ -158,6 +256,7 @@ int main_clip(int argc, char** argv) {
         if (c == -1)
             break;
 
+        join_given.insert(c);
         switch (c)
         {
 
@@ -223,11 +322,87 @@ int main_clip(int argc, char** argv) {
             only_top_net_edges = true;
             break;                        
         case 'D':
-            max_deletion = parse<size_t>(optarg);
+            max_deletion = parse_bp(optarg, "-D");
+            break;
+        case OPT_SUPPORT_WINDOW:
+            join_options.support_window = parse_bp(optarg, "--support-window");
+            join_option = true;
+            break;
+        case OPT_EXPOSURE_SUPPORT:
+            join_options.exposure_support = parse<int64_t>(optarg);
+            join_option = true;
+            break;
+        case OPT_MIN_PLACE_HAPS:
+            join_options.min_place_haps = parse<int64_t>(optarg);
+            join_option = true;
+            break;
+        case OPT_NO_PROJECTION:
+            join_options.project = false;
+            join_option = true;
+            break;
+        case OPT_SPAN:
+            join_options.span = parse_bp(optarg, "--span");
+            join_option = true;
+            break;
+        case OPT_MAX_SUPPORT:
+            join_options.max_support = parse<int64_t>(optarg);
+            join_option = true;
+            break;
+        case OPT_MIN_EXPOSURE:
+            join_options.min_exposure = parse_bp(optarg, "--min-exposure");
+            join_option = true;
+            break;
+        case OPT_MAX_BETWEEN_BP:
+            join_options.max_between_bp = parse_bp(optarg, "--max-between-bp");
+            join_option = true;
+            break;
+        case OPT_GAP_SPAN:
+            join_options.gap_span = parse_bp(optarg, "--gap-span");
+            join_option = true;
+            break;
+        case OPT_GAP_MIN_N:
+            join_options.gap_min_n = parse_bp(optarg, "--gap-min-n");
+            join_option = true;
+            break;
+        case OPT_GAP_MAX_SUPPORT:
+            join_options.gap_max_support = parse<int64_t>(optarg);
+            join_option = true;
+            break;
+        case OPT_GAP_MIN_EXPOSURE:
+            join_options.gap_min_exposure = parse_bp(optarg, "--gap-min-exposure");
+            join_option = true;
+            break;
+        case OPT_GAP_FLANK:
+            join_options.gap_flank = parse_bp(optarg, "--gap-flank");
+            join_option = true;
+            break;
+        case OPT_SPAN_ONLY:
+            span_only = true;
+            join_option = true;
+            break;
+        case OPT_RULE_EDGE:
+            join_options.use_alt = false;
+            join_option = true;
+            break;
+        case OPT_MAX_COLLATERAL:
+            join_options.max_collateral = parse<int64_t>(optarg);
+            join_option = true;
+            break;
+        case OPT_MAX_ROUNDS:
+            join_options.max_rounds = parse<int64_t>(optarg);
+            join_option = true;
+            break;
+        case OPT_JOIN_TABLE:
+            join_options.table_path = optarg;
+            join_option = true;
+            break;
+        case OPT_PROTECT_PREFIX:
+            join_options.protect_prefixes.push_back(optarg);
+            join_option = true;
             break;
         case 'c':
             context_steps = parse<size_t>(optarg);
-            break;            
+            break;
         case 'P':
             ref_prefixes.push_back(optarg);
             break;
@@ -269,6 +444,60 @@ int main_clip(int argc, char** argv) {
         logger.error() << "-c can only be used with -D" << endl;
     }
 
+    if (join_option && max_deletion < 0) {
+        logger.error() << "the long join options can only be used with -D" << endl;
+    }
+
+    if (span_only) {
+        // what --span-only implies, for the options not given
+        if (!join_given.count(OPT_MAX_SUPPORT)) {
+            join_options.max_support = 0;
+        }
+        if (!join_given.count(OPT_MIN_EXPOSURE)) {
+            join_options.min_exposure = 0;
+        }
+        if (!join_given.count(OPT_MAX_COLLATERAL)) {
+            join_options.max_collateral = -1;
+        }
+    }
+
+    if (max_deletion >= 0) {
+        if (max_deletion == 0) {
+            logger.error() << "-D needs a positive length" << endl;
+        }
+        if (max_deletion >= (int64_t(1) << 39)) {
+            logger.error() << "-D needs a length below 2^39, not " << max_deletion << endl;
+        }
+        if (ref_prefixes.empty()) {
+            logger.error() << "-D needs the reference paths given with -P" << endl;
+        }
+        if (context_steps >= 0) {
+            logger.warn() << "-c is ignored: -D finds joins along the paths, with no search of the graph" << endl;
+        }
+        join_options.min_span = max_deletion;
+        if ((join_options.span > 0 && join_options.span < max_deletion) ||
+            (join_options.gap_span > 0 && join_options.gap_span < max_deletion)) {
+            logger.error() << "--span and --gap-span must be 0 or at least the -D value: no shorter join is found"
+                           << endl;
+        }
+        if (join_options.span == 0 && join_options.gap_span == 0) {
+            logger.error() << "--span 0 turns the support rule off, and the gap rule is off without --gap-span N: "
+                           << "nothing would be cut" << endl;
+        }
+        if (join_options.min_place_haps < 1) {
+            logger.error() << "--min-place-haps must be at least 1" << endl;
+        }
+        int64_t rule_span = join_options.span < 0 ? max_deletion : join_options.span;
+        if (rule_span > 0 && join_options.min_exposure > rule_span) {
+            logger.warn() << "--min-exposure (" << join_options.min_exposure << ") is above the support rule's span ("
+                          << rule_span << "): as a join's exposure is at most its length, that rule only cuts joins "
+                          << "of " << join_options.min_exposure << " bp or more, or between contigs" << endl;
+        }
+        if (min_depth >= 0) {
+            join_options.max_edge_paths = min_depth;
+        }
+    }
+
     if (stubbify_reference && ref_prefixes.empty()) {
         logger.error() << "-S can only be used with -P" << endl;
     }
@@ -285,11 +514,6 @@ int main_clip(int argc, char** argv) {
 
     if (only_net_edges && only_top_net_edges) {
         logger.error() << "-g and -G cannot be used together: choose one" << endl;
-    }
-
-    // default to same
-    if (max_deletion > 0 && context_steps < 0) {
-        context_steps = max_deletion;
     }
 
     // load the graph
@@ -449,8 +673,8 @@ int main_clip(int argc, char** argv) {
         }
         
     } else if (max_deletion >= 0) {
-        // run the deletion edge clipping on the whole graph
-        clip_deletion_edges(graph.get(), max_deletion, context_steps, min_depth, ref_prefixes, min_fragment_len, verbose);
+        // find and cut the long joins on the whole graph
+        clip_long_joins(graph.get(), join_options, ref_prefixes, min_fragment_len, verbose);
     } else if (stub_clipping || stubbify_reference) {
         // run the stub clipping
         if (bed_path.empty()) {            

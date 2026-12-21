@@ -1,7 +1,14 @@
 #include "clip.hpp"
 #include "traversal_finder.hpp"
 #include "gref.hpp"
+#include "log.hpp"
 #include <unordered_map>
+#include <atomic>
+#include <chrono>
+#include <ctime>
+#include <fstream>
+#include <map>
+#include <memory>
 #include <IntervalTree.h>
 #include <structures/rank_pairing_heap.hpp>
 #include <structures/union_find.hpp>
@@ -185,10 +192,10 @@ void visit_contained_snarls(const PathPositionHandleGraph* graph, const vector<R
         });
 }
 
-// note: end_step is after the subpath
-//       end_offset is also one-past the interval
+// note: the fragment is step_count steps from first_step
+//       end_offset is one-past the interval
 static path_handle_t create_path_fragment(MutablePathMutableHandleGraph* graph, const string& base_name, step_handle_t first_step,
-                                          step_handle_t end_step, int64_t start_offset, int64_t end_offset) {
+                                          size_t step_count, int64_t start_offset, int64_t end_offset) {
     assert(end_offset > start_offset);
     PathSense sense;
     std::string sample;
@@ -205,89 +212,119 @@ static path_handle_t create_path_fragment(MutablePathMutableHandleGraph* graph, 
     cerr << "making fragment " << subpath_name << endl;
 #endif
     path_handle_t subpath_handle = graph->create_path_handle(subpath_name);
-    for (step_handle_t step = first_step; step != end_step; step = graph->get_next_step(step)) {
+    step_handle_t step = first_step;
+    for (size_t i = 0; i < step_count; ++i, step = graph->get_next_step(step)) {
         graph->append_step(subpath_handle, graph->get_handle_of_step(step));
     }
     return subpath_handle;
+}
+
+// write the pieces of one path that the given nodes and edges leave (see delete_nodes_and_chop_paths), and
+// return whether it is chopped at all, in which case the caller destroys it. the pieces written are appended
+// to fragments, if given. a circular path is chopped as the linear walk from its first step to its last, so its
+// pieces are linear; if only its closing edge (last step to first) goes, it is not chopped but stops being circular
+static bool chop_path(MutablePathMutableHandleGraph* graph, path_handle_t path_handle,
+                      const unordered_set<nid_t>& nodes_to_delete, const unordered_set<edge_t>& edges_to_delete,
+                      int64_t min_fragment_len, unordered_map<string, size_t>* fragments_per_path,
+                      bool keep_short_at_deleted_nodes, vector<path_handle_t>* fragments = nullptr) {
+
+    string path_name = graph->get_path_name(path_handle);
+#ifdef debug
+    cerr << "processing path " << path_name << endl;
+#endif
+    int64_t path_offset = 0;
+    subrange_t subrange;
+    path_name = Paths::strip_subrange(path_name, &subrange);
+    if (subrange != PathMetadata::NO_SUBRANGE) {
+        path_offset = subrange.first;
+    }
+    // a gref path keeps every piece, whether or not a reference prefix names it: its coordinates
+    // are worth having on however short a stretch (see find_passengers)
+    int64_t path_min_fragment_len = GrefCover::is_gref_derived(path_name) ? 0 : min_fragment_len;
+
+    // counted, as get_next_step never reaches path_end on a circular path
+    size_t step_count = graph->get_step_count(path_handle);
+    if (step_count == 0) {
+        return false;
+    }
+    int64_t cur_step_offset = path_offset;
+    step_handle_t start_step = graph->path_begin(path_handle);
+    size_t start_index = 0;
+    int64_t start_step_offset = cur_step_offset;
+    step_handle_t prev_step;
+    bool in_path = !nodes_to_delete.count(graph->get_id(graph->get_handle_of_step(start_step)));
+    bool was_chopped = false;
+    step_handle_t cur_step = start_step;
+    for (size_t i = 0; i < step_count; ++i, cur_step = graph->get_next_step(cur_step)) {
+        handle_t cur_handle = graph->get_handle_of_step(cur_step);
+        nid_t cur_id = graph->get_id(cur_handle);
+        bool step_deleted = nodes_to_delete.count(cur_id);
+        bool edge_deleted = false;
+        if (in_path && cur_step_offset > start_step_offset) {
+            if (!step_deleted) {
+                edge_deleted = edges_to_delete.count(graph->edge_handle(graph->get_handle_of_step(prev_step), cur_handle));
+            }
+            if (step_deleted || edge_deleted) {
+                // we hit a deleted node (or edge): make a path fragment for eveything to it
+                if ((step_deleted && keep_short_at_deleted_nodes) || cur_step_offset - start_step_offset >= path_min_fragment_len) {
+                    path_handle_t fragment = create_path_fragment(graph, path_name, start_step, i - start_index, start_step_offset, cur_step_offset);
+                    if (fragments) {
+                        fragments->push_back(fragment);
+                    }
+                    if (fragments_per_path) {
+                        ++(*fragments_per_path)[path_name];
+                    }
+                }
+            }
+            if (edge_deleted) { // need to handle this case by popping off the path now
+                in_path = false;
+            }
+        }
+        if (!in_path && !step_deleted) {
+            // we hit the first undeleted node after a run of deleteions, start a new fragment
+            start_step_offset = cur_step_offset;
+            start_step = cur_step;
+            start_index = i;
+        }
+        in_path = !step_deleted;
+        cur_step_offset += graph->get_length(cur_handle);
+        prev_step = cur_step;
+        was_chopped = was_chopped || step_deleted || edge_deleted;
+    }
+
+    if (was_chopped && in_path && cur_step_offset > start_step_offset) {
+        // get that last fragment
+        if (cur_step_offset - start_step_offset >= path_min_fragment_len) {
+            path_handle_t fragment = create_path_fragment(graph, path_name, start_step, step_count - start_index, start_step_offset, cur_step_offset);
+            if (fragments) {
+                fragments->push_back(fragment);
+            }
+            if (fragments_per_path) {
+                ++(*fragments_per_path)[path_name];
+            }
+        }
+    }
+    if (!was_chopped && graph->get_is_circular(path_handle) &&
+        edges_to_delete.count(graph->edge_handle(graph->get_handle_of_step(graph->path_back(path_handle)),
+                                                 graph->get_handle_of_step(graph->path_begin(path_handle))))) {
+        graph->set_circularity(path_handle, false);
+    }
+    return was_chopped;
 }
 
 // note: clip-vg.cpp has a more general version (if ever needed) that can chop nodes on path positions
 void delete_nodes_and_chop_paths(MutablePathMutableHandleGraph* graph, const unordered_set<nid_t>& nodes_to_delete,
                                  const unordered_set<edge_t>& edges_to_delete, int64_t min_fragment_len,
                                  unordered_map<string, size_t>* fragments_per_path, bool keep_short_at_deleted_nodes) {
-      // chop the paths    
+      // chop the paths
     vector<path_handle_t> path_handles;
     graph->for_each_path_handle([&](path_handle_t path_handle) {
             path_handles.push_back(path_handle);
         });
     vector<path_handle_t> paths_to_destroy;
     for (path_handle_t& path_handle : path_handles) {
-
-        string path_name = graph->get_path_name(path_handle);
-#ifdef debug
-        cerr << "processing path " << path_name << endl;
-#endif
-        int64_t path_offset = 0;
-        subrange_t subrange;
-        path_name = Paths::strip_subrange(path_name, &subrange);
-        if (subrange != PathMetadata::NO_SUBRANGE) {
-            path_offset = subrange.first;
-        }
-        // a gref path keeps every piece, whether or not a reference prefix names it: its coordinates
-        // are worth having on however short a stretch (see find_passengers)
-        int64_t path_min_fragment_len = GrefCover::is_gref_derived(path_name) ? 0 : min_fragment_len;
-
-        int64_t cur_step_offset = path_offset;
-        step_handle_t start_step = graph->path_begin(path_handle);
-        int64_t start_step_offset = cur_step_offset;
-        step_handle_t prev_step;
-        step_handle_t end_step = graph->path_end(path_handle);
-        bool in_path = !nodes_to_delete.count(graph->get_id(graph->get_handle_of_step(start_step)));
-        bool was_chopped = false;
-        for (step_handle_t cur_step = start_step; cur_step != end_step; cur_step = graph->get_next_step(cur_step)) {
-            handle_t cur_handle = graph->get_handle_of_step(cur_step);
-            nid_t cur_id = graph->get_id(cur_handle);
-            bool step_deleted = nodes_to_delete.count(cur_id);
-            bool edge_deleted = false;
-            if (in_path && cur_step_offset > start_step_offset) {
-                if (!step_deleted) {
-                    edge_deleted = edges_to_delete.count(graph->edge_handle(graph->get_handle_of_step(prev_step), cur_handle));
-                }
-                if (step_deleted || edge_deleted) {
-                    // we hit a deleted node (or edge): make a path fragment for eveything to it
-                    if ((step_deleted && keep_short_at_deleted_nodes) || cur_step_offset - start_step_offset >= path_min_fragment_len) {
-                        create_path_fragment(graph, path_name, start_step, cur_step, start_step_offset, cur_step_offset);
-                        if (fragments_per_path) {
-                            ++(*fragments_per_path)[path_name];
-                        }
-                    }
-                }
-                if (edge_deleted) { // need to handle this case by popping off the path now
-                    in_path = false;
-                }
-            }
-            if (!in_path && !step_deleted) {
-                // we hit the first undeleted node after a run of deleteions, start a new fragment
-                start_step_offset = cur_step_offset;
-                start_step = cur_step;
-            }
-            in_path = !step_deleted;
-            cur_step_offset += graph->get_length(cur_handle);
-            prev_step = cur_step;
-            was_chopped = was_chopped || step_deleted || edge_deleted;
-        }
-
-        if (was_chopped && in_path && cur_step_offset > start_step_offset) {
-            // get that last fragment
-            if (cur_step_offset - start_step_offset >= path_min_fragment_len) {
-                create_path_fragment(graph, path_name, start_step, graph->path_end(path_handle), start_step_offset, cur_step_offset);
-                if (fragments_per_path) {
-                    ++(*fragments_per_path)[path_name];
-                }
-            }
-        }
-
-        if (was_chopped) {
+        if (chop_path(graph, path_handle, nodes_to_delete, edges_to_delete, min_fragment_len, fragments_per_path,
+                      keep_short_at_deleted_nodes)) {
             paths_to_destroy.push_back(path_handle);
         }
     }
@@ -843,309 +880,6 @@ void clip_contained_low_depth_nodes_and_edges(MutablePathMutableHandleGraph* gra
     
 }
 
-// we avoid the path position interface since we only want reference coordinates
-static unordered_map<handle_t, vector<int64_t>> make_ref_index(PathHandleGraph* graph, path_handle_t ref_path,
-                                                               unordered_set<edge_t>& out_ref_edges) {
-    unordered_map<handle_t, vector<int64_t>> handle_to_position;
-    int64_t pos = 0;
-    handle_t prev_handle;
-    bool has_prev = false;
-    graph->for_each_step_in_path(ref_path, [&](step_handle_t step_handle) {
-            handle_t handle = graph->get_handle_of_step(step_handle);
-            int64_t handle_len = graph->get_length(handle);
-            handle_to_position[handle].push_back(pos);
-            handle_to_position[graph->flip(handle)].push_back(pos + handle_len - 1);
-            pos += handle_len;
-            if (has_prev) {
-                out_ref_edges.insert(graph->edge_handle(prev_handle, handle));
-            }
-            has_prev = true;
-            prev_handle = handle;
-        });
-    return handle_to_position;
-}
-
-// walk context steps out from reference path, flagging each node encountered with its
-// minimum and maximum position on the path
-static multimap<int64_t, edge_t> find_deletion_candidate_edges(PathHandleGraph* graph, path_handle_t ref_path,
-                                                          const unordered_map<handle_t, vector<int64_t>>& handle_to_position,
-                                                          int64_t max_deletion, int64_t context_steps,
-                                                          const unordered_set<edge_t>& edge_blacklist) {
-    vector<pair<int64_t, handle_t>> pos_handles;
-    int64_t cur_pos = 0;
-    graph->for_each_step_in_path(ref_path, [&](step_handle_t step_handle) {
-            handle_t handle = graph->get_handle_of_step(step_handle);
-            pos_handles.push_back(make_pair(cur_pos, handle));
-            cur_pos += graph->get_length(handle);
-        });
-
-    vector<unordered_map<nid_t, int64_t>> id_to_min_pos_threads(get_thread_count());
-    vector<unordered_map<nid_t, int64_t>> id_to_max_pos_threads(get_thread_count());
-    
-#pragma omp parallel for
-    for (size_t i = 0; i < pos_handles.size(); ++i) {
-        int64_t pos = pos_handles[i].first;
-        handle_t handle = pos_handles[i].second;
-        unordered_map<nid_t, int64_t>& id_to_min_pos = id_to_min_pos_threads[omp_get_thread_num()];
-        unordered_map<nid_t, int64_t>& id_to_max_pos = id_to_max_pos_threads[omp_get_thread_num()];
-        
-        // scan a context of our current step, trying to avoid touching back
-        // on the reference path
-        // todo: can do better job of constraining with more step_on_path lookups
-        unordered_set<nid_t> context;
-        vector<handle_t> cur_handles = {handle};
-        for (int64_t i = 0; i < context_steps && !cur_handles.empty(); ++i) {
-            vector<handle_t> next_handles;
-            for (auto& h : cur_handles) {
-                nid_t cur_id = graph->get_id(h);
-                if (!context.count(cur_id)) {
-                    context.insert(cur_id);
-                    graph->follow_edges(h, false, [&](handle_t n) {
-                            if (!edge_blacklist.count(graph->edge_handle(h, n)) && !handle_to_position.count(n)) {
-                                next_handles.push_back(n);
-                            }
-                        });
-                    graph->follow_edges(h, true, [&](handle_t p) {
-                            if (!edge_blacklist.count(graph->edge_handle(p, h)) && !handle_to_position.count(p)) {
-                                next_handles.push_back(p);
-                            }
-                        });
-                }
-            }
-            cur_handles = std::move(next_handles);
-        }
-
-        // assig everything in the context to the current position
-        for (nid_t id : context) {
-            auto it = id_to_min_pos.find(id);
-            if (it == id_to_min_pos.end()) {
-                id_to_min_pos[id] = pos;
-                id_to_max_pos[id] = pos;
-            } else {
-                id_to_min_pos[id] = min(pos, it->second);
-                id_to_max_pos[id] = max(pos, id_to_max_pos.at(id));
-            }
-        }                
-    }
-
-    for (size_t i = 1; i < id_to_max_pos_threads.size(); ++i) {
-        for (const auto& id_max : id_to_max_pos_threads[i]) {
-            id_to_max_pos_threads[0][id_max.first] = max(id_to_max_pos_threads[0][id_max.first], id_max.second);
-        }
-        id_to_max_pos_threads[i].clear();
-        for (const auto& id_min : id_to_min_pos_threads[i]) {
-            if (id_to_min_pos_threads[0].count(id_min.first)) {
-                id_to_min_pos_threads[0][id_min.first] = min(id_to_min_pos_threads[0][id_min.first], id_min.second);
-            } else {
-                id_to_min_pos_threads[0][id_min.first] = id_min.second;
-            }
-        }
-        id_to_min_pos_threads[i].clear();            
-    }
-
-    auto& id_to_min_pos = id_to_min_pos_threads[0];
-    auto& id_to_max_pos = id_to_max_pos_threads[0];
-
-    // scan every edge to find minimum distance according to positions found above
-    multimap<int64_t, edge_t> length_to_edge;
-    unordered_set<edge_t> edges_visited;
-    vector<edge_t> neighbours;
-    for (const auto& id_pos : id_to_min_pos) {
-        handle_t handle = graph->get_handle(id_pos.first);
-        graph->follow_edges(handle, false, [&] (handle_t next) {
-                edge_t edge = graph->edge_handle(handle, next);
-                if (id_to_min_pos.count(graph->get_id(next)) && !edges_visited.count(edge)) {
-                    edges_visited.insert(edge);
-                    neighbours.push_back(edge);
-                }
-            });
-        graph->follow_edges(handle, true, [&] (handle_t next) {
-                edge_t edge = graph->edge_handle(next, handle);
-                if (id_to_min_pos.count(graph->get_id(next)) && !edges_visited.count(edge)) {
-                    edges_visited.insert(edge);
-                    neighbours.push_back(edge);
-                }
-            });
-        for (const edge_t& edge : neighbours) {
-            assert(graph->has_edge(edge));
-            nid_t id1 = graph->get_id(edge.first);
-            nid_t id2 = graph->get_id(edge.second);
-            int64_t delta = max(abs(id_to_max_pos.at(id1) - id_to_min_pos.at(id2)), abs(id_to_max_pos.at(id2) - id_to_min_pos.at(id1)));
-            
-            if (delta > max_deletion) {
-                length_to_edge.insert(make_pair(delta, edge));
-            }
-        }
-        neighbours.clear();
-    }
-
-    return length_to_edge;
-}
-
-// the closest any visit in one sorted list of reference positions is to any in another
-static int64_t closest_visits(const vector<int64_t>& a, const vector<int64_t>& b) {
-    int64_t closest = numeric_limits<int64_t>::max();
-    for (size_t i = 0, j = 0; i < a.size() && j < b.size();) {
-        closest = min(closest, abs(a[i] - b[j]));
-        if (a[i] < b[j]) {
-            ++i;
-        } else {
-            ++j;
-        }
-    }
-    return closest;
-}
-
-// the furthest apart any reference handle on the left and any on the right are (given as their lists of
-// positions, which make_ref_index sorts), or -1 if a side has none: counting every handle (longest_shared),
-// and counting only pairs where neither handle is shared (as flagged) with the other side (longest). a handle
-// the reference visits more than once (it's collapsed) is taken at whichever visit is closest to the other
-// handle, since nothing says which copy a haplotype means
-static void longest_spans(const vector<pair<const vector<int64_t>*, bool>>& left_positions,
-                          const vector<pair<const vector<int64_t>*, bool>>& right_positions,
-                          int64_t& longest, int64_t& longest_shared) {
-    longest = longest_shared = -1;
-    if (left_positions.empty() || right_positions.empty()) {
-        return;
-    }
-    bool revisited = false;
-    for (const auto& positions : left_positions) {
-        revisited = revisited || positions.first->size() > 1;
-    }
-    for (const auto& positions : right_positions) {
-        revisited = revisited || positions.first->size() > 1;
-    }
-    if (!revisited) {
-        // just the furthest apart ends
-        for (bool count_shared : {true, false}) {
-            int64_t min_pos_left = numeric_limits<int64_t>::max(), max_pos_left = -1;
-            int64_t min_pos_right = numeric_limits<int64_t>::max(), max_pos_right = -1;
-            for (const auto& positions : left_positions) {
-                if (count_shared || !positions.second) {
-                    min_pos_left = min(min_pos_left, positions.first->front());
-                    max_pos_left = max(max_pos_left, positions.first->front());
-                }
-            }
-            for (const auto& positions : right_positions) {
-                if (count_shared || !positions.second) {
-                    min_pos_right = min(min_pos_right, positions.first->front());
-                    max_pos_right = max(max_pos_right, positions.first->front());
-                }
-            }
-            if (max_pos_left >= 0 && max_pos_right >= 0) {
-                (count_shared ? longest_shared : longest) = max(abs(max_pos_left - min_pos_right),
-                                                                 abs(max_pos_right - min_pos_left));
-            }
-        }
-        return;
-    }
-    for (const auto& left_pos : left_positions) {
-        for (const auto& right_pos : right_positions) {
-            int64_t delta = closest_visits(*left_pos.first, *right_pos.first);
-            longest_shared = max(longest_shared, delta);
-            if (!left_pos.second && !right_pos.second) {
-                longest = max(longest, delta);
-            }
-        }
-    }
-}
-
-// how far apart an edge's two sides are on the reference (all -1 if a side reaches none of it)
-struct DeletionSpan {
-    // leaving out reference nodes that both sides reach: the closest and furthest apart the two sides are
-    int64_t shortest;
-    int64_t longest;
-    // and counting them
-    int64_t longest_shared;
-};
-
-// walk from given edge back to reference path, measuring how far apart the reference positions reached on
-// its two sides are. the searches never cross the edge itself, but can come back into its nodes the other
-// way around, as where a haplotype turns around in a hairpin there
-static DeletionSpan get_deletion_span(const PathHandleGraph* graph,
-                                      const unordered_map<handle_t, vector<int64_t>>& handle_to_position,
-                                      int64_t context_steps,
-                                      edge_t edge,
-                                      const unordered_set<edge_t>& edge_blacklist) {
-
-    edge = graph->edge_handle(edge.first, edge.second);
-    function<unordered_set<handle_t>(handle_t)> get_ref_context = [&] (handle_t handle) {
-        unordered_set<handle_t> context;
-        unordered_set<handle_t> ref_context;
-        vector<handle_t> cur_handles = {handle};
-        for (int64_t i = 0; i < context_steps && !cur_handles.empty(); ++i) {
-            vector<handle_t> next_handles;
-            for (auto& h : cur_handles) {
-                if (!context.count(h)) {
-                    context.insert(h);
-                    // stop search once we hit reference path
-                    if (handle_to_position.count(h)) {
-                        ref_context.insert(h);
-                    } else {
-                        graph->follow_edges(h, false, [&](handle_t n) {
-                                edge_t next_edge = graph->edge_handle(h, n);
-                                if (next_edge != edge && !edge_blacklist.count(next_edge)) {
-                                    next_handles.push_back(n);
-                                }
-                            });
-                        if (i > 0) {
-                            // keep search directional from origin
-                            graph->follow_edges(h, true, [&](handle_t p) {
-                                    edge_t prev_edge = graph->edge_handle(p, h);
-                                    if (prev_edge != edge && !edge_blacklist.count(prev_edge)) {
-                                        next_handles.push_back(p);
-                                    }
-                                });
-                        }
-                    }
-                }
-            }
-            cur_handles = std::move(next_handles);
-        }
-        return ref_context;
-    };
-
-    // search away from either end of the edge for the reference handles it reaches
-    unordered_set<handle_t> left_context = get_ref_context(graph->flip(edge.first));
-    unordered_set<handle_t> right_context = get_ref_context(edge.second);
-
-    // a reference node that both searches reach is still connected to both sides without this edge, so
-    // cutting the edge can't separate it from anything. (counting it, every bubble along a long deletion
-    // looks like a deletion edge, though the other allele keeps the deletion connected)
-    unordered_set<nid_t> left_ids, right_ids;
-    for (handle_t handle : left_context) {
-        left_ids.insert(graph->get_id(handle));
-    }
-    for (handle_t handle : right_context) {
-        right_ids.insert(graph->get_id(handle));
-    }
-    // each handle's positions, and whether the other side reaches its node too
-    vector<pair<const vector<int64_t>*, bool>> left_positions, right_positions;
-    vector<int64_t> left_sorted, right_sorted;
-    for (handle_t handle : left_context) {
-        left_positions.emplace_back(&handle_to_position.at(handle), right_ids.count(graph->get_id(handle)));
-        if (!left_positions.back().second) {
-            left_sorted.insert(left_sorted.end(), left_positions.back().first->begin(), left_positions.back().first->end());
-        }
-    }
-    for (handle_t handle : right_context) {
-        right_positions.emplace_back(&handle_to_position.at(handle), left_ids.count(graph->get_id(handle)));
-        if (!right_positions.back().second) {
-            right_sorted.insert(right_sorted.end(), right_positions.back().first->begin(), right_positions.back().first->end());
-        }
-    }
-
-    DeletionSpan span;
-    longest_spans(left_positions, right_positions, span.longest, span.longest_shared);
-    span.shortest = -1;
-    if (span.longest >= 0) {
-        sort(left_sorted.begin(), left_sorted.end());
-        sort(right_sorted.begin(), right_sorted.end());
-        span.shortest = closest_visits(left_sorted, right_sorted);
-    }
-    return span;
-}
-
 // order edges by node ids, so that ties don't depend on hashing, threads or graph implementation
 static tuple<nid_t, bool, nid_t, bool> edge_key(const HandleGraph* graph, const edge_t& edge) {
     return make_tuple(graph->get_id(edge.first), graph->get_is_reverse(edge.first),
@@ -1179,226 +913,1647 @@ static int64_t edge_depth(PathHandleGraph* graph, edge_t edge, int64_t max_val,
     return depth;
 }
 
-void clip_deletion_edges(MutablePathMutableHandleGraph* graph, int64_t max_deletion,
-                         int64_t context_steps, int64_t min_depth,
-                         const vector<string>& ref_prefixes, int64_t min_fragment_len, bool verbose) {
-    
-    // load up the reference paths and their ids, in name order so the results don't depend on the graph implementation
-    vector<path_handle_t> ref_paths;
-    graph->for_each_path_handle([&](path_handle_t path_handle) {
-            string path_name = graph->get_path_name(path_handle);
-            for (const string& ref_prefix : ref_prefixes) {
-                if (path_name.compare(0, ref_prefix.length(), ref_prefix) == 0) {
-                    ref_paths.push_back(path_handle);
+//--------------------------------------------------------------------------------------------------------------------
+// long joins (vg clip -D)
+//
+// A join is two consecutive anchored steps of a non-reference path whose reference places are at least min_span
+// apart, or on two reference contigs. Anchors are the steps on reference nodes, placed at their reference position,
+// and (with projection) the steps on non-reference nodes that other haplotypes carry at one place: a path running
+// through sequence that most haplotypes carry somewhere else then has a join into that stretch and one out of it.
+// Each join gets its support (haplotypes with a join between the same two places), N evidence at the junction,
+// exposure (how much of its reference interval no well-supported join spans), the edge the rule cuts, and the edge
+// between its anchors that the fewest paths without a join there use. Rules choose the joins to cut. Cutting
+// removes the edge and splits every path that uses it. Since that can expose more joins, it repeats until nothing
+// is chosen. Edges a reference path walks are never cut. The definitions are those of the longjoin.py prototype
+// (joins, select and cut).
+
+namespace {
+
+// a global reference coordinate: contig index * JOIN_STRIDE + position, so one int64 orders and separates contigs.
+// positions stay below JOIN_STRIDE / 2, and contig indexes below MAX_JOIN_CONTIGS, so that the sum of two
+// coordinates (for a midpoint) fits too
+constexpr int64_t JOIN_STRIDE = int64_t(1) << 40;
+constexpr int64_t MAX_JOIN_CONTIGS = int64_t(1) << 21;
+
+// a step as one integer: node id * 2 + is_reverse
+inline uint64_t pack_step(nid_t id, bool is_reverse) {
+    return (uint64_t(id) << 1) | uint64_t(is_reverse);
+}
+
+// an edge between two packed steps, as the same key in both orientations
+struct JoinEdge {
+    uint64_t from;
+    uint64_t to;
+    bool operator<(const JoinEdge& other) const {
+        return from != other.from ? from < other.from : to < other.to;
+    }
+    bool operator==(const JoinEdge& other) const {
+        return from == other.from && to == other.to;
+    }
+};
+
+inline JoinEdge join_edge(uint64_t from, uint64_t to) {
+    JoinEdge edge{from, to};
+    JoinEdge flipped{to ^ 1, from ^ 1};
+    return flipped < edge ? flipped : edge;
+}
+
+enum class JoinPathKind : uint8_t {
+    reference,  // selected with -P: places nodes, never cut
+    other,      // has joins and says where non-reference nodes are
+    minigraph,  // _MINIGRAPH_: no joins and no say in places, but it uses edges and is split like any other
+    passenger   // a gref path not selected with -P: split, but it counts for nothing (see find_passengers)
+};
+
+struct JoinPath {
+    path_handle_t handle;
+    string name;
+    string base;          // the name without its subrange
+    subrange_t subrange;
+    int64_t start = 0;    // contig coordinate of the path's first base
+    JoinPathKind kind = JoinPathKind::other;
+    int32_t hap = -1;     // index of its sample#haplotype, for other paths
+    bool alive = true;
+    bool protect = false; // matches --protect-prefix and is not a reference path: never split
+};
+
+struct LongJoin {
+    size_t path;               // index into the path table
+    int64_t step_a;            // the two anchors' step indexes
+    int64_t step_b;
+    int64_t path_len;
+    int64_t path_off;          // contig coordinate of the end of anchor a
+    int64_t ctg_a, ctg_b;
+    int64_t pos_a, pos_b;
+    int64_t between_bp;
+    int64_t n_bases, n_run;
+    int64_t cut_step;          // the step the rule's edge enters
+    char cut_rule;             // 'g'ap, 's'ingle or 'e'nter_b
+    bool refused = false;      // the rule's edge is on a reference path
+    bool cut_protected = false;   // the rule's edge is walked by a protected path ...
+    bool all_protected = false;   // ... and so is every other edge between the anchors
+    bool proj_a = false, proj_b = false;
+    int64_t place_haps_a = 0, place_haps_b = 0, own_haps_a = 0, own_haps_b = 0;
+    vector<uint64_t> steps;    // packed steps step_a .. step_b
+    // annotation
+    int64_t support = 0;
+    int64_t exposure = -1;     // -1: between contigs
+    int64_t cut_paths = 0, cut_collateral = 0;
+    int64_t alt_step = 0, alt_paths = 0, alt_collateral = 0;
+};
+
+// what select does with a join
+struct JoinChoice {
+    const char* reason = ".";  // gap, support or both: the rules it passes
+    bool alt = false;          // cut at the alternative edge
+    // chosen, or why a join that passes a rule is not: protected_path (it is on one), refused_ref_edge (its one
+    // edge is on a reference path), refused_protected_edge (a protected path walks every edge it could be cut at),
+    // max_collateral or max_paths (-d)
+    const char* status = ".";
+};
+
+// a local visit of a non-reference node, with its flank: the reference interval from the path's previous to its
+// next reference step
+struct JoinVisit {
+    uint32_t node;
+    int32_t hap;
+    int64_t lo;
+    int64_t hi;
+};
+
+template<typename T>
+inline void atomic_min_to(T& target, T value) {
+    std::atomic_ref<T> ref(target);
+    T seen = ref.load(std::memory_order_relaxed);
+    while (value < seen && !ref.compare_exchange_weak(seen, value, std::memory_order_relaxed)) {}
+}
+
+template<typename T>
+inline void atomic_max_to(T& target, T value) {
+    std::atomic_ref<T> ref(target);
+    T seen = ref.load(std::memory_order_relaxed);
+    while (value > seen && !ref.compare_exchange_weak(seen, value, std::memory_order_relaxed)) {}
+}
+
+class LongJoinClipper {
+public:
+    LongJoinClipper(MutablePathMutableHandleGraph* graph, const LongJoinOptions& options,
+                    const vector<string>& ref_prefixes, int64_t min_fragment_len, bool verbose) :
+        graph(graph), opts(options), ref_prefixes(ref_prefixes), min_fragment_len(min_fragment_len),
+        verbose(verbose) {
+    }
+
+    void run();
+
+private:
+    MutablePathMutableHandleGraph* graph;
+    const LongJoinOptions& opts;
+    const vector<string>& ref_prefixes;
+    int64_t min_fragment_len;
+    bool verbose;
+    // the selection rules' spans, with the -D value filled in
+    int64_t span = 0;
+    int64_t gap_span = 0;
+
+    // paths, with what each path's name sorts by
+    vector<JoinPath> paths;
+    unordered_map<int64_t, size_t> path_index;   // as_integer(handle) -> index into paths
+    vector<string> hap_names;
+    vector<string> contigs;
+    // how many paths are protected (see JoinPath::protect); with none, nothing protection does runs
+    size_t protected_paths = 0;
+
+    // nodes, indexed by id - min_id
+    nid_t min_id = 0;
+    size_t node_count = 0;
+    vector<uint32_t> node_len;
+    vector<int64_t> ref_pos;     // global coordinate of the start of the node's first reference visit, or -1
+    // nodes on two or more reference contigs (-P selecting alt contigs, two haplotypes or two samples): every
+    // place of each, its first visit on each contig, as (node, global coordinate) sorted by node and contig, and
+    // a flag per node. both stay empty when no node is on two contigs, and then nothing depends on them
+    vector<pair<uint32_t, int64_t>> multi_places;
+    vector<uint8_t> multi_ref;
+    vector<int32_t> n_index;     // index into n_info, or -1 if the node has no N
+    struct NInfo {
+        int64_t count;
+        int64_t lead;
+        int64_t trail;
+        int64_t longest;
+    };
+    vector<NInfo> n_info;
+
+    // places of the non-reference nodes (with projection)
+    vector<int64_t> place_lo;    // the place, in global coordinates (-1: none)
+    vector<int64_t> place_hi;
+    vector<int32_t> place_haps;  // haplotypes backing it
+    vector<uint64_t> members;    // sorted node * hap count + hap, for the places with exactly min_place_haps haplotypes
+    struct Cluster {
+        uint32_t node;
+        int32_t haps;
+        int64_t lo;
+        int64_t hi;
+    };
+    vector<Cluster> clusters;    // every place of the nodes that had to be clustered, by node and start
+
+    // the joins of each path
+    vector<vector<LongJoin>> path_joins;
+
+    void index_nodes();
+    void index_paths();
+    size_t add_path(path_handle_t handle, JoinPathKind kind, int32_t hap);
+    bool path_order(size_t a, size_t b) const;
+    void index_reference();
+
+    // the steps of a path as node indexes (and orientations, if rev is given)
+    void read_walk(path_handle_t path, vector<uint32_t>& walk, vector<uint8_t>* rev) const;
+    template<typename F>
+    void for_each_local_visit(const vector<uint32_t>& walk, const vector<uint8_t>* mask, const F& visit) const;
+    template<typename F>
+    void for_each_traversal(const JoinEdge& edge, bool closing, const F& visit) const;
+    uint64_t step_key(const step_handle_t& step) const;
+
+    bool is_multi(uint32_t node) const {
+        return !multi_ref.empty() && multi_ref[node];
+    }
+    bool shared_contig(uint32_t a, bool a_ref, uint32_t b, bool b_ref, int64_t& alo, int64_t& ahi, int64_t& blo,
+                       int64_t& bhi) const;
+    void flank(int64_t before, int64_t after, int64_t& lo, int64_t& hi) const;
+
+    void compute_places(const vector<size_t>& scan, const vector<uint8_t>* mask);
+    bool placed(uint32_t node, int32_t hap) const;
+    int64_t own_haps(uint32_t node, int64_t lo, int64_t hi) const;
+    bool is_reference_edge(uint64_t from, uint64_t to) const;
+    void find_joins(size_t p, vector<LongJoin>& out) const;
+    void compute_support(const vector<LongJoin*>& rows) const;
+    void compute_exposure(const vector<LongJoin*>& rows) const;
+    void compute_edge_use(const vector<LongJoin*>& rows) const;
+    vector<JoinChoice> select(const vector<LongJoin*>& rows) const;
+    void write_header(ostream& out) const;
+    void write_rows(ostream& out, int64_t round, const vector<LongJoin*>& rows, const vector<JoinChoice>& choices) const;
+    void cut(const vector<JoinEdge>& edges, vector<size_t>& dirty, vector<uint8_t>& changed, size_t& split,
+             size_t& pieces);
+};
+
+void LongJoinClipper::index_nodes() {
+    min_id = graph->min_node_id();
+    nid_t max_id = graph->max_node_id();
+    if (max_id - min_id >= (nid_t)numeric_limits<uint32_t>::max()) {
+        logging::error("vg clip") << "-D needs node ids that span less than 2^32, not " << min_id << " to "
+                                  << max_id << " (vg ids can compact them)" << endl;
+    }
+    node_count = max_id - min_id + 1;
+    node_len.assign(node_count, 0);
+    n_index.assign(node_count, -1);
+    vector<vector<pair<uint32_t, NInfo>>> found(get_thread_count());
+    graph->for_each_handle([&](const handle_t& handle) {
+            size_t u = graph->get_id(handle) - min_id;
+            string seq = graph->get_sequence(handle);
+            node_len[u] = seq.size();
+            // N bases, the leading and trailing runs and the longest one
+            NInfo info{0, 0, 0, 0};
+            int64_t run = 0;
+            for (size_t i = 0; i < seq.size(); ++i) {
+                if (seq[i] == 'N' || seq[i] == 'n') {
+                    ++info.count;
+                    ++run;
+                    info.longest = max(info.longest, run);
+                    if (run == (int64_t)i + 1) {
+                        info.lead = run;
+                    }
+                } else {
+                    run = 0;
+                }
+            }
+            info.trail = run;
+            if (info.count) {
+                found[omp_get_thread_num()].emplace_back(u, info);
+            }
+        }, true);
+    vector<pair<uint32_t, NInfo>> all;
+    for (auto& f : found) {
+        all.insert(all.end(), f.begin(), f.end());
+    }
+    sort(all.begin(), all.end(), [](const pair<uint32_t, NInfo>& a, const pair<uint32_t, NInfo>& b) {
+            return a.first < b.first;
+        });
+    for (auto& x : all) {
+        n_index[x.first] = n_info.size();
+        n_info.push_back(x.second);
+    }
+}
+
+bool LongJoinClipper::path_order(size_t a, size_t b) const {
+    // as vg writes GFA: by name without the subrange, then by subrange
+    if (paths[a].base != paths[b].base) {
+        return paths[a].base < paths[b].base;
+    }
+    return paths[a].subrange < paths[b].subrange;
+}
+
+size_t LongJoinClipper::add_path(path_handle_t handle, JoinPathKind kind, int32_t hap) {
+    JoinPath path;
+    path.handle = handle;
+    path.name = graph->get_path_name(handle);
+    path.base = Paths::strip_subrange(path.name, &path.subrange);
+    path.start = path.subrange != PathMetadata::NO_SUBRANGE ? path.subrange.first : 0;
+    path.kind = kind;
+    path.hap = hap;
+    path_index[as_integer(handle)] = paths.size();
+    paths.push_back(std::move(path));
+    return paths.size() - 1;
+}
+
+void LongJoinClipper::index_paths() {
+    vector<path_handle_t> handles;
+    graph->for_each_path_handle([&](const path_handle_t& handle) {
+            handles.push_back(handle);
+        });
+    for (path_handle_t handle : handles) {
+        add_path(handle, JoinPathKind::other, -1);
+    }
+    vector<size_t> order(paths.size());
+    for (size_t i = 0; i < order.size(); ++i) {
+        order[i] = i;
+    }
+    sort(order.begin(), order.end(), [&](size_t a, size_t b) { return path_order(a, b); });
+    // reference, gref passenger, minigraph or other; an other path's haplotype is its sample#haplotype
+    unordered_map<string, int32_t> hap_ids;
+    for (size_t p : order) {
+        JoinPath& path = paths[p];
+        bool is_ref = false;
+        for (const string& prefix : ref_prefixes) {
+            if (path.name.compare(0, prefix.length(), prefix) == 0) {
+                is_ref = true;
+                break;
+            }
+        }
+        string sample = graph->get_sample_name(path.handle);
+        if (!is_ref) {
+            // a path that -P selects is a reference, whatever --protect-prefix says
+            for (const string& prefix : opts.protect_prefixes) {
+                if (path.name.compare(0, prefix.length(), prefix) == 0) {
+                    path.protect = true;
+                    ++protected_paths;
                     break;
                 }
             }
-        });
-    sort(ref_paths.begin(), ref_paths.end(), [&](const path_handle_t& a, const path_handle_t& b) {
-        return graph->get_path_name(a) < graph->get_path_name(b);
-    });
-
-    // which edges are cut is weighed by the paths crossing them, and passengers don't count
-    unordered_set<path_handle_t> passengers = find_passengers(graph, ref_prefixes);
-
-    // all deletion edges for all paths
-    unordered_set<edge_t> deletion_edges;
-
-    // the edges any reference path walks are never cut. (while searching from one path, the others count
-    // as off-reference sequence, so a jump through one of them can still be found. but it can't be removed:
-    // where two selected paths share a component, an edge beside such a jump can be cut to no effect)
-    unordered_set<edge_t> ref_edges;
-    for (path_handle_t ref_path : ref_paths) {
-        handle_t prev_handle;
-        bool has_prev = false;
-        graph->for_each_step_in_path(ref_path, [&](step_handle_t step_handle) {
-            handle_t handle = graph->get_handle_of_step(step_handle);
-            if (has_prev) {
-                ref_edges.insert(graph->edge_handle(prev_handle, handle));
-            }
-            prev_handle = handle;
-            has_prev = true;
-        });
-    }
-    
-    for (path_handle_t ref_path : ref_paths) {
-
-        // this path's reference edges + deletion edges, which no search crosses
-        unordered_set<edge_t> edge_blacklist = deletion_edges;
-
-        // index the path to avoid path position interface dep
-        unordered_map<handle_t, vector<int64_t>> handle_to_position = make_ref_index(graph, ref_path, edge_blacklist);
-
-        // find set of deletion candidates sorted by length by walking out from the reference path
-        if (verbose) {
-            cerr << "[vg clip]: Searching for deletion candidates on " << graph->get_path_name(ref_path)
-                 << " with " << context_steps << " context steps and " << get_thread_count() << " threads" << endl;
         }
-        multimap<int64_t, edge_t> length_to_edge = find_deletion_candidate_edges(graph, ref_path, handle_to_position,
-                                                                                 max_deletion, context_steps, edge_blacklist);
-        // the candidates as (length, path depth, edge), leaving out reference edges, and edges with
-        // depth >= min_depth if given
-        vector<tuple<int64_t, int64_t, edge_t>> candidates;
-        for (const auto& len_edge : length_to_edge) {
-            if (!ref_edges.count(len_edge.second)) {
-                int64_t depth = edge_depth(graph, len_edge.second, numeric_limits<int64_t>::max(), passengers);
-                if (min_depth <= 0 || depth < min_depth) {
-                    candidates.emplace_back(len_edge.first, depth, len_edge.second);
+        if (is_ref) {
+            path.kind = JoinPathKind::reference;
+        } else if (GrefCover::is_gref_derived(path.name)) {
+            path.kind = JoinPathKind::passenger;
+        } else if ((sample != PathMetadata::NO_SAMPLE_NAME ? sample : path.name).find("_MINIGRAPH_") != string::npos) {
+            path.kind = JoinPathKind::minigraph;
+        } else {
+            path.kind = JoinPathKind::other;
+            string hap_name = path.base;
+            if (sample != PathMetadata::NO_SAMPLE_NAME) {
+                size_t haplotype = graph->get_haplotype(path.handle);
+                hap_name = haplotype != PathMetadata::NO_HAPLOTYPE ? sample + "#" + to_string(haplotype) : sample;
+            }
+            auto it = hap_ids.find(hap_name);
+            if (it == hap_ids.end()) {
+                it = hap_ids.emplace(hap_name, hap_names.size()).first;
+                hap_names.push_back(hap_name);
+            }
+            path.hap = it->second;
+        }
+    }
+}
+
+void LongJoinClipper::index_reference() {
+    vector<size_t> refs;
+    for (size_t p = 0; p < paths.size(); ++p) {
+        if (paths[p].kind == JoinPathKind::reference) {
+            refs.push_back(p);
+        }
+    }
+    sort(refs.begin(), refs.end(), [&](size_t a, size_t b) { return path_order(a, b); });
+    // a node on a reference path is placed at its start on its first visit, in path order. the paths of one
+    // contig (its name without the subrange) come together in that order, so contig indexes only grow
+    ref_pos.assign(node_count, -1);
+    unordered_map<string, int64_t> contig_index;
+    vector<pair<uint32_t, int64_t>> elsewhere;   // visits on a contig other than the node's first
+    for (size_t p : refs) {
+        if (graph->get_step_count(paths[p].handle) == 0) {
+            continue;
+        }
+        auto it = contig_index.find(paths[p].base);
+        if (it == contig_index.end()) {
+            if (contigs.size() >= MAX_JOIN_CONTIGS) {
+                logging::error("vg clip") << "-D handles at most " << MAX_JOIN_CONTIGS
+                                          << " reference contigs, and -P selects more" << endl;
+            }
+            it = contig_index.emplace(paths[p].base, contigs.size()).first;
+            contigs.push_back(paths[p].base);
+        }
+        int64_t contig = it->second;
+        int64_t base = contig * JOIN_STRIDE;
+        int64_t pos = paths[p].start;
+        graph->for_each_step_in_path(paths[p].handle, [&](const step_handle_t& step) {
+                handle_t handle = graph->get_handle_of_step(step);
+                size_t u = graph->get_id(handle) - min_id;
+                if (ref_pos[u] < 0) {
+                    ref_pos[u] = base + pos;
+                } else if (ref_pos[u] / JOIN_STRIDE != contig) {
+                    elsewhere.emplace_back(u, base + pos);
+                }
+                pos += node_len[u];
+            });
+        if (pos >= JOIN_STRIDE / 2) {
+            logging::error("vg clip") << "reference path " << paths[p].name << " ends at " << pos
+                                      << ", and -D handles positions below 2^39" << endl;
+        }
+        if (verbose) {
+            cerr << "[vg-clip]: reference path " << paths[p].name << ": " << graph->get_step_count(paths[p].handle)
+                 << " steps, " << pos - paths[p].start << " bp" << endl;
+        }
+    }
+    if (!elsewhere.empty()) {
+        // the first visit of each node on each other contig, in path order, and its first place
+        auto by_contig = [](const pair<uint32_t, int64_t>& a, const pair<uint32_t, int64_t>& b) {
+            return a.first != b.first ? a.first < b.first : a.second / JOIN_STRIDE < b.second / JOIN_STRIDE;
+        };
+        stable_sort(elsewhere.begin(), elsewhere.end(), by_contig);
+        elsewhere.erase(unique(elsewhere.begin(), elsewhere.end(), [](const pair<uint32_t, int64_t>& a,
+                                                                      const pair<uint32_t, int64_t>& b) {
+                    return a.first == b.first && a.second / JOIN_STRIDE == b.second / JOIN_STRIDE;
+                }), elsewhere.end());
+        multi_ref.assign(node_count, 0);
+        multi_places = elsewhere;
+        for (auto& x : elsewhere) {
+            if (!multi_ref[x.first]) {
+                multi_ref[x.first] = 1;
+                multi_places.emplace_back(x.first, ref_pos[x.first]);
+            }
+        }
+        sort(multi_places.begin(), multi_places.end());
+        if (verbose) {
+            size_t nodes = 0;
+            for (uint8_t m : multi_ref) {
+                nodes += m;
+            }
+            cerr << "[vg-clip]: " << nodes << " reference nodes are on two or more contigs (" << multi_places.size()
+                 << " places)" << endl;
+        }
+    }
+}
+
+// whether two anchors share a reference contig, and if so, their places on the one where they are closest (the
+// first in contig order on a tie). a reference node is on every contig it has a place on (multi_places); a
+// projected anchor is on the contig of its one place
+bool LongJoinClipper::shared_contig(uint32_t a, bool a_ref, uint32_t b, bool b_ref, int64_t& alo, int64_t& ahi,
+                                    int64_t& blo, int64_t& bhi) const {
+    static thread_local vector<pair<int64_t, int64_t>> a_places, b_places;
+    auto fill = [&](uint32_t u, bool ref, vector<pair<int64_t, int64_t>>& out) {
+        out.clear();
+        if (!ref) {
+            out.emplace_back(place_lo[u], place_hi[u]);
+        } else if (!is_multi(u)) {
+            out.emplace_back(ref_pos[u], ref_pos[u]);
+        } else {
+            auto it = lower_bound(multi_places.begin(), multi_places.end(), make_pair(u, (int64_t)-1));
+            for (; it != multi_places.end() && it->first == u; ++it) {
+                out.emplace_back(it->second, it->second);
+            }
+        }
+    };
+    fill(a, a_ref, a_places);
+    fill(b, b_ref, b_places);
+    bool found = false;
+    int64_t best = 0;
+    for (auto& x : a_places) {
+        for (auto& y : b_places) {
+            if (x.first / JOIN_STRIDE != y.first / JOIN_STRIDE) {
+                continue;
+            }
+            int64_t dist = max<int64_t>(0, max(y.first - x.second, x.first - y.second));
+            if (!found || dist < best) {
+                found = true;
+                best = dist;
+                alo = x.first;
+                ahi = x.second;
+                blo = y.first;
+                bhi = y.second;
+            }
+        }
+    }
+    return found;
+}
+
+// the flank of a visit between reference nodes before and after (node indexes, -1 if the path ends first): one
+// point if there is only one of them, else the interval between them, measured on the contig where they are
+// closest if they share one (else lo and hi are on two contigs, and no visit with that flank is local). lo is -1
+// if there is neither
+void LongJoinClipper::flank(int64_t before, int64_t after, int64_t& lo, int64_t& hi) const {
+    int64_t p = before < 0 ? -1 : ref_pos[before];
+    int64_t q = after < 0 ? -1 : ref_pos[after];
+    if (p >= 0 && q >= 0 && (is_multi(before) || is_multi(after))) {
+        int64_t plo, phi, qlo, qhi;
+        if (shared_contig(before, true, after, true, plo, phi, qlo, qhi)) {
+            p = plo;
+            q = qlo;
+        }
+    }
+    lo = p < 0 ? q : (q < 0 ? p : min(p, q));
+    hi = max(p, q);
+}
+
+void LongJoinClipper::read_walk(path_handle_t path, vector<uint32_t>& walk, vector<uint8_t>* rev) const {
+    walk.clear();
+    if (rev) {
+        rev->clear();
+    }
+    graph->for_each_step_in_path(path, [&](const step_handle_t& step) {
+            handle_t handle = graph->get_handle_of_step(step);
+            walk.push_back(graph->get_id(handle) - min_id);
+            if (rev) {
+                rev->push_back(graph->get_is_reverse(handle));
+            }
+        });
+}
+
+uint64_t LongJoinClipper::step_key(const step_handle_t& step) const {
+    handle_t handle = graph->get_handle_of_step(step);
+    return pack_step(graph->get_id(handle), graph->get_is_reverse(handle));
+}
+
+// call visit(step index, flank start, flank end) for each local visit of a walk: a step on a non-reference node
+// without N (and nonzero in mask, if given) whose flank (see flank) is shorter than min_span
+template<typename F>
+void LongJoinClipper::for_each_local_visit(const vector<uint32_t>& walk, const vector<uint8_t>* mask,
+                                           const F& visit) const {
+    size_t n = walk.size();
+    auto next_reference = [&](size_t from) {
+        while (from < n && ref_pos[walk[from]] < 0) {
+            ++from;
+        }
+        return from;
+    };
+    int64_t prev = -1;
+    size_t next_ref = next_reference(0);
+    for (size_t s = 0; s < n; ++s) {
+        uint32_t u = walk[s];
+        if (s == next_ref) {
+            prev = u;
+            next_ref = next_reference(s + 1);
+            continue;
+        }
+        if (n_index[u] >= 0 || (mask && !(*mask)[u])) {
+            continue;
+        }
+        int64_t lo, hi;
+        flank(prev, next_ref < n ? (int64_t)walk[next_ref] : -1, lo, hi);
+        if (lo >= 0 && hi - lo < opts.min_span) {
+            visit(s, lo, hi);
+        }
+    }
+}
+
+// call visit(path index) for each traversal of an edge by a path (a path can come more than once). a circular
+// path counts as the linear walk from its first step to its last, as read_walk and chop_path take it: its closing
+// edge (last step to first) is not one of its traversals unless closing is set
+template<typename F>
+void LongJoinClipper::for_each_traversal(const JoinEdge& edge, bool closing, const F& visit) const {
+    handle_t handle = graph->get_handle(nid_t(edge.from >> 1), edge.from & 1);
+    graph->for_each_step_on_handle(handle, [&](const step_handle_t& step) {
+            path_handle_t path = graph->get_path_handle_of_step(step);
+            bool all = closing || !graph->get_is_circular(path);
+            uint64_t here = step_key(step);
+            bool uses = graph->has_next_step(step) && (all || step != graph->path_back(path)) &&
+                join_edge(here, step_key(graph->get_next_step(step))) == edge;
+            uses = uses || (graph->has_previous_step(step) && (all || step != graph->path_begin(path)) &&
+                            join_edge(step_key(graph->get_previous_step(step)), here) == edge);
+            if (uses) {
+                visit(path_index.at(as_integer(path)));
+            }
+        });
+}
+
+// the places of the nodes in mask (every node if none) from the local visits of the paths in scan, which must
+// include every path visiting a node in mask
+void LongJoinClipper::compute_places(const vector<size_t>& scan, const vector<uint8_t>* mask) {
+    int32_t k = opts.min_place_haps;
+    uint64_t hap_count = max<size_t>(1, hap_names.size());
+    if (!mask) {
+        place_lo.assign(node_count, numeric_limits<int64_t>::max());
+        place_hi.assign(node_count, -1);
+        place_haps.assign(node_count, 0);
+    } else {
+        for (size_t u = 0; u < node_count; ++u) {
+            if ((*mask)[u]) {
+                place_lo[u] = numeric_limits<int64_t>::max();
+                place_hi[u] = -1;
+                place_haps[u] = 0;
+            }
+        }
+    }
+    // pass A: per node, the hull of the local flanks, the longest one and the haplotypes visiting it. a
+    // haplotype's paths are taken together so that its visits of a node count once
+    vector<int64_t> widest(node_count, 0);
+    vector<int32_t> last(node_count, -1);
+    vector<size_t> order;
+    for (size_t p : scan) {
+        if (paths[p].alive && paths[p].kind == JoinPathKind::other) {
+            order.push_back(p);
+        }
+    }
+    sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            return paths[a].hap != paths[b].hap ? paths[a].hap < paths[b].hap : a < b;
+        });
+    vector<pair<size_t, size_t>> groups;
+    for (size_t i = 0; i < order.size(); ++i) {
+        if (i == 0 || paths[order[i]].hap != paths[order[i - 1]].hap) {
+            groups.emplace_back(i, i);
+        }
+        groups.back().second = i + 1;
+    }
+#pragma omp parallel for schedule(dynamic, 1)
+    for (size_t g = 0; g < groups.size(); ++g) {
+        vector<uint32_t> walk;
+        vector<JoinVisit> visits;
+        int32_t hap = paths[order[groups[g].first]].hap;
+        for (size_t i = groups[g].first; i < groups[g].second; ++i) {
+            read_walk(paths[order[i]].handle, walk, nullptr);
+            if (walk.size() < 2) {
+                continue;
+            }
+            for_each_local_visit(walk, mask, [&](size_t s, int64_t lo, int64_t hi) {
+                    visits.push_back({walk[s], hap, lo, hi});
+                });
+        }
+        sort(visits.begin(), visits.end(), [](const JoinVisit& a, const JoinVisit& b) { return a.node < b.node; });
+        for (size_t i = 0; i < visits.size();) {
+            uint32_t u = visits[i].node;
+            int64_t lo = visits[i].lo, hi = visits[i].hi, w = 0;
+            for (; i < visits.size() && visits[i].node == u; ++i) {
+                lo = min(lo, visits[i].lo);
+                hi = max(hi, visits[i].hi);
+                w = max(w, visits[i].hi - visits[i].lo);
+            }
+            std::atomic_ref<int32_t>(place_haps[u]).fetch_add(1, std::memory_order_relaxed);
+            std::atomic_ref<int32_t>(last[u]).store(hap, std::memory_order_relaxed);
+            atomic_min_to(place_lo[u], lo);
+            atomic_max_to(place_hi[u], hi);
+            atomic_max_to(widest[u], w);
+        }
+    }
+    // a node whose hull is less than min_span longer than its longest flank has no gap of min_span between
+    // flanks, so it has one place: the hull. the others are clustered in pass B, which also learns which
+    // haplotypes back the one-place nodes with exactly min_place_haps of them (k), if k > 1 (for k = 1 it's the
+    // last one seen)
+    vector<uint8_t> collect(node_count, 0);   // 1: cluster, 2: learn the haplotypes
+    vector<uint64_t> new_members;
+    size_t visited = 0, to_cluster = 0;
+    for (size_t u = 0; u < node_count; ++u) {
+        if (mask && !(*mask)[u]) {
+            continue;
+        }
+        if (place_haps[u] == 0) {
+            place_lo[u] = -1;
+            place_hi[u] = -1;
+            continue;
+        }
+        ++visited;
+        if (place_hi[u] - place_lo[u] - widest[u] >= opts.min_span) {
+            collect[u] = 1;
+            ++to_cluster;
+        } else if (k == 1 && place_haps[u] == 1) {
+            new_members.push_back(u * hap_count + last[u]);
+        } else if (k > 1 && place_haps[u] == k) {
+            collect[u] = 2;
+        }
+    }
+    widest.clear();
+    widest.shrink_to_fit();
+    last.clear();
+    last.shrink_to_fit();
+    // pass B: every local visit of those nodes
+    vector<Cluster> new_clusters;
+    size_t pass_b_visits = 0, several = 0;
+    if (any_of(collect.begin(), collect.end(), [](uint8_t c) { return c != 0; })) {
+        vector<vector<JoinVisit>> found(get_thread_count());
+#pragma omp parallel for schedule(dynamic, 1)
+        for (size_t i = 0; i < order.size(); ++i) {
+            vector<uint32_t> walk;
+            read_walk(paths[order[i]].handle, walk, nullptr);
+            if (walk.size() < 2) {
+                continue;
+            }
+            int32_t hap = paths[order[i]].hap;
+            vector<JoinVisit>& out = found[omp_get_thread_num()];
+            for_each_local_visit(walk, &collect, [&](size_t s, int64_t lo, int64_t hi) {
+                    out.push_back({walk[s], hap, lo, hi});
+                });
+        }
+        vector<JoinVisit> visits;
+        for (auto& f : found) {
+            visits.insert(visits.end(), f.begin(), f.end());
+            f.clear();
+            f.shrink_to_fit();
+        }
+        pass_b_visits = visits.size();
+        sort(visits.begin(), visits.end(), [](const JoinVisit& a, const JoinVisit& b) {
+                if (a.node != b.node) {
+                    return a.node < b.node;
+                }
+                if (a.lo != b.lo) {
+                    return a.lo < b.lo;
+                }
+                if (a.hi != b.hi) {
+                    return a.hi < b.hi;
+                }
+                return a.hap < b.hap;
+            });
+        vector<int32_t> haps;
+        for (size_t i = 0; i < visits.size();) {
+            uint32_t u = visits[i].node;
+            size_t end = i;
+            while (end < visits.size() && visits[end].node == u) {
+                ++end;
+            }
+            if (collect[u] == 2) {
+                haps.clear();
+                for (size_t t = i; t < end; ++t) {
+                    haps.push_back(visits[t].hap);
+                }
+                sort(haps.begin(), haps.end());
+                haps.erase(unique(haps.begin(), haps.end()), haps.end());
+                for (int32_t h : haps) {
+                    new_members.push_back(u * hap_count + h);
+                }
+            } else {
+                // the places of the node: sorted by flank start, a new one begins where a flank starts min_span
+                // or more after every earlier one has ended, or on another contig
+                size_t first = new_clusters.size();
+                vector<pair<size_t, size_t>> ranges;
+                for (size_t t = i; t < end;) {
+                    int64_t contig = visits[t].lo / JOIN_STRIDE;
+                    int64_t lo = visits[t].lo, hi = visits[t].hi;
+                    size_t e = t + 1;
+                    while (e < end && visits[e].lo / JOIN_STRIDE == contig && visits[e].lo - hi < opts.min_span) {
+                        hi = max(hi, visits[e].hi);
+                        ++e;
+                    }
+                    haps.clear();
+                    for (size_t x = t; x < e; ++x) {
+                        haps.push_back(visits[x].hap);
+                    }
+                    sort(haps.begin(), haps.end());
+                    haps.erase(unique(haps.begin(), haps.end()), haps.end());
+                    new_clusters.push_back({u, (int32_t)haps.size(), lo, hi});
+                    ranges.emplace_back(t, e);
+                    t = e;
+                }
+                // the node's place: the most haplotypes, then the lowest (contig, start)
+                size_t best = first;
+                for (size_t c = first + 1; c < new_clusters.size(); ++c) {
+                    if (new_clusters[c].haps > new_clusters[best].haps) {
+                        best = c;
+                    }
+                }
+                several += new_clusters.size() - first > 1;
+                place_lo[u] = new_clusters[best].lo;
+                place_hi[u] = new_clusters[best].hi;
+                place_haps[u] = new_clusters[best].haps;
+                if (new_clusters[best].haps == k) {
+                    haps.clear();
+                    for (size_t x = ranges[best - first].first; x < ranges[best - first].second; ++x) {
+                        haps.push_back(visits[x].hap);
+                    }
+                    sort(haps.begin(), haps.end());
+                    haps.erase(unique(haps.begin(), haps.end()), haps.end());
+                    for (int32_t h : haps) {
+                        new_members.push_back(u * hap_count + h);
+                    }
+                }
+            }
+            i = end;
+        }
+    }
+    // merge into what the other nodes have
+    if (mask) {
+        members.erase(remove_if(members.begin(), members.end(), [&](uint64_t key) {
+                    return (*mask)[key / hap_count];
+                }), members.end());
+        clusters.erase(remove_if(clusters.begin(), clusters.end(), [&](const Cluster& c) {
+                    return (*mask)[c.node];
+                }), clusters.end());
+        members.insert(members.end(), new_members.begin(), new_members.end());
+        clusters.insert(clusters.end(), new_clusters.begin(), new_clusters.end());
+    } else {
+        members = std::move(new_members);
+        clusters = std::move(new_clusters);
+    }
+    sort(members.begin(), members.end());
+    members.erase(unique(members.begin(), members.end()), members.end());
+    sort(clusters.begin(), clusters.end(), [](const Cluster& a, const Cluster& b) {
+            if (a.node != b.node) {
+                return a.node < b.node;
+            }
+            return a.lo != b.lo ? a.lo < b.lo : a.hi < b.hi;
+        });
+    if (verbose) {
+        cerr << "[vg-clip]: places from " << order.size() << " paths of " << groups.size() << " haplotypes: "
+             << visited << " nodes with a local visit, " << to_cluster << " of them clustered from "
+             << pass_b_visits << " visits (" << several << " with 2 or more places)" << endl;
+    }
+}
+
+// a non-reference node is an anchor on a path if its place has min_place_haps haplotypes besides the path's own
+bool LongJoinClipper::placed(uint32_t node, int32_t hap) const {
+    int32_t haps = place_haps[node];
+    if (haps < opts.min_place_haps) {
+        return false;
+    }
+    if (haps > opts.min_place_haps) {
+        return true;
+    }
+    uint64_t hap_count = max<size_t>(1, hap_names.size());
+    return !binary_search(members.begin(), members.end(), node * hap_count + hap);
+}
+
+// the haplotypes in the place that holds a visit of node with flank [lo, hi]: 0 if the visit is not local
+int64_t LongJoinClipper::own_haps(uint32_t node, int64_t lo, int64_t hi) const {
+    if (lo < 0 || hi - lo >= opts.min_span) {
+        return 0;
+    }
+    auto it = lower_bound(clusters.begin(), clusters.end(), node, [](const Cluster& c, uint32_t u) {
+            return c.node < u;
+        });
+    if (it == clusters.end() || it->node != node) {
+        return place_haps[node];
+    }
+    for (; it != clusters.end() && it->node == node; ++it) {
+        if (it->lo <= lo && hi <= it->hi) {
+            return it->haps;
+        }
+    }
+    return 0;
+}
+
+// whether a reference path walks an edge. a circular reference path walks its closing edge too, so that is never
+// cut
+bool LongJoinClipper::is_reference_edge(uint64_t from, uint64_t to) const {
+    JoinEdge edge = join_edge(from, to);
+    bool found = false;
+    handle_t handle = graph->get_handle(nid_t(from >> 1), from & 1);
+    graph->for_each_step_on_handle(handle, [&](const step_handle_t& step) {
+            const JoinPath& path = paths[path_index.at(as_integer(graph->get_path_handle_of_step(step)))];
+            if (path.kind != JoinPathKind::reference) {
+                return true;
+            }
+            uint64_t here = step_key(step);
+            found = (graph->has_next_step(step) && join_edge(here, step_key(graph->get_next_step(step))) == edge) ||
+                (graph->has_previous_step(step) && join_edge(step_key(graph->get_previous_step(step)), here) == edge);
+            return !found;
+        });
+    return found;
+}
+
+void LongJoinClipper::find_joins(size_t p, vector<LongJoin>& out) const {
+    out.clear();
+    const JoinPath& path = paths[p];
+    vector<uint32_t> walk;
+    vector<uint8_t> rev;
+    read_walk(path.handle, walk, &rev);
+    size_t n = walk.size();
+    if (n < 2) {
+        return;
+    }
+    // anchors: reference steps, and steps on nodes placed for this path's haplotype. consecutive anchors make a
+    // join if their places are min_span or more apart, or on two contigs. an anchor on two or more reference
+    // contigs is measured on a contig it shares with the other, if they share one (see shared_contig)
+    vector<pair<size_t, size_t>> found;
+    bool have = false;
+    size_t prev = 0;
+    int64_t prev_lo = 0, prev_hi = 0;
+    for (size_t s = 0; s < n; ++s) {
+        uint32_t u = walk[s];
+        int64_t lo, hi;
+        if (ref_pos[u] >= 0) {
+            lo = hi = ref_pos[u];
+        } else if (opts.project && placed(u, path.hap)) {
+            lo = place_lo[u];
+            hi = place_hi[u];
+        } else {
+            continue;
+        }
+        if (have) {
+            if (is_multi(walk[prev]) || is_multi(u)) {
+                int64_t alo, ahi, blo, bhi;
+                if (!shared_contig(walk[prev], ref_pos[walk[prev]] >= 0, u, ref_pos[u] >= 0, alo, ahi, blo, bhi) ||
+                    max<int64_t>(0, max(blo - ahi, alo - bhi)) >= opts.min_span) {
+                    found.emplace_back(prev, s);
+                }
+            } else {
+                int64_t dist = max<int64_t>(0, max(lo - prev_hi, prev_lo - hi));
+                if (lo / JOIN_STRIDE != prev_lo / JOIN_STRIDE || dist >= opts.min_span) {
+                    found.emplace_back(prev, s);
                 }
             }
         }
-#ifdef debug
-        cerr << "candidate edge count: " << length_to_edge.size() << " --> filtered count " << candidates.size() << endl;
-#endif
-        // the edges the fewest paths cross first: of the edges along one deletion, only one needs cutting,
-        // and the one fewest haplotypes use is the deletion's own edge rather than one it shares with
-        // haplotypes that stay local. then longest first
-        sort(candidates.begin(), candidates.end(), [&](const tuple<int64_t, int64_t, edge_t>& a,
-                                                       const tuple<int64_t, int64_t, edge_t>& b) {
-            if (get<1>(a) != get<1>(b)) {
-                return get<1>(a) < get<1>(b);
-            }
-            if (get<0>(a) != get<0>(b)) {
-                return get<0>(a) > get<0>(b);
-            }
-            return edge_key(graph, get<2>(a)) < edge_key(graph, get<2>(b));
-        });
-
-        if (verbose) {
-            cerr << "[vg clip]: Found " << candidates.size() << " candidate deletion edges for " << graph->get_path_name(ref_path);
-            if (!candidates.empty()) {
-                auto length_range = minmax_element(candidates.begin(), candidates.end(),
-                                                   [](const tuple<int64_t, int64_t, edge_t>& a, const tuple<int64_t, int64_t, edge_t>& b) {
-                                                       return get<0>(a) < get<0>(b);
-                                                   });
-                cerr << " with sizes ranging from " << get<0>(*length_range.first) << " to " << get<0>(*length_range.second);
-            }
-            cerr << endl;
+        have = true;
+        prev = s;
+        prev_lo = lo;
+        prev_hi = hi;
+    }
+    if (found.empty()) {
+        return;
+    }
+    vector<int64_t> cum(n + 1, 0);
+    for (size_t s = 0; s < n; ++s) {
+        cum[s + 1] = cum[s] + node_len[walk[s]];
+    }
+    auto is_ref = [&](size_t s) { return ref_pos[walk[s]] >= 0; };
+    auto place = [&](size_t s, int64_t& lo, int64_t& hi) {
+        if (is_ref(s)) {
+            lo = hi = ref_pos[walk[s]];
+        } else {
+            lo = place_lo[walk[s]];
+            hi = place_hi[walk[s]];
         }
-
-        auto edge_string = [&](const edge_t& edge) {
-            return string(graph->get_is_reverse(edge.first) ? "<" : ">") + to_string(graph->get_id(edge.first)) +
-                (graph->get_is_reverse(edge.second) ? "<" : ">") + to_string(graph->get_id(edge.second));
-        };
-
-        // each candidate's span, kept until the cuts change (with the number of changes when it was measured)
-        size_t cut_changes = 0;
-        vector<pair<size_t, DeletionSpan>> spans(candidates.size(), make_pair(numeric_limits<size_t>::max(), DeletionSpan()));
-        auto measure = [&](size_t i) -> const DeletionSpan& {
-            if (spans[i].first != cut_changes) {
-                spans[i] = make_pair(cut_changes, get_deletion_span(graph, handle_to_position, context_steps,
-                                                                    get<2>(candidates[i]), edge_blacklist));
+    };
+    // N bases and the longest run of N on the steps overlapping path interval [w0, w1), whole nodes
+    auto n_window = [&](int64_t w0, int64_t w1, int64_t& bases, int64_t& longest) {
+        bases = longest = 0;
+        if (w1 <= w0 || n_info.empty()) {
+            return;
+        }
+        int64_t k_lo = max<int64_t>(0, (upper_bound(cum.begin(), cum.end(), w0) - cum.begin()) - 1);
+        int64_t k_hi = min<int64_t>(n - 1, (upper_bound(cum.begin(), cum.end(), w1 - 1) - cum.begin()) - 1);
+        int64_t cur = 0, last = -2;
+        for (int64_t s = k_lo; s <= k_hi; ++s) {
+            int32_t j = n_index[walk[s]];
+            if (j < 0) {
+                continue;
             }
-            return spans[i].second;
-        };
+            const NInfo& info = n_info[j];
+            int64_t len = node_len[walk[s]];
+            int64_t lead = rev[s] ? info.trail : info.lead;
+            int64_t trail = rev[s] ? info.lead : info.trail;
+            bases += info.count;
+            int64_t incoming = s == last + 1 ? cur : 0;
+            if (info.count == len) {
+                // all N: the run continues through the node
+                cur = incoming + len;
+                longest = max(longest, cur);
+            } else {
+                longest = max(longest, max(incoming + lead, info.longest));
+                cur = trail;
+            }
+            last = s;
+        }
+        longest = max(longest, cur);
+    };
+    // the place of a non-reference anchor's own visit: (haplotypes in the node's place, in the place of this visit)
+    auto end_of = [&](size_t s, bool& proj, int64_t& haps, int64_t& own) {
+        if (is_ref(s)) {
+            proj = false;
+            return;
+        }
+        int64_t before = -1, after = -1;
+        for (size_t t = s; t-- > 0;) {
+            if (is_ref(t)) {
+                before = walk[t];
+                break;
+            }
+        }
+        for (size_t t = s + 1; t < n; ++t) {
+            if (is_ref(t)) {
+                after = walk[t];
+                break;
+            }
+        }
+        int64_t lo, hi;
+        flank(before, after, lo, hi);
+        proj = true;
+        haps = place_haps[walk[s]];
+        own = own_haps(walk[s], lo, hi);
+    };
+    for (auto& ab : found) {
+        size_t i0 = ab.first, i1 = ab.second;
+        LongJoin join;
+        join.path = p;
+        join.step_a = i0;
+        join.step_b = i1;
+        join.path_len = cum[n];
+        int64_t alo, ahi, blo, bhi;
+        if (!((is_multi(walk[i0]) || is_multi(walk[i1])) &&
+              shared_contig(walk[i0], is_ref(i0), walk[i1], is_ref(i1), alo, ahi, blo, bhi))) {
+            place(i0, alo, ahi);
+            place(i1, blo, bhi);
+        }
+        join.ctg_a = alo / JOIN_STRIDE;
+        join.ctg_b = blo / JOIN_STRIDE;
+        // a point for each end: the facing ends of the two places on one contig, else their middles
+        if (join.ctg_a != join.ctg_b) {
+            join.pos_a = (alo + ahi) / 2;
+            join.pos_b = (blo + bhi) / 2;
+        } else if (blo >= ahi) {
+            join.pos_a = ahi;
+            join.pos_b = blo;
+        } else {
+            join.pos_a = alo;
+            join.pos_b = bhi;
+        }
+        join.pos_a -= join.ctg_a * JOIN_STRIDE;
+        join.pos_b -= join.ctg_b * JOIN_STRIDE;
+        int64_t end_a = cum[i0 + 1], start_b = cum[i1];
+        join.path_off = path.start + end_a;
+        join.between_bp = start_b - end_a;
+        n_window(end_a - opts.gap_flank, start_b + opts.gap_flank, join.n_bases, join.n_run);
+        // the cut edge enters one of steps i0+1 .. i1, or cutting it would not break the join: the first N node
+        // there, else anchor b
+        join.cut_step = i1;
+        join.cut_rule = i1 == i0 + 1 ? 's' : 'e';
+        for (size_t s = i0 + 1; s <= i1; ++s) {
+            if (n_index[walk[s]] >= 0) {
+                join.cut_step = s;
+                join.cut_rule = 'g';
+                break;
+            }
+        }
+        join.steps.reserve(i1 - i0 + 1);
+        for (size_t s = i0; s <= i1; ++s) {
+            join.steps.push_back(pack_step(walk[s] + min_id, rev[s]));
+        }
+        // only an edge between two reference nodes can be on a reference path
+        if (i1 == i0 + 1 && is_ref(i0) && is_ref(i1)) {
+            join.refused = is_reference_edge(join.steps[0], join.steps[1]);
+        }
+        end_of(i0, join.proj_a, join.place_haps_a, join.own_haps_a);
+        end_of(i1, join.proj_b, join.place_haps_b, join.own_haps_b);
+        out.push_back(std::move(join));
+    }
+}
 
-        // for every deletion candidate, walk *back* to the reference path and add it if it forms a deletion
-        // we do this one-at-a-time to make sure that the edges are still deletions after the preceding edges were deleted.
-        // a sweep cuts the candidates whose span (as measured by the given function) is longer than max_deletion
-        vector<size_t> cuts;
-        auto sweep = [&](const function<int64_t(const DeletionSpan&)>& span_length) {
-            for (size_t i = 0; i < candidates.size(); ++i) {
-                const edge_t& edge = get<2>(candidates[i]);
-                assert(graph->has_edge(edge));
-                if (!deletion_edges.count(edge)) {
-                    int64_t length = span_length(measure(i));
-                    if (length > max_deletion) {
-                        deletion_edges.insert(edge);
-                        edge_blacklist.insert(edge);
-                        ++cut_changes;
-                        cuts.push_back(i);
-                        if (verbose) {
-                            cerr << "[vg clip]: Found deletion edge for candidate " << i << " on " << graph->get_path_name(ref_path) << ": "
-                                 << edge_string(edge) << " with reference length " << length << endl;
+// distinct haplotypes with a join on the same contig(s) whose two positions are each within support_window of
+// this one's, as an unordered pair
+void LongJoinClipper::compute_support(const vector<LongJoin*>& rows) const {
+    struct End {
+        int64_t ctg_a, ctg_b, pos_a, pos_b;
+        int32_t hap;
+        size_t row;
+    };
+    vector<End> ends(rows.size());
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const LongJoin& j = *rows[i];
+        End e{j.ctg_a, j.ctg_b, j.pos_a, j.pos_b, paths[j.path].hap, i};
+        if (e.ctg_a > e.ctg_b || (e.ctg_a == e.ctg_b && e.pos_a > e.pos_b)) {
+            swap(e.ctg_a, e.ctg_b);
+            swap(e.pos_a, e.pos_b);
+        }
+        ends[i] = e;
+    }
+    stable_sort(ends.begin(), ends.end(), [](const End& a, const End& b) {
+            if (a.ctg_a != b.ctg_a) {
+                return a.ctg_a < b.ctg_a;
+            }
+            if (a.ctg_b != b.ctg_b) {
+                return a.ctg_b < b.ctg_b;
+            }
+            return a.pos_a < b.pos_a;
+        });
+    // the group of each end: the same pair of contigs
+    vector<size_t> group_end(ends.size());
+    for (size_t i = ends.size(); i-- > 0;) {
+        bool last = i + 1 == ends.size() || ends[i + 1].ctg_a != ends[i].ctg_a || ends[i + 1].ctg_b != ends[i].ctg_b;
+        group_end[i] = last ? i + 1 : group_end[i + 1];
+    }
+    vector<size_t> group_start(ends.size());
+    for (size_t i = 0; i < ends.size(); ++i) {
+        bool first = i == 0 || ends[i - 1].ctg_a != ends[i].ctg_a || ends[i - 1].ctg_b != ends[i].ctg_b;
+        group_start[i] = first ? i : group_start[i - 1];
+    }
+    int64_t w = opts.support_window;
+    auto by_a = [](const End& e, int64_t x) { return e.pos_a < x; };
+    auto a_by = [](int64_t x, const End& e) { return x < e.pos_a; };
+#pragma omp parallel for schedule(dynamic, 64)
+    for (size_t i = 0; i < ends.size(); ++i) {
+        const End& e = ends[i];
+        auto begin = ends.begin() + group_start[i], end = ends.begin() + group_end[i];
+        vector<int32_t> haps;
+        auto direct_end = upper_bound(begin, end, e.pos_a + w, a_by);
+        for (auto it = lower_bound(begin, end, e.pos_a - w, by_a); it < direct_end; ++it) {
+            if (abs(it->pos_b - e.pos_b) <= w) {
+                haps.push_back(it->hap);
+            }
+        }
+        if (e.ctg_a == e.ctg_b) {
+            // and crossed
+            auto crossed_end = upper_bound(begin, end, e.pos_b + w, a_by);
+            for (auto it = lower_bound(begin, end, e.pos_b - w, by_a); it < crossed_end; ++it) {
+                if (abs(it->pos_b - e.pos_a) <= w) {
+                    haps.push_back(it->hap);
+                }
+            }
+        }
+        sort(haps.begin(), haps.end());
+        rows[e.row]->support = unique(haps.begin(), haps.end()) - haps.begin();
+    }
+}
+
+// for each same-contig join, the bp of its interval that the joins with support >= exposure_support don't cover
+void LongJoinClipper::compute_exposure(const vector<LongJoin*>& rows) const {
+    map<int64_t, vector<LongJoin*>> by_contig;
+    for (LongJoin* j : rows) {
+        j->exposure = -1;
+        if (j->ctg_a == j->ctg_b) {
+            by_contig[j->ctg_a].push_back(j);
+        }
+    }
+    for (auto& contig : by_contig) {
+        // the union of the well-supported joins' intervals
+        vector<pair<int64_t, int64_t>> well;
+        for (LongJoin* j : contig.second) {
+            if (j->support >= opts.exposure_support) {
+                well.emplace_back(min(j->pos_a, j->pos_b), max(j->pos_a, j->pos_b));
+            }
+        }
+        stable_sort(well.begin(), well.end(), [](const pair<int64_t, int64_t>& a, const pair<int64_t, int64_t>& b) {
+                return a.first < b.first;
+            });
+        vector<int64_t> starts, ends, covered_before;
+        for (auto& iv : well) {
+            if (starts.empty() || iv.first > ends.back()) {
+                starts.push_back(iv.first);
+                ends.push_back(iv.second);
+            } else {
+                ends.back() = max(ends.back(), iv.second);
+            }
+        }
+        int64_t total = 0;
+        for (size_t i = 0; i < starts.size(); ++i) {
+            covered_before.push_back(total);
+            total += ends[i] - starts[i];
+        }
+        // bp of the union in [0, x)
+        auto covered = [&](int64_t x) -> int64_t {
+            int64_t i = (upper_bound(starts.begin(), starts.end(), x) - starts.begin()) - 1;
+            if (i < 0) {
+                return 0;
+            }
+            return covered_before[i] + min(max<int64_t>(x - starts[i], 0), ends[i] - starts[i]);
+        };
+        for (LongJoin* j : contig.second) {
+            int64_t lo = min(j->pos_a, j->pos_b), hi = max(j->pos_a, j->pos_b);
+            j->exposure = (hi - lo) - (covered(hi) - covered(lo));
+        }
+    }
+}
+
+// for each edge between a join's anchors: the non-reference paths that use it (minigraph ones too, as they would be
+// split, but not passengers), and how many of those have no join across it: its collateral. a join's alternative
+// is the edge between its anchors with the least collateral: the rule's, if it is one of those, else the nearest
+// to it, toward anchor b on a tie
+void LongJoinClipper::compute_edge_use(const vector<LongJoin*>& rows) const {
+    vector<JoinEdge> edges;
+    for (LongJoin* j : rows) {
+        for (size_t t = 0; t + 1 < j->steps.size(); ++t) {
+            edges.push_back(join_edge(j->steps[t], j->steps[t + 1]));
+        }
+    }
+    sort(edges.begin(), edges.end());
+    edges.erase(unique(edges.begin(), edges.end()), edges.end());
+    vector<int64_t> users(edges.size(), 0);
+    // whether a protected path walks each edge, its closing edge included if it is circular (empty if no path is
+    // protected)
+    vector<uint8_t> prot(protected_paths > 0 ? edges.size() : 0, 0);
+#pragma omp parallel for schedule(dynamic, 16)
+    for (size_t e = 0; e < edges.size(); ++e) {
+        vector<size_t> on;
+        for_each_traversal(edges[e], false, [&](size_t p) {
+                if (paths[p].kind == JoinPathKind::other || paths[p].kind == JoinPathKind::minigraph) {
+                    on.push_back(p);
+                }
+            });
+        sort(on.begin(), on.end());
+        users[e] = unique(on.begin(), on.end()) - on.begin();
+        if (!prot.empty()) {
+            for_each_traversal(edges[e], true, [&](size_t p) {
+                    if (paths[p].protect) {
+                        prot[e] = 1;
+                    }
+                });
+        }
+    }
+    auto open = [&](size_t e) { return prot.empty() || !prot[e]; };
+    // the paths with a join across each edge
+    vector<pair<size_t, size_t>> spans;
+    vector<vector<size_t>> row_edges(rows.size());
+    for (size_t r = 0; r < rows.size(); ++r) {
+        const LongJoin& j = *rows[r];
+        for (size_t t = 0; t + 1 < j.steps.size(); ++t) {
+            size_t e = lower_bound(edges.begin(), edges.end(), join_edge(j.steps[t], j.steps[t + 1])) - edges.begin();
+            row_edges[r].push_back(e);
+            spans.emplace_back(e, j.path);
+        }
+    }
+    sort(spans.begin(), spans.end());
+    spans.erase(unique(spans.begin(), spans.end()), spans.end());
+    vector<int64_t> collateral = users;
+    for (auto& s : spans) {
+        --collateral[s.first];
+    }
+    for (size_t r = 0; r < rows.size(); ++r) {
+        LongJoin& j = *rows[r];
+        const vector<size_t>& es = row_edges[r];
+        int64_t k = j.cut_step - j.step_a - 1;
+        j.cut_paths = users[es[k]];
+        j.cut_collateral = collateral[es[k]];
+        j.cut_protected = !open(es[k]);
+        // the alternative edge: of the edges no protected path walks, one with the least collateral, the rule's
+        // edge if it is one, else the nearest to it (before it on a tie). if a protected path walks them all,
+        // the alternative is the rule's edge, and the join can't be cut
+        bool any_open = false;
+        int64_t least = j.cut_collateral;
+        for (size_t e : es) {
+            if (open(e)) {
+                least = any_open ? min(least, collateral[e]) : collateral[e];
+                any_open = true;
+            }
+        }
+        j.all_protected = !any_open;
+        if (!any_open) {
+            least = j.cut_collateral;
+        }
+        int64_t a = k;
+        if (any_open && (j.cut_protected || j.cut_collateral != least)) {
+            int64_t best_dist = numeric_limits<int64_t>::max();
+            for (int64_t t = 0; t < (int64_t)es.size(); ++t) {
+                if (open(es[t]) && collateral[es[t]] == least) {
+                    int64_t dist = abs(t - k) * 2 - (t > k);
+                    if (dist < best_dist) {
+                        best_dist = dist;
+                        a = t;
+                    }
+                }
+            }
+        }
+        j.alt_step = j.step_a + 1 + a;
+        j.alt_paths = users[es[a]];
+        j.alt_collateral = least;
+    }
+}
+
+vector<JoinChoice> LongJoinClipper::select(const vector<LongJoin*>& rows) const {
+    vector<JoinChoice> choices(rows.size());
+    for (size_t r = 0; r < rows.size(); ++r) {
+        const LongJoin& j = *rows[r];
+        JoinChoice& c = choices[r];
+        // the alternative edge, if it has less collateral, or if a protected path walks the rule's edge and not it
+        c.alt = opts.use_alt && (j.cut_protected ? !j.all_protected : j.alt_collateral < j.cut_collateral);
+        if (c.alt && opts.max_edge_paths > 0 && j.alt_paths >= opts.max_edge_paths &&
+            j.cut_paths < opts.max_edge_paths && !j.cut_protected) {
+            // -d refuses the alternative but not the rule's edge: cut there (if its collateral is allowed)
+            c.alt = false;
+        }
+        bool cross = j.ctg_a != j.ctg_b;
+        // a join between two contigs counts as infinitely long and passes the exposure tests
+        int64_t length = cross ? numeric_limits<int64_t>::max() : abs(j.pos_b - j.pos_a);
+        int64_t exposure = cross ? numeric_limits<int64_t>::max() : j.exposure;
+        bool gap = gap_span > 0 && length >= gap_span && j.n_run >= opts.gap_min_n &&
+            (opts.gap_max_support <= 0 || j.support <= opts.gap_max_support) && exposure >= opts.gap_min_exposure;
+        bool support = span > 0 && length >= span && (opts.max_support <= 0 || j.support <= opts.max_support) &&
+            exposure >= opts.min_exposure && (opts.max_between_bp < 0 || j.between_bp <= opts.max_between_bp);
+        if (!gap && !support) {
+            continue;
+        }
+        c.reason = gap && support ? "both" : (gap ? "gap" : "support");
+        int64_t paths_on = c.alt ? j.alt_paths : j.cut_paths;
+        int64_t collateral = c.alt ? j.alt_collateral : j.cut_collateral;
+        if (paths[j.path].protect) {
+            c.status = "protected_path";
+        } else if (j.refused) {
+            c.status = "refused_ref_edge";
+        } else if (j.cut_protected && !c.alt) {
+            // a protected path walks every edge it could be cut at (or the rule's edge, with --rule-edge)
+            c.status = "refused_protected_edge";
+        } else if (opts.max_collateral >= 0 && collateral > opts.max_collateral) {
+            c.status = "max_collateral";
+        } else if (opts.max_edge_paths > 0 && paths_on >= opts.max_edge_paths) {
+            c.status = "max_paths";
+        } else {
+            c.status = "chosen";
+        }
+    }
+    return choices;
+}
+
+void LongJoinClipper::write_header(ostream& out) const {
+    out << "#vg clip joins\tref=";
+    for (size_t i = 0; i < ref_prefixes.size(); ++i) {
+        out << (i ? "," : "") << ref_prefixes[i];
+    }
+    out << "\tmin_span=" << opts.min_span << "\tsupport_window=" << opts.support_window
+        << "\tgap_flank=" << opts.gap_flank << "\texposure_support=" << opts.exposure_support
+        << "\tproject=" << (opts.project ? "on" : "off") << "\tmin_place_haps=" << opts.min_place_haps
+        << "\tspan=" << span << "\tmax_support=" << opts.max_support << "\tmin_exposure=" << opts.min_exposure
+        << "\tmax_between_bp=" << opts.max_between_bp << "\tgap_span=" << gap_span
+        << "\tgap_min_n=" << opts.gap_min_n << "\tgap_max_support=" << opts.gap_max_support
+        << "\tgap_min_exposure=" << opts.gap_min_exposure << "\tuse_alt=" << (opts.use_alt ? "on" : "off")
+        << "\tmax_collateral=" << opts.max_collateral << "\tmax_paths=" << opts.max_edge_paths
+        << "\tmax_rounds=" << opts.max_rounds << "\tmin_fragment_len=" << min_fragment_len;
+    if (!opts.protect_prefixes.empty()) {
+        out << "\tprotect=";
+        for (size_t i = 0; i < opts.protect_prefixes.size(); ++i) {
+            out << (i ? "," : "") << opts.protect_prefixes[i];
+        }
+    }
+    out << "\n";
+    out << "round\tpath\thap\tpath_start\tpath_len\tpath_off\tstep_a\tctg_a\tpos_a\tctg_b\tpos_b\tspan\tbetween_bp"
+        << "\tbetween_steps\tnode_a\tnode_b\tsupport\tn_bases\tn_run\texposure\tcut_u\tcut_u_orient\tcut_v"
+        << "\tcut_v_orient\tcut_step\tcut_rule\tcut_status\tcut_paths\tcut_collateral\talt_u\talt_u_orient\talt_v"
+        << "\talt_v_orient\talt_step\talt_paths\talt_collateral\tend_a\tend_b\tplace_haps_a\tplace_haps_b"
+        << "\town_haps_a\town_haps_b\treason\tedge\tstatus\n";
+}
+
+void LongJoinClipper::write_rows(ostream& out, int64_t round, const vector<LongJoin*>& rows,
+                                 const vector<JoinChoice>& choices) const {
+    auto edge = [&](const LongJoin& j, int64_t step) {
+        uint64_t u = j.steps[step - j.step_a - 1], v = j.steps[step - j.step_a];
+        out << (u >> 1) << "\t" << ((u & 1) ? '-' : '+') << "\t" << (v >> 1) << "\t" << ((v & 1) ? '-' : '+')
+            << "\t" << step;
+    };
+    auto end = [&](bool proj, int64_t value) {
+        if (proj) {
+            out << value;
+        } else {
+            out << "NA";
+        }
+    };
+    for (size_t r = 0; r < rows.size(); ++r) {
+        const LongJoin& j = *rows[r];
+        const JoinPath& path = paths[j.path];
+        out << round << "\t" << path.name << "\t" << hap_names[path.hap] << "\t" << path.start << "\t" << j.path_len
+            << "\t" << j.path_off << "\t" << j.step_a << "\t" << contigs[j.ctg_a] << "\t" << j.pos_a << "\t"
+            << contigs[j.ctg_b] << "\t" << j.pos_b << "\t";
+        if (j.ctg_a == j.ctg_b) {
+            out << j.pos_b - j.pos_a;
+        } else {
+            out << "NA";
+        }
+        out << "\t" << j.between_bp << "\t" << j.step_b - j.step_a - 1 << "\t" << (j.steps.front() >> 1) << "\t"
+            << (j.steps.back() >> 1) << "\t" << j.support << "\t" << j.n_bases << "\t" << j.n_run << "\t";
+        if (j.exposure >= 0) {
+            out << j.exposure;
+        } else {
+            out << "NA";
+        }
+        out << "\t";
+        edge(j, j.cut_step);
+        out << "\t" << (j.cut_rule == 'g' ? "gap" : (j.cut_rule == 's' ? "single" : "enter_b")) << "\t"
+            << (j.refused ? "refused_ref_edge" : (j.cut_protected ? "refused_protected_edge" : "ok")) << "\t"
+            << j.cut_paths << "\t" << j.cut_collateral << "\t";
+        edge(j, j.alt_step);
+        out << "\t" << j.alt_paths << "\t" << j.alt_collateral << "\t" << (j.proj_a ? "proj" : "ref") << "\t"
+            << (j.proj_b ? "proj" : "ref") << "\t";
+        end(j.proj_a, j.place_haps_a);
+        out << "\t";
+        end(j.proj_b, j.place_haps_b);
+        out << "\t";
+        end(j.proj_a, j.own_haps_a);
+        out << "\t";
+        end(j.proj_b, j.own_haps_b);
+        out << "\t" << choices[r].reason << "\t" << (choices[r].alt ? "alt" : "rule") << "\t" << choices[r].status
+            << "\n";
+    }
+}
+
+// remove the edges and split the paths that use them, through vg's path chopping. dirty gets the pieces of
+// split paths that have joins, and changed the nodes whose local visits may have changed: on a split path, the
+// steps between the reference steps around a cut, and every step of a piece shorter than -m (which is dropped).
+// a circular path that only closes on a cut edge is not split, but stops being circular (see chop_path)
+void LongJoinClipper::cut(const vector<JoinEdge>& edges, vector<size_t>& dirty, vector<uint8_t>& changed,
+                          size_t& split, size_t& pieces) {
+    vector<size_t> users;
+    for (const JoinEdge& edge : edges) {
+        for_each_traversal(edge, true, [&](size_t p) { users.push_back(p); });
+    }
+    sort(users.begin(), users.end());
+    users.erase(unique(users.begin(), users.end()), users.end());
+    sort(users.begin(), users.end(), [&](size_t a, size_t b) { return path_order(a, b); });
+    changed.assign(node_count, 0);
+    unordered_set<edge_t> edge_set;
+    for (const JoinEdge& edge : edges) {
+        edge_set.insert(graph->edge_handle(graph->get_handle(nid_t(edge.from >> 1), edge.from & 1),
+                                           graph->get_handle(nid_t(edge.to >> 1), edge.to & 1)));
+    }
+    vector<path_handle_t> destroyed;
+    vector<uint32_t> walk;
+    vector<uint8_t> rev;
+    split = pieces = 0;
+    for (size_t p : users) {
+        if (paths[p].kind == JoinPathKind::reference || paths[p].protect) {
+            // edges a reference or protected path walks are refused, so this can't happen
+            logging::error("vg clip") << "bug: -D would cut an edge on " << (paths[p].protect ? "protected" : "reference")
+                                      << " path " << paths[p].name << endl;
+        }
+        if (paths[p].kind == JoinPathKind::other) {
+            read_walk(paths[p].handle, walk, &rev);
+            size_t n = walk.size();
+            auto is_ref = [&](size_t s) { return ref_pos[walk[s]] >= 0; };
+            vector<size_t> bounds(1, 0);
+            for (size_t s = 1; s < n; ++s) {
+                JoinEdge e = join_edge(pack_step(walk[s - 1] + min_id, rev[s - 1]), pack_step(walk[s] + min_id, rev[s]));
+                if (binary_search(edges.begin(), edges.end(), e)) {
+                    bounds.push_back(s);
+                    for (size_t t = s; t-- > 0 && !is_ref(t);) {
+                        changed[walk[t]] = 1;
+                    }
+                    for (size_t t = s; t < n && !is_ref(t); ++t) {
+                        changed[walk[t]] = 1;
+                    }
+                }
+            }
+            bounds.push_back(n);
+            if (min_fragment_len > 0) {
+                // pieces shorter than -m are dropped, and every visit on them with them
+                for (size_t b = 0; b + 1 < bounds.size(); ++b) {
+                    int64_t bp = 0;
+                    for (size_t s = bounds[b]; s < bounds[b + 1]; ++s) {
+                        bp += node_len[walk[s]];
+                    }
+                    if (bp < min_fragment_len) {
+                        for (size_t s = bounds[b]; s < bounds[b + 1]; ++s) {
+                            changed[walk[s]] = 1;
                         }
                     }
                 }
             }
-        };
-        // first, only edges that are nothing but a deletion: everything on one side is far from everything on
-        // the other. so where a deletion runs through an edge that local haplotypes also use, it's the
-        // deletion's own edge that goes
-        sweep([](const DeletionSpan& span) { return span.shortest; });
-        // then any edge that still forms one, first not counting the reference nodes both sides reach, then
-        // counting them (as when a haplotype loops back to the same place at two far loci)
-        sweep([](const DeletionSpan& span) { return span.longest; });
-        sweep([](const DeletionSpan& span) { return span.longest_shared; });
-
-        // cuts made later can leave earlier ones unnecessary: put back each one, latest first, that no longer
-        // forms a deletion with the others in place
-        vector<size_t> swept_cuts = std::move(cuts);
-        vector<size_t> put_back;
-        for (auto it = swept_cuts.rbegin(); it != swept_cuts.rend(); ++it) {
-            const edge_t& edge = get<2>(candidates[*it]);
-            edge_blacklist.erase(edge);
-            if (get_deletion_span(graph, handle_to_position, context_steps, edge, edge_blacklist).longest_shared <= max_deletion) {
-                deletion_edges.erase(edge);
-                ++cut_changes;
-                put_back.push_back(*it);
-                if (verbose) {
-                    cerr << "[vg clip]: Putting back deletion edge on " << graph->get_path_name(ref_path) << ": "
-                         << edge_string(edge) << ", which later cuts made unnecessary" << endl;
-                }
-            } else {
-                edge_blacklist.insert(edge);
-            }
         }
-        // and since putting edges back can join a deletion up again, one last sweep
-        cuts.clear();
-        sweep([](const DeletionSpan& span) { return span.longest_shared; });
-
-        if (!cuts.empty()) {
-            // the search overestimates where it can go, so with edges put back it can find jumps that no
-            // haplotype makes, and cut more than was put back. the cuts from before putting any back left no
-            // deletion (cutting more only shortens spans), so go back to those if they break fewer haplotypes
-            auto cost = [&](const vector<size_t>& cut_set) {
-                int64_t depth = 0;
-                for (size_t i : cut_set) {
-                    depth += get<1>(candidates[i]);
-                }
-                return make_pair(depth, cut_set.size());
-            };
-            unordered_set<size_t> put_back_set(put_back.begin(), put_back.end());
-            vector<size_t> final_cuts = cuts;
-            for (size_t i : swept_cuts) {
-                if (!put_back_set.count(i)) {
-                    final_cuts.push_back(i);
-                }
-            }
-            if (cost(swept_cuts) < cost(final_cuts)) {
-                for (size_t i : cuts) {
-                    deletion_edges.erase(get<2>(candidates[i]));
-                    edge_blacklist.erase(get<2>(candidates[i]));
-                }
-                for (size_t i : put_back) {
-                    deletion_edges.insert(get<2>(candidates[i]));
-                    edge_blacklist.insert(get<2>(candidates[i]));
-                }
-                if (verbose) {
-                    cerr << "[vg clip]: Undoing " << put_back.size() << " put back and " << cuts.size()
-                         << " later deletion edges on " << graph->get_path_name(ref_path)
-                         << ", since the cuts from before putting any back break fewer paths" << endl;
+        vector<path_handle_t> fragments;
+        if (chop_path(graph, paths[p].handle, {}, edge_set, min_fragment_len, nullptr, false, &fragments)) {
+            ++split;
+            pieces += fragments.size();
+            destroyed.push_back(paths[p].handle);
+            paths[p].alive = false;
+            path_index.erase(as_integer(paths[p].handle));
+            path_joins[p].clear();
+            for (path_handle_t fragment : fragments) {
+                size_t f = add_path(fragment, paths[p].kind, paths[p].hap);
+                if (paths[f].kind == JoinPathKind::other) {
+                    dirty.push_back(f);
                 }
             }
         }
     }
+    graph->destroy_paths(destroyed);
+    DeletableHandleGraph* del_graph = dynamic_cast<DeletableHandleGraph*>(graph);
+    for (const JoinEdge& edge : edges) {
+        // a path can walk an edge the graph doesn't have (vg validate says so): the path is split all the same
+        handle_t from = graph->get_handle(nid_t(edge.from >> 1), edge.from & 1);
+        handle_t to = graph->get_handle(nid_t(edge.to >> 1), edge.to & 1);
+        if (graph->has_edge(from, to)) {
+            del_graph->destroy_edge(from, to);
+        }
+    }
+}
 
-    // just for logging
-    unordered_map<string, size_t> clip_counts;
-
+void LongJoinClipper::run() {
+    if (opts.min_span <= 0 || opts.min_span >= JOIN_STRIDE / 2) {
+        logging::error("vg clip") << "-D must be positive and below 2^39" << endl;
+    }
+    span = opts.span < 0 ? opts.min_span : opts.span;
+    gap_span = opts.gap_span < 0 ? opts.min_span : opts.gap_span;
+    if ((span > 0 && span < opts.min_span) || (gap_span > 0 && gap_span < opts.min_span)) {
+        logging::error("vg clip") << "--span and --gap-span must be 0 or at least the -D value: no shorter join is "
+                                  << "found" << endl;
+    }
+    if (span == 0 && gap_span == 0) {
+        logging::error("vg clip") << "--span 0 turns the support rule off, and the gap rule is off without "
+                                  << "--gap-span N: nothing would be cut" << endl;
+    }
+    if (opts.min_place_haps < 1) {
+        logging::error("vg clip") << "--min-place-haps must be at least 1" << endl;
+    }
+    if (graph->get_node_count() == 0) {
+        return;
+    }
+    clock_t cpu_start = clock();
+    auto wall_start = chrono::steady_clock::now();
+    auto elapsed = [&]() {
+        return to_string((int64_t)chrono::duration<double>(chrono::steady_clock::now() - wall_start).count()) + " s";
+    };
+    index_nodes();
+    index_paths();
+    index_reference();
+    if (contigs.empty()) {
+        logging::warn("vg clip") << "no reference path with steps matches -P, so -D finds no joins" << endl;
+        return;
+    }
+    if (!opts.protect_prefixes.empty() && protected_paths == 0) {
+        logging::warn("vg clip") << "no path other than the -P references matches --protect-prefix, so it "
+                                 << "protects nothing" << endl;
+    }
     if (verbose) {
-        cerr << "[vg-clip]: Clipping " << deletion_edges.size() << " edges" << endl;
-    }
-
-    // delete the edges
-    delete_nodes_and_chop_paths(graph, {}, deletion_edges, min_fragment_len, verbose ? &clip_counts : nullptr);
-
-    if (verbose) {
-        for (const auto& kv : clip_counts) {
-            cerr << "[vg-clip]: Creating " << kv.second << " fragments from path " << kv.first << endl;
+        size_t counts[4] = {0, 0, 0, 0};
+        for (const JoinPath& path : paths) {
+            ++counts[(int)path.kind];
         }
-        clip_counts.clear();
+        cerr << "[vg-clip]: " << graph->get_node_count() << " nodes (ids " << min_id << ".." << min_id + node_count - 1
+             << "), " << n_info.size() << " with N; " << contigs.size() << " reference contigs on " << counts[0]
+             << " paths; " << counts[1] << " other paths of " << hap_names.size() << " haplotypes; " << counts[2]
+             << " minigraph and " << counts[3] << " gref paths; " << elapsed() << endl;
+        if (protected_paths > 0) {
+            cerr << "[vg-clip]: " << protected_paths << " paths are protected: never split, and their joins never "
+                 << "chosen" << endl;
+        }
     }
+    unique_ptr<ofstream> table;
+    if (!opts.table_path.empty()) {
+        table = make_unique<ofstream>(opts.table_path);
+        if (!*table) {
+            logging::error("vg clip") << "cannot write " << opts.table_path << endl;
+        }
+        write_header(*table);
+    }
+    // the paths whose joins have to be found: all of them, then the pieces of split paths and the paths that
+    // visit a node whose places may have changed
+    vector<size_t> dirty;
+    for (size_t p = 0; p < paths.size(); ++p) {
+        if (paths[p].kind == JoinPathKind::other) {
+            dirty.push_back(p);
+        }
+    }
+    vector<uint8_t> changed;
+    bool first = true;
+    size_t total_edges = 0, total_split = 0, total_pieces = 0;
+    for (int64_t round = 1; ; ++round) {
+        if (opts.project) {
+            compute_places(dirty, first ? nullptr : &changed);
+        }
+        path_joins.resize(paths.size());
+#pragma omp parallel for schedule(dynamic, 1)
+        for (size_t i = 0; i < dirty.size(); ++i) {
+            find_joins(dirty[i], path_joins[dirty[i]]);
+        }
+        vector<size_t> order;
+        for (size_t p = 0; p < paths.size(); ++p) {
+            if (paths[p].alive && !path_joins[p].empty()) {
+                order.push_back(p);
+            }
+        }
+        sort(order.begin(), order.end(), [&](size_t a, size_t b) { return path_order(a, b); });
+        vector<LongJoin*> rows;
+        for (size_t p : order) {
+            for (LongJoin& j : path_joins[p]) {
+                rows.push_back(&j);
+            }
+        }
+        compute_support(rows);
+        compute_exposure(rows);
+        compute_edge_use(rows);
+        vector<JoinChoice> choices = select(rows);
+        if (table) {
+            write_rows(*table, round, rows, choices);
+        }
+        vector<JoinEdge> edges;
+        size_t chosen = 0, refused = 0, skipped = 0, alt = 0, on_protected = 0, refused_protected = 0;
+        size_t reasons[3] = {0, 0, 0};
+        for (size_t r = 0; r < rows.size(); ++r) {
+            string status = choices[r].status;
+            if (status == "chosen") {
+                ++chosen;
+                string reason = choices[r].reason;
+                ++reasons[reason == "gap" ? 0 : (reason == "support" ? 1 : 2)];
+                alt += choices[r].alt;
+                const LongJoin& j = *rows[r];
+                int64_t k = (choices[r].alt ? j.alt_step : j.cut_step) - j.step_a;
+                edges.push_back(join_edge(j.steps[k - 1], j.steps[k]));
+            } else if (status == "refused_ref_edge") {
+                ++refused;
+            } else if (status == "protected_path") {
+                ++on_protected;
+            } else if (status == "refused_protected_edge") {
+                ++refused_protected;
+            } else if (status != ".") {
+                ++skipped;
+            }
+        }
+        sort(edges.begin(), edges.end());
+        edges.erase(unique(edges.begin(), edges.end()), edges.end());
+        if (verbose) {
+            size_t with_n = 0, cross = 0, projected = 0;
+            for (LongJoin* j : rows) {
+                with_n += j->n_run > 0;
+                cross += j->ctg_a != j->ctg_b;
+                projected += j->proj_a || j->proj_b;
+            }
+            cerr << "[vg-clip]: round " << round << ": " << rows.size() << " joins on " << order.size()
+                 << " paths (found again on " << dirty.size() << "); " << with_n << " with N near the junction, "
+                 << cross << " between contigs, " << projected << " with a projected end; chosen " << chosen
+                 << " (gap " << reasons[0] << ", support " << reasons[1] << ", both " << reasons[2] << "; " << alt
+                 << " at the alternative edge), refused (reference edge) " << refused << ", ";
+            if (protected_paths > 0) {
+                cerr << "on a protected path " << on_protected << ", refused (protected edge) " << refused_protected
+                     << ", ";
+            }
+            cerr << "skipped (collateral or -d) " << skipped << "; " << edges.size() << " distinct edges; " << elapsed()
+                 << endl;
+        }
+        if (edges.empty()) {
+            break;
+        }
+        if (round > opts.max_rounds) {
+            logging::warn("vg clip") << "stopping after " << opts.max_rounds << " rounds of cuts, with " << chosen
+                 << " joins still chosen" << endl;
+            break;
+        }
+        dirty.clear();
+        size_t split = 0, pieces = 0;
+        cut(edges, dirty, changed, split, pieces);
+        total_edges += edges.size();
+        total_split += split;
+        total_pieces += pieces;
+        if (opts.project) {
+            // and the paths visiting a node whose local visits changed, as its place may have
+            vector<size_t> changed_nodes;
+            for (size_t u = 0; u < node_count; ++u) {
+                if (changed[u]) {
+                    changed_nodes.push_back(u);
+                }
+            }
+            vector<vector<size_t>> found(get_thread_count());
+#pragma omp parallel for schedule(dynamic, 64)
+            for (size_t i = 0; i < changed_nodes.size(); ++i) {
+                graph->for_each_step_on_handle(graph->get_handle(changed_nodes[i] + min_id), [&](const step_handle_t& step) {
+                        size_t p = path_index.at(as_integer(graph->get_path_handle_of_step(step)));
+                        if (paths[p].kind == JoinPathKind::other) {
+                            found[omp_get_thread_num()].push_back(p);
+                        }
+                    });
+            }
+            for (auto& f : found) {
+                dirty.insert(dirty.end(), f.begin(), f.end());
+            }
+            sort(dirty.begin(), dirty.end());
+            dirty.erase(unique(dirty.begin(), dirty.end()), dirty.end());
+            if (verbose) {
+                cerr << "[vg-clip]: round " << round << ": cut " << edges.size() << " edges, splitting " << split
+                     << " paths into " << pieces << " pieces; " << changed_nodes.size()
+                     << " nodes whose visits changed; " << elapsed() << endl;
+            }
+        } else if (verbose) {
+            cerr << "[vg-clip]: round " << round << ": cut " << edges.size() << " edges, splitting " << split
+                 << " paths into " << pieces << " pieces; " << elapsed() << endl;
+        }
+        first = false;
+    }
+    if (verbose) {
+        cerr << "[vg-clip]: cut " << total_edges << " edges in all, splitting " << total_split << " paths into "
+             << total_pieces << " pieces; " << elapsed() << ", "
+             << (double)(clock() - cpu_start) / CLOCKS_PER_SEC << " s CPU" << endl;
+    }
+}
+
+}
+
+void clip_long_joins(MutablePathMutableHandleGraph* graph, const LongJoinOptions& options,
+                     const vector<string>& ref_prefixes, int64_t min_fragment_len, bool verbose) {
+    LongJoinClipper clipper(graph, options, ref_prefixes, min_fragment_len, verbose);
+    clipper.run();
 }
 
 void clip_stubs_generic(MutablePathMutableHandleGraph* graph,
