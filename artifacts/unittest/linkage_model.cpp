@@ -2188,6 +2188,41 @@ TEST_CASE("A run-length site is two alleles one homopolymer length apart", "[lin
     REQUIRE(LinkageModel::run_length_site(alts, 8, 1));
 }
 
+TEST_CASE("An SV site's candidate alleles differ in length by 50 bp or more", "[linkage_model]") {
+    REQUIRE_FALSE(LinkageModel::sv_site({1, 50}));
+    REQUIRE(LinkageModel::sv_site({1, 51}));
+    REQUIRE(LinkageModel::sv_site({30, 2, 80}));
+    REQUIRE_FALSE(LinkageModel::sv_site({120}));
+    REQUIRE_FALSE(LinkageModel::sv_site({}));
+    REQUIRE(LinkageModel::sv_site({0, 50}));
+}
+
+TEST_CASE("An SV site takes sv_prior, even where it is also a run-length site", "[linkage_model]") {
+    LinkageModel::Params params;
+    params.hp_prior = 20.0;
+    params.hp_prior_run = 11;
+    params.sv_prior = 4.0;
+    // Two candidates one homopolymer copy apart and a third 60 bp longer: both an SV site and a
+    // run-length site.
+    const vector<string> alleles = {"C" + string(12, 'A') + "T", "C" + string(13, 'A') + "T",
+                                    "C" + string(12, 'A') + "T" + string(60, 'G')};
+    REQUIRE(LinkageModel::run_length_site(alleles, params.hp_prior_run));
+    const vector<size_t> lengths = {alleles[0].size(), alleles[1].size(), alleles[2].size()};
+    REQUIRE(LinkageModel::sv_site(lengths));
+    auto spell = [&]() { return alleles; };
+    REQUIRE(LinkageModel::site_freq_prior(params, lengths, spell) == 4.0);
+    // Without sv_prior, the same site takes hp_prior; with neither, the model's own exponent.
+    params.sv_prior = 0.0;
+    REQUIRE(LinkageModel::site_freq_prior(params, lengths, spell) == 20.0);
+    params.hp_prior = 0.0;
+    REQUIRE(LinkageModel::site_freq_prior(params, lengths, spell) == -1.0);
+    // A short run-length difference is not an SV site and keeps hp_prior.
+    params.hp_prior = 20.0;
+    params.sv_prior = 4.0;
+    const vector<string> short_alleles = {"C" + string(12, 'A') + "T", "C" + string(13, 'A') + "T"};
+    REQUIRE(LinkageModel::site_freq_prior(params, {14, 15}, [&]() { return short_alleles; }) == 20.0);
+}
+
 TEST_CASE("A site's own exponent replaces freq_prior in its decode, and only there", "[linkage_model]") {
     // Reads mildly prefer 0/1; three of four panel haplotypes carry allele 0. A strong enough
     // exponent at site 1 lets the panel's 0/0 win there, and must leave site 2 untouched.

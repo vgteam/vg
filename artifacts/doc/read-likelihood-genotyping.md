@@ -1641,7 +1641,7 @@ lines describe them.
 `--preset hifi` to values suited to PacBio HiFi reads, and `--preset illumina` to values suited to
 Illumina short reads; `vg call --help` lists which, and each option's default. The `hifi` values
 are the `ont` ones with `--insertion-nats -1.8`, `--hp-prior 0` and `--linkage-weight 1`. The
-`illumina` value is `--linkage-prior 2`. An option given explicitly overrides the preset. Where an
+`illumina` values are `--linkage-prior 2` and `--sv-prior 4`. An option given explicitly overrides the preset. Where an
 option has a `--no-` form, the two set the same thing and the one given last wins, so a `--no-` form
 also turns off a setting that a preset turned on.
 
@@ -1667,7 +1667,7 @@ The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `-
 | [Alleles built from the reads](#alleles-built-from-the-reads---read-consensus) | `--read-consensus`, `--consensus-min-gain` |
 | [Alleles assembled from the reads](#alleles-assembled-from-the-reads---assemble-alleles) | `--assemble-alleles` |
 | [Marked stretches](#marked-stretches---marks-out) | `--marks-out` |
-| [Linkage](read-likelihood-linkage-model.md) | `--linkage-weight`, `--linkage-scale`, `--linkage-prior`, `--linkage-mutation`, `--linkage-haps`, `--hp-prior`, `--hp-prior-run` |
+| [Linkage](read-likelihood-linkage-model.md) | `--linkage-weight`, `--linkage-scale`, `--linkage-prior`, `--linkage-mutation`, `--linkage-haps`, `--hp-prior`, `--hp-prior-run`, `--sv-prior` |
 | [Nested sites](#nested-sites) | `--nested`, `--no-nested`, `--group-candidates`, `--no-group-candidates`, `--atomize-blocks`, `--no-atomize-blocks`, `--no-off-ref-nesting` |
 | [Ploidy](#ploidy) | `--ploidy`, `--ploidy-regex`, `--ploidy-bed`, `--ploidy-preset` |
 | [Phasing](#phasing) | `--phased`, `--no-phased`, `--read-phasing`, `--no-read-phasing`, `--phase-min-q`, `--phase-coherence`, `--phase-coh-rounds`, `--phase-break`, `--phase-relink`, `--phase-hang`, `--phase-prior`, `--phase-cap` |
@@ -1697,6 +1697,7 @@ holds it.
 | `ReadConsensusOptions::run_max_junction` | `artifacts/read_consensus_step.hpp` | for a [run](#runs-of-neighbouring-snarls): the most bases in a junction, and between two seeds that follow each other |
 | `max_yens_traversals` | `src/subcommand/call_main.cpp` | the most candidate alleles support enumeration keeps |
 | the difference limit in `LinkageModel::run_length_site` | `artifacts/linkage_model.cpp` | the largest homopolymer length difference to which `--hp-prior` applies |
+| `LinkageModel::SV_PRIOR_MIN_SPREAD` | `artifacts/linkage_model.hpp` | the smallest difference in length, 50 bp, between a site's longest and shortest candidate alleles at which `--sv-prior` applies |
 | the `int16_t` of `EntryTable::hap_arena` and `allele_arena`, and the `uint16_t` of `trav_arena` | `artifacts/linkage_model.hpp` | the most compact or VCF alleles (32,767) and candidate traversals (65,535) a site may have in the linkage model; past either the run stops (`narrow_field_error`) |
 | the `min_length` argument of `set_depth_quality` | `artifacts/read_likelihood_caller.hpp` | the change in allele length at which `--depth-quality` applies |
 | the minimum counted reads in `read_phase_flips` | `artifacts/read_phasing.cpp` | the reads a site needs before low coherence can remove it from the phase chain |

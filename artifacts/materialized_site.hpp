@@ -136,6 +136,9 @@ struct CandidateAlleles {
 
     /// Get the sequence allele `allele` spells.
     string sequence(const HandleGraph& graph, size_t allele) const;
+
+    /// Get the length of the sequence allele `allele` spells, without spelling it.
+    size_t length(const HandleGraph& graph, size_t allele) const;
 };
 
 /**

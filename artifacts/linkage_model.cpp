@@ -2094,6 +2094,25 @@ static bool homopolymer_run_change(const string& a, const string& b, size_t min_
     return end - start >= min_run || start == 0 || end == a.size();
 }
 
+bool LinkageModel::sv_site(const vector<size_t>& lengths) {
+    if (lengths.empty()) {
+        return false;
+    }
+    const auto [shortest, longest] = std::minmax_element(lengths.begin(), lengths.end());
+    return *longest - *shortest >= SV_PRIOR_MIN_SPREAD;
+}
+
+double LinkageModel::site_freq_prior(const Params& params, const vector<size_t>& lengths,
+                                     const std::function<vector<string>()>& spell, size_t ref) {
+    if (params.sv_prior > 0.0 && sv_site(lengths)) {
+        return params.sv_prior;
+    }
+    if (params.hp_prior > 0.0 && run_length_site(spell(), params.hp_prior_run, ref)) {
+        return params.hp_prior;
+    }
+    return -1.0;
+}
+
 bool LinkageModel::run_length_site(const vector<string>& alleles, size_t min_run, size_t ref) {
     for (size_t x = 0; x < alleles.size(); ++x) {
         for (size_t y = 0; y < alleles.size(); ++y) {

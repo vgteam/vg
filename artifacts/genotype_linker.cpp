@@ -1,4 +1,3 @@
-#include <algorithm>
 #include <chrono>
 #include <functional>
 
@@ -96,25 +95,23 @@ double GenotypeLinker::freq_prior(const CandidateAlleles& candidates) const {
     if (params.hp_prior <= 0.0 && params.sv_prior <= 0.0) {
         return -1.0;
     }
-    vector<string> alleles;
-    alleles.reserve(candidates.walks.size());
-    for (size_t a = 0; a < candidates.walks.size(); ++a) {
-        alleles.push_back(candidates.sequence(*reader.graph, a));
-    }
-    if (params.sv_prior > 0.0 && !alleles.empty()) {
-        auto shortest_longest = std::minmax_element(
-            alleles.begin(), alleles.end(),
-            [](const string& a, const string& b) { return a.size() < b.size(); });
-        if (shortest_longest.second->size() - shortest_longest.first->size()
-            >= SV_PRIOR_MIN_SPREAD) {
-            return params.sv_prior;
+    vector<size_t> lengths;
+    if (params.sv_prior > 0.0) {
+        lengths.reserve(candidates.walks.size());
+        for (size_t a = 0; a < candidates.walks.size(); ++a) {
+            lengths.push_back(candidates.length(*reader.graph, a));
         }
     }
-    if (params.hp_prior <= 0.0) {
-        return -1.0;
-    }
+    auto spell = [&]() {
+        vector<string> alleles;
+        alleles.reserve(candidates.walks.size());
+        for (size_t a = 0; a < candidates.walks.size(); ++a) {
+            alleles.push_back(candidates.sequence(*reader.graph, a));
+        }
+        return alleles;
+    };
     const size_t ref = candidates.ref_allele >= 0 ? (size_t)candidates.ref_allele : (size_t)-1;
-    return LinkageModel::run_length_site(alleles, params.hp_prior_run, ref) ? params.hp_prior : -1.0;
+    return LinkageModel::site_freq_prior(params, lengths, spell, ref);
 }
 
 void GenotypeLinker::resync(StagedSiteTable& sites) const {

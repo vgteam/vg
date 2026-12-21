@@ -54,8 +54,8 @@ algorithm gives the phase. This model differs from PanGenie's as follows.
   [Transitions](#transitions)).
 - **Allele-frequency prior.** In both models, a genotype that many pairs of panel haplotypes carry
   is implied by many states, and so collects more posterior probability. PanGenie keeps this prior
-  as the states imply it. This model raises it to a power, `--linkage-prior` (or `--hp-prior` at
-  long homopolymers), which can strengthen or weaken it (see
+  as the states imply it. This model raises it to a power, `--linkage-prior` (or `--sv-prior` at
+  SV sites, or `--hp-prior` at long homopolymers), which can strengthen or weaken it (see
   [Allele-frequency prior](#allele-frequency-prior)).
 - **Windows.** PanGenie runs forward–backward along each chromosome as a whole. This model decodes
   a long linkage chain in overlapping windows of a fixed number of sites (see
@@ -91,7 +91,7 @@ algorithm gives the phase. This model differs from PanGenie's as follows.
 | $\rho_{\min}$ | the floor on the bracketed term of $\rho(d)$ |
 | $D$ | the distance at which $1 - e^{-d/D}$ reaches $1 - 1/e$, `--linkage-scale` |
 | $\omega$ | the linkage weight, `--linkage-weight` |
-| $F$ | the exponent on the allele-frequency prior, `--linkage-prior`, or, when not 0, `--hp-prior` at a homopolymer site |
+| $F$ | the exponent on the allele-frequency prior, `--linkage-prior`, or, when not 0, `--sv-prior` at an SV site or `--hp-prior` at a homopolymer site |
 | $c_G$ | the number of states whose two haplotypes carry the alleles of genotype $G$ |
 | $n_a$ | the number of panel haplotypes that carry allele $a$ |
 
@@ -234,6 +234,14 @@ by at most a fixed number of copies of its base (see
 the longer of the two alleles it has at least `--hp-prior-run` bases, or it reaches an end of the
 allele's sequence between its boundary nodes. A run that reaches an end can continue into a
 boundary node, so its full length is unknown, and it counts as long.
+
+## SV sites
+
+`--sv-prior`, when not 0, replaces $F$ at **SV sites**. At an SV site, the longest and the
+shortest of the site's candidate alleles differ in length by 50 bp or more (see
+[Fixed constants](read-likelihood-genotyping.md#fixed-constants)). The candidate alleles are all
+the alleles proposed for the site, not only those the model decodes. At a site that is both an SV
+site and a homopolymer site, `--sv-prior` replaces $F$. `--preset illumina` sets `--sv-prior` to 4.
 
 ## Forward–backward windows
 

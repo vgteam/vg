@@ -490,7 +490,7 @@ void help_call(char** argv) {
          << "      --sv-prior F          exponent used instead of --linkage-prior, and of" << endl
          << "                            --hp-prior, where the longest and shortest" << endl
          << "                            candidate alleles differ in length by "
-         << multipass::SV_PRIOR_MIN_SPREAD << " bp or" << endl
+         << LinkageModel::SV_PRIOR_MIN_SPREAD << " bp or" << endl
          << "                            more; 0 disables it [0]" << endl
          << "      --no-phased           write unphased genotypes, without FORMAT/PS" << endl
          << "      --phased              write phased genotypes, failing if the linkage" << endl
