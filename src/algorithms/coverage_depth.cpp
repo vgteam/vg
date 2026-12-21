@@ -289,36 +289,75 @@ pair<double, double> sample_mapping_depth(const HandleGraph& graph, const string
     return combine_and_average_node_coverages(graph, node_coverages, min_coverage);
 }
 
-void path_depths(const PathHandleGraph& graph, const string& path_name, size_t min_coverage, bool count_cycles, ostream& out_stream) {
+NodePathCoverage::NodePathCoverage(const PathHandleGraph& graph, bool count_visits) {
+    if (graph.get_node_count() == 0) {
+        return;
+    }
+    min_id = graph.min_node_id();
+    size_t id_range = graph.max_node_id() - min_id + 1;
+    // Index counts by ID - min_id if that takes at most four slots per node, plus 2^20: a slot
+    // costs 8 bytes here, and an entry in a hash map several times that. Clipping leaves gaps in
+    // the IDs.
+    if (id_range <= 4 * graph.get_node_count() + (1 << 20)) {
+        counts.resize(id_range, 0);
+    } else {
+        graph.for_each_handle([&](const handle_t& handle) {
+            sparse_slots.emplace(graph.get_id(handle), sparse_slots.size());
+        });
+        counts.resize(sparse_slots.size(), 0);
+    }
+
+    // Walk each path start to end, reading steps in the order they are stored. The paths are
+    // grouped by name with any subrange stripped, and each group adds at most one to a node's count.
+    unordered_map<string, size_t> name_to_group;
+    vector<vector<path_handle_t>> groups;
+    graph.for_each_path_of_sense(coverage_senses, [&](const path_handle_t& path_handle) {
+        auto inserted = name_to_group.emplace(Paths::strip_subrange(graph.get_path_name(path_handle)), groups.size());
+        if (inserted.second) {
+            groups.emplace_back();
+        }
+        groups[inserted.first->second].push_back(path_handle);
+    });
+
+    // The last group counted on each node, by slot. Groups are numbered from 1, so 0 means none.
+    vector<uint32_t> last_group(count_visits ? 0 : counts.size(), 0);
+    for (size_t i = 0; i < groups.size(); ++i) {
+        uint32_t group = i + 1;
+        for (const path_handle_t& path_handle : groups[i]) {
+            graph.for_each_step_in_path(path_handle, [&](const step_handle_t& step_handle) {
+                size_t s = slot(graph.get_id(graph.get_handle_of_step(step_handle)));
+                if (count_visits) {
+                    ++counts[s];
+                } else if (last_group[s] != group) {
+                    last_group[s] = group;
+                    ++counts[s];
+                }
+            });
+        }
+    }
+}
+
+size_t NodePathCoverage::slot(nid_t node_id) const {
+    return sparse_slots.empty() ? node_id - min_id : sparse_slots.at(node_id);
+}
+
+size_t NodePathCoverage::coverage_of(nid_t node_id) const {
+    return counts.at(slot(node_id));
+}
+
+void path_depths(const PathHandleGraph& graph, const NodePathCoverage& node_coverage, const string& path_name,
+                 size_t min_coverage, ostream& out_stream) {
     assert(graph.has_path(path_name));
 
     path_handle_t path_handle = graph.get_path_handle(path_name);
-    // big speedup
-    unordered_map<path_handle_t, string> path_to_name;
 
     subrange_t subrange;
     string base_name = Paths::strip_subrange(path_name, &subrange);
     size_t offset = subrange == PathMetadata::NO_SUBRANGE ? 1 : 1 + subrange.first;
 
     graph.for_each_step_in_path(path_handle, [&](step_handle_t step_handle) {
-            unordered_set<string> path_set;
-            size_t step_count = 0;
             handle_t handle = graph.get_handle_of_step(step_handle);
-            graph.for_each_step_of_sense(handle, coverage_senses, [&](step_handle_t step_handle_2) {
-                    if (count_cycles) {
-                        ++step_count;
-                    } else {
-                        path_handle_t step_path_handle = graph.get_path_handle_of_step(step_handle_2);
-                        auto it = path_to_name.find(step_path_handle);
-                        if (it == path_to_name.end()) {
-                            string step_path_name = graph.get_path_name(step_path_handle);
-                            // disregard subpath tags when counting
-                            it = path_to_name.insert(make_pair(step_path_handle, Paths::strip_subrange(step_path_name))).first;
-                        }
-                        path_set.insert(it->second);
-                    }
-                });
-            size_t coverage = (count_cycles ? step_count : path_set.size()) - 1;
+            size_t coverage = node_coverage.coverage_of(graph.get_id(handle)) - 1;
             size_t node_len = graph.get_length(handle);
             if (coverage >= min_coverage) {
                 for (size_t i = 0; i < node_len; ++i) {
@@ -331,40 +370,20 @@ void path_depths(const PathHandleGraph& graph, const string& path_name, size_t m
         });
 }
 
-pair<double, double> path_depth_of_bin(const PathHandleGraph& graph,
-                                       step_handle_t start_step, step_handle_t end_plus_one_step,
-                                       size_t min_coverage, bool count_cycles) {
+pair<double, double> path_depth_of_bin(const PathHandleGraph& graph, const NodePathCoverage& node_coverage,
+                                       step_handle_t start_step, step_handle_t end_plus_one_step, size_t min_coverage) {
 
     // compute the mean and variance of our base coverage across the bin
     size_t bin_length = 0;
     double mean = 0.0;
     double M2 = 0.0;
 
-    // big speedup
-    unordered_map<path_handle_t, string> path_to_name;
-
     for (step_handle_t cur_step = start_step; cur_step != end_plus_one_step; cur_step = graph.get_next_step(cur_step)) {
         handle_t cur_handle = graph.get_handle_of_step(cur_step);
         nid_t cur_id = graph.get_id(cur_handle);
         size_t cur_len = graph.get_length(cur_handle);
 
-        unordered_set<string> path_set;
-        size_t step_count = 0;
-        graph.for_each_step_of_sense(cur_handle, coverage_senses, [&](step_handle_t step_handle) {
-                if (count_cycles) {
-                    ++step_count;
-                } else {
-                        path_handle_t step_path_handle = graph.get_path_handle_of_step(step_handle);
-                        auto it = path_to_name.find(step_path_handle);
-                        if (it == path_to_name.end()) {
-                            string step_path_name = graph.get_path_name(step_path_handle);
-                            // disregard subpath tags when counting
-                            it = path_to_name.insert(make_pair(step_path_handle, Paths::strip_subrange(step_path_name))).first;
-                        }
-                        path_set.insert(it->second);
-                }
-            });
-        size_t coverage = (count_cycles ? step_count : path_set.size()) - 1;        
+        size_t coverage = node_coverage.coverage_of(cur_id) - 1;
 
         if (coverage >= min_coverage) {
             // todo: iteration here copied from packer implementation, not necessary
@@ -377,10 +396,10 @@ pair<double, double> path_depth_of_bin(const PathHandleGraph& graph,
 }
 
 vector<tuple<size_t, size_t, double, double>> binned_path_depth(const PathHandleGraph& graph,
+                                                                const NodePathCoverage& node_coverage,
                                                                 const string& path_name,
                                                                 size_t bin_size,
-                                                                size_t min_coverage,
-                                                                bool count_cycles) {
+                                                                size_t min_coverage) {
 
     path_handle_t path_handle = graph.get_path_handle(path_name);
     
@@ -408,7 +427,7 @@ vector<tuple<size_t, size_t, double, double>> binned_path_depth(const PathHandle
         step_handle_t bin_end_step = i < bins.size() - 1 ? bins[i+1].second : end_step;
         size_t bin_start = bins[i].first;
         size_t bin_end = i < bins.size() - 1 ? bins[i+1].first : offset;
-        pair<double, double> coverage = path_depth_of_bin(graph, bin_start_step, bin_end_step, min_coverage, count_cycles);
+        pair<double, double> coverage = path_depth_of_bin(graph, node_coverage, bin_start_step, bin_end_step, min_coverage);
         binned_depths[i] = make_tuple(bin_start, bin_end, coverage.first, coverage.second);
     }
 
