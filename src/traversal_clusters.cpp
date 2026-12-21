@@ -331,13 +331,271 @@ vector<vector<int>> assign_child_snarls_to_traversals(const PathHandleGraph* gra
     return trav_to_child_snarls;
 }
 
+/**
+ * Return true if two different walks through a snarl may have the same non-empty allele, ignoring
+ * case.
+ *
+ * A walk starts at start_handle and follows edges. It stops at its first visit to end_handle, and
+ * after start_handle it visits no node with an edge to the outer side of start_handle or of
+ * end_handle. A walk's allele is the sequence of the handles it visits between start_handle and
+ * end_handle.
+ *
+ * @return false only if no two different walks have the same non-empty allele. When the search
+ * cannot decide, it returns true.
+ */
+static bool snarl_walks_may_share_alleles(const HandleGraph& graph, const handle_t& start_handle,
+                                          const handle_t& end_handle) {
+    // The nodes with an edge to the outer side of start_handle or of end_handle. A walk may visit
+    // them only as end_handle. PathTraversalFinder::find_path_traversals() uses the same rule, and
+    // the two must agree.
+    unordered_set<nid_t> block_nodes;
+    graph.follow_edges(start_handle, true, [&](const handle_t& prev) {
+        block_nodes.insert(graph.get_id(prev));
+    });
+    graph.follow_edges(end_handle, false, [&](const handle_t& next) {
+        block_nodes.insert(graph.get_id(next));
+    });
+
+    struct HandleInfo {
+        // the handles a walk can visit next
+        vector<handle_t> next;
+        size_t length = 0;
+        // the uppercase sequence, once a comparison needs it
+        string sequence;
+        bool have_sequence = false;
+    };
+    unordered_map<handle_t, HandleInfo> handle_info;
+    auto get_info = [&](const handle_t& handle) -> HandleInfo& {
+        auto found = handle_info.find(handle);
+        if (found != handle_info.end()) {
+            return found->second;
+        }
+        HandleInfo& info = handle_info[handle];
+        info.length = graph.get_length(handle);
+        if (handle != end_handle) {
+            graph.follow_edges(handle, false, [&](const handle_t& next) {
+                if (next == end_handle || !block_nodes.count(graph.get_id(next))) {
+                    info.next.push_back(next);
+                }
+            });
+        }
+        return info;
+    };
+    auto upper_sequence = [&](const handle_t& handle) -> const string& {
+        HandleInfo& info = get_info(handle);
+        if (!info.have_sequence) {
+            info.sequence = toUppercase(graph.get_sequence(handle));
+            info.have_sequence = true;
+        }
+        return info.sequence;
+    };
+
+    // We search pairs of walks that have spelled the same bases so far. Each step moves the walk
+    // behind to its next handle, or moves both walks when lag is 0. In a State, behind and ahead
+    // are the last handles the two walks visited, and lag is how many more bases the walk ahead has
+    // spelled. Those bases are the last lag bases of ahead, so a snarl with cycles still has
+    // finitely many states. diverged says whether the walks have visited different handles yet.
+    struct State {
+        handle_t behind;
+        handle_t ahead;
+        size_t lag;
+        bool diverged;
+        bool operator==(const State& other) const {
+            return behind == other.behind && ahead == other.ahead && lag == other.lag &&
+                diverged == other.diverged;
+        }
+    };
+    struct StateHash {
+        size_t operator()(const State& state) const {
+            size_t h = std::hash<handle_t>()(state.behind);
+            hash_combine(h, state.ahead);
+            hash_combine(h, 2 * state.lag + state.diverged);
+            return h;
+        }
+    };
+    // Many pairs of walks match, as in a tandem repeat. The search gives up when it has more than
+    // base_max_states states, plus max_states_per_handle for each handle it has seen, so that its
+    // cost stays linear in the handles it has seen.
+    const size_t base_max_states = 1024;
+    const size_t max_states_per_handle = 4;
+    unordered_set<State, StateHash> seen;
+    vector<State> stack;
+    // Add a state to the search, unless it was seen before. Return false if the search has to stop
+    // without proving the alleles unique: two different walks rejoin, or there are too many states.
+    auto visit = [&](State state) -> bool {
+        if (state.lag == 0) {
+            if (state.diverged && state.behind == state.ahead) {
+                // Two different walks have spelled the same bases and visit the same handle. Any
+                // walk from this handle to end_handle completes both with the same allele.
+                return false;
+            }
+            if (as_integer(state.ahead) < as_integer(state.behind)) {
+                // With lag 0 the two walks are interchangeable, so we store them in one order.
+                std::swap(state.behind, state.ahead);
+            }
+        }
+        if (seen.insert(state).second) {
+            stack.push_back(state);
+        }
+        return seen.size() <= base_max_states + max_states_per_handle * handle_info.size();
+    };
+    visit(State{start_handle, start_handle, 0, false});
+
+    while (!stack.empty()) {
+        State state = stack.back();
+        stack.pop_back();
+        if (state.lag > 0) {
+            // The walk behind moves, to spell the bases the walk ahead has spelled beyond it.
+            const string& ahead_sequence = upper_sequence(state.ahead);
+            size_t pending = ahead_sequence.size() - state.lag;
+            for (const handle_t& next : get_info(state.behind).next) {
+                if (next == end_handle) {
+                    // This walk ends with fewer bases than the walk ahead, so their alleles differ.
+                    continue;
+                }
+                const string& sequence = upper_sequence(next);
+                if (sequence.empty()) {
+                    // Give up at an empty node. Returning true is always safe, and it keeps the
+                    // search simple.
+                    return true;
+                }
+                if (sequence.size() <= state.lag) {
+                    if (ahead_sequence.compare(pending, sequence.size(), sequence) == 0 &&
+                        !visit(State{next, state.ahead, state.lag - sequence.size(), true})) {
+                        return true;
+                    }
+                } else if (sequence.compare(0, state.lag, ahead_sequence, pending, state.lag) == 0 &&
+                           !visit(State{state.ahead, next, sequence.size() - state.lag, true})) {
+                    return true;
+                }
+            }
+        } else {
+            // Both walks have spelled the same bases, so both move.
+            const vector<handle_t>& next_behind = get_info(state.behind).next;
+            const vector<handle_t>& next_ahead = get_info(state.ahead).next;
+            for (size_t i = 0; i < next_behind.size(); ++i) {
+                // Walks that have not diverged visit the same handle, so we try each pair of moves
+                // in one order only.
+                for (size_t j = state.diverged ? 0 : i; j < next_ahead.size(); ++j) {
+                    const handle_t& a = next_behind[i];
+                    const handle_t& b = next_ahead[j];
+                    if (a == end_handle || b == end_handle) {
+                        if (a == b && state.diverged) {
+                            // two different walks have the same allele
+                            return true;
+                        }
+                        if (a != b && get_info(a == end_handle ? b : a).length == 0) {
+                            // The walk that has not ended is on an empty node, so it can still end
+                            // with the same allele.
+                            return true;
+                        }
+                        continue;
+                    }
+                    if (a == b) {
+                        if (!visit(State{a, a, 0, state.diverged})) {
+                            return true;
+                        }
+                        continue;
+                    }
+                    const string& sequence_a = upper_sequence(a);
+                    const string& sequence_b = upper_sequence(b);
+                    if (sequence_a.empty() || sequence_b.empty()) {
+                        return true;
+                    }
+                    if (sequence_a.size() <= sequence_b.size()) {
+                        if (sequence_b.compare(0, sequence_a.size(), sequence_a) == 0 &&
+                            !visit(State{a, b, sequence_b.size() - sequence_a.size(), true})) {
+                            return true;
+                        }
+                    } else if (sequence_a.compare(0, sequence_b.size(), sequence_b) == 0 &&
+                               !visit(State{b, a, sequence_a.size() - sequence_b.size(), true})) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+/**
+ * Return true if two different traversals may spell the same non-empty allele, ignoring case.
+ * Traversals are different if their sequences of handles differ.
+ *
+ * If this returns false, merge_equivalent_traversals_in_snarl() has nothing to merge among the
+ * traversals.
+ */
+static bool traversals_may_share_alleles(const HandleGraph& graph, const vector<Traversal>& traversals) {
+    // We compare a polynomial hash of each allele, modulo 2^64. The hash of a concatenation
+    // follows from the hashes and lengths of its parts. So we hash each handle's sequence once, and
+    // equal alleles get equal hashes however nodes divide them. Two different alleles with the same
+    // hash only make us return true.
+    const uint64_t base = 0x100000001b3ULL;
+    struct SequenceHash {
+        // the hash of the handle's uppercase sequence
+        uint64_t hash;
+        // base to the power of the sequence's length
+        uint64_t power;
+        size_t length;
+    };
+    unordered_map<handle_t, SequenceHash> handle_hashes;
+    // The indexes of the traversals with each allele hash. Empty alleles are left out, since they
+    // are never merged.
+    unordered_map<uint64_t, vector<size_t>> traversals_by_hash;
+    for (size_t i = 0; i < traversals.size(); ++i) {
+        const Traversal& traversal = traversals[i];
+        uint64_t allele_hash = 0;
+        size_t allele_length = 0;
+        for (size_t j = 1; j + 1 < traversal.size(); ++j) {
+            auto found = handle_hashes.find(traversal[j]);
+            if (found == handle_hashes.end()) {
+                SequenceHash handle_hash{0, 1, 0};
+                for (char c : toUppercase(graph.get_sequence(traversal[j]))) {
+                    handle_hash.hash = handle_hash.hash * base + (unsigned char)c;
+                    handle_hash.power *= base;
+                    ++handle_hash.length;
+                }
+                found = handle_hashes.emplace(traversal[j], handle_hash).first;
+            }
+            allele_hash = allele_hash * found->second.power + found->second.hash;
+            allele_length += found->second.length;
+        }
+        if (allele_length > 0) {
+            traversals_by_hash[allele_hash].push_back(i);
+        }
+    }
+    for (const auto& hash_and_traversals : traversals_by_hash) {
+        const vector<size_t>& same_hash = hash_and_traversals.second;
+        for (size_t k = 1; k < same_hash.size(); ++k) {
+            if (traversals[same_hash[k]] != traversals[same_hash[0]]) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static void merge_equivalent_traversals_in_snarl(MutablePathHandleGraph* graph, const unordered_set<path_handle_t>& selected_paths,
                                                  PathTraversalFinder& path_trav_finder, 
                                                  const handle_t& start_handle, const handle_t& end_handle ) {
+    // A path follows edges, so each traversal with a non-empty allele that PathTraversalFinder
+    // reports is a walk as snarl_walks_may_share_alleles() defines it. Searching the walks costs
+    // nothing per path, unlike finding the path traversals.
+    // TODO: nothing checks that paths follow edges; a path over a missing edge breaks this.
+    if (!snarl_walks_may_share_alleles(*graph, start_handle, end_handle)) {
+        // no two different traversals can share an allele, so there is nothing to merge
+        return;
+    }
+
     // find the path traversals through the snarl
     vector<Traversal> path_travs;
     vector<PathInterval> path_intervals;
     std::tie(path_travs, path_intervals) = path_trav_finder.find_path_traversals(start_handle, end_handle);
+    // Hashing the alleles costs less than building them as strings, as the code below does.
+    if (!traversals_may_share_alleles(*graph, path_travs)) {
+        // no two different traversals share an allele, so there is nothing to merge
+        return;
+    }
     vector<string> trav_names(path_travs.size());
     vector<path_handle_t> trav_paths(path_travs.size());
     vector<bool> trav_reversed(path_travs.size());
