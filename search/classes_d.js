@@ -15,13 +15,14 @@ var searchData=
   ['node_8236',['Node',['../structvg_1_1algorithms_1_1Node.html',1,'vg::algorithms::Node'],['../structvg_1_1Node.html',1,'vg::Node']]],
   ['node_5fcode_5ft_8237',['node_code_t',['../structvg_1_1ZipCode_1_1node__code__t.html',1,'vg::ZipCode']]],
   ['nodedirectory_8238',['NodeDirectory',['../classvg_1_1SnarlManagerDecomposition_1_1NodeDirectory.html',1,'vg::SnarlManagerDecomposition']]],
-  ['nodepileup_8239',['NodePileup',['../structvg_1_1NodePileup.html',1,'vg']]],
-  ['nodeside_8240',['NodeSide',['../classvg_1_1NodeSide.html',1,'vg']]],
-  ['nodestretch_8241',['NodeStretch',['../structvg_1_1HaplotypeDepth_1_1NodeStretch.html',1,'vg::HaplotypeDepth']]],
-  ['nodetraversal_8242',['NodeTraversal',['../classvg_1_1NodeTraversal.html',1,'vg']]],
-  ['normal_5fdistribution_8243',['normal_distribution',['../classvg_1_1normal__distribution.html',1,'vg']]],
-  ['nullalignmentemitter_8244',['NullAlignmentEmitter',['../classvg_1_1io_1_1NullAlignmentEmitter.html',1,'vg::io']]],
-  ['nullclusterer_8245',['NullClusterer',['../classvg_1_1NullClusterer.html',1,'vg']]],
-  ['nullmaskinggraph_8246',['NullMaskingGraph',['../classvg_1_1NullMaskingGraph.html',1,'vg']]],
-  ['number_5fbool_5fpacking_8247',['number_bool_packing',['../structhandlegraph_1_1number__bool__packing.html',1,'handlegraph']]]
+  ['nodepathcoverage_8239',['NodePathCoverage',['../classvg_1_1algorithms_1_1NodePathCoverage.html',1,'vg::algorithms']]],
+  ['nodepileup_8240',['NodePileup',['../structvg_1_1NodePileup.html',1,'vg']]],
+  ['nodeside_8241',['NodeSide',['../classvg_1_1NodeSide.html',1,'vg']]],
+  ['nodestretch_8242',['NodeStretch',['../structvg_1_1HaplotypeDepth_1_1NodeStretch.html',1,'vg::HaplotypeDepth']]],
+  ['nodetraversal_8243',['NodeTraversal',['../classvg_1_1NodeTraversal.html',1,'vg']]],
+  ['normal_5fdistribution_8244',['normal_distribution',['../classvg_1_1normal__distribution.html',1,'vg']]],
+  ['nullalignmentemitter_8245',['NullAlignmentEmitter',['../classvg_1_1io_1_1NullAlignmentEmitter.html',1,'vg::io']]],
+  ['nullclusterer_8246',['NullClusterer',['../classvg_1_1NullClusterer.html',1,'vg']]],
+  ['nullmaskinggraph_8247',['NullMaskingGraph',['../classvg_1_1NullMaskingGraph.html',1,'vg']]],
+  ['number_5fbool_5fpacking_8248',['number_bool_packing',['../structhandlegraph_1_1number__bool__packing.html',1,'handlegraph']]]
 ];

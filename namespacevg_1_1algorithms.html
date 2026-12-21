@@ -94,6 +94,8 @@ Classes</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1algorithms_1_1AffixCollapseStats.html">AffixCollapseStats</a></td></tr>
 <tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">What <a class="el" href="namespacevg_1_1algorithms.html#a95690e3147318eb0c14a35f04b816f7d">collapse_affixes()</a> did.  <a href="structvg_1_1algorithms_1_1AffixCollapseStats.html#details">More...</a><br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1algorithms_1_1NodePathCoverage.html">NodePathCoverage</a></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1algorithms_1_1GFAIDMapInfo.html">GFAIDMapInfo</a></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1algorithms_1_1GFAParser.html">GFAParser</a></td></tr>
@@ -225,13 +227,13 @@ Functions</h2></td></tr>
 <tr class="separator:a4152fa019243d9fd4c41c73fafce2241"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a16bd0de261a829b2d81ec48eed9d6482"><td class="memItemLeft" align="right" valign="top">pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a16bd0de261a829b2d81ec48eed9d6482">sample_mapping_depth</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;graph, const string &amp;input_filename, size_t max_nodes, size_t random_seed, size_t min_coverage, size_t min_mapq, const string &amp;format)</td></tr>
 <tr class="separator:a16bd0de261a829b2d81ec48eed9d6482"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a85250c33b7d32346be371ab7e4404471"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a85250c33b7d32346be371ab7e4404471">path_depths</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> &amp;graph, const string &amp;path_name, size_t min_coverage, bool count_cycles, ostream &amp;out_stream)</td></tr>
-<tr class="separator:a85250c33b7d32346be371ab7e4404471"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a8c66507d55ed6e10e9d77e1281d4bcfc"><td class="memItemLeft" align="right" valign="top">pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a8c66507d55ed6e10e9d77e1281d4bcfc">path_depth_of_bin</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> &amp;graph, <a class="el" href="structhandlegraph_1_1step__handle__t.html">step_handle_t</a> start_step, <a class="el" href="structhandlegraph_1_1step__handle__t.html">step_handle_t</a> end_plus_one_step, size_t min_coverage, bool count_cycles)</td></tr>
-<tr class="memdesc:a8c66507d55ed6e10e9d77e1281d4bcfc"><td class="mdescLeft">&#160;</td><td class="mdescRight">like packed_depth_of_bin (above), but use paths (as in path_depths) for measuring coverage  <a href="namespacevg_1_1algorithms.html#a8c66507d55ed6e10e9d77e1281d4bcfc">More...</a><br /></td></tr>
-<tr class="separator:a8c66507d55ed6e10e9d77e1281d4bcfc"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a1d48562b230a318ee15820aa508867fc"><td class="memItemLeft" align="right" valign="top">vector&lt; tuple&lt; size_t, size_t, double, double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a1d48562b230a318ee15820aa508867fc">binned_path_depth</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> &amp;graph, const string &amp;path_name, size_t bin_size, size_t min_coverage, bool count_cycles)</td></tr>
-<tr class="separator:a1d48562b230a318ee15820aa508867fc"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aada3e0721750ed87986ed6495bffcfec"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#aada3e0721750ed87986ed6495bffcfec">path_depths</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> &amp;graph, const <a class="el" href="classvg_1_1algorithms_1_1NodePathCoverage.html">NodePathCoverage</a> &amp;node_coverage, const string &amp;path_name, size_t min_coverage, ostream &amp;out_stream)</td></tr>
+<tr class="separator:aada3e0721750ed87986ed6495bffcfec"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9673f0e28668a652890b9d6f3088f8e6"><td class="memItemLeft" align="right" valign="top">pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a9673f0e28668a652890b9d6f3088f8e6">path_depth_of_bin</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> &amp;graph, const <a class="el" href="classvg_1_1algorithms_1_1NodePathCoverage.html">NodePathCoverage</a> &amp;node_coverage, <a class="el" href="structhandlegraph_1_1step__handle__t.html">step_handle_t</a> start_step, <a class="el" href="structhandlegraph_1_1step__handle__t.html">step_handle_t</a> end_plus_one_step, size_t min_coverage)</td></tr>
+<tr class="memdesc:a9673f0e28668a652890b9d6f3088f8e6"><td class="mdescLeft">&#160;</td><td class="mdescRight">like packed_depth_of_bin (above), but use paths (as in path_depths) for measuring coverage  <a href="namespacevg_1_1algorithms.html#a9673f0e28668a652890b9d6f3088f8e6">More...</a><br /></td></tr>
+<tr class="separator:a9673f0e28668a652890b9d6f3088f8e6"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a48d3ba13cb696c37e5c356c54fcf7d29"><td class="memItemLeft" align="right" valign="top">vector&lt; tuple&lt; size_t, size_t, double, double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a48d3ba13cb696c37e5c356c54fcf7d29">binned_path_depth</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> &amp;graph, const <a class="el" href="classvg_1_1algorithms_1_1NodePathCoverage.html">NodePathCoverage</a> &amp;node_coverage, const string &amp;path_name, size_t bin_size, size_t min_coverage)</td></tr>
+<tr class="separator:a48d3ba13cb696c37e5c356c54fcf7d29"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a2a2ca7e29cbf4769c5f6432499a45e23"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#a2a2ca7e29cbf4769c5f6432499a45e23">dfs</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;graph, const function&lt; void(const <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &amp;)&gt; &amp;handle_begin_fn, const function&lt; void(const <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &amp;)&gt; &amp;handle_end_fn, const function&lt; bool(void)&gt; &amp;break_fn, const function&lt; void(const <a class="el" href="namespacevg.html#a3de8fe5f38b1730a36af4ad9c4258963">edge_t</a> &amp;)&gt; &amp;edge_fn, const function&lt; void(const <a class="el" href="namespacevg.html#a3de8fe5f38b1730a36af4ad9c4258963">edge_t</a> &amp;)&gt; &amp;tree_fn, const function&lt; void(const <a class="el" href="namespacevg.html#a3de8fe5f38b1730a36af4ad9c4258963">edge_t</a> &amp;)&gt; &amp;edge_curr_fn, const function&lt; void(const <a class="el" href="namespacevg.html#a3de8fe5f38b1730a36af4ad9c4258963">edge_t</a> &amp;)&gt; &amp;edge_cross_fn, const vector&lt; <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &gt; &amp;sources, const unordered_set&lt; <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &gt; &amp;sinks)</td></tr>
 <tr class="separator:a2a2ca7e29cbf4769c5f6432499a45e23"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ade95900b3f3715ae3ecf9b3aee79961f"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg_1_1algorithms.html#ade95900b3f3715ae3ecf9b3aee79961f">dfs</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> &amp;graph, const function&lt; void(const <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &amp;)&gt; &amp;handle_begin_fn, const function&lt; void(const <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &amp;)&gt; &amp;handle_end_fn, const vector&lt; <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &gt; &amp;sources, const unordered_set&lt; <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &gt; &amp;sinks)</td></tr>
@@ -1244,8 +1246,8 @@ Variables</h2></td></tr>
 
 </div>
 </div>
-<a id="a1d48562b230a318ee15820aa508867fc"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a1d48562b230a318ee15820aa508867fc">&#9670;&nbsp;</a></span>binned_path_depth()</h2>
+<a id="a48d3ba13cb696c37e5c356c54fcf7d29"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a48d3ba13cb696c37e5c356c54fcf7d29">&#9670;&nbsp;</a></span>binned_path_depth()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -1255,6 +1257,12 @@ Variables</h2></td></tr>
           <td>(</td>
           <td class="paramtype">const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> &amp;&#160;</td>
           <td class="paramname"><em>graph</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const <a class="el" href="classvg_1_1algorithms_1_1NodePathCoverage.html">NodePathCoverage</a> &amp;&#160;</td>
+          <td class="paramname"><em>node_coverage</em>, </td>
         </tr>
         <tr>
           <td class="paramkey"></td>
@@ -1272,13 +1280,7 @@ Variables</h2></td></tr>
           <td class="paramkey"></td>
           <td></td>
           <td class="paramtype">size_t&#160;</td>
-          <td class="paramname"><em>min_coverage</em>, </td>
-        </tr>
-        <tr>
-          <td class="paramkey"></td>
-          <td></td>
-          <td class="paramtype">bool&#160;</td>
-          <td class="paramname"><em>count_cycles</em>&#160;</td>
+          <td class="paramname"><em>min_coverage</em>&#160;</td>
         </tr>
         <tr>
           <td></td>
@@ -4556,8 +4558,8 @@ template&lt;typename Collection &gt; </div>
 
 </div>
 </div>
-<a id="a8c66507d55ed6e10e9d77e1281d4bcfc"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a8c66507d55ed6e10e9d77e1281d4bcfc">&#9670;&nbsp;</a></span>path_depth_of_bin()</h2>
+<a id="a9673f0e28668a652890b9d6f3088f8e6"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a9673f0e28668a652890b9d6f3088f8e6">&#9670;&nbsp;</a></span>path_depth_of_bin()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -4567,6 +4569,12 @@ template&lt;typename Collection &gt; </div>
           <td>(</td>
           <td class="paramtype">const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> &amp;&#160;</td>
           <td class="paramname"><em>graph</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const <a class="el" href="classvg_1_1algorithms_1_1NodePathCoverage.html">NodePathCoverage</a> &amp;&#160;</td>
+          <td class="paramname"><em>node_coverage</em>, </td>
         </tr>
         <tr>
           <td class="paramkey"></td>
@@ -4584,13 +4592,7 @@ template&lt;typename Collection &gt; </div>
           <td class="paramkey"></td>
           <td></td>
           <td class="paramtype">size_t&#160;</td>
-          <td class="paramname"><em>min_coverage</em>, </td>
-        </tr>
-        <tr>
-          <td class="paramkey"></td>
-          <td></td>
-          <td class="paramtype">bool&#160;</td>
-          <td class="paramname"><em>count_cycles</em>&#160;</td>
+          <td class="paramname"><em>min_coverage</em>&#160;</td>
         </tr>
         <tr>
           <td></td>
@@ -4604,8 +4606,8 @@ template&lt;typename Collection &gt; </div>
 
 </div>
 </div>
-<a id="a85250c33b7d32346be371ab7e4404471"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a85250c33b7d32346be371ab7e4404471">&#9670;&nbsp;</a></span>path_depths()</h2>
+<a id="aada3e0721750ed87986ed6495bffcfec"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aada3e0721750ed87986ed6495bffcfec">&#9670;&nbsp;</a></span>path_depths()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -4615,6 +4617,12 @@ template&lt;typename Collection &gt; </div>
           <td>(</td>
           <td class="paramtype">const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> &amp;&#160;</td>
           <td class="paramname"><em>graph</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const <a class="el" href="classvg_1_1algorithms_1_1NodePathCoverage.html">NodePathCoverage</a> &amp;&#160;</td>
+          <td class="paramname"><em>node_coverage</em>, </td>
         </tr>
         <tr>
           <td class="paramkey"></td>
@@ -4631,12 +4639,6 @@ template&lt;typename Collection &gt; </div>
         <tr>
           <td class="paramkey"></td>
           <td></td>
-          <td class="paramtype">bool&#160;</td>
-          <td class="paramname"><em>count_cycles</em>, </td>
-        </tr>
-        <tr>
-          <td class="paramkey"></td>
-          <td></td>
           <td class="paramtype">ostream &amp;&#160;</td>
           <td class="paramname"><em>out_stream</em>&#160;</td>
         </tr>
@@ -4647,7 +4649,7 @@ template&lt;typename Collection &gt; </div>
         </tr>
       </table>
 </div><div class="memdoc">
-<p>print path-name offset base-coverage for every base on a path (just like samtools depth) ignoring things below min_coverage. offsets are 1-based in output stream coverage here is the number of steps from (unique) other paths </p>
+<p>print path-name offset base-coverage for every base on a path (just like samtools depth) ignoring things below min_coverage. offsets are 1-based in output stream The coverage of a base is node_coverage's count for its node, minus one for this step. node_coverage must be built from graph. </p>
 
 </div>
 </div>
