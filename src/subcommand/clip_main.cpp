@@ -28,6 +28,9 @@ void help_clip(char** argv) {
          << "depth clipping options: " << endl
          << "  -d, --depth N              clip out nodes and edges with path depth below N" << endl
          << "                             use snarl selection/BED options to target regions" << endl
+         << "                             with -D instead: don't cut an edge N or more paths" << endl
+         << "                             use (if that rules out the alternative edge but" << endl
+         << "                             not the rule's, cut at the rule's)" << endl
          << "stub clipping options:" << endl
          << "  -s, --stubs                clip out all stubs, i.e. nodes with degree-0 sides" << endl
          << "                             that aren't on reference" << endl
@@ -90,8 +93,8 @@ void help_clip(char** argv) {
          << "      --gap-flank N          look for Ns from N bp before to N bp after the" << endl
          << "                             sequence between the anchors [5000]" << endl
          << "      --span-only            cut every join, whatever its support, exposure" << endl
-         << "                             or collateral: --max-support 0 --min-exposure 0" << endl
-         << "                             --max-collateral -1, except those given" << endl
+         << "                             or collateral (--max-support 0 --min-exposure 0" << endl
+         << "                             and --max-collateral -1, unless those are given)" << endl
          << "      --rule-edge            cut at the rule's edge (into the first N between" << endl
          << "                             the anchors, else into anchor b), not at the" << endl
          << "                             edge between the anchors fewest other paths use" << endl
@@ -104,9 +107,6 @@ void help_clip(char** argv) {
          << "                             path -P selects stays a reference" << endl
          << "      --join-table FILE      write every round's joins and choices to FILE" << endl
          << "  -c, --context N            ignored (accepted for the -D before joins)" << endl
-         << "  -d, --depth N              with -D: don't cut an edge N or more paths use" << endl
-         << "                             (if that rules out the alternative edge but not" << endl
-         << "                             the rule's, cut at the rule's)" << endl
          << "general options: " << endl
          << "  -P, --path-prefix STR      do not clip out alleles on paths beginning with STR" << endl
          << "                             (specify such references with -P or -b; may repeat)" << endl
