@@ -727,6 +727,8 @@ Classes</h2></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1count__back__inserter.html">count_back_inserter</a></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1TraversalInterior.html">TraversalInterior</a></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structvg_1_1ParentGenotypeInfo.html">ParentGenotypeInfo</a></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classvg_1_1SiteTraversalFinder.html">SiteTraversalFinder</a></td></tr>
@@ -2823,8 +2825,13 @@ Functions</h2></td></tr>
 <tr class="separator:a52292dfd3869a811170f7c5c0d9da564"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:af914ed677d2e73c82f2ea08d594f83c1"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#af914ed677d2e73c82f2ea08d594f83c1">weighted_traversal_similarity</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> *graph, const multiset&lt; <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &gt; &amp;target, const multiset&lt; <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &gt; &amp;query, int64_t site_length)</td></tr>
 <tr class="separator:af914ed677d2e73c82f2ea08d594f83c1"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aaa05224d1b8daa421ebfb9320fc1d2d1"><td class="memItemLeft" align="right" valign="top">vector&lt; int &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#aaa05224d1b8daa421ebfb9320fc1d2d1">get_traversal_order</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> *graph, const vector&lt; <a class="el" href="namespacevg.html#a4ea210eff71c5a1039378130f98de166">Traversal</a> &gt; &amp;traversals, const vector&lt; string &gt; &amp;trav_path_names, const vector&lt; int &gt; &amp;ref_travs, int64_t ref_trav_idx, const vector&lt; bool &gt; &amp;use_traversal)</td></tr>
-<tr class="separator:aaa05224d1b8daa421ebfb9320fc1d2d1"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aae06a5720bec013d36ab4de527bd32ae"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structvg_1_1TraversalInterior.html">TraversalInterior</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#aae06a5720bec013d36ab4de527bd32ae">sort_traversal_interior</a> (const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> *graph, const <a class="el" href="namespacevg.html#a4ea210eff71c5a1039378130f98de166">Traversal</a> &amp;trav)</td></tr>
+<tr class="memdesc:aae06a5720bec013d36ab4de527bd32ae"><td class="mdescLeft">&#160;</td><td class="mdescRight">Return the interior of a traversal of at least two handles.  <a href="namespacevg.html#aae06a5720bec013d36ab4de527bd32ae">More...</a><br /></td></tr>
+<tr class="separator:aae06a5720bec013d36ab4de527bd32ae"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aee05f4f6495cd10c8c10c6618b6c575b"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#aee05f4f6495cd10c8c10c6618b6c575b">weighted_traversal_similarity</a> (const <a class="el" href="structvg_1_1TraversalInterior.html">TraversalInterior</a> &amp;target, const <a class="el" href="structvg_1_1TraversalInterior.html">TraversalInterior</a> &amp;query, int64_t site_length)</td></tr>
+<tr class="separator:aee05f4f6495cd10c8c10c6618b6c575b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a1e2b8a6afad6c8966c83e5b03fe890ff"><td class="memItemLeft" align="right" valign="top">vector&lt; int &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a1e2b8a6afad6c8966c83e5b03fe890ff">get_traversal_order</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> *graph, const vector&lt; <a class="el" href="namespacevg.html#a4ea210eff71c5a1039378130f98de166">Traversal</a> &gt; &amp;traversals, const vector&lt; string &gt; &amp;trav_path_names, const vector&lt; int &gt; &amp;ref_travs, int64_t ref_trav_idx, const vector&lt; bool &gt; &amp;use_traversal, const vector&lt; string &gt; &amp;trav_sample_names)</td></tr>
+<tr class="separator:a1e2b8a6afad6c8966c83e5b03fe890ff"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:af5d3cbf202f7037fe7944b446fbea1f0"><td class="memItemLeft" align="right" valign="top">vector&lt; vector&lt; int &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#af5d3cbf202f7037fe7944b446fbea1f0">cluster_traversals</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> *graph, const vector&lt; <a class="el" href="namespacevg.html#a4ea210eff71c5a1039378130f98de166">Traversal</a> &gt; &amp;traversals, const vector&lt; int &gt; &amp;traversal_order, const vector&lt; pair&lt; <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a>, <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &gt;&gt; &amp;child_snarls, double min_jaccard, vector&lt; pair&lt; double, int64_t &gt;&gt; &amp;out_info, vector&lt; int &gt; &amp;out_child_snarl_to_trav, const <a class="el" href="namespacevg.html#a4ea210eff71c5a1039378130f98de166">Traversal</a> *site_ref_trav)</td></tr>
 <tr class="separator:af5d3cbf202f7037fe7944b446fbea1f0"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a1ac7d2a0833215a0628a25c8195a70ab"><td class="memItemLeft" align="right" valign="top">vector&lt; vector&lt; int &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacevg.html#a1ac7d2a0833215a0628a25c8195a70ab">assign_child_snarls_to_traversals</a> (const <a class="el" href="classhandlegraph_1_1PathHandleGraph.html">PathHandleGraph</a> *graph, const vector&lt; <a class="el" href="namespacevg.html#a4ea210eff71c5a1039378130f98de166">Traversal</a> &gt; &amp;traversals, const vector&lt; pair&lt; <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a>, <a class="el" href="structhandlegraph_1_1handle__t.html">handle_t</a> &gt;&gt; &amp;child_snarls)</td></tr>
@@ -14405,8 +14412,8 @@ template&lt;typename AnnotationType &gt; </div>
 
 </div>
 </div>
-<a id="aaa05224d1b8daa421ebfb9320fc1d2d1"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#aaa05224d1b8daa421ebfb9320fc1d2d1">&#9670;&nbsp;</a></span>get_traversal_order()</h2>
+<a id="a1e2b8a6afad6c8966c83e5b03fe890ff"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a1e2b8a6afad6c8966c83e5b03fe890ff">&#9670;&nbsp;</a></span>get_traversal_order()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -14445,7 +14452,13 @@ template&lt;typename AnnotationType &gt; </div>
           <td class="paramkey"></td>
           <td></td>
           <td class="paramtype">const vector&lt; bool &gt; &amp;&#160;</td>
-          <td class="paramname"><em>use_traversal</em>&#160;</td>
+          <td class="paramname"><em>use_traversal</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const vector&lt; string &gt; &amp;&#160;</td>
+          <td class="paramname"><em>trav_sample_names</em>&#160;</td>
         </tr>
         <tr>
           <td></td>
@@ -14454,7 +14467,7 @@ template&lt;typename AnnotationType &gt; </div>
         </tr>
       </table>
 </div><div class="memdoc">
-<p>sort the traversals, putting the reference first then using names traversals masked out by use_traversal will be filrtered out entirely (so the output vector may be smaller than the input...) </p>
+<p>sort the traversals, putting the reference first then using names traversals masked out by use_traversal will be filrtered out entirely (so the output vector may be smaller than the input...) trav_sample_names holds the sample name of each traversal's path, as <a class="el" href="classhandlegraph_1_1PathMetadata.html#acbc675d9d41c36eebb174b4871c42435">PathMetadata::parse_sample_name()</a> gives it. </p>
 
 </div>
 </div>
@@ -28101,6 +28114,36 @@ template&lt;class RandomIt , class Compare &gt; </div>
 
 </div>
 </div>
+<a id="aae06a5720bec013d36ab4de527bd32ae"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aae06a5720bec013d36ab4de527bd32ae">&#9670;&nbsp;</a></span>sort_traversal_interior()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname"><a class="el" href="structvg_1_1TraversalInterior.html">TraversalInterior</a> vg::sort_traversal_interior </td>
+          <td>(</td>
+          <td class="paramtype">const <a class="el" href="classhandlegraph_1_1HandleGraph.html">HandleGraph</a> *&#160;</td>
+          <td class="paramname"><em>graph</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const <a class="el" href="namespacevg.html#a4ea210eff71c5a1039378130f98de166">Traversal</a> &amp;&#160;</td>
+          <td class="paramname"><em>trav</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Return the interior of a traversal of at least two handles. </p>
+
+</div>
+</div>
 <a id="a731242c04cdcf7b40f97f0d36ff5c480"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a731242c04cdcf7b40f97f0d36ff5c480">&#9670;&nbsp;</a></span>spliced_cigar_against_path()</h2>
 
@@ -32352,7 +32395,7 @@ template&lt;typename T &gt; </div>
 </div>
 </div>
 <a id="af914ed677d2e73c82f2ea08d594f83c1"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#af914ed677d2e73c82f2ea08d594f83c1">&#9670;&nbsp;</a></span>weighted_traversal_similarity()</h2>
+<h2 class="memtitle"><span class="permalink"><a href="#af914ed677d2e73c82f2ea08d594f83c1">&#9670;&nbsp;</a></span>weighted_traversal_similarity() <span class="overload">[1/2]</span></h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -32390,7 +32433,43 @@ template&lt;typename T &gt; </div>
 </div><div class="memdoc">
 <p>Length-weighted similarity of two snarl alleles. For two alleles that both carry sequence this is the length-weighted Jaccard coefficient it has always been: |A n B| / |A u B| over multisets of interior handles.</p>
 <p>When one of them is a PURE DELETION &ndash; a traversal straight from snarl start to snarl end, so its interior is empty &ndash; Jaccard has nothing to work with: the intersection is 0 whatever the other allele is, so no threshold could ever merge two deletions. There, and only there, we measure against the site: sim(deletion, X) = 1 - |X| / max(|site|, |X|), the fraction of the site that BOTH alleles delete. A 59bp and a 60bp deletion of a 60bp site score 59/60; a deletion and the reference score 0. Restricting it to that case is the point &ndash; scaling EVERY pair by the site would make two unrelated alleles look similar merely because they sit in a big snarl.</p>
-<p><code>site_length</code> is the total length of the site's reference traversal interior; 0 means "unknown" and falls back to the plain pairwise coefficient for every input. It is a length rather than the traversal itself because it is invariant across a whole clustering pass, and re-summing it per comparison made every comparison against a pure deletion cost O(site) instead of O(allele). Symmetric; in [0,1] structurally rather than by clamping; exactly 1 iff the two multisets are equal, including two identical pure deletions. </p>
+<p><code>site_length</code> is the total length of the site's reference traversal interior; 0 means "unknown" and falls back to the plain pairwise coefficient for every input. It is a length rather than the traversal itself because it is invariant across a whole clustering pass, and re-summing it per comparison made every comparison against a pure deletion cost O(site) instead of O(allele). Symmetric; in [0,1] structurally rather than by clamping; exactly 1 iff the two multisets are equal, including two identical pure deletions.</p>
+<p><a class="el" href="namespacevg.html#af5d3cbf202f7037fe7944b446fbea1f0">cluster_traversals()</a> uses the faster form on <a class="el" href="structvg_1_1TraversalInterior.html">TraversalInterior</a>. This one is the definition the unit tests check the faster form against. </p>
+
+</div>
+</div>
+<a id="aee05f4f6495cd10c8c10c6618b6c575b"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aee05f4f6495cd10c8c10c6618b6c575b">&#9670;&nbsp;</a></span>weighted_traversal_similarity() <span class="overload">[2/2]</span></h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">double vg::weighted_traversal_similarity </td>
+          <td>(</td>
+          <td class="paramtype">const <a class="el" href="structvg_1_1TraversalInterior.html">TraversalInterior</a> &amp;&#160;</td>
+          <td class="paramname"><em>target</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const <a class="el" href="structvg_1_1TraversalInterior.html">TraversalInterior</a> &amp;&#160;</td>
+          <td class="paramname"><em>query</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">int64_t&#160;</td>
+          <td class="paramname"><em>site_length</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Return the length-weighted similarity of two traversal interiors, with a pure deletion measured against site_length. The result equals the multiset form's, bit for bit. It takes time linear in the two interiors and looks up no lengths. </p>
 
 </div>
 </div>

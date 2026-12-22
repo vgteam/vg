@@ -76,6 +76,8 @@ Functions</h2></td></tr>
 <tr class="separator:a2ae66a8ffc0bbea2444ff59fc0421033"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a96bc1e7d01552bb8397ffd2a8dbc0167"><td class="memItemLeft" align="right" valign="top">int&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacezstdutil.html#a96bc1e7d01552bb8397ffd2a8dbc0167">DecompressString</a> (const std::string &amp;src, std::string &amp;dst)</td></tr>
 <tr class="separator:a96bc1e7d01552bb8397ffd2a8dbc0167"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a4ad6141971a53f60298346fb254365d5"><td class="memItemLeft" align="right" valign="top">int&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacezstdutil.html#a4ad6141971a53f60298346fb254365d5">DecompressThroughDelimiter</a> (ZSTD_DCtx *context, const std::string &amp;src, std::string &amp;dst, char delimiter, size_t count, size_t chunk_size)</td></tr>
+<tr class="separator:a4ad6141971a53f60298346fb254365d5"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a64155ae3ce93620ea7868913f4c49ab3"><td class="memItemLeft" align="right" valign="top">int&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacezstdutil.html#a64155ae3ce93620ea7868913f4c49ab3">StreamCompressString</a> (const std::string &amp;src, std::string &amp;dst, int compressionlevel)</td></tr>
 <tr class="separator:a64155ae3ce93620ea7868913f4c49ab3"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a2b6cfe0b4f483fea633845a8d912e8dd"><td class="memItemLeft" align="right" valign="top">int&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacezstdutil.html#a2b6cfe0b4f483fea633845a8d912e8dd">StreamDecompressString</a> (const std::string &amp;src, std::string &amp;dst, int compressionlevel)</td></tr>
@@ -138,6 +140,58 @@ Variables</h2></td></tr>
           <td></td>
           <td class="paramtype">std::string &amp;&#160;</td>
           <td class="paramname"><em>dst</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+</div>
+</div>
+<a id="a4ad6141971a53f60298346fb254365d5"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a4ad6141971a53f60298346fb254365d5">&#9670;&nbsp;</a></span>DecompressThroughDelimiter()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">int zstdutil::DecompressThroughDelimiter </td>
+          <td>(</td>
+          <td class="paramtype">ZSTD_DCtx *&#160;</td>
+          <td class="paramname"><em>context</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const std::string &amp;&#160;</td>
+          <td class="paramname"><em>src</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::string &amp;&#160;</td>
+          <td class="paramname"><em>dst</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">char&#160;</td>
+          <td class="paramname"><em>delimiter</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">size_t&#160;</td>
+          <td class="paramname"><em>count</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">size_t&#160;</td>
+          <td class="paramname"><em>chunk_size</em>&#160;</td>
         </tr>
         <tr>
           <td></td>

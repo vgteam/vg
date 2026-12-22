@@ -1,6 +1,6 @@
 var searchData=
 [
-  ['qualadjaligner_8353',['QualAdjAligner',['../classvg_1_1QualAdjAligner.html',1,'vg']]],
-  ['qualadjalignmentscorer_8354',['QualAdjAlignmentScorer',['../classvg_1_1QualAdjAlignmentScorer.html',1,'vg']]],
-  ['qualadjxdropaligner_8355',['QualAdjXdropAligner',['../classvg_1_1QualAdjXdropAligner.html',1,'vg']]]
+  ['qualadjaligner_8363',['QualAdjAligner',['../classvg_1_1QualAdjAligner.html',1,'vg']]],
+  ['qualadjalignmentscorer_8364',['QualAdjAlignmentScorer',['../classvg_1_1QualAdjAlignmentScorer.html',1,'vg']]],
+  ['qualadjxdropaligner_8365',['QualAdjXdropAligner',['../classvg_1_1QualAdjXdropAligner.html',1,'vg']]]
 ];
