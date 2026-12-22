@@ -17,6 +17,7 @@
 #include "statistics.hpp"
 #include "algorithms/alignment_path_offsets.hpp"
 #include "algorithms/count_covered.hpp"
+#include "algorithms/dagify_single_stranded.hpp"
 #include "algorithms/intersect_path_offsets.hpp"
 #include "algorithms/extract_containing_graph.hpp"
 #include "algorithms/extract_connecting_graph.hpp"
@@ -1540,7 +1541,8 @@ void MinimizerMapper::do_chaining_on_trees(const Alignment& aln, const ZipCodeFo
                 zip_code_forest.trees[item_num],
                 graph_lookback_limit,
                 read_lookback_limit,
-                this->allow_seed_overlap
+                this->allow_seed_overlap,
+                this->max_chain_predecessors
             );
             // TODO: Should we just inherit these? Or set ones up as members?
             algorithms::ChainScoringScheme scoring_scheme {
@@ -3413,7 +3415,9 @@ void MinimizerMapper::with_dagified_local_graph(const pos_t& left_anchor, const 
     
     // Do the dagification from those input handles.
     // TODO: Note that this can add tips! We should come up with a dagification method that is guaranteed not to!
-    auto dagification_result = handlegraph::algorithms::dagify_from(&split_graph, bounding_handles, &dagified_graph, max_path_length);
+    // This builds exactly what handlegraph::algorithms::dagify_from() would,
+    // with less hashing, since a strand-split graph has no reversing edges.
+    auto dagification_result = algorithms::dagify_from_single_stranded(&split_graph, bounding_handles, &dagified_graph, max_path_length);
     auto& dagified_to_split = dagification_result.first;
     auto& anchor_handles = dagification_result.second;
     

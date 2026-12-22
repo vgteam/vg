@@ -174,7 +174,8 @@ namespace vg {
         
         /// Use DP to fill the band with alignment scores
         void fill_matrix(const HandleGraph& graph, int8_t* score_mat, int8_t* nt_table, int8_t gap_open,
-                         int8_t gap_extend, bool qual_adjusted, IntType min_inf);
+                         int8_t gap_extend, bool qual_adjusted, IntType min_inf,
+                         const int8_t* score_profile = nullptr);
         
         void init_traceback_indexes(const HandleGraph& graph, int64_t& i, int64_t& j);
         
@@ -215,6 +216,16 @@ namespace vg {
         IntType* insert_col;
         /// DP matrix
         IntType* insert_row;
+        
+        /// The matrices are stored column-major and keep only the rows
+        /// (diagonals) that fall inside the DP matrix in some column: rows
+        /// row_lo to row_lo + stride - 1.
+        int64_t row_lo = 0;
+        int64_t stride = 0;
+        /// Index in the matrices of rectangularized band row i and column j
+        inline int64_t cell(int64_t i, int64_t j) const {
+            return j * stride + (i - row_lo);
+        }
         
         /// Debugging function
         void print_matrix(const HandleGraph& graph, matrix_t which_mat);
