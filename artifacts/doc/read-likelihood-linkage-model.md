@@ -54,8 +54,8 @@ algorithm gives the phase. This model differs from PanGenie's as follows.
   [Transitions](#transitions)).
 - **Allele-frequency prior.** In both models, a genotype that many pairs of panel haplotypes carry
   is implied by many states, and so collects more posterior probability. PanGenie keeps this prior
-  as the states imply it. This model raises it to a power, `--linkage-prior` (or `--hp-prior` at
-  long homopolymers), which can strengthen or weaken it (see
+  as the states imply it. This model raises it to a power, `--linkage-prior` (or `--sv-prior` at
+  SV sites, or `--hp-prior` at long homopolymers), which can strengthen or weaken it (see
   [Allele-frequency prior](#allele-frequency-prior)).
 - **Windows.** PanGenie runs forward–backward along each chromosome as a whole. This model decodes
   a long linkage chain in overlapping windows of a fixed number of sites (see
@@ -91,7 +91,7 @@ algorithm gives the phase. This model differs from PanGenie's as follows.
 | $\rho_{\min}$ | the floor on the bracketed term of $\rho(d)$ |
 | $D$ | the distance at which $1 - e^{-d/D}$ reaches $1 - 1/e$, `--linkage-scale` |
 | $\omega$ | the linkage weight, `--linkage-weight` |
-| $F$ | the exponent on the allele-frequency prior, `--linkage-prior`, or, when not 0, `--hp-prior` at a homopolymer site |
+| $F$ | the exponent on the allele-frequency prior, `--linkage-prior`, or, when not 0, `--sv-prior` at an SV site or `--hp-prior` at a homopolymer site |
 | $c_G$ | the number of states whose two haplotypes carry the alleles of genotype $G$ |
 | $n_a$ | the number of panel haplotypes that carry allele $a$ |
 
@@ -235,6 +235,14 @@ the longer of the two alleles it has at least `--hp-prior-run` bases, or it reac
 allele's sequence between its boundary nodes. A run that reaches an end can continue into a
 boundary node, so its full length is unknown, and it counts as long.
 
+## SV sites
+
+`--sv-prior`, when not 0, replaces $F$ at **SV sites**. At an SV site, the longest and the
+shortest of the site's candidate alleles differ in length by 50 bp or more (see
+[Fixed constants](read-likelihood-genotyping.md#fixed-constants)). The candidate alleles are all
+the alleles proposed for the site, not only those the model decodes. At a site that is both an SV
+site and a homopolymer site, `--sv-prior` replaces $F$. `--preset illumina` sets `--sv-prior` to 4.
+
 ## Forward–backward windows
 
 vg runs the forward–backward algorithm over overlapping windows of a linkage chain. Each window
@@ -248,6 +256,28 @@ that the parent's Viterbi path chose at the parent site, or from a uniform distr
 parent was not phased (see [Linkage chains](#linkage-chains)). Every later window starts from a
 uniform distribution. A linkage chain at ploidy 2 that starts from its parent's panel haplotypes
 is decoded as one window, whatever its length.
+
+## Kept haplotypes
+
+At ploidy 2, with $k$ = `--linkage-haps` (40 by default) below the panel's $K$ haplotypes, each
+site keeps a subset of the panel, and its states are the ordered pairs of its kept haplotypes, so
+a site costs $O(K + k^2)$ rather than $O(K^2)$. With $k = 0$ or $k \geq K$ every haplotype is
+kept and the model is as described above. A site keeps the union of:
+
+- the $k$ haplotypes ranked highest, taken from the two strands in turn, by three single-strand
+  forward–backward passes over the window: each strand alone against the panel's allele
+  frequencies, then the second strand given that the first copies the first pass's most likely
+  haplotype, then the first strand given the second's posterior alleles;
+- the haplotype ranked highest among the carriers of each allele of a genotype whose
+  log-likelihood is within 6.9 of the site's best, at most 8 alleles, taken from the most likely
+  genotype down;
+- the haplotypes of the states a window starts or ends from, and of any pin.
+
+A site can therefore keep more than $k$ haplotypes.
+
+A transition keeps the form of [Transitions](#transitions) over the kept pairs of two consecutive
+sites, and drops the probability of moving to a haplotype the next site does not keep. A genotype's
+allele-frequency prior still counts the ordered pairs of the whole panel that spell it.
 
 ## Linkage chains
 

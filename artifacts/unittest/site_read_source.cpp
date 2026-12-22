@@ -27,6 +27,7 @@
 
 #include "../../src/unittest/catch.hpp"
 #include "../site_read_source.hpp"
+#include "../../src/annotation.hpp"
 
 namespace vg {
 namespace unittest {
@@ -595,5 +596,35 @@ TEST_CASE("Each thread's state stays put while other threads add theirs",
     }
 }
 
+
+TEST_CASE("Secondary records are only given to a fetch of secondaries", "[site_read_source][pool_links]") {
+    FakeWindowedSource source({}, 100);
+    source.add(read_on("r", {10}));
+    Alignment elsewhere = read_on("r", {12});
+    elsewhere.set_is_secondary(true);
+    source.add(elsewhere);
+    Alignment other = read_on("s", {10});
+    other.set_is_secondary(true);
+    source.add(other);
+    REQUIRE(names_for(source, {{10, 12}}) == vector<string>{"r"});
+    // Nor are they counted as reads the filter left out.
+    REQUIRE(source.fetch_stats().filtered == 0);
+    vector<string> secondaries;
+    source.for_each_secondary({{10, 12}}, [&secondaries](const Alignment& aln) {
+        secondaries.push_back(aln.name() + "@" + to_string(aln.path().mapping(0).position().node_id()));
+    });
+    std::ranges::sort(secondaries);
+    REQUIRE(secondaries == vector<string>{"r@12", "s@10"});
+    REQUIRE(names_for(source, {{10, 12}}) == vector<string>{"r"});
+}
+
+TEST_CASE("An in-memory source leaves out records marked secondary by their GAF tag", "[site_read_source][pool_links]") {
+    InMemorySiteReadSource source;
+    source.add(read_on("r", {10}));
+    Alignment marked = read_on("r", {12});
+    set_annotation(marked, "tp", string("S"));
+    source.add(marked);
+    REQUIRE(names_for(source, {{10, 12}}) == vector<string>{"r"});
+}
 }
 }

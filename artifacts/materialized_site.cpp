@@ -86,6 +86,19 @@ string CandidateAlleles::sequence(const HandleGraph& graph, size_t allele) const
     return allele_sequence(graph, walks[allele], &steps);
 }
 
+size_t CandidateAlleles::length(const HandleGraph& graph, size_t allele) const {
+    size_t total = 0;
+    for (const handle_t& handle : walks[allele]) {
+        total += graph.get_length(handle);
+    }
+    if (!spelled_by_walk(allele)) {
+        for (const AlleleEdit& change : edits[allele]) {
+            total = total + change.added.size() - change.removed;
+        }
+    }
+    return total;
+}
+
 bool MaterializedSite::bounds_inside_nodes(const HandleGraph& graph) const {
     return start_offset != graph.get_length(start) || end_offset != 0;
 }

@@ -13,6 +13,7 @@
 #include "../site_walker.hpp"
 #include "../../src/vg.hpp"
 #include "support/decomposition_pair.hpp"
+#include "support/nested_graph.hpp"
 #include "../../src/unittest/support/random_graph.hpp"
 #include "../../src/unittest/support/randomly_flipped_nodes.hpp"
 #include "../../src/unittest/support/randomness.hpp"
@@ -23,6 +24,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <unordered_set>
 
 namespace vg {
 namespace unittest {
@@ -311,6 +313,330 @@ TEST_CASE("placement_of_node gives each node's chain and sites on both implement
         REQUIRE(compared > 10);
         REQUIRE(nested > 0);
     }
+}
+
+/// Get the bounds of the site or chain `net`, read start to end as `decomposition` itself orients
+/// it.
+static pair<handle_t, handle_t> own_ends(const SnarlDecomposition& decomposition,
+                                         const HandleGraph& graph, const net_handle_t& net) {
+    return site_bounds(decomposition, graph,
+                       decomposition.starts_at(net) == SnarlDecomposition::END
+                           ? decomposition.flip(net)
+                           : net);
+}
+
+/// Describe how the caller reads every site of `decomposition`, by the site's key: its bounds as
+/// `oriented_ends` reads them, its chain as `chain_ends` reads it with the chain's key, and its
+/// child chains, the ways in to its child sites and the child sites, each in the order
+/// `site_children` gives them.
+static map<string, string> site_readings(const SnarlDecomposition& decomposition,
+                                         const HandleGraph& graph) {
+    map<string, string> out;
+    auto text = [&](const handle_t& start, const handle_t& end) {
+        return handle_text(graph, start) + "/" + handle_text(graph, end);
+    };
+    function<void(const net_handle_t&)> read = [&](const net_handle_t& site) {
+        const auto [start, end] = oriented_ends(decomposition, graph, site);
+        // Turned round, the site reads the same way.
+        REQUIRE(oriented_ends(decomposition, graph, decomposition.flip(site))
+                == make_pair(start, end));
+        const ChildChain chain = chain_of_site(decomposition, graph, site);
+        // The chain is read from its lower end node, and the site the way the chain is: turned
+        // round from the way the decomposition orients it where the chain is.
+        REQUIRE(graph.get_id(chain.start) <= graph.get_id(chain.end));
+        REQUIRE(boundary_ids(decomposition, graph, site)
+                == make_pair(min(graph.get_id(start), graph.get_id(end)),
+                             max(graph.get_id(start), graph.get_id(end))));
+        const pair<handle_t, handle_t> own = own_ends(decomposition, graph, site);
+        const pair<handle_t, handle_t> own_chain =
+            own_ends(decomposition, graph, decomposition.get_parent(site));
+        const bool chain_turned = make_pair(chain.start, chain.end) != own_chain;
+        REQUIRE(make_pair(start, end)
+                == (chain_turned ? make_pair(graph.flip(own.second), graph.flip(own.first)) : own));
+        string reading = text(start, end) + " in chain " + text(chain.start, chain.end) + " key "
+                         + to_string(chain_key_of(graph, chain)) + ", chains";
+        vector<net_handle_t> children;
+        const SiteChildren held = site_children(decomposition, graph, site, start, end, &children);
+        REQUIRE(held.known);
+        REQUIRE(!held.reversed);
+        for (const ChildChain& child_chain : held.chains) {
+            reading += " " + text(child_chain.start, child_chain.end);
+        }
+        reading += ", ways in";
+        for (const auto& entry : held.entries) {
+            reading += " " + to_string(entry.first.first) + (entry.first.second ? "-" : "+") + ">"
+                       + to_string(entry.second);
+        }
+        reading += ", sites";
+        for (const net_handle_t& child : children) {
+            const auto [child_start, child_end] = oriented_ends(decomposition, graph, child);
+            reading += " " + text(child_start, child_end);
+        }
+        out[bounds_key(graph, make_pair(start, end))] = reading;
+        for (const net_handle_t& child : children) {
+            read(child);
+        }
+    };
+    for (const net_handle_t& site : top_level_sites(decomposition)) {
+        read(site);
+    }
+    return out;
+}
+
+/// Describe the way `decomposition` itself orients each of its sites, by the site's key.
+static map<string, string> site_orientations(const SnarlDecomposition& decomposition,
+                                             const HandleGraph& graph) {
+    map<string, string> out;
+    function<void(const net_handle_t&)> read = [&](const net_handle_t& site) {
+        const pair<handle_t, handle_t> bounds = own_ends(decomposition, graph, site);
+        out[bounds_key(graph, bounds)] =
+            handle_text(graph, bounds.first) + "/" + handle_text(graph, bounds.second);
+        for (const net_handle_t& chain : child_chains(decomposition, site)) {
+            for (const net_handle_t& child : child_sites(decomposition, chain)) {
+                read(child);
+            }
+        }
+    };
+    for (const net_handle_t& site : top_level_sites(decomposition)) {
+        read(site);
+    }
+    return out;
+}
+
+TEST_CASE("A site and its children are read one way, whichever way a decomposition orients its "
+          "chains",
+          "[site_walker]") {
+
+    SECTION("Three nested snarls, with each chain turned round") {
+        NestedGraph nested;
+        const HandleGraph& graph = nested.graph;
+        IntegratedSnarlFinder base_finder(graph);
+        const vector<unordered_set<nid_t>> turns{
+            {}, {1, 8}, {2, 7}, {3, 5}, {1, 8, 2, 7}, {2, 7, 3, 5}, {1, 8, 2, 7, 3, 5}};
+        set<string> inner_orientations;
+        for (const unordered_set<nid_t>& turned : turns) {
+            SnarlDecompositionFuzzer finder(&graph, &base_finder, turned);
+            DecompositionPair pair(graph, finder);
+            for (const SnarlDecomposition* decomposition :
+                 {(const SnarlDecomposition*)&pair.adapter,
+                  (const SnarlDecomposition*)&pair.distance_index}) {
+                const map<string, string> readings = site_readings(*decomposition, graph);
+                REQUIRE(readings.size() == 3);
+                REQUIRE(readings.at("1+/8+")
+                        == "1+/8+ in chain 1+/8+ key 1, chains 2+/7+, ways in 2+>0 7->0, sites 2+/7+");
+                REQUIRE(readings.at("2+/7+")
+                        == "2+/7+ in chain 2+/7+ key 2, chains 3+/5+, ways in 3+>0 5->0, sites 3+/5+");
+                REQUIRE(readings.at("3+/5+")
+                        == "3+/5+ in chain 3+/5+ key 3, chains, ways in, sites");
+            }
+            inner_orientations.insert(site_orientations(pair.distance_index, graph).at("3+/5+"));
+        }
+        // The decompositions did orient the innermost site both ways.
+        REQUIRE(inner_orientations == set<string>{"3+/5+", "5-/3-"});
+    }
+
+    SECTION("A chain of two sites inside a site, turned round") {
+        // Site 1 to 8 holds the chain 2 to 6, of the sites 2 to 4 and 4 to 6, and node 7 beside
+        // it.
+        VG graph;
+        vector<Node*> nodes;
+        for (const char* sequence : {"GCA", "T", "G", "CTGA", "A", "T", "G", "CTGA"}) {
+            nodes.push_back(graph.create_node(sequence));
+        }
+        for (const auto& [from, to] : vector<pair<int, int>>{
+                 {1, 2}, {1, 7}, {2, 3}, {2, 4}, {3, 4}, {4, 5}, {4, 6}, {5, 6}, {6, 8}, {7, 8}}) {
+            graph.create_edge(nodes[from - 1], nodes[to - 1]);
+        }
+        IntegratedSnarlFinder base_finder(graph);
+        set<string> chain_orders;
+        for (const unordered_set<nid_t>& turned :
+             vector<unordered_set<nid_t>>{{}, {2, 6}, {1, 8}, {1, 8, 2, 6}}) {
+            SnarlDecompositionFuzzer finder(&graph, &base_finder, turned);
+            DecompositionPair pair(graph, finder);
+            for (const SnarlDecomposition* decomposition :
+                 {(const SnarlDecomposition*)&pair.adapter,
+                  (const SnarlDecomposition*)&pair.distance_index}) {
+                const map<string, string> readings = site_readings(*decomposition, graph);
+                REQUIRE(readings.size() == 3);
+                // The sites of the chain come from its lower end, 2 to 4 first.
+                REQUIRE(readings.at("1+/8+")
+                        == "1+/8+ in chain 1+/8+ key 1, chains 2+/6+, "
+                           "ways in 2+>0 4+>0 4->0 6->0, sites 2+/4+ 4+/6+");
+                REQUIRE(readings.at("2+/4+")
+                        == "2+/4+ in chain 2+/6+ key 2, chains, ways in, sites");
+                REQUIRE(readings.at("4+/6+")
+                        == "4+/6+ in chain 2+/6+ key 2, chains, ways in, sites");
+            }
+            // The order the distance index itself lists the chain's two sites in.
+            const net_handle_t top = top_level_sites(pair.distance_index).front();
+            string order;
+            for (const net_handle_t& chain : child_chains(pair.distance_index, top)) {
+                for (const net_handle_t& child : child_sites(pair.distance_index, chain)) {
+                    order += bounds_key(graph, site_bounds(pair.distance_index, graph, child)) + " ";
+                }
+            }
+            chain_orders.insert(order);
+        }
+        // The decompositions did list the chain's sites in both orders.
+        REQUIRE(chain_orders == set<string>{"2+/4+ 4+/6+ ", "4+/6+ 2+/4+ "});
+    }
+
+    SECTION("Two chains inside a site, listed in either order") {
+        // Site 1 to 8 holds the chain of the site 2 to 4 and the chain of the site 5 to 7.
+        VG graph;
+        vector<Node*> nodes;
+        for (const char* sequence : {"GCA", "T", "G", "CTGA", "A", "T", "G", "CTGA"}) {
+            nodes.push_back(graph.create_node(sequence));
+        }
+        for (const auto& [from, to] : vector<pair<int, int>>{
+                 {1, 2}, {1, 5}, {2, 3}, {2, 4}, {3, 4}, {4, 8}, {5, 6}, {5, 7}, {6, 7}, {7, 8}}) {
+            graph.create_edge(nodes[from - 1], nodes[to - 1]);
+        }
+        IntegratedSnarlFinder base_finder(graph);
+        set<string> chain_orders;
+        for (const unordered_set<nid_t>& turned : vector<unordered_set<nid_t>>{
+                 {}, {1, 8}, {2, 4}, {5, 7}, {1, 8, 2, 4}, {1, 8, 2, 4, 5, 7}}) {
+            SnarlDecompositionFuzzer finder(&graph, &base_finder, turned);
+            DecompositionPair pair(graph, finder);
+            for (const SnarlDecomposition* decomposition :
+                 {(const SnarlDecomposition*)&pair.adapter,
+                  (const SnarlDecomposition*)&pair.distance_index}) {
+                const map<string, string> readings = site_readings(*decomposition, graph);
+                REQUIRE(readings.size() == 3);
+                // The chain that starts at the lower node comes first.
+                REQUIRE(readings.at("1+/8+")
+                        == "1+/8+ in chain 1+/8+ key 1, chains 2+/4+ 5+/7+, "
+                           "ways in 2+>0 4->0 5+>1 7->1, sites 2+/4+ 5+/7+");
+                REQUIRE(readings.at("2+/4+")
+                        == "2+/4+ in chain 2+/4+ key 2, chains, ways in, sites");
+                REQUIRE(readings.at("5+/7+")
+                        == "5+/7+ in chain 5+/7+ key 5, chains, ways in, sites");
+            }
+            // The order the distance index itself lists the two chains in.
+            const net_handle_t top = top_level_sites(pair.distance_index).front();
+            string order;
+            for (const net_handle_t& chain : child_chains(pair.distance_index, top)) {
+                order += bounds_key(graph, site_bounds(pair.distance_index, graph, chain)) + " ";
+            }
+            chain_orders.insert(order);
+        }
+        // The decompositions did list the chains in both orders.
+        REQUIRE(chain_orders == set<string>{"2+/4+ 5+/7+ ", "5+/7+ 2+/4+ "});
+    }
+
+    SECTION("A chain whose node IDs do not rise along it") {
+        // Site 1 to 8 holds the chain from node 2 through node 6 to node 4: its sites are 2 to 6
+        // and 6 to 4. The second runs down the node IDs, and is still read the way the chain is.
+        VG graph;
+        vector<Node*> nodes;
+        for (const char* sequence : {"GCA", "T", "G", "CTGA", "A", "T", "G", "CTGA"}) {
+            nodes.push_back(graph.create_node(sequence));
+        }
+        for (const auto& [from, to] : vector<pair<int, int>>{
+                 {1, 2}, {1, 7}, {2, 3}, {2, 6}, {3, 6}, {6, 5}, {6, 4}, {5, 4}, {4, 8}, {7, 8}}) {
+            graph.create_edge(nodes[from - 1], nodes[to - 1]);
+        }
+        IntegratedSnarlFinder base_finder(graph);
+        set<string> adapter_orientations;
+        for (const unordered_set<nid_t>& turned :
+             vector<unordered_set<nid_t>>{{}, {2, 4}, {1, 8}, {1, 8, 2, 4}}) {
+            SnarlDecompositionFuzzer finder(&graph, &base_finder, turned);
+            DecompositionPair pair(graph, finder);
+            for (const SnarlDecomposition* decomposition :
+                 {(const SnarlDecomposition*)&pair.adapter,
+                  (const SnarlDecomposition*)&pair.distance_index}) {
+                const map<string, string> readings = site_readings(*decomposition, graph);
+                REQUIRE(readings.size() == 3);
+                REQUIRE(readings.at("1+/8+")
+                        == "1+/8+ in chain 1+/8+ key 1, chains 2+/4+, "
+                           "ways in 2+>0 4->0 6+>0 6->0, sites 2+/6+ 6+/4+");
+                REQUIRE(readings.at("2+/6+")
+                        == "2+/6+ in chain 2+/4+ key 2, chains, ways in, sites");
+                REQUIRE(readings.at("4-/6-")
+                        == "6+/4+ in chain 2+/4+ key 2, chains, ways in, sites");
+            }
+            adapter_orientations.insert(site_orientations(pair.adapter, graph).at("2+/6+"));
+        }
+        // Half the chain's sites run up the node IDs either way, so the manager keeps the
+        // direction the finder gave the chain, and the two decompositions each oriented it both
+        // ways.
+        REQUIRE(adapter_orientations == set<string>{"2+/6+", "6-/2-"});
+    }
+
+    SECTION("Random graphs") {
+        std::default_random_engine generator(test_seed_source());
+        size_t compared = 0;
+        size_t turned = 0;
+        for (double chain_flip_probability : {0.0, 0.5}) {
+            for (size_t repeat = 0; repeat < 100; repeat++) {
+                size_t bases = std::uniform_int_distribution<size_t>(50, 300)(generator);
+                size_t variant_bases = std::uniform_int_distribution<size_t>(1, bases / 20)(generator);
+                size_t variant_count = std::uniform_int_distribution<size_t>(1, bases / 30)(generator);
+                VG base_graph;
+                random_graph(bases, variant_bases, variant_count, &base_graph);
+                bdsg::HashGraph graph = randomly_flipped_nodes(base_graph, 0.5, generator);
+                IntegratedSnarlFinder base_finder(graph);
+                SnarlDecompositionFuzzer finder(&graph, &base_finder, chain_flip_probability,
+                                                generator);
+                DecompositionPair pair(graph, finder);
+                if (pair.has_known_difference()) {
+                    continue;
+                }
+                REQUIRE(site_readings(pair.distance_index, graph)
+                        == site_readings(pair.adapter, graph));
+                ++compared;
+                // Count the sites the two orient differently, which the readings must not show.
+                const map<string, string> adapter_way = site_orientations(pair.adapter, graph);
+                const map<string, string> index_way = site_orientations(pair.distance_index, graph);
+                for (const auto& [key, way] : adapter_way) {
+                    turned += index_way.at(key) != way ? 1 : 0;
+                }
+            }
+        }
+        // The comparison is not vacuous: the two did orient sites differently.
+        REQUIRE(compared > 100);
+        REQUIRE(turned > 100);
+    }
+}
+
+TEST_CASE("SiteWalker calls top-level sites that share their lower node in one order",
+          "[site_walker]") {
+    // The chain runs from node 5 through node 2 to node 7, so node 2 is the lower boundary node of
+    // both its sites, 5 to 2 and 2 to 7.
+    bdsg::HashGraph graph;
+    for (nid_t id = 1; id <= 7; ++id) {
+        graph.create_handle("ACGT", id);
+    }
+    for (const auto& [from, to] : vector<pair<nid_t, nid_t>>{
+             {5, 3}, {5, 4}, {3, 2}, {4, 2}, {2, 1}, {2, 6}, {1, 7}, {6, 7}}) {
+        graph.create_edge(graph.get_handle(from), graph.get_handle(to));
+    }
+    IntegratedSnarlFinder base_finder(graph);
+    set<string> listed_orders;
+    for (const unordered_set<nid_t>& turned : vector<unordered_set<nid_t>>{{}, {5, 7}}) {
+        SnarlDecompositionFuzzer finder(&graph, &base_finder, turned);
+        DecompositionPair both(graph, finder);
+        for (const SnarlDecomposition* decomposition :
+             {(const SnarlDecomposition*)&both.adapter,
+              (const SnarlDecomposition*)&both.distance_index}) {
+            // One batch holds both sites, so one thread calls them in the walk's order.
+            vector<pair<nid_t, nid_t>> called;
+            SiteWalker walker(*decomposition, graph);
+            walker.walk(GraphCaller::RecurseNever, 1000, false, [&](const net_handle_t& site) {
+                called.push_back(boundary_ids(*decomposition, graph, site));
+                return true;
+            });
+            REQUIRE(called == vector<pair<nid_t, nid_t>>{{2, 5}, {2, 7}});
+        }
+        string listed;
+        for (const net_handle_t& site : top_level_sites(both.distance_index)) {
+            const pair<nid_t, nid_t> ids = boundary_ids(both.distance_index, graph, site);
+            listed += to_string(ids.first) + ":" + to_string(ids.second) + " ";
+        }
+        listed_orders.insert(listed);
+    }
+    // The decompositions did list the two sites in both orders.
+    REQUIRE(listed_orders == set<string>{"2:5 2:7 ", "2:7 2:5 "});
 }
 
 TEST_CASE("chain_key_of gives different chains different keys", "[site_walker]") {

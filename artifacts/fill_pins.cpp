@@ -1,4 +1,6 @@
 #include "fill_pins.hpp"
+#include "limit_counts.hpp"
+#include "../src/log.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -309,15 +311,38 @@ void FillAnchors::place(const SnarlDecomposition& decomposition) {
     sites = &decomposition;
     // The sites holding each point's node, innermost first. Most points lie in no site.
     vector<vector<net_handle_t>> held_in(fill_points.size());
+    // The first point with sites past the byte's reach, and how many sites hold it.
+    size_t too_deep = fill_points.size();
+    size_t too_deep_depth = 0;
 #pragma omp parallel for schedule(dynamic, 1024)
     for (size_t i = 0; i < fill_points.size(); ++i) {
         net_handle_t site =
             multipass::placement_of_node(decomposition, point_graph, fill_points[i].node).site;
         // The depth of a site among a point's sites is kept in a byte (see `marks`).
-        while (!decomposition.is_root(site) && held_in[i].size() < 255) {
+        while (!decomposition.is_root(site) && held_in[i].size() < MAX_NESTING) {
             held_in[i].push_back(decomposition.canonical(site));
             site = enclosing_site(decomposition, site);
         }
+        if (!decomposition.is_root(site)) {
+            // The sites around the 255th would not be recorded for this point, so a called
+            // site among them could not decide its kind.
+            size_t depth = held_in[i].size();
+            for (net_handle_t up = site; !decomposition.is_root(up);
+                 up = enclosing_site(decomposition, up)) {
+                ++depth;
+            }
+#pragma omp critical(fill_too_deep)
+            if (i < too_deep) {
+                too_deep = i;
+                too_deep_depth = depth;
+            }
+        }
+    }
+    if (too_deep < fill_points.size()) {
+        logging::error("vg call") << nesting_error("the fill point on node "
+                                                       + to_string(fill_points[too_deep].node),
+                                                   too_deep_depth)
+                                  << endl;
     }
     holding_sites.clear();
     for (const auto& sites_of_point : held_in) {

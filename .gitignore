@@ -54,3 +54,4 @@ debug_main.cpp
 .vscode/*
 .cache/*
 explanation_*
+/deps/plegma-prebuilt/

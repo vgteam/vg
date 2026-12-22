@@ -3,11 +3,15 @@
 /// note (planning/vg-call-linkage-hmm.md, section 8) named in advance, and two of them exist to
 /// catch harm rather than to confirm gain.
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <vector>
 
 #include "../../src/unittest/catch.hpp"
+#include "../limit_counts.hpp"
 #include "../linkage_model.hpp"
 
 namespace vg {
@@ -36,6 +40,11 @@ static size_t best_genotype(const vector<double>& post) {
     return best;
 }
 
+/// Return the crossing set whose first word is `mask`.
+static CrossingSet mask_set(uint64_t mask) {
+    return {&mask, 1};
+}
+
 /// Record a site from a dense likelihood vector in genotype-index order and a panel in allele
 /// numbering. The collector takes candidate traversal indices; these tests use the identity case,
 /// where a traversal index equals its allele number, since they exercise the model and the arenas
@@ -46,7 +55,7 @@ static void record_dense(LinkageCollector& c, const string& contig, size_t posit
                          const vector<int>& panel, size_t called_i, size_t called_j,
                          size_t record_key, double share, size_t ploidy = 2,
                          int64_t start_node = 0, int64_t end_node = 0,
-                         bool nested = false, size_t parent_record_key = 0, uint64_t parent_crossing = 0, size_t level = 0,
+                         bool nested = false, size_t parent_record_key = 0, const CrossingSet& parent_crossing = {}, size_t level = 0,
                          bool emitted = true, size_t chain_key = 0, bool unpositioned = false) {
     map<vector<int>, double> gls;
     if (ploidy == 1) {
@@ -92,7 +101,7 @@ static bool respecify_dense(LinkageCollector& c, size_t record_key,
                             const string& contig, size_t position, size_t num_alleles,
                             const vector<double>& dense_gls, const vector<int>& panel,
                             size_t called_i, size_t called_j, size_t ploidy,
-                            bool nested, uint64_t parent_crossing,
+                            bool nested, const CrossingSet& parent_crossing,
                             bool emitted = true,
                             int64_t start_node = 0, int64_t end_node = 0,
                             size_t parent_record_key = 0) {
@@ -379,6 +388,121 @@ static CompactSite biallelic_compact(float ln_het) {
     return cs;
 }
 
+TEST_CASE("Sites with many alleles keep every allele, and only overflowing fields stop the run",
+          "[linkage_model][limits]") {
+    SECTION("a site with more than 127 alleles is filed with every allele") {
+        const size_t alleles = 300;
+        EntryTable table(alleles);
+        EntryTable::Entry e;
+        e.record_key = 7;
+        e.contig = table.contig_id("chr1");
+        CompactSite cs;
+        vector<int> panel(alleles);
+        vector<int> to_allele(alleles);
+        for (size_t a = 0; a < alleles; ++a) {
+            cs.space.push_back((int)a);
+            panel[a] = (int)a;
+            to_allele[a] = (int)a;
+        }
+        cs.gls.assign(alleles * (alleles + 1) / 2, -1.0f);
+        cs.ci = 0;
+        cs.cj = (int)alleles - 1;
+        cs.site_ploidy = 2;
+        cs.ok = true;
+        table.add(e, cs, panel, to_allele);
+        REQUIRE(table[0].num_alleles == alleles);
+        REQUIRE(table.haplotype_allele(table[0], 200) == 200);
+        REQUIRE(table.vcf_allele_at(table[0], 299) == 299);
+        // Rendering the record again rewrites its VCF alleles in place.
+        to_allele[299] = 250;
+        table.set_vcf_alleles(table[0], to_allele);
+        REQUIRE(table.vcf_allele_at(table[0], 299) == 250);
+    }
+    SECTION("an entry keeps a crossing set of any width") {
+        EntryTable table(1);
+        EntryTable::Entry e;
+        e.record_key = 7;
+        CrossingSet wide;
+        wide.insert(3);
+        wide.insert(130);
+        table.add(e, biallelic_compact(-1.0f), {3}, {}, wide);
+        table.add(e, biallelic_compact(-1.0f), {3}, {});
+        REQUIRE(table.crossing_of(table[0]) == wide);
+        REQUIRE(table.crossing_of(table[1]).empty());
+    }
+    SECTION("an offset past 32 bits, a traversal past 65,535 or an allele past 32,767 stops the run") {
+        // Any of them would name another site's slices, another traversal or another allele.
+        REQUIRE(narrow_field_error("chr1:100", numeric_limits<uint32_t>::max(), 65535, 32767)
+                    .empty());
+        REQUIRE(narrow_field_error("chr1:100", (size_t)numeric_limits<uint32_t>::max() + 1, -1)
+                == "the linkage model's arena offset 4294967296 at site chr1:100 passes its "
+                   "32-bit limit of 4294967295");
+        REQUIRE(narrow_field_error("chr1:100", 0, 70000)
+                == "traversal 70000 at site chr1:100 passes the linkage model's 16-bit limit of "
+                   "65535");
+        REQUIRE(narrow_field_error("chr1:100", 0, -1, 40000)
+                == "allele 40000 at site chr1:100 passes the linkage model's 16-bit limit of "
+                   "32767");
+    }
+}
+
+TEST_CASE("A site with more than 127 alleles links, and places a child its 130th walk crosses",
+          "[linkage_model]") {
+    LinkageModel::Params p;
+    p.freq_prior = 0.0;
+    p.weight = 1.0;
+    p.scale = 100000.0;
+    p.rho_min = 1e-4;
+
+    const size_t PARENT = 9, CHILD = 91;
+    const size_t alleles = 130;
+    const int last = (int)alleles - 1;
+    // One panel haplotype per allele, and a parent decisively 0/129.
+    vector<int> panel(alleles);
+    for (size_t h = 0; h < alleles; ++h) {
+        panel[h] = (int)h;
+    }
+    vector<double> gls(alleles * (alleles + 1) / 2, -30.0);
+    gls[LinkageModel::genotype_index(0, (size_t)last)] = 0.0;
+    CrossingSet crossing;
+    crossing.insert((size_t)last);
+
+    LinkageCollector collector(p, alleles);
+    record_dense(collector, "chr1", 1000, alleles, gls, panel, 0, (size_t)last, PARENT,
+                 /*share*/ 1.0, /*ploidy*/ 2, /*start*/ 10, /*end*/ 20);
+    vector<int> child_panel(alleles, 0);
+    record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, child_panel, 0, 0, CHILD,
+                 /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
+                 /*nested*/ true, PARENT, crossing, /*level*/ 1);
+    REQUIRE(collector.has_entry(PARENT));
+
+    vector<LinkageCollector::PhaseCall> phased;
+    for (size_t level = 0; level <= 1; ++level) {
+        collector.resolve_level(level, level == 1, &phased);
+    }
+    const LinkageCollector::PhaseCall* child = nullptr;
+    const LinkageCollector::PhaseCall* parent = nullptr;
+    for (const auto& pc : phased) {
+        if (pc.record_key == CHILD) {
+            child = &pc;
+        } else if (pc.record_key == PARENT) {
+            parent = &pc;
+        }
+    }
+    REQUIRE(parent != nullptr);
+    REQUIRE(child != nullptr);
+    REQUIRE(((parent->trav_first == 0 && parent->trav_second == last)
+             || (parent->trav_first == last && parent->trav_second == 0)));
+    // The child sits on the strand of the parent's walk 129.
+    REQUIRE(child->nested_strand == (parent->trav_first == last ? 0 : 1));
+    // Haplotype h carries allele h, so the strand with walk 129 copies haplotype 129.
+    if (child->nested_strand == 0) {
+        REQUIRE(parent->hap_first == (size_t)last);
+    } else {
+        REQUIRE(parent->hap_second == (size_t)last);
+    }
+}
+
 TEST_CASE("An entry table finds each key's live entry and keeps every slice in place",
           "[linkage_model]") {
     EntryTable table(2);
@@ -600,16 +724,16 @@ TEST_CASE("respecify moves a site to the ploidy its chosen parent implies", "[li
                      1.0, 2, 10, 20);
     // Recorded haploid, as descent would: one allele, one likelihood per allele.
     record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, CHILD,
-                     1.0, 1, 11, 12, true, PARENT, /*crossing*/ (uint64_t)1 << 1);
+                     1.0, 1, 11, 12, true, PARENT, /*crossing*/ mask_set((uint64_t)1 << 1));
 
     // The chosen parent crosses the child on both strands, so the child is diploid, and its
     // likelihoods are the triangular vector.
     REQUIRE(respecify_dense(collector, CHILD, "chr1", 1010, 2, {-30.0, -30.0, 0.0}, {1, 1}, 1, 1, 2,
-                                /*nested*/ false, 0, 0));
+                                /*nested*/ false, CrossingSet(), 0));
     // An unknown key is recorded, not refused: this is how a chain reachable only under a chosen
     // parent enters the collector.
     REQUIRE(respecify_dense(collector, 12345, "chr1", 1010, 2, {0.0, -30.0, -30.0}, {0, 0},
-                            0, 0, 1, true, 0, 0));
+                            0, 0, 1, true, CrossingSet(), 0));
     REQUIRE(collector.has_entry(12345));
 
     vector<LinkageCollector::PhaseCall> phased;
@@ -648,7 +772,7 @@ TEST_CASE("retract drops a site the chosen parent does not carry", "[linkage_mod
     record_dense(collector, "chr1", 1000, 2, {-30.0, -30.0, 0.0}, {1, 1}, 1, 1, PARENT,
                      1.0, 2, 10, 20);
     record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, CHILD,
-                     1.0, 1, 11, 12, true, PARENT, /*crossing*/ (uint64_t)1 << 0);
+                     1.0, 1, 11, 12, true, PARENT, /*crossing*/ mask_set((uint64_t)1 << 0));
     // A neighbour recorded *after* the retracted one, so its arena offsets sit beyond the hole.
     record_dense(collector, "chr1", 1020, 2, {-30.0, -30.0, 0.0}, {1, 1}, 1, 1, SIBLING,
                      1.0, 2, 13, 14);
@@ -710,7 +834,7 @@ TEST_CASE("A nested site takes its strand from the parent traversal that carries
         record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, CHILD,
                          /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
                          /*nested*/ true, PARENT,
-                         /*crossing*/ (uint64_t)1 << c.carrying_trav, /*level*/ 1);
+                         /*crossing*/ mask_set((uint64_t)1 << c.carrying_trav), /*level*/ 1);
 
         vector<LinkageCollector::PhaseCall> phased;
         for (size_t gen = 0; gen <= 1; ++gen) {
@@ -776,7 +900,7 @@ TEST_CASE("The phasing comes back in reference order even with nested sites in i
                      /*share*/ 1.0, /*ploidy*/ 2, /*start*/ 90, /*end*/ 100);
     record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, /*key*/ 3,
                      /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
-                     /*nested*/ true, /*parent*/ 1, /*crossing*/ 1, /*level*/ 1);
+                     /*nested*/ true, /*parent*/ 1, /*crossing*/ mask_set(1), /*level*/ 1);
 
     vector<LinkageCollector::PhaseCall> phased;
     for (size_t gen = 0; gen <= 1; ++gen) {
@@ -948,6 +1072,304 @@ TEST_CASE("Phasing stays feasible where the panel cannot spell the call", "[link
     REQUIRE(ph.size() == 2);
     REQUIRE(ph[0].first != LinkageModel::NO_HAPLOTYPE);
     REQUIRE(ph[0].second != LinkageModel::NO_HAPLOTYPE);
+}
+
+TEST_CASE("The pruned pair model matches the full model where it keeps the true pair",
+          "[linkage_model]") {
+    // Twelve haplotypes with pseudo-random alleles over 60 sites; the reads call the genotype
+    // that haplotypes 3 and 8 spell, so the pair (3, 8) is among the few that explain the chain.
+    LinkageModel::Params p;
+    p.freq_prior = 0.0;
+    p.weight = 2.0;
+    p.haplotypes = 0;
+    LinkageModel model(p);
+    // The same model, keeping k haplotypes per site.
+    auto keeping = [&](size_t k) {
+        LinkageModel::Params pk = p;
+        pk.haplotypes = k;
+        return LinkageModel(pk);
+    };
+    const size_t m = 12;
+    vector<LinkageModel::Site> sites;
+    uint32_t state = 12345;
+    for (size_t i = 0; i < 60; ++i) {
+        vector<int> haps(m);
+        for (size_t h = 0; h < m; ++h) {
+            state = state * 1103515245u + 12345u;
+            haps[h] = (int)((state >> 16) & 1u);
+        }
+        const int g = haps[3] + haps[8];
+        sites.push_back(biallelic(1000 + i * 100, g == 0 ? 0.0 : -15.0, g == 1 ? 0.0 : -15.0,
+                                  g == 2 ? 0.0 : -15.0, haps));
+    }
+    const auto full_phase = model.phasing(sites, unconstrained(sites.size()));
+    const auto full_post = model.posteriors(sites);
+
+    SECTION("k at least the panel width is the full model") {
+        const LinkageModel pruned = keeping(12);
+        const auto ph = pruned.phasing(sites, unconstrained(sites.size()));
+        const auto post = pruned.posteriors(sites);
+        for (size_t t = 0; t < sites.size(); ++t) {
+            REQUIRE(ph[t].first == full_phase[t].first);
+            REQUIRE(ph[t].second == full_phase[t].second);
+            REQUIRE(post[t] == full_post[t]);
+        }
+    }
+    SECTION("a pruned panel returns the full model's phasing and calls") {
+        const LinkageModel pruned = keeping(4);
+        const auto ph = pruned.phasing(sites, unconstrained(sites.size()));
+        const auto post = pruned.posteriors(sites);
+        for (size_t t = 0; t < sites.size(); ++t) {
+            REQUIRE(ph[t].first == full_phase[t].first);
+            REQUIRE(ph[t].second == full_phase[t].second);
+            REQUIRE(post[t].size() == full_post[t].size());
+            const size_t best = std::max_element(post[t].begin(), post[t].end()) - post[t].begin();
+            const size_t full_best =
+                std::max_element(full_post[t].begin(), full_post[t].end()) - full_post[t].begin();
+            REQUIRE(best == full_best);
+        }
+    }
+}
+
+/// A chain of `n` sites over 12 haplotypes with pseudo-random alleles, whose reads call the
+/// genotype that haplotypes `x` and `y` spell from site `from` on, and that 3 and 8 spell before.
+static vector<LinkageModel::Site> pair_chain(size_t n, size_t from = 0, size_t x = 3,
+                                             size_t y = 8) {
+    const size_t m = 12;
+    vector<LinkageModel::Site> sites;
+    uint32_t state = 12345;
+    for (size_t i = 0; i < n; ++i) {
+        vector<int> haps(m);
+        for (size_t h = 0; h < m; ++h) {
+            state = state * 1103515245u + 12345u;
+            haps[h] = (int)((state >> 16) & 1u);
+        }
+        const int g = i < from ? haps[3] + haps[8] : haps[x] + haps[y];
+        sites.push_back(biallelic(1000 + i * 100, g == 0 ? 0.0 : -15.0, g == 1 ? 0.0 : -15.0,
+                                  g == 2 ? 0.0 : -15.0, haps));
+    }
+    return sites;
+}
+
+TEST_CASE("The full pair model matches a brute-force pair HMM", "[linkage_model]") {
+    // 8 sites over 5 haplotypes, with a 3-allele site, a haplotype missing from a site, a genotype
+    // without likelihood, a constrained site, an impossible constrained site and two pins.
+    LinkageModel::Params p;
+    p.freq_prior = 1.0;
+    p.haplotypes = 0;
+    const LinkageModel model(p);
+    const size_t m = 5;
+    const size_t M = m * m;
+    const double inf = std::numeric_limits<double>::infinity();
+    uint32_t seed = 99;
+    auto rnd = [&]() { seed = seed * 1103515245u + 12345u; return (seed >> 16) & 0x7fffu; };
+    vector<LinkageModel::Site> sites(8);
+    for (size_t t = 0; t < sites.size(); ++t) {
+        LinkageModel::Site& s = sites[t];
+        s.position = 1000 + t * 700 + rnd() % 300;
+        s.num_alleles = t % 3 == 2 ? 3 : 2;
+        for (size_t h = 0; h < m; ++h) {
+            s.haplotype_allele.push_back((int)(rnd() % s.num_alleles));
+        }
+        for (size_t g = 0; g < s.num_alleles * (s.num_alleles + 1) / 2; ++g) {
+            s.genotype_ln_likelihood.push_back(-(double)(rnd() % 1000) / 100.0);
+        }
+    }
+    sites[3].haplotype_allele[1] = -1;
+    sites[5].genotype_ln_likelihood[0] = -inf;
+    vector<size_t> constraint(sites.size(), LinkageModel::NO_CONSTRAINT);
+    constraint[2] = LinkageModel::genotype_index(0, 2);
+    constraint[4] = LinkageModel::genotype_index(0, 0);
+    // Strand probability of allele i on haplotype h, and the scaled genotype likelihood.
+    auto strand_p = [&](const LinkageModel::Site& s, size_t h, size_t i) {
+        const int x = s.haplotype_allele[h];
+        const double base = x < 0 ? p.escape / s.num_alleles : p.mutation / (s.num_alleles - 1);
+        return base + (x >= 0 && (size_t)x == i ? 1.0 - p.mutation - base : 0.0);
+    };
+    auto like = [&](const LinkageModel::Site& s, size_t i, size_t j) {
+        const auto& ll = s.genotype_ln_likelihood;
+        return exp(ll[LinkageModel::genotype_index(min(i, j), max(i, j))]
+                   - *std::max_element(ll.begin(), ll.end()));
+    };
+    // Emission of the ordered pair (a, b), and its share for genotype {i, j} drawn in that order.
+    auto share = [&](size_t t, size_t a, size_t b, size_t i, size_t j, bool constrained) {
+        const LinkageModel::Site& s = sites[t];
+        if (constrained && constraint[t] != LinkageModel::NO_CONSTRAINT
+            && LinkageModel::genotype_index(min(i, j), max(i, j)) != constraint[t]) {
+            return 0.0;
+        }
+        return strand_p(s, a, i) * strand_p(s, b, j) * like(s, i, j);
+    };
+    auto emission = [&](size_t t, size_t k, bool constrained) {
+        double e = 0.0;
+        for (size_t i = 0; i < sites[t].num_alleles; ++i) {
+            for (size_t j = 0; j < sites[t].num_alleles; ++j) {
+                e += share(t, k / m, k % m, i, j, constrained);
+            }
+        }
+        return e;
+    };
+    auto trans = [&](size_t t, size_t from, size_t to) {
+        const double rho = model.switch_probability(sites[t].position - sites[t - 1].position);
+        auto one = [&](size_t x, size_t y) { return (x == y ? 1.0 - rho : 0.0) + rho / m; };
+        return one(from / m, to / m) * one(from % m, to % m);
+    };
+    // Forward-backward posteriors, unconstrained and unpinned.
+    const size_t n = sites.size();
+    vector<vector<double>> alpha(n, vector<double>(M)), beta(n, vector<double>(M, 1.0));
+    for (size_t t = 0; t < n; ++t) {
+        for (size_t k = 0; k < M; ++k) {
+            double prior = 0.0;
+            for (size_t j = 0; j < M; ++j) {
+                prior += t == 0 ? (j == k ? 1.0 : 0.0) : alpha[t - 1][j] * trans(t, j, k);
+            }
+            alpha[t][k] = prior * emission(t, k, false);
+        }
+    }
+    for (size_t t = n - 1; t-- > 0;) {
+        for (size_t k = 0; k < M; ++k) {
+            beta[t][k] = 0.0;
+            for (size_t j = 0; j < M; ++j) {
+                beta[t][k] += trans(t + 1, k, j) * emission(t + 1, j, false) * beta[t + 1][j];
+            }
+        }
+    }
+    const auto post = model.posteriors(sites);
+    for (size_t t = 0; t < n; ++t) {
+        vector<double> want(sites[t].genotype_ln_likelihood.size(), 0.0);
+        for (size_t k = 0; k < M; ++k) {
+            const double w = alpha[t][k] * beta[t][k] / emission(t, k, false);
+            for (size_t i = 0; i < sites[t].num_alleles; ++i) {
+                for (size_t j = 0; j < sites[t].num_alleles; ++j) {
+                    want[LinkageModel::genotype_index(min(i, j), max(i, j))] +=
+                        w * share(t, k / m, k % m, i, j, false);
+                }
+            }
+        }
+        const double total = std::accumulate(want.begin(), want.end(), 0.0);
+        REQUIRE(post[t].size() == want.size());
+        for (size_t g = 0; g < want.size(); ++g) {
+            REQUIRE(std::abs(post[t][g] - want[g] / total) <= 1e-9 * want[g] / total + 1e-15);
+        }
+    }
+    // Viterbi with the constraints and two pins, restarting where no state survives.
+    sites[1].pinned = true;
+    sites[1].pin_first = 2;
+    sites[1].pin_second = 0;
+    sites[6].pinned = true;
+    sites[6].pin_first = 0;
+    sites[6].pin_second = 3;
+    auto pinned_e = [&](size_t t, size_t k) {
+        const LinkageModel::Site& s = sites[t];
+        return s.pinned && k != s.pin_first * m + s.pin_second ? 0.0 : emission(t, k, true);
+    };
+    vector<double> delta(M);
+    vector<vector<size_t>> back(n, vector<size_t>(M));
+    for (size_t k = 0; k < M; ++k) {
+        delta[k] = pinned_e(0, k) > 0.0 ? log(pinned_e(0, k)) - log((double)M) : -inf;
+    }
+    for (size_t t = 1; t < n; ++t) {
+        vector<double> next(M, -inf);
+        for (size_t k = 0; k < M; ++k) {
+            for (size_t j = 0; j < M && pinned_e(t, k) > 0.0; ++j) {
+                const double v = delta[j] + log(trans(t, j, k)) + log(pinned_e(t, k));
+                if (v > next[k]) {
+                    next[k] = v;
+                    back[t][k] = j;
+                }
+            }
+        }
+        if (std::ranges::none_of(next, [&](double v) { return v > -inf; })) {
+            for (size_t k = 0; k < M; ++k) {
+                next[k] = pinned_e(t, k) > 0.0 ? log(pinned_e(t, k)) : -inf;
+                back[t][k] = k;
+            }
+        }
+        delta = std::move(next);
+    }
+    const auto ph = model.phasing(sites, constraint);
+    size_t k = (size_t)(std::max_element(delta.begin(), delta.end()) - delta.begin());
+    for (size_t t = n; t-- > 0; k = t > 0 ? back[t][k] : k) {
+        REQUIRE(ph[t].first == k / m);
+        REQUIRE(ph[t].second == k % m);
+    }
+}
+
+TEST_CASE("Pruned phasing restarts after a site the constraint makes impossible",
+          "[linkage_model]") {
+    // Site 15 is constrained to a genotype with no likelihood, so no state survives it and the
+    // path restarts there and at the site after it. With 2 haplotypes kept, and the reads calling
+    // the pair (10, 11) after site 15, the restarted site keeps haplotypes site 15 does not, and
+    // every site must still name a panel haplotype.
+    LinkageModel::Params p;
+    p.freq_prior = 0.0;
+    p.window = 6;
+    p.margin = 2;
+    p.haplotypes = 2;
+    LinkageModel model(p);
+    vector<LinkageModel::Site> sites = pair_chain(30, 16, 10, 11);
+    vector<size_t> constraint = unconstrained(sites.size());
+    sites[15].genotype_ln_likelihood = {0.0, 0.0, -std::numeric_limits<double>::infinity()};
+    constraint[15] = LinkageModel::genotype_index(1, 1);
+    const auto ph = model.phasing(sites, constraint);
+    REQUIRE(ph.size() == sites.size());
+    for (size_t t = 0; t < sites.size(); ++t) {
+        REQUIRE(ph[t].first < 12);
+        REQUIRE(ph[t].second < 12);
+    }
+}
+
+TEST_CASE("Pruned phasing keeps pins and matches the full model across window seams",
+          "[linkage_model]") {
+    LinkageModel::Params p;
+    p.freq_prior = 0.0;
+    p.window = 10;
+    p.margin = 3;
+    p.haplotypes = 0;
+    vector<LinkageModel::Site> sites = pair_chain(60);
+    // Pin site 20 to the true pair with its strands swapped.
+    sites[20].pinned = true;
+    sites[20].pin_first = 8;
+    sites[20].pin_second = 3;
+    const LinkageModel full(p);
+    p.haplotypes = 4;
+    const LinkageModel pruned(p);
+    const auto full_ph = full.phasing(sites, unconstrained(sites.size()));
+    const auto ph = pruned.phasing(sites, unconstrained(sites.size()));
+    REQUIRE(ph[20].first == 8);
+    REQUIRE(ph[20].second == 3);
+    for (size_t t = 0; t < sites.size(); ++t) {
+        REQUIRE(ph[t].first == full_ph[t].first);
+        REQUIRE(ph[t].second == full_ph[t].second);
+    }
+}
+
+TEST_CASE("The pruned pair model keeps a carrier of every plausible allele", "[linkage_model]") {
+    // Three alleles: haplotypes 0-5 carry 0, 6 carries 1, 7 carries 2, and the reads call 1/2.
+    // With one active haplotype by ranking, the other allele's only carrier must still be added.
+    LinkageModel::Params p;
+    p.freq_prior = 0.0;
+    p.haplotypes = 0;
+    LinkageModel model(p);
+    p.haplotypes = 1;
+    LinkageModel pruned_model(p);
+    LinkageModel::Site site;
+    site.position = 1000;
+    site.num_alleles = 3;
+    // VCF order: 0/0 0/1 1/1 0/2 1/2 2/2.
+    site.genotype_ln_likelihood = {-30.0, -20.0, -20.0, -20.0, 0.0, -20.0};
+    site.haplotype_allele = {0, 0, 0, 0, 0, 0, 1, 2};
+    vector<LinkageModel::Site> sites{site};
+    const auto full = model.posteriors(sites);
+    const auto pruned = pruned_model.posteriors(sites);
+    const auto ph = pruned_model.phasing(sites, {LinkageModel::genotype_index(1, 2)});
+    REQUIRE(best_genotype(full[0]) == LinkageModel::genotype_index(1, 2));
+    REQUIRE(best_genotype(pruned[0]) == LinkageModel::genotype_index(1, 2));
+    REQUIRE(std::min(ph[0].first, ph[0].second) == 6);
+    REQUIRE(std::max(ph[0].first, ph[0].second) == 7);
+    // The pruned posterior is close to the full one, since the pair (6, 7) holds nearly all mass.
+    REQUIRE(std::abs(pruned[0][LinkageModel::genotype_index(1, 2)]
+                     - full[0][LinkageModel::genotype_index(1, 2)]) < 1e-3);
 }
 
 TEST_CASE("Window seams do not manufacture switches", "[linkage_model]") {
@@ -1142,15 +1564,21 @@ TEST_CASE("Haploid phasing traces haplotypes past index 65535", "[linkage_model]
     }
 }
 
-TEST_CASE("Diploid phasing refuses a panel too wide for its backpointers", "[linkage_model]") {
+TEST_CASE("The full diploid model refuses a panel too wide for its backpointers",
+          "[linkage_model]") {
     LinkageModel::Params p;
     p.freq_prior = 0.0;
     p.weight = 2.0;
+    p.haplotypes = 0;
     LinkageModel model(p);
     vector<int> haps(65537, 0);
     vector<LinkageModel::Site> sites{biallelic(1000, 0.0, -5.0, -10.0, haps),
                                      biallelic(1100, 0.0, -5.0, -10.0, haps)};
     REQUIRE_THROWS_AS(model.phasing(sites, unconstrained(sites.size())), runtime_error);
+    // Keeping fewer haplotypes per site, the same panel phases.
+    p.haplotypes = 4;
+    LinkageModel pruned(p);
+    REQUIRE(pruned.phasing(sites, unconstrained(sites.size())).size() == sites.size());
 }
 
 TEST_CASE("Phasing is deterministic", "[linkage_model]") {
@@ -1200,12 +1628,12 @@ TEST_CASE("A site below depth 1 inherits its parent's strand, not strand 0",
         record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, MID,
                      /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 30,
                      /*nested*/ true, TOP,
-                     /*crossing*/ (uint64_t)1 << which, /*level*/ 1);
+                     /*crossing*/ mask_set((uint64_t)1 << which), /*level*/ 1);
         // And a grandchild hanging off the child's own single traversal.
         record_dense(collector, "chr1", 1020, 2, {0.0, -30.0}, {0, 0}, 0, 0, DEEP,
                      /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 12, /*end*/ 20,
                      /*nested*/ true, MID,
-                     /*crossing*/ (uint64_t)1 << 0, /*level*/ 2);
+                     /*crossing*/ mask_set((uint64_t)1 << 0), /*level*/ 2);
 
         // Each level in turn, accumulating -- a nested site is only produced by the pass for
         // its own level, and a deeper site needs its parent already phased.
@@ -1265,7 +1693,7 @@ TEST_CASE("A child of a haploid locus gets no strand, so it is not written as a 
     record_dense(collector, "chrX", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, KID,
                  /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 30,
                  /*nested*/ true, TOP,
-                 /*crossing*/ (uint64_t)1 << 0, /*level*/ 1);
+                 /*crossing*/ mask_set((uint64_t)1 << 0), /*level*/ 1);
 
     vector<LinkageCollector::PhaseCall> phased;
     for (size_t gen = 0; gen <= 1; ++gen) {
@@ -1416,7 +1844,7 @@ TEST_CASE("Every level is resolved, not only the first", "[linkage_model]") {
                  /*share*/ 1.0, /*ploidy*/ 2, /*start*/ 10, /*end*/ 20);
     record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, DEEP,
                  /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
-                 /*nested*/ true, TOP, /*crossing*/ (uint64_t)1 << 0,
+                 /*nested*/ true, TOP, /*crossing*/ mask_set((uint64_t)1 << 0),
                  /*level*/ 1);
 
     // resolve() is level 0 only, by contract. The level-1 site must not appear.
@@ -1467,7 +1895,7 @@ TEST_CASE("A nested site names the haplotype its strand copies, in its strand's 
         // want different answers and one of them has to give.
         record_dense(collector, "chr1", 1010, 2, {-margin, 0.0}, {0, 0}, 1, 1, CHILD,
                      /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
-                     /*nested*/ true, PARENT, /*crossing*/ (uint64_t)1 << 0, /*level*/ 1);
+                     /*nested*/ true, PARENT, /*crossing*/ mask_set((uint64_t)1 << 0), /*level*/ 1);
 
         vector<LinkageCollector::PhaseCall> phased;
         for (size_t gen = 0; gen <= 1; ++gen) {
@@ -1528,7 +1956,7 @@ TEST_CASE("An off-reference child is linked to its positioned parent by its offs
         // A het diploid child 5 bp along the parent, where the panel carries the same alleles.
         record_dense(collector, "chr1", 1005, 2, {-30.0, 0.0, -30.0}, {0, 1}, 0, 1, CHILD,
                      /*share*/ 1.0, /*ploidy*/ 2, /*start*/ 11, /*end*/ 20,
-                     /*nested*/ false, PARENT, /*crossing*/ 3, /*level*/ 1,
+                     /*nested*/ false, PARENT, /*crossing*/ mask_set(3), /*level*/ 1,
                      /*emitted*/ true, /*chain_key*/ 0, unpositioned);
 
         vector<LinkageCollector::PhaseCall> phased;
@@ -1576,7 +2004,7 @@ TEST_CASE("A nested site that cannot be grouped is still phased when no site can
     // The only site of level 1, under a parent that was never recorded.
     record_dense(collector, "chr1", 1010, 2, {-30.0, 0.0, -30.0}, {0, 1}, 0, 1, ORPHAN,
                  /*share*/ 1.0, /*ploidy*/ 2, /*start*/ 11, /*end*/ 20,
-                 /*nested*/ false, MISSING, /*crossing*/ 3, /*level*/ 1);
+                 /*nested*/ false, MISSING, /*crossing*/ mask_set(3), /*level*/ 1);
 
     vector<LinkageCollector::PhaseCall> phased;
     for (size_t gen = 0; gen <= 1; ++gen) {
@@ -1609,11 +2037,11 @@ TEST_CASE("Ploidy-1 sites of one chain on different parent strands are placed ap
     // The first site is crossed by the parent's traversal 0 only, the second by traversal 1 only.
     record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, FIRST,
                  /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
-                 /*nested*/ true, PARENT, /*crossing*/ (uint64_t)1 << 0, /*level*/ 1,
+                 /*nested*/ true, PARENT, /*crossing*/ mask_set((uint64_t)1 << 0), /*level*/ 1,
                  /*emitted*/ true, CHAIN);
     record_dense(collector, "chr1", 1020, 2, {0.0, -30.0}, {0, 0}, 0, 0, SECOND,
                  /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 13, /*end*/ 14,
-                 /*nested*/ true, PARENT, /*crossing*/ (uint64_t)1 << 1, /*level*/ 1,
+                 /*nested*/ true, PARENT, /*crossing*/ mask_set((uint64_t)1 << 1), /*level*/ 1,
                  /*emitted*/ true, CHAIN);
 
     vector<LinkageCollector::PhaseCall> phased;
@@ -1660,7 +2088,7 @@ TEST_CASE("A nested haploid chain its parent carries TWICE names no haplotype",
     record_dense(collector, "chr1", 1010, 2, {0.0, -30.0}, {0, 0}, 0, 0, CHILD,
                  /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
                  /*nested*/ true, PARENT,
-                 /*crossing*/ ((uint64_t)1 << 0) | ((uint64_t)1 << 1), /*level*/ 1);
+                 /*crossing*/ mask_set(0b11), /*level*/ 1);
 
     vector<LinkageCollector::PhaseCall> phased;
     for (size_t gen = 0; gen <= 1; ++gen) {
@@ -1703,14 +2131,14 @@ TEST_CASE("A revised site stops being unemitted when the revision writes a line"
     // Recorded with no line of its own, as a chain nothing was written for during the direct pass.
     record_dense(collector, "chr1", 1010, 2, {-30.0, 0.0, -30.0}, {1, 0}, 0, 1, B,
                  /*share*/ 1.0, /*ploidy*/ 2, /*start*/ 11, /*end*/ 12,
-                 /*nested*/ false, /*parent*/ 0, /*crossing*/ 0,
+                 /*nested*/ false, /*parent*/ 0, /*crossing*/ CrossingSet(),
                  /*level*/ 0, /*emitted*/ false);
 
     // The linkage pass revises it, and this time a line is written, 3 bp along, since changing the
     // written alleles moves POS.
     REQUIRE(respecify_dense(collector, B, "chr1", 1013, 2, {-30.0, 0.0, -30.0}, {1, 0}, 0, 1,
                             /*ploidy*/ 2, /*nested*/ false,
-                            /*crossing*/ 0, /*emitted*/ true));
+                            /*crossing*/ CrossingSet(), /*emitted*/ true));
 
     vector<LinkageCollector::PhaseCall> phased;
     collector.resolve(&phased);
@@ -1758,6 +2186,41 @@ TEST_CASE("A run-length site is two alleles one homopolymer length apart", "[lin
     REQUIRE(LinkageModel::run_length_site(alts, 8));
     REQUIRE_FALSE(LinkageModel::run_length_site(alts, 8, 0));
     REQUIRE(LinkageModel::run_length_site(alts, 8, 1));
+}
+
+TEST_CASE("An SV site's candidate alleles differ in length by 50 bp or more", "[linkage_model]") {
+    REQUIRE_FALSE(LinkageModel::sv_site({1, 50}));
+    REQUIRE(LinkageModel::sv_site({1, 51}));
+    REQUIRE(LinkageModel::sv_site({30, 2, 80}));
+    REQUIRE_FALSE(LinkageModel::sv_site({120}));
+    REQUIRE_FALSE(LinkageModel::sv_site({}));
+    REQUIRE(LinkageModel::sv_site({0, 50}));
+}
+
+TEST_CASE("An SV site takes sv_prior, even where it is also a run-length site", "[linkage_model]") {
+    LinkageModel::Params params;
+    params.hp_prior = 20.0;
+    params.hp_prior_run = 11;
+    params.sv_prior = 4.0;
+    // Two candidates one homopolymer copy apart and a third 60 bp longer: both an SV site and a
+    // run-length site.
+    const vector<string> alleles = {"C" + string(12, 'A') + "T", "C" + string(13, 'A') + "T",
+                                    "C" + string(12, 'A') + "T" + string(60, 'G')};
+    REQUIRE(LinkageModel::run_length_site(alleles, params.hp_prior_run));
+    const vector<size_t> lengths = {alleles[0].size(), alleles[1].size(), alleles[2].size()};
+    REQUIRE(LinkageModel::sv_site(lengths));
+    auto spell = [&]() { return alleles; };
+    REQUIRE(LinkageModel::site_freq_prior(params, lengths, spell) == 4.0);
+    // Without sv_prior, the same site takes hp_prior; with neither, the model's own exponent.
+    params.sv_prior = 0.0;
+    REQUIRE(LinkageModel::site_freq_prior(params, lengths, spell) == 20.0);
+    params.hp_prior = 0.0;
+    REQUIRE(LinkageModel::site_freq_prior(params, lengths, spell) == -1.0);
+    // A short run-length difference is not an SV site and keeps hp_prior.
+    params.hp_prior = 20.0;
+    params.sv_prior = 4.0;
+    const vector<string> short_alleles = {"C" + string(12, 'A') + "T", "C" + string(13, 'A') + "T"};
+    REQUIRE(LinkageModel::site_freq_prior(params, {14, 15}, [&]() { return short_alleles; }) == 20.0);
 }
 
 TEST_CASE("A site's own exponent replaces freq_prior in its decode, and only there", "[linkage_model]") {

@@ -8,6 +8,9 @@
 ///
 
 #include <algorithm>
+#include <random>
+#include <iomanip>
+#include <cmath>
 #include <fstream>
 #include <limits>
 #include <set>
@@ -1171,6 +1174,50 @@ TEST_CASE("The anchor file is version 10, and every anchor row ends with its kin
                                         "fill-strand"});
     REQUIRE(writer.tally().written_by_kind[(size_t)AnchorKind::hom] == 1);
     REQUIRE(writer.tally().written_by_kind[(size_t)AnchorKind::fill_strand] == 1);
+}
+
+
+TEST_CASE("A number with places is written as a stream set to fixed writes it", "[anchor]") {
+    vector<double> values = {0.0, -0.0, 0.05, 0.15, 0.25, 0.35, 0.45, 0.5, 1.5, 2.5, 1.005, 2.675,
+                             0.125, 0.375, 1e-7, -1e-7, 123456.789, -98765.4321, 1e15, 1e20,
+                             1e300, -1e300, numeric_limits<double>::max(),
+                             -numeric_limits<double>::max(), numeric_limits<double>::min(),
+                             numeric_limits<double>::denorm_min(),
+                             numeric_limits<double>::infinity(),
+                             -numeric_limits<double>::infinity(),
+                             numeric_limits<double>::quiet_NaN(),
+                             -numeric_limits<double>::quiet_NaN()};
+    // Read scores are floats, written as the doubles they convert to.
+    for (float f : {0.1f, 0.05f, 0.15f, 2.675f, -3.25f, 1e-3f, 12345.678f}) {
+        values.push_back((double)f);
+    }
+    std::mt19937_64 random(5134);
+    std::uniform_real_distribution<double> unit(-1.0, 1.0);
+    std::uniform_int_distribution<int> scale(-12, 20);
+    for (size_t i = 0; i < 100000; ++i) {
+        const double mantissa = unit(random);
+        values.push_back(mantissa * std::pow(10.0, scale(random)));
+        // Close to where the last place rounds up or down.
+        values.push_back(std::round(mantissa * 1e4) / 1e4 + 0.00005);
+        values.push_back((double)(float)(mantissa * 100.0));
+    }
+    size_t differ = 0;
+    string first_difference;
+    for (int places : {1, 2, 3}) {
+        for (double value : values) {
+            ostringstream os;
+            os << std::fixed << std::setprecision(places) << value;
+            string text;
+            append_fixed(text, value, places);
+            if (text != os.str()) {
+                if (differ++ == 0) {
+                    first_difference = text + " vs " + os.str();
+                }
+            }
+        }
+    }
+    INFO(first_difference);
+    REQUIRE(differ == 0);
 }
 
 }

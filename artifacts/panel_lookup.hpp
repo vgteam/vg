@@ -1,6 +1,8 @@
 #ifndef VG_PANEL_LOOKUP_HPP_INCLUDED
 #define VG_PANEL_LOOKUP_HPP_INCLUDED
 
+#include <map>
+#include <unordered_map>
 #include <vector>
 
 #include <gbwt/cached_gbwt.h>
@@ -65,6 +67,12 @@ private:
     /// Return the GBWT sequences that follow all of `walk`, which must not be empty.
     vector<gbwt::size_type> sequences_following(const Traversal& walk) const;
 
+    /// Return the sequences of the positions of `state`, as `CachedGBWT::locate` does, walking
+    /// each position by LF to a sample or to a position the thread's memo already knows, and
+    /// remembering every position walked.
+    vector<gbwt::size_type> memo_locate(const gbwt::CachedGBWT& c, gbwt::SearchState state,
+                                        int thread) const;
+
     const HandleGraph* graph = nullptr;
     const gbwt::GBWT* index = nullptr;
     const vector<size_t>* haplotype_of_sequence = nullptr;
@@ -82,7 +90,44 @@ private:
     /// `CachedGBWT` only grows, so a thread's cache is cleared and started again when its site
     /// is more than a fixed span of node IDs from here.
     mutable vector<nid_t> cache_origin;
+
+    /// Hash of a GBWT position, for the locate memo.
+    struct EdgeHash {
+        size_t operator()(const gbwt::edge_type& e) const {
+            return std::hash<uint64_t>()((uint64_t)e.first * 0x9E3779B97F4A7C15ULL ^ (uint64_t)e.second);
+        }
+    };
+    /// Per thread, the sequence at each position a locate walk visited. Cleared with `cache`.
+    mutable vector<unordered_map<gbwt::edge_type, gbwt::size_type, EdgeHash>> locate_memo;
 };
+
+/// Count the haplotypes of the HAPLOTYPE-sense paths of a graph.
+///
+/// A haplotype is a sample name and haplotype number, so a haplotype stored as several paths
+/// counts once. The count bounds the number of non-reference alleles that haplotype-based allele
+/// enumeration can offer at a site.
+size_t count_panel_haplotypes(const PathHandleGraph& graph);
+
+/// A haplotype of the panel: a GBWT sample number and a phase.
+using PanelHaplotype = pair<size_t, size_t>;
+
+/**
+ * Number the haplotypes of the panel in a GBWT, and give each GBWT sequence the number of its
+ * haplotype.
+ *
+ * A haplotype may be stored as several paths, one per contig or fragment, each with a sequence per
+ * orientation. They all get the number of the haplotype, so a haplotype counts once. The sequences
+ * of paths left out of the panel get LinkageModel::NO_HAPLOTYPE.
+ *
+ * @param sequence_to_haplotype Filled with the haplotype number of each GBWT sequence.
+ * @return The number of each haplotype.
+ */
+map<PanelHaplotype, size_t> number_panel_haplotypes(const gbwt::GBWT& gbwt_index,
+                                                    vector<size_t>& sequence_to_haplotype);
+
+/// Return the name of each panel haplotype, as "sample#phase", by its number.
+vector<string> panel_haplotype_names(const gbwt::Metadata& meta,
+                                     const map<PanelHaplotype, size_t>& hap_index);
 
 }
 

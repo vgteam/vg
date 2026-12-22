@@ -1,8 +1,11 @@
 #include "site_walker.hpp"
 
 #include <algorithm>
+#include <tuple>
+#include <utility>
 
 #include "decomposition_sites.hpp"
+#include "parallel_sort.hpp"
 #include "site_scheduler.hpp"
 
 namespace vg::multipass {
@@ -14,6 +17,38 @@ SiteWalker::SiteWalker(const SnarlDecomposition& decomposition, const HandleGrap
 namespace {
 
 /**
+ * Get the top-level sites of `decomposition` in the order of the lower of each site's two
+ * boundary node IDs, and then the higher.
+ *
+ * A decomposition lists its chains, and the sites of each, in an order of its own. A walk sorts
+ * the sites by their lower boundary node, in an order among sites that share one that depends on
+ * the order it was given them, so it is given them in an order that is the same from any
+ * decomposition. Two sites with both boundary nodes in common, the two snarls of a cycle of two,
+ * stay in the decomposition's order; decompositions present a cyclic chain differently anyway.
+ */
+vector<net_handle_t> top_level_by_nodes(const SnarlDecomposition& decomposition,
+                                        const HandleGraph& graph) {
+    vector<net_handle_t> sites = top_level_sites(decomposition);
+    // Each site's two boundary node IDs and its place in the decomposition's order, which
+    // orders the sites the IDs do not, whatever the number of threads sorting.
+    using Place = tuple<nid_t, nid_t, size_t>;
+    vector<pair<Place, net_handle_t>> keyed(sites.size());
+#pragma omp parallel for schedule(static)
+    for (size_t i = 0; i < sites.size(); ++i) {
+        const pair<nid_t, nid_t> ids = boundary_ids(decomposition, graph, sites[i]);
+        keyed[i] = {Place(ids.first, ids.second, i), sites[i]};
+    }
+    parallel_sort(keyed.begin(), keyed.end(),
+                  [](const pair<Place, net_handle_t>& a, const pair<Place, net_handle_t>& b) {
+                      return a.first < b.first;
+                  });
+    for (size_t i = 0; i < sites.size(); ++i) {
+        sites[i] = keyed[i].second;
+    }
+    return sites;
+}
+
+/**
  * The forest of the sites in a snarl decomposition.
  *
  * No site is trivial, because `top_level_sites()` and `child_sites()` leave out trivial snarls.
@@ -22,12 +57,12 @@ class DecompositionSiteForest : public SiteForest<net_handle_t> {
 public:
     /// Show the sites of `decomposition` over `graph`. Neither is owned.
     DecompositionSiteForest(const SnarlDecomposition& decomposition, const HandleGraph& graph) :
-        decomposition(decomposition), graph(graph), top_level(top_level_sites(decomposition)) {
+        decomposition(decomposition), graph(graph),
+        top_level(top_level_by_nodes(decomposition, graph)) {
     }
 
     nid_t key(const net_handle_t& site) const override {
-        const auto [start, end] = oriented_ends(decomposition, graph, site);
-        return std::min(graph.get_id(start), graph.get_id(end));
+        return boundary_ids(decomposition, graph, site).first;
     }
 
     void for_each_top(const function<void(const net_handle_t&)>& iteratee) const override {
@@ -67,7 +102,7 @@ public:
 private:
     const SnarlDecomposition& decomposition;
     const HandleGraph& graph;
-    /// The top-level sites, in chain order.
+    /// The top-level sites, in the order `top_level_by_nodes` gives them.
     const vector<net_handle_t> top_level;
 };
 

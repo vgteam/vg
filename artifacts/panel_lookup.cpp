@@ -2,7 +2,16 @@
 
 #include "panel_lookup.hpp"
 
+#include <set>
+#include <unordered_set>
+
+#include "linkage_model.hpp"
+#include "../src/gref.hpp"
+
 namespace vg {
+
+/// Positions a thread's locate memo holds before it is cleared.
+static constexpr size_t LOCATE_MEMO_LIMIT = 1000000;
 
 PanelLookup::PanelLookup(const HandleGraph* graph, const gbwt::GBWT* gbwt,
                          const vector<size_t>* sequence_to_haplotype, size_t panel_size)
@@ -14,6 +23,7 @@ PanelLookup::PanelLookup(const HandleGraph* graph, const gbwt::GBWT* gbwt,
             cache.emplace_back(*gbwt);
         }
         cache_origin.assign(omp_get_max_threads(), 0);
+        locate_memo.resize(omp_get_max_threads());
     }
 }
 
@@ -33,6 +43,9 @@ void PanelLookup::recenter_cache(const vector<Traversal>& travs) const {
     nid_t& anchor = cache_origin[thread];
     if (anchor == 0 || lead > anchor + CACHE_ANCHOR_SPAN || lead + CACHE_ANCHOR_SPAN < anchor) {
         cache[thread].clearCache();
+        if ((size_t)thread < locate_memo.size()) {
+            locate_memo[thread].clear();
+        }
         anchor = lead;
     }
 }
@@ -56,7 +69,54 @@ vector<gbwt::size_type> PanelLookup::sequences_following(const Traversal& walk) 
             return {};
         }
     }
+    if (cached && (size_t)thread < locate_memo.size()) {
+        return memo_locate(cache[thread], state, thread);
+    }
     return cached ? cache[thread].locate(state) : index->locate(state);
+}
+
+vector<gbwt::size_type> PanelLookup::memo_locate(const gbwt::CachedGBWT& c,
+                                                 gbwt::SearchState state, int thread) const {
+    vector<gbwt::size_type> result;
+    if (!c.contains(state)) {
+        return result;
+    }
+    auto& memo = locate_memo[thread];
+    vector<gbwt::edge_type> walked;
+    for (gbwt::size_type i = state.range.first; i <= state.range.second; ++i) {
+        gbwt::edge_type pos(state.node, i);
+        walked.clear();
+        gbwt::size_type seq = gbwt::invalid_sequence();
+        while (true) {
+            auto hit = memo.find(pos);
+            if (hit != memo.end()) {
+                seq = hit->second;
+                break;
+            }
+            walked.push_back(pos);
+            seq = c.tryLocate(pos);
+            if (seq != gbwt::invalid_sequence()) {
+                break;
+            }
+            pos = c.LF(pos);
+            if (pos.first == gbwt::ENDMARKER || pos == gbwt::invalid_edge()) {
+                break;
+            }
+        }
+        if (seq == gbwt::invalid_sequence()) {
+            continue;
+        }
+        for (const gbwt::edge_type& w : walked) {
+            if (memo.size() >= LOCATE_MEMO_LIMIT) {
+                memo.clear();
+            }
+            memo.emplace(w, seq);
+        }
+        result.push_back(seq);
+    }
+    // As `CachedGBWT::locate` returns them: sorted, without duplicates.
+    gbwt::removeDuplicates(result, false);
+    return result;
 }
 
 vector<int> PanelLookup::alleles(const CandidateAlleles& candidates) const {
@@ -90,6 +150,77 @@ vector<int> PanelLookup::alleles(const CandidateAlleles& candidates) const {
         }
     }
     return out;
+}
+
+size_t count_panel_haplotypes(const PathHandleGraph& graph) {
+    set<pair<string, size_t>> haplotypes;
+    graph.for_each_path_of_sense(PathSense::HAPLOTYPE, [&](const path_handle_t& path) {
+        haplotypes.emplace(graph.get_sample_name(path), graph.get_haplotype(path));
+    });
+    return haplotypes.size();
+}
+
+/// Return whether the linkage panel leaves out a GBWT path, because it is part of a gRef cover.
+///
+/// The fragment paths of a cover all share one sample and phase, so they would make one haplotype
+/// stitched together from many donors. The gRef copy of a base reference path is left out only if
+/// the sample of the base path is in `base_samples`, so that the reference is in the panel once.
+static bool is_left_out_of_panel(const gbwt::Metadata& meta, const gbwt::PathName& name,
+                                 const unordered_set<string>& base_samples) {
+    const string path_sample = (size_t)name.sample < meta.sample_names.size()
+                                   ? meta.sample(name.sample) : string();
+    const string path_contig = (size_t)name.contig < meta.contig_names.size()
+                                   ? meta.contig(name.contig) : string();
+    const bool gref_fragment = GrefCover::is_gref_derived(path_sample)
+                               && GrefCover::is_gref_name(path_contig);
+    const bool gref_shadowing_base =
+        GrefCover::is_gref_derived(path_sample) && !gref_fragment
+        && base_samples.contains(path_sample.substr(GrefCover::gref_prefix.size()));
+    return gref_fragment || gref_shadowing_base;
+}
+
+map<PanelHaplotype, size_t> number_panel_haplotypes(const gbwt::GBWT& gbwt_index,
+                                                    vector<size_t>& sequence_to_haplotype) {
+    const gbwt::Metadata& meta = gbwt_index.metadata;
+    // The samples that are not gRef-derived.
+    unordered_set<string> base_samples;
+    for (gbwt::size_type i = 0; i < meta.sample_names.size(); ++i) {
+        const string s = meta.sample(i);
+        if (!GrefCover::is_gref_derived(s)) {
+            base_samples.insert(s);
+        }
+    }
+    map<PanelHaplotype, size_t> hap_index;
+    sequence_to_haplotype.assign(gbwt_index.sequences(), 0);
+    for (gbwt::size_type path = 0; path < meta.paths(); ++path) {
+        const gbwt::PathName& name = meta.path(path);
+        size_t index = LinkageModel::NO_HAPLOTYPE;
+        if (!is_left_out_of_panel(meta, name, base_samples)) {
+            // try_emplace numbers a new haplotype and finds an old one.
+            index = hap_index.try_emplace(make_pair((size_t)name.sample, (size_t)name.phase),
+                                          hap_index.size()).first->second;
+        }
+        for (gbwt::size_type orientation = 0; orientation < 2; ++orientation) {
+            gbwt::size_type seq = gbwt::Path::encode(path, orientation);
+            if (seq < sequence_to_haplotype.size()) {
+                sequence_to_haplotype[seq] = index;
+            }
+        }
+    }
+    return hap_index;
+}
+
+vector<string> panel_haplotype_names(const gbwt::Metadata& meta,
+                                     const map<PanelHaplotype, size_t>& hap_index) {
+    vector<string> hap_names(hap_index.size());
+    for (const auto& [haplotype, index] : hap_index) {
+        const auto& [sample_number, phase] = haplotype;
+        string sample = sample_number < meta.sample_names.size()
+                            ? meta.sample(sample_number)
+                            : string("sample") + std::to_string(sample_number);
+        hap_names[index] = sample + "#" + std::to_string(phase);
+    }
+    return hap_names;
 }
 
 }

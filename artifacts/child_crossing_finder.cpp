@@ -82,21 +82,14 @@ vector<ChildCrossing> ChildCrossingFinder::crossings(const net_handle_t& child) 
     return out;
 }
 
-uint64_t crossing_mask(const vector<ChildCrossingFinder>& walks, const net_handle_t& child,
-                       bool* known) {
-    if (known != nullptr) {
-        *known = walks.size() <= 64;
-    }
-    if (walks.size() > 64) {
-        return 0;
-    }
-    uint64_t mask = 0;
+CrossingSet crossing_set(const vector<ChildCrossingFinder>& walks, const net_handle_t& child) {
+    CrossingSet crossing;
     for (size_t i = 0; i < walks.size(); ++i) {
         if (!walks[i].crossings(child).empty()) {
-            mask |= (uint64_t)1 << i;
+            crossing.insert(i);
         }
     }
-    return mask;
+    return crossing;
 }
 
 size_t entry_bases_along_genotype(const EditSnarlDecompositionOverlay& sites,

@@ -640,19 +640,20 @@ string site_name(nid_t start_node_id, bool start_backward, nid_t end_node_id, bo
     return name;
 }
 
+pair<string, int64_t> record_contig(const string& path_name) {
+    subrange_t subrange;
+    const string base = Paths::strip_subrange(path_name, &subrange);
+    const string locus = PathMetadata::parse_locus_name(base);
+    return {locus != PathMetadata::NO_LOCUS_NAME ? locus : base,
+            subrange == PathMetadata::NO_SUBRANGE ? 0 : (int64_t)subrange.first};
+}
+
 /// Set the contig, position and ID of a record for `site`.
 void place_record(const PathPositionHandleGraph& graph, const CalledSite& site,
                   const NodeTranslation* translation, SiteRecord& record) {
     vcflib::Variant& out_variant = record.variant;
-    // Name the contig by the locus of the base path, where the path name has one.
-    subrange_t subrange;
-    string basepath_name = Paths::strip_subrange(site.ref_path_name, &subrange);
-    size_t basepath_offset = subrange == PathMetadata::NO_SUBRANGE ? 0 : subrange.first;
-    if (string contig_name = PathMetadata::parse_locus_name(basepath_name);
-        contig_name != PathMetadata::NO_LOCUS_NAME) {
-        basepath_name = contig_name;
-    }
-    out_variant.sequenceName = basepath_name;
+    const auto [contig, basepath_offset] = record_contig(site.ref_path_name);
+    out_variant.sequenceName = contig;
     // Add 1 to make the position 1-based, as VCF is.
     out_variant.position = get<0>(get_ref_interval(graph, site.start, site.end, site.ref_path_name))
                            + site.ref_offset + 1 + basepath_offset;

@@ -950,6 +950,17 @@ TEST_CASE("A record with an unscored allele still gets QUAL from the reference c
     REQUIRE(variant.quality > 10.0);
     // GL needs every genotype of the record's alleles, so it is left out.
     REQUIRE(variant.samples["s"].count("GL") == 0);
+
+    // A pinned genotype writes its read-support and quality fields as missing.
+    auto& pinned = dynamic_cast<ReadLikelihoodSnarlCaller::ReadLikelihoodCallInfo&>(*call_info);
+    pinned.pinned = true;
+    vcflib::Variant set;
+    caller.write_vcf_fields(scored_allele, {1, 2}, call_info.get(), "s", set);
+    for (const string key : {"GQ", "GQI", "GQN", "GP"}) {
+        REQUIRE(set.samples["s"][key] == vector<string>{"."});
+    }
+    REQUIRE(set.samples["s"]["AD"] == vector<string>{".", ".", "."});
+    REQUIRE(set.filter == "PASS");
 }
 
 TEST_CASE("A moved record's quality fields come from the stored direct call",

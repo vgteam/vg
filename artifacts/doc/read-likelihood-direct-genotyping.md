@@ -491,7 +491,21 @@ every value of it. A floating-point sum depends on its order, so a site's reads 
 order, by read name, then by where the alignment begins, then by their values, before anything is
 summed over them. The reads that begin in a rate window (see
 [Depth term inputs](#depth-term-inputs)) are tallied as counts per MAPQ, which do not depend on
-order.
+order. Every source gives the same calls for the same reads. In particular, off-panel detection
+sees every read on the called reference paths: after the direct pass, an indexed source fetches
+each range of those paths that no site fetched and counts its off-panel candidates, as the
+in-memory source counts them from all its reads.
+
+An off-panel candidate becomes a site when its ALT is on at least K fragments and on a share of at
+least F of the fragments covering it (`--off-panel-bar`, and `--off-panel-indels` for indels).
+Where the sample's read coverage X of a diploid region is known, K becomes the larger of the
+candidate floor (3 fragments) and F × X rounded up, where that is below K, so that the bar asks no
+more of an ALT than the reads at that coverage can give it. `--base-coverage` gives X. Without it, X
+is estimated before the direct pass, from up to about 400 evenly spaced positions, at least 16 kb
+apart, of the called reference paths, leaving out those where the ploidy is not 2. The coverage at a
+position is the aligned bases of the reads on its node over the node's length, and X is the median
+over the positions with reads. There is no estimate, and K is unchanged, where fewer than 100 of the
+positions, or fewer than half of them, have reads. Allele assembly takes the same X as its coverage.
 
 A read whose alignment crosses the site against the direction of the alleles is reverse-complemented
 before it is scored. We decide the direction by a vote over the read's visits to the nodes that the
@@ -608,6 +622,61 @@ approximation into the definition of $p_{ra}$, $B_r$ cancels:
 $$
 p_{ra} = \frac{\Pr(r \mid a)}{\max_{b \in A} \Pr(r \mid b)} \approx \frac{B_r \exp\left(\ell_{ra}\right)}{B_r \exp\left(\max_{b \in A} \ell_{rb}\right)} = \exp\left(\ell_{ra} - \max_{b \in A} \ell_{rb}\right)
 $$
+
+#### Alleles a read cannot tell apart
+
+A read that begins or ends inside a site may not reach the bases that tell two alleles apart, as
+when it ends inside a repeat tract whose length the alleles disagree on. At a site with two bound
+nodes, a read that enters through one bound places its bases before the bound the same way under
+every allele. For each allele, the read past the bound is compared with the allele's bases past
+the bound followed by the sequence of the nodes along the read's own path beyond the site, the
+read's end being free. The comparison runs over a **window**: the read's bases past the bound, or
+the graph bases its own alignment covers past the bound, whichever is more, so a read with
+deletions there is compared over the graph it covers. Two alleles whose sequences agree over the
+window explain the read identically, and the read **cannot tell them apart**. The same holds,
+mirrored, for the bound a read leaves through, and the relation is closed transitively into
+classes. Alleles are joined only for a read that enters or leaves through a bound; a read that
+does neither, lying inside the site's interior, is scored against every allele separately. A read
+that spans a repeat tract with a flank base on each side tells its lengths apart. An allele that
+spells a bound node differently from the graph is told apart from every other allele on that
+side. Two alleles whose bases past the bound are identical are joined even when, with the read's
+path, they hold fewer bases than the window; otherwise an allele that with the read's path holds
+fewer bases than the window is told apart from every other allele on that side.
+
+Where the mapper starts a soft clip is its free choice, so a read whose alignment ends in a soft
+clip on the side of a comparison is placed by its aligned bases alone. The clip is read from the
+end of the read's whole alignment, which may lie on a node beyond the site: an edit there that adds
+read bases without covering graph bases is a clip. vg writes a terminal insertion as it writes a
+soft clip, so a terminal insertion counts as a clip. Let two alleles, each followed by the read's
+path, first differ at base $i$ of the comparison, and let $d$ be the difference of their lengths
+past the bound. The read cannot tell them apart if three things hold: its aligned bases past the
+bound, counted in graph bases, end no more than $d$ bases after $i$; the graph bases its alignment
+covers there spell one of the two alleles followed by the read's path, so that the read follows
+that allele; and every covered base from $i$ on repeats the covered base $d$ before it. Under the
+other allele the clip would then start at $i$ and the read's aligned bases would be placed the
+same way. The repeat condition keeps apart alleles whose extra bases are an insertion's own
+sequence rather than tandem copies of what precedes it, and keeps a read that follows the shorter
+allele into the flank past it apart from the longer allele, unless the flank bases it covers
+themselves repeat the bases $d$ before them. Two alleles neither of which the read
+follows are not joined this way; they may still fall into one class through the allele the read
+follows. Equal-length alleles ($d = 0$) are joined this way only if they first differ inside the
+clip, at or past the end of the aligned bases. The rule applies on each side separately, to the
+end of the read's alignment that the comparison runs towards.
+
+With $C_r(a)$ the class of allele $a$ for read $r$, the read's score against $a$ is the best of
+its scores against the class:
+
+$$
+\ell'_{ra} = \max_{b \in C_r(a)} \ell_{rb}
+$$
+
+and $\ell'_{ra}$ replaces $\ell_{ra}$ in $p_{ra}$. This is the last step of a read's scoring, so
+it holds for rows scored by aligning a spanning read to the alleles, or from reads realigned to
+new alleles, too. A read whose alleles all fall into one class, as every read at a site with one
+allele does, keeps its row, with $p_{ra} = 1$ for every allele. Its mixture is 1 under every
+genotype made of the site's scored alleles (the mixture skips star and missing alleles), so it
+adds the same to every such genotype's read term, but it still counts in the read count
+$N$ of the depth term and in the site's depth (`DP`).
 
 ### Depth term inputs
 

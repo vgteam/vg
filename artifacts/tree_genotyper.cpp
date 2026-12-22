@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <limits>
 
+#include "limit_counts.hpp"
+#include "../src/log.hpp"
 #include "tree_genotyper.hpp"
 #include "../src/graph_caller.hpp"
 #include "site_values.hpp"
@@ -207,10 +209,15 @@ bool TreeGenotyper::genotype_tree(const net_handle_t& view, const string& parent
     return genotyped;
 }
 
-/// Give a staged site its place in the nesting tree, with the level capped at 255.
-static void place_in_tree(StagedSite& staged, const NestingPlacement& placement) {
+/// Give a staged site its place in the nesting tree. Stop the run at a level past
+/// `MAX_NESTING`, which the linkage pass would merge with the levels around it.
+static void place_in_tree(StagedSite& staged, const NestingPlacement& placement,
+                          const string& site) {
+    if (const string error = nesting_error("the site at " + site, placement.level);
+        !error.empty()) {
+        logging::error("vg call") << error << endl;
+    }
     staged.placement = placement;
-    staged.placement.level = min(placement.level, (size_t)255);
 }
 
 bool TreeGenotyper::genotype_nested_chain(SiteCall& call) {
@@ -247,7 +254,10 @@ bool TreeGenotyper::genotype_nested_chain(SiteCall& call) {
                            .no_reference = no_ref_position,
                            .position_from_parent = position_from_parent},
         call.ploidy);
-    place_in_tree(*call.staged, placement);
+    place_in_tree(*call.staged, placement,
+                  call.site.ref_path_name + ":"
+                      + std::to_string(get<0>(call.site.ref_interval) + ref_offset + 1));
+    call.staged->region_ploidy = call.region_ploidy;
     call.staged_nested = true;
     record_nested_chain(call);
     return call.genotype.size() == (size_t)call.ploidy;
@@ -266,9 +276,7 @@ void TreeGenotyper::record_nested_chain(SiteCall& call) const {
         }
         parts.descent_counters->no_ref_copies[copies < 3 ? copies : 2].fetch_add(1);
     } else if (!placement.retain_only) {
-        // Record the site. With `reported_inline`, an enclosing block's ALT already spells the
-        // chain, so it gets no line, but its allele pair still phases everything inside it.
-        // Otherwise the line is written after the linkage pass, from the chosen genotype.
+        // Record the site. Its line is written after the linkage pass, from the chosen genotype.
         parts.linker->file(*call.staged, placement.one_copy);
     }
     // A retain_only chain is crossed by no called parent allele, so it is not recorded yet. It is
@@ -519,7 +527,9 @@ void TreeGenotyper::genotype_edit_site(const HeldEdit& edit,
                            .position_from_parent = position_from_parent},
         ploidy);
     if (!top_level) {
-        place_in_tree(*staged, placement);
+        place_in_tree(*staged, placement,
+                      ref_path_name + ":"
+                          + std::to_string(parent_ref_interval.first + ref_offset + 1));
     }
     staged->alleles.edits = edit.alleles.edits;
     // A retain_only site is crossed by no called parent allele, so it is not filed yet. A site
@@ -554,6 +564,66 @@ vector<int> TreeGenotyper::group_walks(const SiteCall& call) const {
         return {};
     }
     return candidate_groups(*parts.graph, call.walks, call.nested.children);
+}
+
+bool TreeGenotyper::regenotype(StagedSite& site, size_t first_added) const {
+    const PathPositionHandleGraph& graph = *parts.graph;
+    vector<int> group_of;
+    if (options.group_candidates) {
+        // The walks the site had are grouped as the direct pass grouped them. An added allele
+        // crosses no child chain, so it is a group of its own.
+        group_of = candidate_groups(
+            graph, vector<Traversal>(site.alleles.walks.begin(),
+                                     site.alleles.walks.begin() + first_added),
+            site.children);
+        if (!group_of.empty()) {
+            int next = *std::ranges::max_element(group_of) + 1;
+            for (size_t a = first_added; a < site.alleles.walks.size(); ++a) {
+                group_of.push_back(next++);
+            }
+        }
+    }
+    const handle_t start = parts.sites->get_site_start(site.net);
+    const handle_t end = parts.sites->get_site_end(site.net);
+    const MaterializedSite view{start, graph.get_length(start), end, 0, site.alleles};
+    // A nested chain is scored at the other ploidy too, as the direct pass scores it.
+    const bool nested = site.placement.level > 0;
+    auto [genotype, score] = parts.genotyper->genotype_at(
+        view,
+        Ploidies{.ploidy = site.ploidy, .region_ploidy = site.region_ploidy,
+                 .also_score_other = nested},
+        fallback_nodes_of(*parts.sites, graph, site.net),
+        group_of.empty() ? nullptr : &group_of);
+    if (genotype.size() != (size_t)site.ploidy) {
+        return false;
+    }
+    site.genotype = std::move(genotype);
+    site.set_score(std::move(score));
+    site.panel_cache.reset();
+    return true;
+}
+
+optional<StagedSite> TreeGenotyper::merged_site(const StagedSite& first, const StagedSite& last,
+                                                CandidateAlleles alleles,
+                                                size_t first_added) const {
+    const handle_t start = parts.sites->get_site_start(first.net);
+    const handle_t end = parts.sites->get_site_end(last.net);
+    optional<StagedSite> site(std::in_place);
+    site->id = parts.site_id(start, end);
+    site->record_key = record_key_of(site->id);
+    site->placement = first.placement;
+    site->net = parts.sites->add_merged_site(start, end);
+    // It has no child sites, and its walks read it as its bounds do.
+    site->children.known = true;
+    site->alleles = std::move(alleles);
+    site->reference = first.reference;
+    site->ploidy = first.ploidy;
+    site->region_ploidy = first.region_ploidy;
+    if (!regenotype(*site, first_added)) {
+        parts.sites->remove_merged_site(site->net);
+        return std::nullopt;
+    }
+    return site;
 }
 
 unique_ptr<StagedSite> TreeGenotyper::stage_render_record(

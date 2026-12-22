@@ -90,7 +90,7 @@ DEPGEN_FLAGS := -MMD -MP
 # even though that's not *always* safe. See
 # <https://stackoverflow.com/a/11532197> and
 # <https://github.com/protocolbuffers/protobuf/issues/12998>
-INCLUDE_FLAGS :=-I$(CWD)/$(INC_DIR) -I$(CWD)/$(INC_DIR)/GFAz -I. -I$(CWD)/$(SRC_DIR) -I$(CWD)/$(UNITTEST_SRC_DIR) -I$(CWD)/$(UNITTEST_SUPPORT_SRC_DIR) -I$(CWD)/$(SUBCOMMAND_SRC_DIR) -I$(CWD)/$(INC_DIR)/dynamic $(shell $(PKG_CONFIG) --cflags $(PKG_CONFIG_DEPS) $(PKG_CONFIG_STATIC_DEPS) $(PKG_CONFIG_HEADER_DEPS) | tr ' ' '\n' | awk '!x[$$0]++' | tr '\n' ' ')
+INCLUDE_FLAGS :=-I$(CWD)/$(INC_DIR) -isystem $(CWD)/deps/vcflib/contrib/WFA2-lib -I$(CWD)/$(INC_DIR)/GFAz -I. -I$(CWD)/$(SRC_DIR) -I$(CWD)/$(UNITTEST_SRC_DIR) -I$(CWD)/$(UNITTEST_SUPPORT_SRC_DIR) -I$(CWD)/$(SUBCOMMAND_SRC_DIR) -I$(CWD)/$(INC_DIR)/dynamic $(shell $(PKG_CONFIG) --cflags $(PKG_CONFIG_DEPS) $(PKG_CONFIG_STATIC_DEPS) $(PKG_CONFIG_HEADER_DEPS) | tr ' ' '\n' | awk '!x[$$0]++' | tr '\n' ' ')
 
 # Define libraries to link vg against.
 
@@ -324,9 +324,52 @@ else
     HTSLIB_CURL_FLAGS := --disable-libcurl --disable-s3 --disable-gcs
 endif
 
+# Control variable for plegma, which `vg call --consensus-method plegma` builds a consensus with.
+# On Linux x86_64, `plegma` defaults to `on` and auto-fetches the prebuilt static release into
+# deps/plegma-prebuilt. Pass `make plegma=off` to disable it, or `PLEGMA_DIR=/path/to/plegma`
+# to link a local build (with capi/plegma.h and build/libplegma.a from plegma's
+# `pixi run build-static`).
+plegma ?= $(if $(filter Linux-x86_64,$(shell uname -s)-$(shell uname -m)),on,off)
+PLEGMA_VERSION ?= v0.5.0-vg1
+PLEGMA_TARBALL ?= plegma-0.5.0-vg1-linux-x86_64-v3.tar.gz
+PLEGMA_SHA256 ?= a46a5b81762ad95323185290bb01ba7f08e3f45ddf07ec796e1ea942aaea01da
+PLEGMA_URL ?= https://github.com/kokyriakidis/plegma/releases/download/$(PLEGMA_VERSION)/$(PLEGMA_TARBALL)
+PLEGMA_AUTO_FETCH := 0
+ifeq ($(plegma),on)
+    ifeq ($(strip $(PLEGMA_DIR)),)
+        PLEGMA_DIR := $(CWD)/deps/plegma-prebuilt
+        PLEGMA_AUTO_FETCH := 1
+    endif
+    CXXFLAGS += -DVG_PLEGMA
+    INCLUDE_FLAGS += -I$(PLEGMA_DIR)/capi
+    LD_STATIC_LIB_DEPS += $(PLEGMA_DIR)/build/libplegma.a
+    $(ARTIFACTS_OBJ_DIR)/plegma_consensus.o $(ARTIFACTS_SHARED_OBJ_DIR)/plegma_consensus.o: | $(PLEGMA_DIR)/capi/plegma.h
+ifeq ($(PLEGMA_AUTO_FETCH),1)
+$(PLEGMA_DIR)/build/libplegma.a $(PLEGMA_DIR)/capi/plegma.h:
+	@if [ "$$(uname -s)" != "Linux" ] || [ "$$(uname -m)" != "x86_64" ]; then \
+		echo "Error: prebuilt plegma is Linux x86_64 only; pass PLEGMA_DIR=/path/to/plegma" >&2; \
+		exit 1; \
+	fi
+	@mkdir -p $(PLEGMA_DIR)
+	@tmp="$(PLEGMA_DIR)/$(PLEGMA_TARBALL)"; \
+		echo "Fetching $(PLEGMA_URL)"; \
+		curl -fsSL -o "$$tmp" "$(PLEGMA_URL)"; \
+		echo "$(PLEGMA_SHA256)  $$tmp" | sha256sum -c -; \
+		tar -xzf "$$tmp" -C $(PLEGMA_DIR); \
+		rm -f "$$tmp"; \
+		touch $(PLEGMA_DIR)/capi/plegma.h $(PLEGMA_DIR)/build/libplegma.a
+endif
+endif
+
 # Control variable for mimalloc allocator
 # On the command line, you can `make mimalloc=on` if you want mimalloc.
+# On Mac, where jemalloc is not used, it is on unless `make mimalloc=off`: the system allocator
+# keeps the memory freed by many threads' short-lived allocations, and a whole-genome `vg call`
+# held half as much again as it used.
 mimalloc = off
+ifeq ($(shell uname -s),Darwin)
+	mimalloc = on
+endif
 
 # Control variable for jemalloc allocator
 # On the command line, you can `make jemalloc=off` if you definitely don't want jemalloc.
