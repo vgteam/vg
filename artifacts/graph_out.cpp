@@ -567,6 +567,44 @@ void OutputGraph::write_gfa(ostream& out, const gbwt::GBWT& index, const vector<
     });
 }
 
+void OutputGraph::write_fasta(ostream& out, const vector<CalledPath>& paths,
+                              const string& sample) const {
+    // A path's record can hold hundreds of megabytes, so only a few are made at once.
+    const size_t batch = std::min<size_t>((size_t)std::max(1, omp_get_max_threads()), 4);
+    write_in_order(out, paths.size(), batch, [&](size_t k, string& text) {
+        const vector<gbwt::node_type>& walk = path_walks[k];
+        size_t bases = 0;
+        for (gbwt::node_type step : walk) {
+            bases += length(gbwt::Node::id(step));
+        }
+        const string name = PathMetadata::create_path_name(
+            PathSense::HAPLOTYPE, sample, paths[k].contig, (size_t)paths[k].strand + 1,
+            paths[k].phase_block, PathMetadata::NO_SUBRANGE);
+        text.reserve(name.size() + 2 + bases + bases / fasta_line_length + 1);
+        text += '>';
+        text += name;
+        text += '\n';
+        // The walk's bases, broken into lines as they are appended.
+        size_t column = 0;
+        for (gbwt::node_type step : walk) {
+            const string node = sequence(gbwt::Node::id(step), gbwt::Node::is_reverse(step));
+            for (size_t done = 0; done < node.size();) {
+                const size_t take = std::min(node.size() - done, fasta_line_length - column);
+                text.append(node, done, take);
+                done += take;
+                column += take;
+                if (column == fasta_line_length) {
+                    text += '\n';
+                    column = 0;
+                }
+            }
+        }
+        if (column > 0) {
+            text += '\n';
+        }
+    });
+}
+
 void OutputGraph::write_translation(ostream& out) const {
     for (const auto& [id, pieces] : pieces_of) {
         out << id << "\t";

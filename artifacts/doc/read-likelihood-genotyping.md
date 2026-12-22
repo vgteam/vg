@@ -1373,7 +1373,8 @@ crosses such a site is reported as a difference.
 `--graph-out FILE` writes the input graph with the sample's strands as paths of a new sample, and
 `--gaf-out FILE` writes the input alignments with the strand of each read. Each can be used
 alone. Both need a GBZ whose haplotypes are the panel and the phase (`--phased`); the run is refused
-where the graph already has the new sample. The strands are those the
+where the graph already has the new sample. `--fasta-out FILE` writes the bases of the same strands
+as FASTA (see "The FASTA" below); it needs the phase too, and can also be used alone. The strands are those the
 [mosaic](#called-alleles) gives, computed whether or not it is written, so between a contig's
 first and last top-level sites its paths are the strands `mosaic_to_path.py` rebuilds from the
 mosaic; beyond them they are the reference (see "The called paths" below). The graph used for calling does not change.
@@ -1425,6 +1426,12 @@ path is the `-p` path whose records are on it, so `CHM13#0#chr20` for `chr20`. A
 node the reference path does not visit once, forward, or of a contig with no single such path, is
 left where it is, and the run reports the number of such ends as
 `[vg call] graph-out: N called path ends not run to the end of the reference path`.
+
+**The FASTA** has one record for each called path, in the order of their W-lines: the bases of the
+path's walk, 80 to a line, under the name the path has in the GBZ,
+`SAMPLE.vgcall#HAPLOTYPE#CONTIG#BLOCK`. These are the records `vg paths -F` writes for those paths
+of the output graph, so the sample's assembly can be had without building that graph's GBZ. The
+file is plain text, or compressed with BGZF where `FILE` ends in `.gz`.
 
 **The GAF** (BGZF) has every record of `--gaf-reads`, in order. A read has a strand where the sum of
 its strand log-odds over its sites (see [read phasing](#from-the-reads)), in one phase set, is not
@@ -1698,7 +1705,7 @@ The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `-
 | [Quality fields](#options-that-change-the-fields) | `--no-share-quality`, `--depth-quality`, `--min-confidence` |
 | [Allele merging](#options-that-change-the-fields) | `--cluster`, `--cluster-min-len` |
 | [Mosaic](#mosaic---mosaic-out) | `--mosaic-out`, `--mosaic-patch-gaps`, `--no-mosaic-patch-gaps`, `--no-mosaic-nested`, `--mosaic-break-unexplained` |
-| [Output graph and GAF](#output-graph-and-gaf---graph-out---gaf-out) | `--graph-out`, `--gaf-out`, `--graph-out-split`, `--graph-out-uncompressed`, `--check-output` |
+| [Output graph and GAF](#output-graph-and-gaf---graph-out---gaf-out) | `--graph-out`, `--gaf-out`, `--fasta-out`, `--graph-out-split`, `--graph-out-uncompressed`, `--check-output` |
 | [Anchors](#assembly-anchors---anchors-out) | `--anchors-out`, `--anchors-fill`, `--anchors-reads`, `--anchors-min-gqn`, `--anchors-min-q`, `--anchors-het-only`, `--anchors-leaf-only`, `--anchors-keep-off-call`, `--anchors-end-new`, `--anchors-phase-hets`, `--no-anchors-phase-hets`, `--anchors-hom-split`, `--split-min-q`, `--split-min-side` |
 | Presets | `--preset` |
 

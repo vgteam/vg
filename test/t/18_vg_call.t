@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 257
+plan tests 259
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -399,6 +399,23 @@ is "$(awk -F'\t' '$1 == "W" && $2 == "SAMPLE.vgcall" {w = $7; f = w; sub(/^[<>]/
                                                        n = split(w, s, /[<>]/); print f, s[n]}' rl_mid.gfa | sort -u)" \
    "$ref_ends" "the called paths run to both ends of the reference path"
 is "$(grep -c 'graph-out check: .* 0 FAILED' rl_mid.err)" "1" "and the output check passes"
+# --fasta-out writes the bases of each called path under the path's name, as vg paths -F spells
+# them from the output graph, and needs no --graph-out.
+vg call rl_mid.giraffe.gbz --read-likelihood --gam rl_mid.gam --phased -t 1 --fasta-out rl_mid.fa \
+    > /dev/null 2> rl_mid.fa.err
+vg gbwt -G rl_mid.gfa --max-node 0 --gbz-format -g rl_mid.out.gbz 2>/dev/null
+vg paths -x rl_mid.out.gbz -F -S SAMPLE.vgcall > rl_mid.paths.fa 2>/dev/null
+fasta_records() {
+    awk '/^>/ {if (name != "") print name "\t" bases; name = $0; bases = ""; next} {bases = bases $0}
+         END {if (name != "") print name "\t" bases}' "$1" | LC_ALL=C sort
+}
+is "$(grep -c '^>' rl_mid.fa | awk '{print ($1 > 0)}') $(fasta_records rl_mid.fa | md5sum)" \
+   "1 $(fasta_records rl_mid.paths.fa | md5sum)" \
+   "--fasta-out alone writes the called paths as vg paths -F spells them from the output graph"
+vg call rl_mid.giraffe.gbz --read-likelihood --gam rl_mid.gam --phased -t 1 --graph-out rl_mid.2.gfa \
+    --graph-out-uncompressed --check-output --fasta-out rl_mid.2.fa.gz > /dev/null 2> rl_mid.2.err
+is "$(gzip -dc rl_mid.2.fa.gz | md5sum) $(md5sum < rl_mid.2.gfa)" "$(md5sum < rl_mid.fa) $(md5sum < rl_mid.gfa)" \
+   "and with --graph-out it is the same FASTA, compressed for a .gz name, beside the same graph"
 # The same graph with its reference path named as a haplotype, CHM13#0#x, whose records are on
 # contig x: the called paths still run to both ends of it.
 vg convert -f rl_mid.giraffe.gbz | awk -F'\t' -v OFS='\t' '$1 == "S" {len[$2] = length($3)}

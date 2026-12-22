@@ -2,9 +2,9 @@
 #define VG_GRAPH_OUT_HPP_INCLUDED
 
 /** \file
- * The output graph and GAF of `vg call` (`--graph-out`, `--gaf-out`): the input graph with the
- * called strands as paths of a new sample, and the input alignments tagged with the strand of
- * their read.
+ * The output graph, GAF and FASTA of `vg call` (`--graph-out`, `--gaf-out`, `--fasta-out`): the
+ * input graph with the called strands as paths of a new sample, the input alignments tagged with
+ * the strand of their read, and the bases of the called strands.
  */
 
 #include <array>
@@ -30,11 +30,13 @@ namespace vg::multipass {
 
 using namespace std;
 
-/// Where and how to write the output graph and GAF.
+/// Where and how to write the output graph, GAF and FASTA.
 struct GraphOutParams {
     /// Where to write the graph as GFA, and the GAF, or empty for none.
     string graph_path;
     string gaf_path;
+    /// Where to write the called strands as FASTA (`--fasta-out`), or empty for none.
+    string fasta_path;
     /// Whether to split input nodes where a change begins or ends (`--graph-out-split`).
     bool split = false;
     /// Whether to write the graph BGZF-compressed, as by default, or as plain text
@@ -45,7 +47,7 @@ struct GraphOutParams {
     /// Whether to check the output graph and GAF (`--check-output`).
     bool check = false;
 
-    bool enabled() const { return !graph_path.empty() || !gaf_path.empty(); }
+    bool enabled() const { return !graph_path.empty() || !gaf_path.empty() || !fasta_path.empty(); }
 };
 
 /**
@@ -95,6 +97,17 @@ public:
      */
     void write_gfa(ostream& out, const gbwt::GBWT& index, const vector<CalledPath>& paths,
                    const string& sample) const;
+
+    /// The bases to a line of the FASTA.
+    static constexpr size_t fasta_line_length = 80;
+
+    /**
+     * Write each called path as a FASTA record, in the order given: the bases its walk spells,
+     * under the name its W-line in `write_gfa` has as a path of a GBZ,
+     * `<sample>#<strand + 1>#<contig>#<phase block>`. This is what `vg paths -F` writes for that
+     * path of the graph `write_gfa` writes.
+     */
+    void write_fasta(ostream& out, const vector<CalledPath>& paths, const string& sample) const;
 
     /// Write each split input node and the output nodes that spell it, in order, one per line.
     void write_translation(ostream& out) const;

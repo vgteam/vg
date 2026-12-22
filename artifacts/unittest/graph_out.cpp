@@ -269,6 +269,41 @@ TEST_CASE("The GFA has every input path and each called path as a walk of the ca
     }
 }
 
+TEST_CASE("The FASTA has the bases of each called path under the name of its path", "[graph_out]") {
+    bdsg::HashGraph graph;
+    make_line(graph);
+    // Strand 1 changes node 2 and has bases after node 3. Strand 0 is read backwards, with 100
+    // bases in place of node 2, so its 112 bases take two lines.
+    CalledPath first{"chr1", 1, 1234, 5678, {step(1), changed(2, "GA"), step(3)}};
+    first.steps[2].after = "CC";
+    const string long_change(100, 'A');
+    const CalledPath second{"chr1", 0, 7, 7, {step(3, true), changed(2, long_change, true), step(1, true)}};
+    const vector<CalledPath> paths{first, second};
+    const OutputGraph out(graph, paths, false);
+    stringstream fasta;
+    out.write_fasta(fasta, paths, "HG002.vgcall");
+    const string backwards = "AAAA" + long_change + "ACGTACGT";
+    REQUIRE(spell(out, out.walks()[1]) == backwards);
+    REQUIRE(fasta.str() == ">HG002.vgcall#2#chr1#5678\nACGTACGTGATTTTCC\n"
+                           ">HG002.vgcall#1#chr1#7\n" + backwards.substr(0, 80) + "\n"
+                           + backwards.substr(80) + "\n");
+
+    SECTION("A record whose bases fill its last line ends with that line") {
+        const vector<CalledPath> full{CalledPath{"chr1", 0, 1, 1, {step(1), changed(2, string(68, 'C')), step(3)}}};
+        const OutputGraph exact(graph, full, false);
+        stringstream written;
+        exact.write_fasta(written, full, "S.vgcall");
+        REQUIRE(written.str() == ">S.vgcall#1#chr1#1\nACGTACGT" + string(68, 'C') + "TTTT\n");
+    }
+
+    SECTION("The split graph spells the same records") {
+        const OutputGraph split(graph, paths, true);
+        stringstream written;
+        split.write_fasta(written, paths, "HG002.vgcall");
+        REQUIRE(written.str() == fasta.str());
+    }
+}
+
 TEST_CASE("An alignment to a rebuilt allele is put on the called path", "[graph_out]") {
     bdsg::HashGraph graph;
     make_line(graph);

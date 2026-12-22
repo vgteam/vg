@@ -111,6 +111,8 @@ struct CallOptions {
     // The output graph (as GFA) and GAF, and whether the graph's nodes are split at changes.
     string graph_out;
     string gaf_out;
+    // The called strands as FASTA.
+    string fasta_out;
     bool graph_out_split = false;
     bool graph_out_uncompressed = false;
     bool check_output = false;
@@ -626,7 +628,7 @@ void help_call(char** argv) {
          << "      --no-mosaic-patch-gaps" << endl
          << "                            leave a gap where no haplotype can be followed," << endl
          << "                            instead of filling it with the reference" << endl
-         << "  output graph and GAF:" << endl
+         << "  output graph, GAF and FASTA:" << endl
          << "      --graph-out FILE      write the input graph with the called strands as" << endl
          << "                            paths of sample <sample>.vgcall to FILE, as GFA" << endl
          << "                            compressed with BGZF (gzip -dc FILE > g.gfa first" << endl
@@ -634,6 +636,9 @@ void help_call(char** argv) {
          << "      --gaf-out FILE        write the --gaf-reads records to FILE (BGZF), with" << endl
          << "                            each read's strand, and the reads of a rebuilt" << endl
          << "                            allele aligned to it" << endl
+         << "      --fasta-out FILE      write the called strands to FILE as FASTA: the" << endl
+         << "                            bases of each --graph-out path of <sample>.vgcall," << endl
+         << "                            under the path's name (BGZF if FILE ends in .gz)" << endl
          << "      --graph-out-split     split input nodes where a called change begins or" << endl
          << "                            ends, writing FILE.translation" << endl
          << "      --graph-out-uncompressed" << endl
@@ -852,6 +857,7 @@ constexpr int OPT_GRAPH_OUT = 1134;
 constexpr int OPT_GAF_OUT = 1135;
 constexpr int OPT_GRAPH_OUT_SPLIT = 1136;
 constexpr int OPT_GRAPH_OUT_UNCOMPRESSED = 1137;
+constexpr int OPT_FASTA_OUT = 1161;
 constexpr int OPT_CHECK_OUTPUT = 1138;
 constexpr int OPT_DIST_NAME = 1151;
 constexpr int OPT_LINKAGE_HAPLOTYPES = 1152;
@@ -971,6 +977,7 @@ static map<string, OptionGroup> call_option_groups() {
             {"mosaic-out", required_argument, nullptr, OPT_MOSAIC_OUT},
             {"graph-out", required_argument, nullptr, OPT_GRAPH_OUT},
             {"gaf-out", required_argument, nullptr, OPT_GAF_OUT},
+            {"fasta-out", required_argument, nullptr, OPT_FASTA_OUT},
             {"anchors-out", required_argument, nullptr, OPT_ANCHORS_OUT},
             {"marks-out", required_argument, nullptr, OPT_MARKS_OUT},
             {"read-min-mapq", required_argument, nullptr, OPT_READ_MIN_MAPQ},
@@ -1131,6 +1138,9 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_GAF_OUT:
         opts.gaf_out = optarg;
+        break;
+    case OPT_FASTA_OUT:
+        opts.fasta_out = optarg;
         break;
     case OPT_CHECK_OUTPUT:
         opts.check_output = true;
@@ -2600,11 +2610,17 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
         logger.error() << "--mosaic-out needs the linkage model, which needs haplotype "
                        << "enumeration (-z or -g) and reads (--gam, --gaf-reads or --gaf-base)" << endl;
     }
-    if ((!opts.graph_out.empty() || !opts.gaf_out.empty())
+    if ((!opts.graph_out.empty() || !opts.gaf_out.empty() || !opts.fasta_out.empty())
         && (opts.linkage_weight <= 0.0 || !opts.phased_output)) {
         // The called paths are the strands of the phase, as the exact mosaic rebuilds them.
-        logger.error() << "--graph-out and --gaf-out need the phase the linkage model gives each "
-                       << "site (--phased), which needs haplotype enumeration (-z or -g)" << endl;
+        logger.error() << "--graph-out, --gaf-out and --fasta-out need the phase the linkage model "
+                       << "gives each site (--phased), which needs haplotype enumeration (-z or -g)"
+                       << endl;
+    }
+    if (!opts.fasta_out.empty() && !ofstream(opts.fasta_out, std::ios::app)) {
+        // Like the marks, the FASTA is written once the call finishes, so a path that cannot be
+        // written must stop the run before it starts.
+        logger.error() << "cannot write --fasta-out to " << opts.fasta_out << endl;
     }
     if (!opts.gaf_out.empty() && opts.reads.gaf.empty()) {
         logger.error() << "--gaf-out needs --gaf-reads, whose records it writes" << endl;
@@ -3038,11 +3054,13 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
                 .patch_gaps = opts.mosaic_patch_gaps,
                 .keep_nested = opts.mosaic_keep_nested,
                 .connect_unexplained = opts.mosaic_connect_unexplained,
-                .called_paths = !opts.graph_out.empty() || !opts.gaf_out.empty(),
+                .called_paths = !opts.graph_out.empty() || !opts.gaf_out.empty()
+                                || !opts.fasta_out.empty(),
             };
             settings.graph_out = multipass::GraphOutParams{
                 .graph_path = opts.graph_out,
                 .gaf_path = opts.gaf_out,
+                .fasta_path = opts.fasta_out,
                 .split = opts.graph_out_split,
                 .compress = !opts.graph_out_uncompressed,
                 .reads_gaf = opts.reads.gaf,

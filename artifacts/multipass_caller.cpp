@@ -1765,6 +1765,13 @@ void MultiPassCaller::write_graph_out() {
             out.write_translation(table);
         }
     }
+    if (!graph_out.fasta_path.empty()) {
+        // Compressed where the name says so, with BGZF, which a FASTA index can be made of.
+        write_maybe_compressed(graph_out.fasta_path, graph_out.fasta_path.ends_with(".gz"),
+                               [&](ostream& file) {
+            out.write_fasta(file, paths, sample_name + ".vgcall");
+        });
+    }
     if (!graph_out.gaf_path.empty()) {
         // A read's PS is the VCF's, which names its phase set within the contig.
         vector<size_t> phase_set_of(phase_set_ids.size());

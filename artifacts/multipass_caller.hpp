@@ -168,7 +168,7 @@ public:
         /// Under the linkage model: see `set_emit_phasing` and `set_mosaic_out`.
         bool emit_phasing = false;
         MosaicParams mosaic;
-        /// The output graph and GAF, which need the linkage model and an exact mosaic.
+        /// The output graph, GAF and FASTA, which need the linkage model and an exact mosaic.
         GraphOutParams graph_out;
         /// Whether to check the records against the called strands, and the output graph and
         /// GAF against the strands and the reads (`--check-output`).
