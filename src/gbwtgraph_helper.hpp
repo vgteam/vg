@@ -265,6 +265,14 @@ gbwtgraph::DefaultMinimizerIndex build_minimizer_index(
     bool require_path_payloads = false
 );
 
+/// Returns the kmers that weighted minimizers downweight: those with more than
+/// `params.threshold` hits in the haplotypes, in sorted order, with a kmer and
+/// its reverse complement counted as one. Returns nothing if `params` does not
+/// use weighted minimizers. Uses OpenMP for multithreading.
+std::vector<gbwtgraph::DefaultMinimizerIndex::key_type> find_frequent_kmers(
+    const gbwtgraph::GBZ& gbz, const MinimizerIndexParameters& params
+);
+
 /// Checks that the minimizer index has the expected payload type.
 ///
 /// The check is based on tag "payload" stored in the index.
