@@ -134,6 +134,9 @@ int CompressString(const std::string& src, std::string& dst, int compressionleve
     return code;
   }
   dst.resize(cSize);
+  // Free the unused part of the ZSTD_compressBound() buffer, so a kept compressed string holds
+  // only its compressed size.
+  dst.shrink_to_fit();
   return code;
 }
 
@@ -162,6 +165,65 @@ int DecompressString(const std::string& src, std::string& dst) {
   }
   dst.resize(cSize);
   return code;
+}
+
+int DecompressThroughDelimiter(ZSTD_DCtx* context, const std::string& src, std::string& dst,
+                               char delimiter, size_t count, size_t chunk_size) {
+  dst.clear();
+  if (ZSTD_isError(ZSTD_DCtx_reset(context, ZSTD_reset_session_only))) {
+    return -1;
+  }
+  // Cut dst after the count-th delimiter, looking from offset `from` on, and return whether it
+  // was there.
+  size_t seen = 0;
+  auto cut_after_delimiter = [&](size_t from) {
+    for (size_t i = from; i < dst.size(); ++i) {
+      if (dst[i] == delimiter && ++seen == count) {
+        dst.resize(i + 1);
+        return true;
+      }
+    }
+    return false;
+  };
+
+  unsigned long long const content_size = ZSTD_getFrameContentSize(src.data(), src.size());
+  if (content_size == ZSTD_CONTENTSIZE_ERROR) {
+    return -2;
+  }
+  if (content_size != ZSTD_CONTENTSIZE_UNKNOWN && content_size <= chunk_size) {
+    dst.resize(content_size);
+    size_t const written = ZSTD_decompressDCtx(context, &dst[0], dst.size(), src.data(), src.size());
+    if (ZSTD_isError(written)) {
+      dst.clear();
+      return -1;
+    }
+    dst.resize(written);
+    cut_after_delimiter(0);
+    return 0;
+  }
+
+  ZSTD_inBuffer input = {src.data(), src.size(), 0};
+  while (true) {
+    size_t const start = dst.size();
+    dst.resize(start + chunk_size);
+    ZSTD_outBuffer output = {&dst[start], chunk_size, 0};
+    size_t const ret = ZSTD_decompressStream(context, &output, &input);
+    if (ZSTD_isError(ret)) {
+      dst.clear();
+      return -1;
+    }
+    dst.resize(start + output.pos);
+    if (cut_after_delimiter(start) || ret == 0) {
+      // Found the delimiter, or decompressed the whole frame.
+      return 0;
+    }
+    if (input.pos == input.size && output.pos < output.size) {
+      // All the input is read, and the decompressor had room it did not fill, so the frame is
+      // cut short.
+      dst.clear();
+      return -3;
+    }
+  }
 }
 
 int StreamCompressString(const std::string& src, std::string& dst, int compressionlevel) {
