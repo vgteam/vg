@@ -771,6 +771,16 @@ bool WindowedSiteReadSource::for_each_read_uncounted(
         deliver(*entry, ranges, iteratee);
         return entry->dropped_repeats > 0;
     }
+    return for_each_read_uncached(ranges, iteratee);
+}
+
+bool WindowedSiteReadSource::for_each_read_uncached(
+    const vector<pair<nid_t, nid_t>>& ranges,
+    const function<void(const SiteRead&)>& iteratee) const {
+
+    if (ranges.empty()) {
+        return false;
+    }
     const vector<pair<nid_t, nid_t>> merged = merge_ranges(ranges);
     return fetch_span_keyed(ranges, [&](Alignment& aln, uint64_t) {
         if (touches(aln, merged)) {

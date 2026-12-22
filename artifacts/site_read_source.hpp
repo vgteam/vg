@@ -121,6 +121,14 @@ public:
         return false;
     }
 
+    /// Visit every read touching the ranges, as `for_each_read_uncounted` does, fetching those
+    /// reads alone and caching nothing. This suits a few scattered queries, for each of which
+    /// fetching a whole window would be wasted. The default calls `for_each_read_uncounted`.
+    virtual bool for_each_read_uncached(const vector<pair<nid_t, nid_t>>& ranges,
+                                        const function<void(const SiteRead&)>& iteratee) const {
+        return for_each_read_uncounted(ranges, iteratee);
+    }
+
     /// Call `iteratee` with each read touching the given ranges that the filter drops for its
     /// mapping quality alone, each with a distinct name and start, without caching or counting
     /// them. A source that drops such reads as it loads them has none to give. Must be safe to
@@ -347,6 +355,8 @@ public:
     /// ranges, and its reads come without an index of their mappings.
     bool for_each_read_uncounted(const vector<pair<nid_t, nid_t>>& ranges,
                                  const function<void(const SiteRead&)>& iteratee) const final;
+    bool for_each_read_uncached(const vector<pair<nid_t, nid_t>>& ranges,
+                                const function<void(const SiteRead&)>& iteratee) const final;
 
     /// Fetched by the ranges, as a query over several windows is.
     void for_each_read_below_floor(const vector<pair<nid_t, nid_t>>& ranges,

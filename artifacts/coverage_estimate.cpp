@@ -42,7 +42,7 @@ CoverageEstimate estimate_coverage(const PathPositionHandleGraph& graph,
     for (size_t i = 0; i < sampled.size(); ++i) {
         const nid_t node = graph.get_id(sampled[i]);
         size_t bases = 0;
-        reads.for_each_read_uncounted({{node, node}}, [&](const SiteRead& read) {
+        reads.for_each_read_uncached({{node, node}}, [&](const SiteRead& read) {
             for (const Mapping& mapping : read.aln->path().mapping()) {
                 if (mapping.position().node_id() == node) {
                     bases += mapping_from_length(mapping);
