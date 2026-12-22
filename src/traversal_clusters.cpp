@@ -126,7 +126,8 @@ vector<int> get_traversal_order(const PathHandleGraph* graph,
                                 const vector<string>& trav_path_names,
                                 const vector<int>& ref_travs,
                                 int64_t ref_trav_idx, 
-                                const vector<bool>& use_traversal) {
+                                const vector<bool>& use_traversal,
+                                const vector<string>& trav_sample_names) {
     set<int> ref_set(ref_travs.begin(), ref_travs.end());
 
     // we want to avoid cyclic references whenever possible, so we downweight in ranking
@@ -134,9 +135,12 @@ vector<int> get_traversal_order(const PathHandleGraph* graph,
     unordered_map<string, int> sample_to_occurrence;
     for (int i = 0; i < traversals.size(); ++i) {
         if (use_traversal[i] && !trav_path_names[i].empty()) {
-            sample_to_occurrence[PathMetadata::parse_sample_name(trav_path_names[i])] += 1;
+            sample_to_occurrence[trav_sample_names.at(i)] += 1;
         }
     }
+    // TODO: The counts are by sample name but are looked up here by path name, so nearly every
+    // path gets 0 and none is downweighted.  Looking them up by sample name would change which
+    // traversal comes first in a cluster.
     for (int i = 0; i < traversals.size(); ++i) {
         if (use_traversal[i] && !trav_path_names[i].empty()) {
             trav_to_occurrences[i] = sample_to_occurrence[trav_path_names[i]];

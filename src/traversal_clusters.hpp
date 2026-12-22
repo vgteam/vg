@@ -77,12 +77,15 @@ struct ParentGenotypeInfo {
 /// sort the traversals, putting the reference first then using names
 /// traversals masked out by use_traversal will be filrtered out entirely
 /// (so the output vector may be smaller than the input...)
+/// trav_sample_names holds the sample name of each traversal's path, as
+/// PathMetadata::parse_sample_name() gives it.
 vector<int> get_traversal_order(const PathHandleGraph* graph,
                                 const vector<Traversal>& traversals,
                                 const vector<string>& trav_path_names,
                                 const vector<int>& ref_travs,
                                 int64_t ref_trav_idx,
-                                const vector<bool>& use_traversal);
+                                const vector<bool>& use_traversal,
+                                const vector<string>& trav_sample_names);
 
 
 /// cluster the traversals. The algorithm is:

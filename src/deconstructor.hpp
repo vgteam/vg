@@ -84,6 +84,23 @@ private:
     // Samples that exist only as the other view (base or gref) of a selected reference.
     set<string> other_ref_samples;
 
+    // The parts of a path name that each site needs.
+    struct PathNameInfo {
+        // The sample, or PathMetadata::NO_SAMPLE_NAME.
+        string sample_name;
+        // The haplotype number, or PathMetadata::NO_HAPLOTYPE.
+        size_t haplotype;
+        // Whether the path is the other view (base or gref) of a reference we deconstruct against.
+        bool other_reference_view;
+    };
+    // The PathNameInfo of each path of the graph and each path of the GBWT, by name, so that sites
+    // look names up instead of parsing them.  Filled by find_samples().
+    unordered_map<string, PathNameInfo> path_name_info;
+    // Return the PathNameInfo of a path name.  A name that is not in path_name_info is parsed.
+    PathNameInfo get_path_name_info(const string& path_name) const;
+    // Return the sample name of a path name, as PathMetadata::parse_sample_name() gives it.
+    string get_path_sample_name(const string& path_name) const;
+
     
     // Simple flat processing: collect all snarls then process in parallel.
     // More memory-efficient when star alleles aren't needed.
