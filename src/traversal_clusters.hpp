@@ -43,9 +43,27 @@ inline double jaccard_coefficient(const T& target, const U& query) {
 
 // length-weighted similarity of two snarl alleles, with a special case for pure deletions.
 // see the definition for why.  site_length is the total length of the site's reference traversal
-// interior; 0 means "unknown".
+// interior; 0 means "unknown".  This form, on multisets of handles, is the definition that the
+// faster form on TraversalInterior is tested against.
 double weighted_traversal_similarity(const PathHandleGraph* graph, const multiset<handle_t>& target,
                                      const multiset<handle_t>& query, int64_t site_length);
+
+/// The interior handles of a traversal, which are all its handles but the first and the last,
+/// sorted by handle, each with its length.  A handle the traversal visits twice appears twice.
+struct TraversalInterior {
+    vector<pair<handle_t, int64_t>> handles;
+    /// The total length of the interior.
+    int64_t length = 0;
+};
+
+/// Return the interior of a traversal of at least two handles.
+TraversalInterior sort_traversal_interior(const HandleGraph* graph, const Traversal& trav);
+
+/// Return the length-weighted similarity of two traversal interiors, with a pure deletion
+/// measured against site_length.  The result equals the multiset form's, bit for bit.  It takes
+/// time linear in the two interiors and looks up no lengths.
+double weighted_traversal_similarity(const TraversalInterior& target, const TraversalInterior& query,
+                                     int64_t site_length);
 
 // the information needed from the parent traversal in order to
 // genotype a child traversal
