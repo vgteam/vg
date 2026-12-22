@@ -12,6 +12,28 @@ namespace vg {
 
 using namespace bdsg;
 
+namespace {
+
+/// Return the similarity of two alleles from the total lengths of the intersection and the union
+/// of their multisets of interior handles, and whether either multiset is empty. Both forms of
+/// weighted_traversal_similarity() end here, so that they return the same double.
+double similarity_from_lengths(int64_t isec_size, int64_t union_size, bool either_empty,
+                               int64_t site_length) {
+    int64_t denom = union_size;
+    if (either_empty) {
+        denom = std::max(site_length, union_size);
+    }
+    if (denom == 0) {
+        // Both alleles and the site are empty, so the two alleles ARE the same allele.  Return 1,
+        // not 0/0: a NaN fails both the > and the >= comparisons in cluster_traversals and would
+        // make the traversal permanently unclusterable.
+        return 1.0;
+    }
+    return (double)(denom - (union_size - isec_size)) / (double)denom;
+}
+
+}
+
 /// Length-weighted similarity of two snarl alleles.  For two alleles that both carry sequence this
 /// is the length-weighted Jaccard coefficient it has always been: |A n B| / |A u B| over multisets
 /// of interior handles.
@@ -30,6 +52,9 @@ using namespace bdsg;
 /// comparison made every comparison against a pure deletion cost O(site) instead of O(allele).
 /// Symmetric; in [0,1] structurally rather than by clamping; exactly 1 iff the two multisets are
 /// equal, including two identical pure deletions.
+///
+/// cluster_traversals() uses the faster form on TraversalInterior. This one is the definition the
+/// unit tests check the faster form against.
 double weighted_traversal_similarity(const PathHandleGraph* graph,
                                      const multiset<handle_t>& target,
                                      const multiset<handle_t>& query,
@@ -52,19 +77,48 @@ double weighted_traversal_similarity(const PathHandleGraph* graph,
     };
     int64_t isec_size = total_length(intersection_handles);
     int64_t union_size = total_length(union_handles);
+    return similarity_from_lengths(isec_size, union_size, target.empty() || query.empty(), site_length);
+}
 
-    int64_t denom = union_size;
-    if (target.empty() || query.empty()) {
-        denom = std::max(site_length, union_size);
+TraversalInterior sort_traversal_interior(const HandleGraph* graph, const Traversal& trav) {
+    assert(trav.size() >= 2);
+    TraversalInterior interior;
+    interior.handles.reserve(trav.size() - 2);
+    for (int64_t j = 1; j + 1 < (int64_t)trav.size(); ++j) {
+        int64_t length = graph->get_length(trav[j]);
+        interior.handles.emplace_back(trav[j], length);
+        interior.length += length;
     }
-    if (denom == 0) {
-        // Both alleles and the site are empty, so the two alleles ARE the same allele.  Return 1,
-        // not 0/0: a NaN fails both the > and the >= comparisons in cluster_traversals and would
-        // make the traversal permanently unclusterable -- the same class of bug as the one this
-        // function exists to fix.
-        return 1.0;
+    // Copies of a handle have the same length, so the order among them does not matter.
+    std::sort(interior.handles.begin(), interior.handles.end(),
+              [](const pair<handle_t, int64_t>& a, const pair<handle_t, int64_t>& b) {
+                  return a.first < b.first;
+              });
+    return interior;
+}
+
+double weighted_traversal_similarity(const TraversalInterior& target, const TraversalInterior& query,
+                                     int64_t site_length) {
+    // The intersection of two multisets holds each handle as many times as the one with fewer
+    // copies, as std::set_intersection does. The union holds it as many times as the one with
+    // more, so its length is the sum of the two lengths less the intersection's.
+    int64_t isec_size = 0;
+    auto t = target.handles.begin();
+    auto q = query.handles.begin();
+    while (t != target.handles.end() && q != query.handles.end()) {
+        if (t->first < q->first) {
+            ++t;
+        } else if (q->first < t->first) {
+            ++q;
+        } else {
+            isec_size += t->second;
+            ++t;
+            ++q;
+        }
     }
-    return (double)(denom - (union_size - isec_size)) / (double)denom;
+    int64_t union_size = target.length + query.length - isec_size;
+    return similarity_from_lengths(isec_size, union_size, target.handles.empty() || query.handles.empty(),
+                                   site_length);
 }
 
 vector<int> get_traversal_order(const PathHandleGraph* graph,
@@ -158,27 +212,9 @@ vector<vector<int>> cluster_traversals(const PathHandleGraph* graph,
         }
     }
     
-    // need the clusters as sorted lists. we'll forget the endpoints while we're at
-    // it since they're always shared.  note we work with multisets since we want to
-    // count differences between, say, cycle copy numbers. 
-    vector<multiset<handle_t>> sorted_traversals(traversals.size());
-    for (const int& i : traversal_order) {
-        const auto& trav = traversals[i];
-        assert(trav.size() >=2);
-        // prune the snarl's boundary handles: every traversal shares them.  A pure deletion (size 2)
-        // prunes to the empty set, which is correct -- it carries no sequence.  Keeping its
-        // boundaries instead, which is what "trav.size() == 2 ? 0 : 1" used to do, gave it a handle
-        // set disjoint from every other allele's BY CONSTRUCTION, so its similarity was structurally
-        // 0 and no threshold could merge it with anything.
-        multiset<handle_t> sorted_trav;
-        for (int64_t j = 1; j + 1 < (int64_t)trav.size(); ++j) {
-            sorted_trav.insert(trav[j]);
-        }
-        sorted_traversals[i] = sorted_trav;
-    }
-    // The site's reference allele, pruned the same way.  It sets the scale a pure deletion is
-    // measured on.  It is not itself clustered, so vg call can supply the VCF reference even though
-    // it clusters ALTs only.
+    // The site's reference allele, pruned the same way as the traversals.  It sets the scale a
+    // pure deletion is measured on.  It is not itself clustered, so vg call can supply the VCF
+    // reference even though it clusters ALTs only.
     int64_t site_length = 0;
     if (site_ref_trav != nullptr) {
         for (int64_t j = 1; j + 1 < (int64_t)site_ref_trav->size(); ++j) {
@@ -186,27 +222,76 @@ vector<vector<int>> cluster_traversals(const PathHandleGraph* graph,
         }
     }
 
+    // A traversal's similarity to another is exactly 1 when their interiors have the same handles
+    // of nonzero length, the same number of times, and only then.  That is an equivalence, so at a
+    // threshold of at most 1, at most one cluster's first traversal has similarity 1 to a
+    // traversal, and it is found by looking up the sorted list of those handles.  Only when there
+    // is none does the traversal need comparing with every cluster, and at a threshold of 1 it does
+    // not need even that.
+    struct HandleListHash {
+        size_t operator()(const vector<handle_t>& handles) const {
+            size_t hash = handles.size();
+            for (const handle_t& handle : handles) {
+                hash ^= wang_hash<handle_t>()(handle) + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
+            }
+            return hash;
+        }
+    };
+    // The cluster whose first traversal has each sorted list of interior handles of nonzero length
+    unordered_map<vector<handle_t>, size_t, HandleListHash> cluster_of_handles;
+    // The interior of the first traversal of each cluster
+    vector<TraversalInterior> cluster_interiors;
+
     for (const int& i : traversal_order) {
-        const auto& trav = sorted_traversals[i];
+        // The boundary handles are left out, since every traversal shares them.  A pure deletion
+        // has an empty interior, which is right: it carries no sequence.
+        TraversalInterior interior = sort_traversal_interior(graph, traversals[i]);
+        vector<handle_t> nonzero_handles;
+        nonzero_handles.reserve(interior.handles.size());
+        for (const auto& handle_and_length : interior.handles) {
+            if (handle_and_length.second > 0) {
+                nonzero_handles.push_back(handle_and_length.first);
+            }
+        }
+
         double max_jaccard = 0;
         int64_t max_cluster_idx = -1;
-        for (int64_t j = 0; j < clusters.size(); ++j) {
-            const auto& cluster_trav = sorted_traversals[clusters[j][0]];
-            double jac = weighted_traversal_similarity(graph, trav, cluster_trav, site_length);
-            if (jac > max_jaccard) {
-                max_jaccard = jac;
-                max_cluster_idx = j;
-                if (jac == 1) {
-                    break;
-                }                    
-            }        
+        auto found = cluster_of_handles.find(nonzero_handles);
+        if (found != cluster_of_handles.end()) {
+            max_jaccard = 1.0;
+            max_cluster_idx = found->second;
+        } else if (min_jaccard < 1.0) {
+            for (int64_t j = 0; j < clusters.size(); ++j) {
+                const TraversalInterior& cluster_interior = cluster_interiors[j];
+                if (!interior.handles.empty() && !cluster_interior.handles.empty()) {
+                    // Skip a cluster that cannot beat the best similarity so far.  With handles on
+                    // both sides, the similarity is the intersection's length over the union's.
+                    // The intersection is no longer than the shorter allele, and the union no
+                    // shorter than the longer one, so the similarity is at most the length ratio,
+                    // after rounding too.  Only a similarity above max_jaccard replaces it.
+                    int64_t shorter = std::min(interior.length, cluster_interior.length);
+                    int64_t longer = std::max(interior.length, cluster_interior.length);
+                    if (longer > 0 && (double)shorter / (double)longer <= max_jaccard) {
+                        continue;
+                    }
+                }
+                double jac = weighted_traversal_similarity(interior, cluster_interior, site_length);
+                if (jac > max_jaccard) {
+                    max_jaccard = jac;
+                    max_cluster_idx = j;
+                }
+            }
         }
         if (max_cluster_idx >= 0 && max_jaccard >= min_jaccard) {
             // we've found a suitably similar cluster, add it do that
             clusters[max_cluster_idx].push_back(i);
             out_info[i] = make_pair(max_jaccard, 0);
         } else {
-            // there's no cluster close enough, need to start a new one
+            // there's no cluster close enough, need to start a new one.  A cluster with the same
+            // handles can exist only at a threshold above 1, where every traversal starts a new
+            // cluster, so it does not matter that the lookup keeps the older one.
+            cluster_of_handles.emplace(std::move(nonzero_handles), clusters.size());
+            cluster_interiors.push_back(std::move(interior));
             clusters.push_back({i});
             out_info[i] = make_pair(1.0, 0);
             // check off all the child snarls it covers
@@ -216,7 +301,7 @@ vector<vector<int>> cluster_traversals(const PathHandleGraph* graph,
                     out_child_snarl_to_trav[child_snarl_idx] = i;
                 }
             }
-        }        
+        }
     }
 
     // break up clusters until all child snarls are covered

@@ -3,11 +3,13 @@
 /// Unit tests for traversal similarity, the metric that vg deconstruct, vg call and vg simplify
 /// use to cluster traversals.
 ///
-/// These exercise weighted_traversal_similarity directly rather than through a caller, where a
-/// similarity of 0 is indistinguishable from "these alleles really are unrelated".
+/// Most of these exercise weighted_traversal_similarity directly rather than through a caller,
+/// where a similarity of 0 is indistinguishable from "these alleles really are unrelated".  The
+/// last two run cluster_traversals on small sites.
 ///
 
 #include <iostream>
+#include <random>
 #include <set>
 #include "../traversal_clusters.hpp"
 #include "catch.hpp"
@@ -119,6 +121,131 @@ TEST_CASE("traversal similarity handles pure deletions", "[jaccard][traversal_cl
         multiset<handle_t> twice{h3, h3};
         REQUIRE(sim(once, twice, ref) == Approx(0.5));
     }
+}
+
+TEST_CASE("traversal similarity on interiors matches the multiset form", "[jaccard][traversal_clusters]") {
+
+    // Make nodes of assorted lengths, including an empty one and two of length 1.
+    bdsg::HashGraph graph;
+    vector<handle_t> nodes;
+    for (size_t length : {0, 1, 1, 2, 5, 13, 32, 100}) {
+        nodes.push_back(graph.create_handle(string(length, 'A')));
+    }
+
+    std::mt19937 rng(20261221);
+    auto random_traversal = [&]() {
+        // The two boundary handles, with between 0 and 11 interior handles.
+        Traversal trav;
+        size_t interior = rng() % 12;
+        for (size_t i = 0; i < interior + 2; ++i) {
+            handle_t handle = nodes[rng() % nodes.size()];
+            trav.push_back(rng() % 2 ? graph.flip(handle) : handle);
+        }
+        return trav;
+    };
+    auto interior = [](const Traversal& trav) {
+        return multiset<handle_t>(trav.begin() + 1, trav.end() - 1);
+    };
+
+    for (size_t trial = 0; trial < 20000; ++trial) {
+        Traversal a = random_traversal();
+        Traversal b = random_traversal();
+        int64_t site_length = rng() % 3 == 0 ? 0 : rng() % 200;
+        CAPTURE(trial, site_length);
+        TraversalInterior sorted_a = sort_traversal_interior(&graph, a);
+        TraversalInterior sorted_b = sort_traversal_interior(&graph, b);
+        double from_sets = weighted_traversal_similarity(&graph, interior(a), interior(b), site_length);
+        double from_sorted = weighted_traversal_similarity(sorted_a, sorted_b, site_length);
+        // Exactly equal, not approximately, since clustering compares the values with > and >=.
+        REQUIRE(from_sorted == from_sets);
+
+        // cluster_traversals() finds a similarity of 1 by looking up the handles of nonzero
+        // length, so it must be 1 exactly when those are the same.
+        auto nonzero_handles = [](const TraversalInterior& interior) {
+            vector<handle_t> handles;
+            for (const auto& handle_and_length : interior.handles) {
+                if (handle_and_length.second > 0) {
+                    handles.push_back(handle_and_length.first);
+                }
+            }
+            return handles;
+        };
+        REQUIRE((from_sets == 1.0) == (nonzero_handles(sorted_a) == nonzero_handles(sorted_b)));
+
+        // cluster_traversals() skips a cluster by this bound when both alleles have handles.
+        if (!sorted_a.handles.empty() && !sorted_b.handles.empty()) {
+            int64_t longer = std::max(sorted_a.length, sorted_b.length);
+            if (longer > 0) {
+                int64_t shorter = std::min(sorted_a.length, sorted_b.length);
+                REQUIRE(from_sorted <= (double)shorter / (double)longer);
+            }
+        }
+    }
+}
+
+TEST_CASE("clustering at a threshold of 1 groups traversals with the same interior handles", "[traversal_clusters]") {
+
+    bdsg::HashGraph graph;
+    handle_t s = graph.create_handle("A");
+    handle_t e = graph.create_handle("A");
+    handle_t a = graph.create_handle("AAAAAAA");
+    handle_t b = graph.create_handle("CC");
+    handle_t z = graph.create_handle("");
+
+    vector<Traversal> travs = {
+        {s, a, b, e},
+        // the same handles in another order
+        {s, b, a, e},
+        // and with an empty node as well
+        {s, a, z, b, e},
+        // a second copy of a
+        {s, a, a, b, e},
+        // a in the other orientation
+        {s, graph.flip(a), b, e},
+        // a pure deletion
+        {s, e},
+        // an interior of only an empty node, the same allele as a pure deletion
+        {s, z, e}
+    };
+    vector<int> order = {0, 1, 2, 3, 4, 5, 6};
+    vector<pair<double, int64_t>> info;
+    vector<int> child_snarl_to_trav;
+    vector<vector<int>> clusters = cluster_traversals(&graph, travs, order, {}, 1.0, info,
+                                                      child_snarl_to_trav, &travs[0]);
+
+    REQUIRE(clusters == vector<vector<int>>{{0, 1, 2}, {3}, {4}, {5, 6}});
+    for (const auto& similarity_and_length : info) {
+        REQUIRE(similarity_and_length.first == 1.0);
+    }
+}
+
+TEST_CASE("clustering below a threshold of 1 compares with every cluster that could be closer", "[traversal_clusters]") {
+
+    bdsg::HashGraph graph;
+    handle_t s = graph.create_handle("A");
+    handle_t e = graph.create_handle("A");
+    handle_t a = graph.create_handle(string(10, 'A'));
+    handle_t b = graph.create_handle(string(10, 'C'));
+    handle_t c = graph.create_handle(string(100, 'G'));
+    handle_t d = graph.create_handle(string(10, 'T'));
+    handle_t f = graph.create_handle("A");
+
+    vector<Traversal> travs = {
+        {s, a, b, e},
+        {s, c, e},
+        {s, a, d, e},
+        {s, a, d, f, e}
+    };
+    vector<int> order = {0, 1, 2, 3};
+    vector<pair<double, int64_t>> info;
+    vector<int> child_snarl_to_trav;
+    vector<vector<int>> clusters = cluster_traversals(&graph, travs, order, {}, 0.4, info,
+                                                      child_snarl_to_trav, &travs[0]);
+
+    // Traversal 3 is 10/31 similar to cluster 0 and cannot be more than 21/100 similar to cluster
+    // 1, so cluster 1 is skipped. Cluster 2 still has to be compared, and at 20/21 it is the closest.
+    REQUIRE(clusters == vector<vector<int>>{{0}, {1}, {2, 3}});
+    REQUIRE(info[3].first == 20.0 / 21.0);
 }
 
 }
