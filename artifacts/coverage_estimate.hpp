@@ -42,8 +42,8 @@ struct CoverageEstimate {
  * fewer than half of those sampled, have reads: the call is then too short, or its reads cover too
  * little of it, for the median to stand for the sample.
  *
- * The reads are fetched uncached and uncounted, so this changes neither the read-start tallies of `reads` nor
- * its off-panel candidates.
+ * The reads are fetched uncached and uncounted, so this changes neither the read-start tallies of
+ * `reads` nor its off-panel candidates.
  */
 CoverageEstimate estimate_coverage(const PathPositionHandleGraph& graph,
                                    const SiteReadSource& reads, const vector<string>& names,
