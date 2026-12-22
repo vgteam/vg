@@ -306,7 +306,8 @@ static const vector<pair<string, vector<PresetSetting>>> PRESETS = {
               {"gap-extend", "1"}, {"mismap-min", "0.05"}, {"read-min-mapq", "5"},
               {"insertion-nats", "-1.8"}, {"hp-prior", "0"}, {"linkage-weight", "1"},
               {"off-panel-indels", "7,0.25,5"}}},
-    {"illumina", {{"linkage-prior", "2"}, {"sv-prior", "4"}}},
+    {"illumina", {{"read-phasing", nullptr}, {"regenotype", nullptr}, {"linkage-prior", "2"},
+                  {"sv-prior", "4"}}},
 };
 
 /// Return the settings of each preset for the --preset help, wrapped at the description column of

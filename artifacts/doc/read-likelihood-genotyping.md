@@ -1664,7 +1664,7 @@ lines describe them.
 `--preset hifi` to values suited to PacBio HiFi reads, and `--preset illumina` to values suited to
 Illumina short reads; `vg call --help` lists which, and each option's default. The `hifi` values
 are the `ont` ones with `--insertion-nats -1.8`, `--hp-prior 0` and `--linkage-weight 1`. The
-`illumina` values are `--linkage-prior 2` and `--sv-prior 4`. An option given explicitly overrides the preset. Where an
+`illumina` values are `--read-phasing`, `--regenotype`, `--linkage-prior 2` and `--sv-prior 4`. An option given explicitly overrides the preset. Where an
 option has a `--no-` form, the two set the same thing and the one given last wins, so a `--no-` form
 also turns off a setting that a preset turned on.
 
