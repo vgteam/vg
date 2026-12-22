@@ -505,7 +505,7 @@ is estimated before the direct pass, from up to about 400 evenly spaced position
 apart, of the called reference paths, leaving out those where the ploidy is not 2. The coverage at a
 position is the aligned bases of the reads on its node over the node's length, and X is the median
 over the positions with reads. There is no estimate, and K is unchanged, where fewer than 100 of the
-positions, or fewer than half of them, have reads.
+positions, or fewer than half of them, have reads. Allele assembly takes the same X as its coverage.
 
 A read whose alignment crosses the site against the direction of the alleles is reverse-complemented
 before it is scored. We decide the direction by a vote over the read's visits to the nodes that the
