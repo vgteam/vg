@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 94
+plan tests 95
 
 vg mod -U 10 msgas/hla_v.vg | vg mod -c - > hla_v.vg
 
@@ -355,9 +355,11 @@ is "$(vg clip alt.gfa -D 1000 $LJ | vg view - | awk '$1 == "L"' | grep -c '^L.60
 is "$(vg clip alt.gfa -D 1000 $LJ --rule-edge | vg paths -L -x - | grep -c '_MINIGRAPH_')" "2" "long join clipping at the rule's edge splits the paths that use it"
 is "$(vg clip alt.gfa -D 1000 $LJ --rule-edge --max-collateral 0 --join-table alt.tsv | vg stats -E -) $(cut -f 45 alt.tsv | tail -1)" "$(vg stats -E alt.gfa) max_collateral" "long join clipping keeps to --max-collateral"
 is "$(vg clip alt.gfa -D 1000 $LJ --rule-edge --max-collateral 0 --span-only --join-table alt.tsv | vg stats -E -) $(cut -f 45 alt.tsv | tail -1)" "$(vg stats -E alt.gfa) max_collateral" "long join clipping lets an option win over --span-only, before or after it"
-# -d 3 rules out the alternative edge 601-602, which B1, B2 and B3 use, but not B1's rule edge 602-50: cut there
+# -d 3 rules out the alternative edge 601-602, which B1, B2 and B3 use, but not B1's rule edge 602-50: cut there.
+# B2 and B3 make the same join (support 2), which the default (--max-support 1) leaves
 bridge dfall.gfa "B1 ctgB 9 10 601 602 50 51" "B2 ctgC 9 10 601 602 30 31" "B3 ctgD 9 10 601 602 30 31" "_MINIGRAPH_ s1 602 50 51"
-is "$(vg clip dfall.gfa -D 1000 $LJ | vg paths -L -x - | grep -c _MINIGRAPH_) $(vg clip dfall.gfa -D 1000 $LJ -d 3 --join-table dfall.tsv | vg paths -L -x - | grep -c _MINIGRAPH_) $(awk -F'\t' 'NR > 2 { print $1 ":" substr($2, 1, 2) ":" $44 ":" $45 }' dfall.tsv | tr '\n' ' ')" "1 2 1:B1:rule:chosen 1:B2:rule:chosen 1:B3:rule:chosen " "long join clipping cuts at the rule's edge when -d rules out the alternative"
+is "$(vg clip dfall.gfa -D 1000 $LJ --max-support 2 | vg paths -L -x - | grep -c _MINIGRAPH_) $(vg clip dfall.gfa -D 1000 $LJ --max-support 2 -d 3 --join-table dfall.tsv | vg paths -L -x - | grep -c _MINIGRAPH_) $(awk -F'\t' 'NR > 2 { print $1 ":" substr($2, 1, 2) ":" $44 ":" $45 }' dfall.tsv | tr '\n' ' ')" "1 2 1:B1:rule:chosen 1:B2:rule:chosen 1:B3:rule:chosen " "long join clipping cuts at the rule's edge when -d rules out the alternative"
+is "$(vg clip dfall.gfa -D 1000 $LJ --join-table dfall1.tsv | vg paths -L -x - | grep -c '^B[23]\[') $(awk -F'\t' '$1 == 1 { print substr($2, 1, 2) ":" $17 ":" $45 }' dfall1.tsv | tr '\n' ' ')" "0 B1:1:chosen B2:2:. B3:2:. " "long join clipping leaves a join two haplotypes share by default"
 
 # protection: GRC (say a second reference) jumps from 6 to 40 through N, Q shares that jump, and R leaves it at 304
 # for 701 (support 3). with GRC protected, its join is listed but not chosen, and still counts for support; Q's is
@@ -388,7 +390,7 @@ is "$(walks rounds.m.vg G1; walks rounds.m.vg G2; walks rounds.m.vg S)" "ctgG:20
 is "$(vg clip rounds.gfa -D 1000 $LJ --min-exposure 500 --join-table rounds.def.tsv | vg stats -E -) $(awk -F'\t' 'NR > 2 { print $1 ":" substr($2, 1, 2) ":" $19 ":" $43 ":" $45 }' rounds.def.tsv | tr '\n' ' ')$(vg clip rounds.gfa -D 1000 $LJ --min-exposure 500 --gap-span 1000 | vg paths -L -x - | grep -c '^G1')" "$(vg stats -E rounds.gfa) 1:G1:100:.:. 1:G2:100:.:. 1:S#:0:.:. 2" "long join clipping leaves the gap rule off unless --gap-span is given"
 
 rm -f maj.gfa maj.cut.vg maj.tsv maj.t1.tsv maj.t4.tsv gap.gfa gap.cut.vg gap.off.vg tie.gfa tie.cut.vg common.gfa common.tsv alt.gfa alt.tsv rounds.gfa rounds.cut.vg rounds.tsv
-rm -f gref.gfa gref.cut.vg gref.rest.gfa maj.m.gfa dfall.gfa dfall.tsv rounds.m.vg rounds.def.tsv
+rm -f gref.gfa gref.cut.vg gref.rest.gfa maj.m.gfa dfall.gfa dfall.tsv dfall1.tsv rounds.m.vg rounds.def.tsv
 rm -f prot.gfa prot.off.tsv prot.off.vg prot.tsv prot.vg prot.ref.tsv prot.ref.vg
 
 vg clip graphs/snarl-clip.gfa -A 2 -d 2 -P x > sc-A2d2.gfa

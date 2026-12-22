@@ -79,7 +79,7 @@ void help_clip(char** argv) {
          << "      --no-projection        only reference nodes are anchors" << endl
          << "      --span N               support rule: cut joins of N bp or more" << endl
          << "                             [-D value] (0: rule off) ..." << endl
-         << "      --max-support N        ... with support N or less [2] (0: any) ..." << endl
+         << "      --max-support N        ... with support N or less [1] (0: any) ..." << endl
          << "      --min-exposure N       ... exposure N bp or more [500000] (exposure is" << endl
          << "                             at most a join's length, so with a --span below" << endl
          << "                             N, only joins of N bp or more, or between" << endl
