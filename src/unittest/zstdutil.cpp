@@ -129,6 +129,45 @@ TEST_CASE("Compression to files", "[zstdutil]") {
     }
 }
 
+TEST_CASE("DecompressThroughDelimiter stops after the requested delimiter", "[zstdutil]") {
+    std::string text = "a\tbb\tccc\tdddd\teeeee\tfff";
+    std::string compressed;
+    REQUIRE(zstdutil::CompressString(text, compressed) == 0);
+    ZSTD_DCtx* context = ZSTD_createDCtx();
+    std::string decompressed;
+
+    // Chunks from 1 byte, so that a delimiter falls at each place in a chunk, up to the whole text
+    for (size_t chunk_size = 1; chunk_size <= text.size() + 1; chunk_size++) {
+        CAPTURE(chunk_size);
+        REQUIRE(zstdutil::DecompressThroughDelimiter(context, compressed, decompressed, '\t', 5, chunk_size) == 0);
+        REQUIRE(decompressed == "a\tbb\tccc\tdddd\teeeee\t");
+        REQUIRE(zstdutil::DecompressThroughDelimiter(context, compressed, decompressed, '\t', 1, chunk_size) == 0);
+        REQUIRE(decompressed == "a\t");
+        // fewer delimiters than asked for gives the whole text
+        REQUIRE(zstdutil::DecompressThroughDelimiter(context, compressed, decompressed, '\t', 9, chunk_size) == 0);
+        REQUIRE(decompressed == text);
+    }
+
+    SECTION("empty text") {
+        std::string empty_compressed;
+        REQUIRE(zstdutil::CompressString("", empty_compressed) == 0);
+        decompressed = "left over";
+        REQUIRE(zstdutil::DecompressThroughDelimiter(context, empty_compressed, decompressed, '\t', 5) == 0);
+        REQUIRE(decompressed.empty());
+    }
+
+    SECTION("a frame cut short is an error") {
+        std::string cut = compressed.substr(0, compressed.size() - 2);
+        for (size_t chunk_size : {(size_t)1, (size_t)1 << 16}) {
+            CAPTURE(chunk_size);
+            REQUIRE(zstdutil::DecompressThroughDelimiter(context, cut, decompressed, '\t', 9, chunk_size) != 0);
+            REQUIRE(decompressed.empty());
+        }
+    }
+
+    ZSTD_freeDCtx(context);
+}
+
 //------------------------------------------------------------------------------
 
 } // namespace unittest

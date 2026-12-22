@@ -10,9 +10,11 @@
 #include "graph_caller.hpp"
 #include "algorithms/expand_context.hpp"
 #include "annotation.hpp"
+#include "crash.hpp"
 #include "gref.hpp"
 #include "traversal_clusters.hpp"
 #include "utility.hpp"
+#include "zstdutil.hpp"
 
 //#define debug
 
@@ -112,17 +114,65 @@ bool SortedVCFWriter::add_variant(vcflib::Variant& var, size_t block, bool hidde
     var.setVariantCallFile(output_vcf);
     stringstream ss;
     ss << var;
-    string dest;
-    if (ss.str().length() > SortedVCFWriter::max_vcf_line_length) {
+    // str() returns a copy, which for a big site is a big string, so take it once.
+    string line = ss.str();
+    if (line.length() > SortedVCFWriter::max_vcf_line_length) {
         return false;
-    }         
-    int ret = zstdutil::CompressString(ss.str(), dest);
+    }
+    string dest;
+    int ret = zstdutil::CompressString(line, dest);
     assert(ret == 0);
     // the Variant object is too big to keep in memory when there are many genotypes, so we
     // store it in a zstd-compressed string
-    output_variants[omp_get_thread_num()].emplace_back(
-        BufferedRecordKey{var.sequenceName, (size_t)var.position, var.id, block}, dest);
+    output_variants[omp_get_thread_num()].push_back(
+        BufferedRecord{BufferedRecordKey{var.sequenceName, (size_t)var.position, var.id, block},
+                       std::move(dest), string()});
     return true;
+}
+
+namespace {
+
+/// Return the offset of the tab that ends the INFO column of a record line, where its nesting tags
+/// go. Return npos unless inserting the tags there gives the same line as
+/// add_nesting_tags_by_columns(): the line must start with nine nonempty columns, each ending in a
+/// tab, and have more text after them. A record with no sample columns does not.
+size_t nesting_tags_position(const string& line) {
+    size_t tabs[9];
+    size_t found = 0;
+    for (size_t i = 0; i < line.size() && found < 9; ++i) {
+        if (line[i] == '\t') {
+            tabs[found++] = i;
+        }
+    }
+    if (found < 9 || tabs[0] == 0 || tabs[8] + 1 >= line.size()) {
+        return string::npos;
+    }
+    for (size_t k = 1; k < 9; ++k) {
+        if (tabs[k] == tabs[k - 1] + 1) {
+            return string::npos;
+        }
+    }
+    return tabs[7];
+}
+
+/// Add the nesting tags to a record line by cutting it into columns at its first nine tabs,
+/// adding the tags to the eighth column (INFO) and joining the columns with tabs. Empty columns
+/// are dropped, and a line of fewer than eight columns gets no tags. For a line of the usual
+/// shape this is the same as inserting the tags at nesting_tags_position().
+void add_nesting_tags_by_columns(string& line, const string& tags) {
+    vector<string> toks = split_delims(line, "\t", 9);
+    line.clear();
+    for (size_t i = 0; i < toks.size(); ++i) {
+        line += toks[i];
+        if (i == 7) {
+            line += tags;
+        }
+        if (i != toks.size() - 1) {
+            line += "\t";
+        }
+    }
+}
+
 }
 
 void SortedVCFWriter::write_variants(
@@ -153,7 +203,7 @@ void SortedVCFWriter::write_variants(
             });
         }
     }
-    vector<pair<BufferedRecordKey, string>> all_variants;
+    vector<BufferedRecord> all_variants;
     // Reserve room for every record at once, rather than growing for each buffer.
     size_t total_variants = 0;
     for (const auto& buf : output_variants) {
@@ -168,96 +218,96 @@ void SortedVCFWriter::write_variants(
         buf.shrink_to_fit();
     }
     std::sort(all_variants.begin(), all_variants.end(),
-              [](const pair<BufferedRecordKey, string>& v1,
-                 const pair<BufferedRecordKey, string>& v2) {
-                  return v1.first < v2.first;
+              [](const BufferedRecord& v1, const BufferedRecord& v2) {
+                  return v1.key < v2.key;
               });
 
     // Decompress the records in parallel, a batch at a time, and write each batch in order. Only
     // one batch of text is in memory at once.
     const size_t batch_records = 1 << 16;
     vector<string> lines;
+    // The offset in each line of the batch at which to write its nesting tags, or npos if the line
+    // has no tags or already has them.
+    vector<size_t> tags_at;
     for (size_t batch_start = 0; batch_start < all_variants.size(); batch_start += batch_records) {
         const size_t batch_end = min(all_variants.size(), batch_start + batch_records);
-        lines.assign(batch_end - batch_start, string());
+        // Start each batch with new strings, so that a slot does not keep the capacity of the
+        // longest line it has held.
+        lines.clear();
+        lines.resize(batch_end - batch_start);
+        tags_at.assign(batch_end - batch_start, string::npos);
 #pragma omp parallel for schedule(dynamic, 256)
         for (size_t record_i = batch_start; record_i < batch_end; ++record_i) {
-            const string& compressed = all_variants[record_i].second;
+            const string& compressed = all_variants[record_i].compressed_line;
             string& dest = lines[record_i - batch_start];
             int ret = zstdutil::DecompressString(compressed, dest);
             assert(ret == 0);
-        }
-        for (const string& line : lines) {
-            // endl would flush, making one write per record.
-            out_stream << line << '\n';
-        }
-    }
-}
-
-
-
-static int countAlts(vcflib::Variant& var, int alleleIndex) {
-    int alts = 0;
-    for (auto s = var.samples.begin(); s != var.samples.end(); ++s) {
-        map<string, vector<string> >& sample = s->second;
-        map<string, vector<string> >::iterator gt = sample.find("GT");
-        if (gt != sample.end()) {
-            map<int, int> genotype = vcflib::decomposeGenotype(gt->second.front());
-            for (map<int, int>::iterator g = genotype.begin(); g != genotype.end(); ++g) {
-                if (g->first == alleleIndex) {
-                    alts += g->second;
+            const string& tags = all_variants[record_i].nesting_tags;
+            if (!tags.empty()) {
+                tags_at[record_i - batch_start] = nesting_tags_position(dest);
+                if (tags_at[record_i - batch_start] == string::npos) {
+                    add_nesting_tags_by_columns(dest, tags);
                 }
             }
         }
-    }
-    return alts;
-}
-
-static int countAlleles(vcflib::Variant& var) {
-    int alleles = 0;
-    for (auto s = var.samples.begin(); s != var.samples.end(); ++s) {
-        map<string, vector<string> >& sample = s->second;
-        map<string, vector<string> >::iterator gt = sample.find("GT");
-        if (gt != sample.end()) {
-            map<int, int> genotype = vcflib::decomposeGenotype(gt->second.front());
-            for (map<int, int>::iterator g = genotype.begin(); g != genotype.end(); ++g) {
-		if (g->first != vcflib::NULL_ALLELE) {
-		    alleles += g->second;
-		}
+        for (size_t line_i = 0; line_i < lines.size(); ++line_i) {
+            const string& line = lines[line_i];
+            // endl would flush, making one write per record.
+            if (tags_at[line_i] == string::npos) {
+                out_stream << line << '\n';
+            } else {
+                // Write the tags between the two halves rather than copy the line to insert them.
+                const size_t at = tags_at[line_i];
+                out_stream.write(line.data(), at);
+                out_stream << all_variants[batch_start + line_i].nesting_tags;
+                out_stream.write(line.data() + at, line.size() - at);
+                out_stream << '\n';
             }
         }
     }
-    return alleles;
 }
 
-// this isn't from vcflib, but seems to make more sense than just returning the number of samples in the file again and again
-static int countSamplesWithData(vcflib::Variant& var) {
+
+
+void SortedVCFWriter::vcf_fixup(vcflib::Variant& var) const {
+    // Adapted from vcflib's vcffixup
+    // (https://github.com/vgteam/vcflib/blob/master/src/vcffixup.cpp), with all counts taken in
+    // one pass over the samples.  NS differs: it counts the samples with a called allele, not all
+    // samples.
+
+    // NS: the number of samples with at least one called allele.
     int samples_with_data = 0;
+    // AN: the number of called alleles.
+    int allelecount = 0;
+    // The number of calls of each allele, by allele index, for AC.
+    vector<int> allele_counts;
     for (auto s = var.samples.begin(); s != var.samples.end(); ++s) {
         map<string, vector<string> >& sample = s->second;
         map<string, vector<string> >::iterator gt = sample.find("GT");
+        if (gt == sample.end()) {
+            continue;
+        }
         bool has_data = false;
-        if (gt != sample.end()) {
-            map<int, int> genotype = vcflib::decomposeGenotype(gt->second.front());
-            for (map<int, int>::iterator g = genotype.begin(); g != genotype.end(); ++g) {
-		if (g->first != vcflib::NULL_ALLELE) {
-                    has_data = true;
-                    break;
-		}
+        map<int, int> genotype = vcflib::decomposeGenotype(gt->second.front());
+        for (map<int, int>::iterator g = genotype.begin(); g != genotype.end(); ++g) {
+            if (g->first != vcflib::NULL_ALLELE) {
+                has_data = true;
+                allelecount += g->second;
+            }
+            if (g->first >= 0) {
+                if ((size_t)g->first >= allele_counts.size()) {
+                    allele_counts.resize(g->first + 1, 0);
+                }
+                allele_counts[g->first] += g->second;
             }
         }
         if (has_data) {
             ++samples_with_data;
         }
     }
-    return samples_with_data;
-}
 
-void SortedVCFWriter::vcf_fixup(vcflib::Variant& var) const {
-    // copied from https://github.com/vgteam/vcflib/blob/master/src/vcffixup.cpp
-    
     stringstream ns;
-    ns << countSamplesWithData(var);
+    ns << samples_with_data;
     var.info["NS"].clear();
     var.info["NS"].push_back(ns.str());
 
@@ -265,14 +315,14 @@ void SortedVCFWriter::vcf_fixup(vcflib::Variant& var) const {
     var.info["AF"].clear();
     var.info["AN"].clear();
 
-    int allelecount = countAlleles(var);
     stringstream an;
     an << allelecount;
     var.info["AN"].push_back(an.str());
 
     for (vector<string>::iterator a = var.alt.begin(); a != var.alt.end(); ++a) {
         string& allele = *a;
-        int altcount = countAlts(var, var.getAltAlleleIndex(allele) + 1);
+        size_t allele_index = var.getAltAlleleIndex(allele) + 1;
+        int altcount = allele_index < allele_counts.size() ? allele_counts[allele_index] : 0;
         stringstream ac;
         ac << altcount;
         var.info["AC"].push_back(ac.str());
@@ -300,8 +350,8 @@ unordered_set<string> SortedVCFWriter::get_output_contigs() const {
     unordered_set<string> with_records;
     // The contig is in each record's sort key, so nothing has to be decompressed.
     for (const auto& thread_buf : output_variants) {
-        for (const auto& [key, record] : thread_buf) {
-            with_records.insert(key.contig);
+        for (const BufferedRecord& record : thread_buf) {
+            with_records.insert(record.key.contig);
         }
     }
     return with_records;
@@ -447,17 +497,28 @@ index_sites_by_record_name(const SnarlDecomposition& sites,
 ///
 /// The result has one list per buffer, in the order of the buffer.
 vector<vector<pair<string, Region>>> read_record_regions(
-    const vector<vector<pair<SortedVCFWriter::BufferedRecordKey, string>>>& buffers) {
+    const vector<vector<SortedVCFWriter::BufferedRecord>>& buffers) {
     vector<vector<pair<string, Region>>> placed(buffers.size());
 #pragma omp parallel for schedule(dynamic, 1)
     for (size_t b = 0; b < buffers.size(); ++b) {
         placed[b].reserve(buffers[b].size());
+        unique_ptr<ZSTD_DCtx, size_t (*)(ZSTD_DCtx*)> context(ZSTD_createDCtx(), ZSTD_freeDCtx);
+        crash_unless(context);
         string output_variant_string;
-        for (const auto& [key, compressed] : buffers[b]) {
-            output_variant_string.clear();
-            int ret = zstdutil::DecompressString(compressed, output_variant_string);
-            assert(ret == 0);
+        for (const SortedVCFWriter::BufferedRecord& record : buffers[b]) {
+            // Read the first four columns from the line through its fourth tab. split_delims()
+            // drops empty columns, so this matches the whole line's split only when all four
+            // columns are nonempty; otherwise decompress the whole line.
+            int ret = zstdutil::DecompressThroughDelimiter(context.get(), record.compressed_line,
+                                                           output_variant_string, '\t', 4);
+            crash_unless(ret == 0);
             vector<string> toks = split_delims(output_variant_string, "\t", 5);
+            if (toks.size() < 4) {
+                output_variant_string.clear();
+                ret = zstdutil::DecompressString(record.compressed_line, output_variant_string);
+                crash_unless(ret == 0);
+                toks = split_delims(output_variant_string, "\t", 5);
+            }
             int64_t position = stoll(toks[1]);
             placed[b].emplace_back(block_site_name(toks[2]),
                                    Region{std::move(toks[0]), position,
@@ -519,8 +580,7 @@ void SortedVCFWriter::update_nesting_info_tags(
     // nesting/cyclic_ref_multiple_variants.gfa) -- but both occurrences are traversals of one
     // path, so they are on the same contig and it does not matter which one wins here.
     unordered_map<string, uint32_t> chrom_of_name;
-    // The site name and reference stretch of each record, decompressed once, for the indexes and
-    // the second pass.
+    // The site name and reference stretch of each record, read once for all three passes.
     vector<vector<pair<string, Region>>> placed = read_record_regions(output_variants);
     // Fill the indexes in record order.
     for (const vector<pair<string, Region>>& buffer : placed) {
@@ -579,8 +639,6 @@ void SortedVCFWriter::update_nesting_info_tags(
             }
         }
     }
-    vector<vector<pair<string, Region>>>().swap(placed);
-
     // determine the tags from the index
     //
     // There are exactly two ways a snarl can nest inside its parent's record, and they need
@@ -669,21 +727,22 @@ void SortedVCFWriter::update_nesting_info_tags(
                           suppressed_name);
     };
 
-    // pass 3) add the LV, PS, RC, RS, RD tags
+    // pass 3) Work out the LV, CH, PS, RC, RS and RD tags of each record, and keep them with it for
+    // write_variants() to add.
 #pragma omp parallel for
     for (uint64_t i = 0; i < output_variants.size(); ++i) {
         auto& thread_buf = output_variants[i];
-        for (auto& output_variant_record : thread_buf) {
-            string output_variant_string;
-            int ret = zstdutil::DecompressString(output_variant_record.second, output_variant_string);
-            assert(ret == 0);
-            vector<string> toks = split_delims(output_variant_string, "\t", 9);
+        for (size_t record_i = 0; record_i < thread_buf.size(); ++record_i) {
+            auto& output_variant_record = thread_buf[record_i];
             // Look the record up by the name of its site, so that a block record gets the tags of
             // its site.
-            const string name = block_site_name(toks[2]);
+            const string& name = placed[i][record_i].first;
+            // The record's own contig (the CHROM column) and reference stretch.
+            const Region& own_region = placed[i][record_i].second;
+            const string& chrom = own_region.seq;
 
             auto [contig_level, contig_hops, parent_name, top_level_name, ref_chrom_name,
-                  suppressed_name] = get_nesting_tags(name, toks[0]);
+                  suppressed_name] = get_nesting_tags(name, chrom);
             // LV is the level within this record's own reference contig, so that a gRef fragment's
             // records start at level 0 on their own contig.
             //
@@ -692,7 +751,7 @@ void SortedVCFWriter::update_nesting_info_tags(
             // CH >= 1 does not imply a parent record, or PS.
             size_t gref_level = 0;
             {
-                auto it = gref_levels.find(toks[0]);
+                auto it = gref_levels.find(chrom);
                 if (it != gref_levels.end() && it->second > 0) {
                     gref_level = (size_t)it->second;
                 }
@@ -729,15 +788,14 @@ void SortedVCFWriter::update_nesting_info_tags(
             // The stretch of the reference to report, 1-based and end-inclusive.
             Region top_ref;
             if (ref_source == nullptr) {
-                if (!GrefCover::is_gref_name(toks[0])) {
+                if (!GrefCover::is_gref_name(chrom)) {
                     // Not on a gref fragment, so our own interval is already a position a reader
                     // can look up, and it is the narrower answer of the two.  Keep it rather than
                     // reach for an enclosing site that produced no record: doing that would
                     // repoint every such record on a reference contig at a site LV and CH say it
                     // has no ancestor in.  The records that need the reach are the fragments
                     // below, which have no usable coordinate of their own.
-                    int64_t position = stoll(toks[1]);
-                    top_ref = {toks[0], position, position + (int64_t)toks[3].length() - 1};
+                    top_ref = own_region;
                 } else {
                     auto sup_it = suppressed_name.empty() ? suppressed_ref.end()
                                                           : suppressed_ref.find(suppressed_name);
@@ -754,7 +812,7 @@ void SortedVCFWriter::update_nesting_info_tags(
                 // genuinely ambiguous, so pick deterministically rather than by chance.
                 auto chosen = candidates.begin();
                 for (auto it = candidates.begin(); it != candidates.end(); ++it) {
-                    if (it->first.first == toks[0]) {
+                    if (it->first.first == chrom) {
                         chosen = it;
                         break;
                     }
@@ -767,20 +825,7 @@ void SortedVCFWriter::update_nesting_info_tags(
                 nesting_tags += ";RD=" + std::to_string(top_ref.end + 1);
             }
 
-            // rewrite the output string using the updated info toks
-            output_variant_string.clear();
-            for (size_t i = 0; i < toks.size(); ++i) {
-                output_variant_string += toks[i];
-                if (i == 7) {
-                    output_variant_string += nesting_tags;
-                }
-                if (i != toks.size() - 1) {
-                    output_variant_string += "\t";
-                }
-            }
-            output_variant_record.second.clear();
-            ret = zstdutil::CompressString(output_variant_string, output_variant_record.second);
-            assert(ret == 0);
+            output_variant_record.nesting_tags = std::move(nesting_tags);
         }
     }
 }

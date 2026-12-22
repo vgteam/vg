@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 119
+plan tests 121
 
 vg mod -U 10 msgas/hla_v.vg | vg mod -c - > hla_v.vg
 vg index hla_v.vg -x hla.xg
@@ -281,6 +281,8 @@ STAR_VCFS="star_fwd.vcf star_rev.vcf star_indel.vcf star_rev_indel.vcf star_mnp.
 is "$(star_fields $STAR_VCFS | grep -c '')"      "8" "the star allele sweep is not vacuous"
 is "$(star_fields $STAR_VCFS | grep -vc '^\*$')" "0" "every allele whose AT entry is . is spelled exactly *"
 
+is "$(grep -v ^# star_allele_cluster.vcf | cut -f8,10 | tr ';\t' '\n\n' | grep -E '^(AC|AN|NS)=|^[.][|][.]$' | tr '\n' ' ')" "AC=0,0,0 AN=0 NS=0 .|. " "AC, AN and NS are 0 when the one sample's genotype is .|."
+
 rm -f $STAR_VCFS
 
 # Nesting tests now use a two-step process:
@@ -295,6 +297,7 @@ printf "CATG\tCAAG,C\t1|2\n" > nested_snp_in_del_truth.tsv
 printf "T\tA\t1|.\n" >> nested_snp_in_del_truth.tsv
 diff nested_snp_in_del.tsv nested_snp_in_del_truth.tsv
 is "$?" 0 "nested deconstruction gets correct allele for snp inside deletion"
+is "$(grep -v ^# nested_snp_in_del.vcf | cut -f8 | tr ';' '\n' | grep -E '^(AC|AN|NS)=' | tr '\n' ' ')" "AC=1,1 AN=2 NS=1 AC=1 AN=1 NS=1 " "AC counts each ALT's calls, and AN and NS the called alleles and samples"
 
 # The other half of the CH story.  The reference allele of the deletion spells out the
 # deleted sequence, so the nested SNP has coordinates on the same contig: it stays at LV=1

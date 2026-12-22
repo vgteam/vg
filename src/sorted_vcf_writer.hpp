@@ -56,6 +56,16 @@ public:
         bool operator<(const BufferedRecordKey& other) const;
     };
 
+    /// A record kept until the VCF is written.
+    struct BufferedRecord {
+        BufferedRecordKey key;
+        /// The record's line, compressed with zstd.
+        string compressed_line;
+        /// The nesting INFO tags, each starting with ';', to add to the end of the INFO column
+        /// when the line is written. Empty when nesting is off.
+        string nesting_tags;
+    };
+
     explicit SortedVCFWriter(const string& sample_name);
 
     /**
@@ -132,7 +142,7 @@ public:
     /// sample the writer was made for.
     void set_sample_names(vector<string> names);
 
-    /// Run vcflib's vcffixup on a record, filling AC, AN and the like.
+    /// Fill in the NS, AN, AC and AF INFO fields of a record from its genotypes.
     void vcf_fixup(vcflib::Variant& var) const;
 
     /// The nesting INFO header lines, for vg call, vg deconstruct and vg lift.
@@ -156,8 +166,8 @@ private:
     /// Return the reference contigs that have any records in the buffer.
     unordered_set<string> get_output_contigs() const;
 
-    /// Add the nesting INFO tags to every buffered record, from the snarl tree `sites`, whose
-    /// sites have the record IDs `record_id_of_site` gives.
+    /// Work out the nesting INFO tags of every buffered record and store them with it, from the
+    /// snarl tree `sites`, whose sites have the record IDs `record_id_of_site` gives.
     void update_nesting_info_tags(const SnarlDecomposition& sites,
                                   const function<string(const net_handle_t&)>& record_id_of_site);
 
@@ -184,9 +194,9 @@ private:
     /// Whether the header declares only the contigs that have records.
     bool only_contigs_with_records = false;
 
-    /// The buffered records, one buffer per thread, each a sort key and the zstd-compressed line.
-    /// A vcflib::Variant is too big to keep in memory for every record.
-    vector<vector<pair<BufferedRecordKey, string>>> output_variants;
+    /// The buffered records, one buffer per thread. A vcflib::Variant is too big to keep in memory
+    /// for every record.
+    vector<vector<BufferedRecord>> output_variants;
 
     /// The reference interval of each hidden record, by its ID, one table per thread like
     /// `output_variants`.

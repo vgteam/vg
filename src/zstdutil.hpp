@@ -132,6 +132,14 @@ int CompressString(const std::string& src, std::string& dst,
 // if return code not 0 is error
 int DecompressString(const std::string& src, std::string& dst);
 
+// Decompress src into dst up to and including the count-th occurrence of delimiter, or all of it
+// if it has fewer.  context is reset first, so one context can serve many calls.  A frame that
+// records a size of at most chunk_size bytes is decompressed whole, and any other frame chunk_size
+// bytes at a time until the delimiter turns up.  chunk_size must be above 0, and a count of 0
+// gives the whole text.  If return code not 0 is error, and dst is empty.
+int DecompressThroughDelimiter(ZSTD_DCtx* context, const std::string& src, std::string& dst,
+                               char delimiter, size_t count, size_t chunk_size = 1 << 16);
+
 // if return code not 0 is error
 int StreamDecompressString(const std::string& src, std::string& dst,
                            int compressionlevel = DEFAULTCOMPRESSLEVEL);
