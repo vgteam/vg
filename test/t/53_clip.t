@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 56
+plan tests 95
 
 vg mod -U 10 msgas/hla_v.vg | vg mod -c - > hla_v.vg
 
@@ -196,7 +196,7 @@ is "$(vg clip frag.gfa -d 2 -P REF -m 9 | vg paths -L -x - | grep -c '^A#')" "0"
 
 rm -f frag.gfa
 
-# deletion edges: REF is 1-10, of 10 bp nodes
+# long joins (-D): REF is 1-10, of 10 bp nodes. --span-only cuts every join, as -D did before joins (with -c)
 for i in 1 2 3 4 5 6 7 8 9 10; do printf "S\t$i\tAAAAAAAAAA\n"; done > del-ref.gfa
 for i in 1 2 3 4 5 6 7 8 9; do printf "L\t$i\t+\t$((i+1))\t+\t0M\n"; done >> del-ref.gfa
 printf "P\tREF\t1+,2+,3+,4+,5+,6+,7+,8+,9+,10+\t*\n" >> del-ref.gfa
@@ -205,57 +205,193 @@ printf "P\tREF\t1+,2+,3+,4+,5+,6+,7+,8+,9+,10+\t*\n" >> del-ref.gfa
 cp del-ref.gfa del-allele.gfa
 printf "S\t20\tCCCCCCCCCC\nL\t1\t+\t20\t+\t0M\nL\t20\t+\t3\t+\t0M\nL\t20\t+\t9\t+\t0M\n" >> del-allele.gfa
 printf "P\tH1\t1+,20+,3+,4+,5+,6+,7+,8+,9+,10+\t*\nP\tH2\t1+,20+,3+,4+,5+,6+,7+,8+,9+,10+\t*\nP\tBAD\t1+,20+,9+,10+\t*\n" >> del-allele.gfa
-is "$(vg clip del-allele.gfa -D 50 -P REF | vg view - | grep $'^L.*\t20\t' | cut -f 2-5 | LC_ALL=C sort | tr '\t\n' ': ')" "1:+:20:+ 20:+:3:+ " "deletion edge clipping cuts the jump, not the allele it leaves from"
+is "$(vg clip del-allele.gfa -D 50 -P REF --span-only | vg view - | grep $'^L.*\t20\t' | cut -f 2-5 | LC_ALL=C sort | tr '\t\n' ': ')" "1:+:20:+ 20:+:3:+ " "long join clipping cuts the jump, not the allele it leaves from"
 
 # three haplotypes leave REF (15 4 9 8 13 6 7 5) at 4 and run through two bubbles to 5: one cut is enough
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do printf "S\t$i\tACGTTGCAAC\n"; done > del-bubble.gfa
 for e in "15 4" "4 9" "9 8" "8 13" "13 6" "6 7" "7 5" "4 3" "4 2" "3 10" "3 1" "2 10" "2 1" "10 11" "10 12" "1 11" "1 12" "11 14" "12 14" "14 5"; do set -- $e; printf "L\t$1\t+\t$2\t+\t0M\n"; done >> del-bubble.gfa
 printf "P\tREF\t15+,4+,9+,8+,13+,6+,7+,5+\t*\nP\tH1\t15+,4+,3+,10+,11+,14+,5+\t*\nP\tH2\t15+,4+,2+,1+,12+,14+,5+\t*\nP\tH3\t15+,4+,2+,1+,12+,14+,5+\t*\n" >> del-bubble.gfa
-is "$(vg clip del-bubble.gfa -D 20 -c 10 -P REF | vg stats -E -)" "19" "deletion edge clipping makes one cut across a run of bubbles"
+is "$(vg clip del-bubble.gfa -D 20 -P REF --span-only | vg stats -E -)" "19" "long join clipping makes one cut across a run of bubbles"
 
-# 20-21 is an insertion H1-H10 share between 1 and 2, and X1 jumps through it from 9 to 10: cut X1's own edges
+# 20-21 is an insertion H1-H10 share between 1 and 2, and X1 jumps through it from 9 to 10: its place is 1-2, so
+# X1 has a join into it and one out of it, each cut at X1's own edge
 cp del-ref.gfa del-shared.gfa
 printf "S\t20\tCCCCC\nS\t21\tGGGGG\nL\t1\t+\t20\t+\t0M\nL\t20\t+\t21\t+\t0M\nL\t21\t+\t2\t+\t0M\nL\t9\t+\t20\t+\t0M\nL\t21\t+\t10\t+\t0M\n" >> del-shared.gfa
 for i in 1 2 3 4 5 6 7 8 9 10; do printf "P\tH$i\t1+,20+,21+,2+\t*\n"; done >> del-shared.gfa
 printf "P\tX1\t9+,20+,21+,10+\t*\n" >> del-shared.gfa
-is "$(vg clip del-shared.gfa -D 50 -P REF | vg paths -L -x - | grep -c '^H.*\[')" "0" "deletion edge clipping leaves an insertion shared with a jump to the haplotypes that stay local"
+is "$(vg clip del-shared.gfa -D 50 -P REF --span-only | vg paths -L -x - | grep -c '^H.*\[')" "0" "long join clipping leaves an insertion shared with a jump to the haplotypes that stay local"
+is "$(vg clip del-shared.gfa -D 50 -P REF --span-only | vg paths -L -x - | grep -c '^X1')" "3" "long join clipping cuts a jump into and out of shared sequence at both ends"
 
 # BAD jumps from 1 to 10 through a hairpin at 20, whose two sides reach the same reference nodes
 cp del-ref.gfa del-hairpin.gfa
 printf "S\t20\tCCCCC\nL\t1\t+\t20\t+\t0M\nL\t10\t+\t20\t+\t0M\nL\t20\t+\t20\t-\t0M\nP\tBAD\t1+,20+,20-,10-\t*\n" >> del-hairpin.gfa
-is "$(vg clip del-hairpin.gfa -D 50 -P REF | vg stats -E -)" "11" "deletion edge clipping cuts a jump through a hairpin"
-
-# 16 to 2 through 100 is only a deletion once 101's edge into 100 is cut: one run has to find both
-for i in $(seq 1 18); do printf "S\t$i\tAAAAAAAAAA\n"; done > del-twice.gfa
-for i in $(seq 1 17); do printf "L\t$i\t+\t$((i+1))\t+\t0M\n"; done >> del-twice.gfa
-printf "S\t100\tC\nS\t101\tG\nL\t16\t+\t100\t+\t0M\nL\t100\t+\t16\t+\t0M\nL\t100\t+\t2\t+\t0M\nL\t7\t+\t101\t+\t0M\n" >> del-twice.gfa
-printf "L\t101\t+\t2\t+\t0M\nL\t101\t+\t100\t+\t0M\nP\tREF\t$(printf '%s+,' $(seq 1 18) | sed 's/,$//')\t*\n" >> del-twice.gfa
-is "$(vg clip del-twice.gfa -D 60 -P REF | vg clip - -D 60 -P REF -v 2>&1 >/dev/null | grep -c 'Found deletion edge')" "0" "deletion edge clipping leaves nothing for a second run"
+is "$(vg clip del-hairpin.gfa -D 50 -P REF --span-only | vg stats -E -)" "11" "long join clipping cuts a jump through a hairpin"
 
 # J jumps from 2 to 9, turning around in a hairpin at 30 that L1 and L2 use. C1 and C2 jump from 4 to 10 through 30
+# on an edge F uses too: -d 3 keeps every cut off edges 3 or more paths use
 cp del-ref.gfa del-hairpin-d.gfa
 printf "S\t30\tCCCCC\nL\t30\t+\t2\t+\t0M\nL\t30\t+\t9\t+\t0M\nL\t30\t-\t30\t+\t0M\nL\t30\t-\t4\t+\t0M\nL\t30\t+\t10\t+\t0M\n" >> del-hairpin-d.gfa
 printf "P\tJ\t2-,30-,30+,9+\t*\nP\tL1\t30-,30+\t*\nP\tL2\t30-,30+\t*\nP\tC1\t4-,30+,10+\t*\nP\tC2\t4-,30+,10+\t*\nP\tF\t30+,10+\t*\n" >> del-hairpin-d.gfa
-is "$(vg clip del-hairpin-d.gfa -D 50 -d 3 -P REF | vg paths -L -x - | grep -c '^J$')" "0" "deletion edge clipping cuts a jump that turns around in a hairpin too deep to cut"
+is "$(vg clip del-hairpin-d.gfa -D 50 -d 3 -P REF --span-only | vg paths -L -x - | grep -c '^J$')" "0" "long join clipping cuts a jump that turns around in a hairpin too deep to cut"
+is "$(vg clip del-hairpin-d.gfa -D 50 -d 3 -P REF --span-only --rule-edge | vg view - | grep -c $'^L\t30\t+\t10\t')" "1" "long join clipping with -d leaves an edge 3 paths use"
 
-# 2 to 10 through 100 is the only jump. once its edge from 10 is cut, the one from 2 can go back, but then the
-# search from 102 can reach 2 through 100, which no haplotype does: keep the cuts from before putting any back
-for n in 1:5 2:12 3:10 4:8 5:7 6:12 7:5 8:15 9:11 10:14 11:8 12:7 13:10 14:7 15:8 16:11 17:12 18:9 100:4 101:10 102:8; do
-    printf "S\t${n%:*}\t$(printf "%${n#*:}s" | tr ' ' A)\n"
-done > del-putback.gfa
-for i in $(seq 1 17); do printf "L\t$i\t+\t$((i+1))\t+\t0M\n"; done >> del-putback.gfa
-printf "L\t2\t+\t100\t-\t0M\nL\t10\t+\t100\t+\t0M\nL\t100\t+\t102\t+\t0M\nL\t101\t+\t12\t+\t0M\nL\t102\t+\t17\t+\t0M\n" >> del-putback.gfa
-printf "L\t102\t+\t101\t+\t0M\nL\t102\t-\t101\t+\t0M\nP\tREF\t$(printf '%s+,' $(seq 1 18) | sed 's/,$//')\t*\n" >> del-putback.gfa
-is "$(vg clip del-putback.gfa -D 60 -c 1000 -P REF | vg stats -E -)" "22" "deletion edge clipping doesn't cut more after putting a cut back"
-
-# a collapsed reference visits 20 twice, 70 bp apart
+# a collapsed reference visits 20 twice, 70 bp apart: H1's joins are on reference edges, which are never cut
 printf "S\t1\tAAAAAAAAAA\nS\t2\tCCCCCCCCCC\nS\t20\tGGGGGGGGGG\nS\t3\tTTTTTTTTTT\nS\t4\tAAAAAAAAAA\nS\t5\tCCCCCCCCCC\n" > del-collapse.gfa
 printf "S\t6\tGGGGGGGGGG\nS\t7\tTTTTTTTTTT\nS\t8\tAAAAAAAAAA\nS\t9\tCCCCCCCCCC\nS\t30\tA\n" >> del-collapse.gfa
 for e in "1 2" "2 20" "20 3" "3 4" "4 5" "5 6" "6 7" "7 8" "8 20" "20 9" "1 30" "30 20"; do set -- $e; printf "L\t$1\t+\t$2\t+\t0M\n"; done >> del-collapse.gfa
 printf "P\tREF\t1+,2+,20+,3+,4+,5+,6+,7+,8+,20+,9+\t*\nP\tH1\t1+,30+,20+,3+,4+,5+,6+,7+,8+,20+,9+\t*\n" >> del-collapse.gfa
-is "$(vg clip del-collapse.gfa -D 50 -P REF | vg stats -E -)" "12" "deletion edge clipping leaves a collapsed reference alone"
+is "$(vg clip del-collapse.gfa -D 50 -P REF --span-only --join-table del-collapse.tsv | vg stats -E -)" "12" "long join clipping leaves a collapsed reference alone"
+is "$(cut -f 27,45 del-collapse.tsv | grep -c $'^refused_ref_edge\trefused_ref_edge$')" "2" "long join clipping refuses joins on reference edges"
 
-rm -f del-ref.gfa del-allele.gfa del-bubble.gfa del-collapse.gfa del-shared.gfa del-hairpin.gfa del-twice.gfa del-hairpin-d.gfa del-putback.gfa
+# reference paths that share nodes: GRCh38#0#chr6 is 1-10 and its alt GRCh38#0#chr6_alt is 3 4 50 6 7, of 10 bp
+# nodes. H goes 4 60 50 6, close on the alt; K jumps from 50, only on the alt, to 9, only on chr6
+for i in 1 2 3 4 5 6 7 8 9 10 50; do printf "S\t$i\tACGTACGTAC\n"; done > del-share.gfa
+printf "S\t60\tGGGGG\n" >> del-share.gfa
+for e in "1 2" "2 3" "3 4" "4 5" "5 6" "6 7" "7 8" "8 9" "9 10" "4 50" "50 6" "4 60" "60 50" "50 9"; do set -- $e; printf "L\t$1\t+\t$2\t+\t0M\n"; done >> del-share.gfa
+cp del-share.gfa del-alt.gfa
+printf "W\tGRCh38\t0\tchr6\t0\t100\t>1>2>3>4>5>6>7>8>9>10\nW\tGRCh38\t0\tchr6_alt\t0\t50\t>3>4>50>6>7\n" >> del-alt.gfa
+printf "W\tH\t1\tchr6\t0\t105\t>1>2>3>4>60>50>6>7>8>9>10\nW\tK\t1\tchr6\t0\t70\t>1>2>3>4>50>9>10\n" >> del-alt.gfa
+vg clip del-alt.gfa -D 50 -P GRCh38 --span-only > del-alt.cut.vg
+is "$(vg paths -L -x del-alt.cut.vg | grep -c '^H') $(vg paths -L -x del-alt.cut.vg | grep -c '^K')" "1 2" "long join clipping measures anchors on a reference contig they share"
+# the same with two haplotypes of the reference: A#1#chr1 is 1-10, and A#2#chr1 has 50 for 5
+cp del-share.gfa del-dip.gfa
+printf "W\tA\t1\tchr1\t0\t100\t>1>2>3>4>5>6>7>8>9>10\nW\tA\t2\tchr1\t0\t100\t>1>2>3>4>50>6>7>8>9>10\n" >> del-dip.gfa
+printf "W\tH\t1\tchr1\t0\t105\t>1>2>3>4>60>50>6>7>8>9>10\n" >> del-dip.gfa
+is "$(vg clip del-dip.gfa -D 50 -P A --span-only --join-table del-dip.tsv | vg paths -L -x - | grep -c '^H') $(awk 'NR > 2' del-dip.tsv | wc -l)" "1 0" "long join clipping finds no join along two haplotypes of the reference"
+
+# cactus's call: the graph on stdin, the default rules, and -c, which -D ignores
+vg clip - -D 1000000 -P GRCh38 -c 100 < del-alt.gfa > del-alt.cactus.vg 2> del-alt.cactus.err
+status=$?
+is "$status $(wc -l < del-alt.cactus.err) $(grep -c 'warning.*-c is ignored' del-alt.cactus.err) $(vg paths -L -x del-alt.cactus.vg | grep -c '^K')" "0 1 1 2" "long join clipping takes cactus's call"
+
+# circular paths: C (1 20 9) and C2 (1-9) close on 9 to 1, and D jumps from 9 to 1. a circular path is taken from
+# its first step to its last, so C is cut once, and C2, whose closing edge goes, is no collateral and stays whole
+cp del-ref.gfa del-circ.gfa
+printf "S\t20\tCCCCC\nL\t1\t+\t20\t+\t0M\nL\t20\t+\t9\t+\t0M\nL\t9\t+\t1\t+\t0M\n" >> del-circ.gfa
+printf "P\tC\t1+,20+,9+\t*\nP\tC2\t1+,2+,3+,4+,5+,6+,7+,8+,9+\t*\nP\tD\t8+,9+,1+,2+\t*\n" >> del-circ.gfa
+vg convert -g del-circ.gfa -v 2> /dev/null | vg circularize -p C -p C2 - > del-circ.vg
+vg clip del-circ.vg -D 50 -P REF --span-only --max-collateral 0 > del-circ.cut.vg
+is "$(vg paths -L -x del-circ.cut.vg | LC_ALL=C sort | tr '\n' ' ')" "C2 C[0-15] C[15-25] D[0-20] D[20-40] REF " "long join clipping splits a circular path into linear pieces"
+is "$(vg view -j del-circ.cut.vg | jq -c '.path[] | select(.is_circular)' | wc -l) $(vg validate del-circ.cut.vg 2>&1)" "0 graph: valid" "long join clipping leaves no path closing on a cut edge"
+is "$(vg clip del-circ.vg -d 2 -P REF | vg paths -L -x - | grep -c '^C\[')" "2" "clipping by depth splits a circular path"
+# a protected circular path walks its closing edge too: D's jump on it is refused, and C2 stays circular
+vg clip del-circ.vg -D 50 -P REF --span-only --protect-prefix C2 --join-table del-circ.tsv > del-circ.prot.vg
+is "$(vg paths -L -x del-circ.prot.vg | LC_ALL=C sort | tr '\n' ' ')$(vg view -j del-circ.prot.vg | jq -r '.path[] | select(.is_circular) | .name') $(awk -F'\t' '$1 == 1 && $2 == "D" { print $45 }' del-circ.tsv)" "C2 C[0-15] C[15-25] D REF C2 refused_protected_edge" "long join clipping cuts no edge of a protected circular path"
+
+vg clip del-ref.gfa -D 549755813888 -P REF > /dev/null 2>&1
+is $? 1 "long join clipping refuses a -D of 2^39 or more"
+vg clip del-ref.gfa -D 50 -P REF --span 0 > /dev/null 2>&1
+status=$?
+vg clip del-ref.gfa -D 50 -P REF --span 0 --gap-span 0 > /dev/null 2>&1
+is "$status $?" "1 1" "long join clipping refuses to turn both rules off"
+echo '{"node":[{"id":"1","sequence":"AAAA"},{"id":"5000000000","sequence":"CCCC"}],"edge":[{"from":"1","to":"5000000000"}],"path":[{"name":"REF","mapping":[{"position":{"node_id":"1"},"rank":"1"},{"position":{"node_id":"5000000000"},"rank":"2"}]}]}' | vg view -Jv - 2> /dev/null > del-bigid.vg
+vg clip del-bigid.vg -D 50 -P REF > /dev/null 2>&1
+is $? 1 "long join clipping refuses node ids that span 2^32 or more"
+
+rm -f del-ref.gfa del-allele.gfa del-bubble.gfa del-collapse.gfa del-collapse.tsv del-shared.gfa del-hairpin.gfa del-hairpin-d.gfa
+rm -f del-share.gfa del-alt.gfa del-alt.cut.vg del-dip.gfa del-dip.tsv del-alt.cactus.vg del-alt.cactus.err del-circ.gfa del-circ.vg del-circ.cut.vg del-bigid.vg
+rm -f del-circ.tsv del-circ.prot.vg
+
+# bridges: REF#0#chr1 is 1-60, of 100 bp nodes, and each haplotype is a W line "sample contig nodes...". 304 and
+# 305 are all N
+bridge() {
+    local out=$1
+    shift
+    { echo "REF 0 chr1 $(seq -s ' ' 1 60)"; for w in "$@"; do echo "${w%% *} 1 ${w#* }"; done; } | awk -v OFS='\t' '
+        { w[NR] = $0; for (i = 4; i <= NF; ++i) { node[$i] = 1; if (i > 4 && !(($(i-1) " " $i) in edge)) { edge[$(i-1) " " $i] = 1; e[++ne] = $(i-1) } } }
+        END { a = ""; n = ""; for (k = 0; k < 25; ++k) { a = a "ACGT"; n = n "NNNN" }
+              print "H", "VN:Z:1.1"
+              for (k = 1; k <= 1000; ++k) if (k in node) print "S", k, (k == 304 || k == 305 ? n : a)
+              for (r = 1; r <= NR; ++r) { split(w[r], f, " "); for (i = 5; i <= length(f); ++i) if (!((f[i-1] " " f[i]) in done)) { done[f[i-1] " " f[i]] = 1; print "L", f[i-1], "+", f[i], "+", "0M" } }
+              for (r = 1; r <= NR; ++r) { split(w[r], f, " "); s = ""; for (i = 4; i <= length(f); ++i) s = s ">" f[i]; print "W", f[1], f[2], f[3], 0, 100 * (length(f) - 3), s } }' > $out
+}
+# the walks of a sample's W lines, as "contig:walk" in name order
+walks() {
+    vg view $1 | awk -v s=$2 '$1 == "W" && $2 == s { print $4 ":" $5 ":" $7 }' | LC_ALL=C sort | tr '\n' ' '
+}
+LJ="-P REF --support-window 50 --gap-flank 150 --exposure-support 2 --min-exposure 0"
+
+# a clear majority: H1 (two W lines), H2 and H3 carry 201-203 between 10 and 11, X between 40 and 41. X's
+# bridge is placed at 10-11 by the others, so X has a join into it and one out of it
+bridge maj.gfa "H1 ctgA 9 10 201 202 203 11 12" "H2 ctgA 9 10 201 202 203 11 12" "H1 ctgB 8 9 10 201 202 203 11" "H3 ctgA 10 201 202 203 11" "X ctgX 39 40 201 202 203 41 42"
+vg clip maj.gfa -D 1000 $LJ --join-table maj.tsv > maj.cut.vg
+is "$(walks maj.cut.vg X)" "ctgX:0:>39>40 ctgX:200:>201>202>203 ctgX:500:>41>42 " "long join clipping cuts a bridge out of the haplotype that carries it elsewhere"
+is "$(vg paths -L -x maj.cut.vg | grep -c '^H')" "4" "long join clipping leaves the bridge to the majority"
+is "$(vg clip maj.gfa -D 1000 $LJ --no-projection | vg stats -E -)" "$(vg stats -E maj.gfa)" "long join clipping with only reference anchors does not see a bridge"
+is "$(vg clip maj.gfa -D 1000 $LJ --join-table maj.t1.tsv -t 1 > /dev/null; vg clip maj.gfa -D 1000 $LJ --join-table maj.t4.tsv -t 4 > /dev/null; cmp maj.t1.tsv maj.t4.tsv && cmp maj.t1.tsv maj.tsv && echo same)" "same" "long join clipping writes the same table with any number of threads"
+is "$(vg clip maj.gfa -D 1000 -P REF 2>&1 > /dev/null | grep -c 'min-exposure')" "1" "long join clipping warns when --min-exposure is above the support rule's span"
+
+# a gref passenger: gref_REF#1#chr1_9_alt walks 40 201-203, so X's cut splits it. it keeps its 100 bp piece under
+# -m, and the graph is cut as if it were not there
+bridge gref.gfa "H1 ctgA 9 10 201 202 203 11 12" "H2 ctgA 9 10 201 202 203 11 12" "H1 ctgB 8 9 10 201 202 203 11" "H3 ctgA 10 201 202 203 11" "X ctgX 39 40 201 202 203 41 42" "gref_REF chr1_9_alt 40 201 202 203"
+vg clip gref.gfa -D 1000 $LJ -m 150 > gref.cut.vg
+vg paths -d -Q gref_ -x gref.cut.vg | vg view - | grep -v '^H' | LC_ALL=C sort > gref.rest.gfa
+vg clip maj.gfa -D 1000 $LJ -m 150 | vg view - | grep -v '^H' | LC_ALL=C sort > maj.m.gfa
+is "$(vg paths -L -x gref.cut.vg | grep -c '^gref_') $(cmp gref.rest.gfa maj.m.gfa && echo same)" "2 same" "long join clipping splits a gref path but counts it for nothing"
+
+# a gap, then a shared stretch: A1-A3 carry 301-303 between 20 and 21. Z goes 22, N, 301-303, 350, 50: cut where
+# its place jumps, after the stretch. Z2 goes 6, N, 301-303, 351, 45: cut at the N and after the stretch
+bridge gap.gfa "A1 ctgA 19 20 301 302 303 21 22" "A2 ctgA 19 20 301 302 303 21 22" "A3 ctgA 19 20 301 302 303 21 22" "Z ctgZ 21 22 304 301 302 303 350 50 51" "Z2 ctgZ2 5 6 305 301 302 303 351 45 46"
+vg clip gap.gfa -D 1000 $LJ --gap-span 1000 > gap.cut.vg
+is "$(walks gap.cut.vg Z)" "ctgZ:0:>21>22>304>301>302>303>350 ctgZ:700:>50>51 " "long join clipping cuts after shared sequence a path reaches through N"
+is "$(walks gap.cut.vg Z2)" "ctgZ2:0:>5>6 ctgZ2:200:>305>301>302>303>351 ctgZ2:700:>45>46 " "long join clipping cuts at N before shared sequence when the place jumps there too"
+vg clip gap.gfa -D 1000 $LJ --gap-span 1000 --no-projection > gap.off.vg
+is "$(walks gap.off.vg Z; walks gap.off.vg Z2)" "ctgZ:0:>21>22 ctgZ:200:>304>301>302>303>350>50>51 ctgZ2:0:>5>6 ctgZ2:200:>305>301>302>303>351>45>46 " "long join clipping with only reference anchors cuts at the N"
+
+# 1 vs 1: P carries 401-402 between 10 and 11, Q between 40 and 41. the tie goes to the lower place
+bridge tie.gfa "P ctgP 9 10 401 402 11 12" "Q ctgQ 39 40 401 402 41 42"
+vg clip tie.gfa -D 1000 $LJ > tie.cut.vg
+is "$(walks tie.cut.vg P; walks tie.cut.vg Q)" "ctgP:0:>9>10>401>402>11>12 ctgQ:0:>39>40 ctgQ:200:>401>402 ctgQ:400:>41>42 " "long join clipping breaks a tie for the lower place"
+
+# a common structure: M1-M4 carry 501-502 between 10 and 11, N1-N3 between 40 and 41. the N joins have support 3
+bridge common.gfa "M1 ctgM 9 10 501 502 11 12" "M2 ctgM 9 10 501 502 11 12" "M3 ctgM 9 10 501 502 11 12" "M4 ctgM 9 10 501 502 11 12" "N1 ctgN 39 40 501 502 41 42" "N2 ctgN 39 40 501 502 41 42" "N3 ctgN 39 40 501 502 41 42"
+is "$(vg clip common.gfa -D 1000 $LJ --join-table common.tsv | vg stats -E -) $(awk -F'\t' '$1 == 1 && $17 == 3 && $45 == "."' common.tsv | wc -l)" "$(vg stats -E common.gfa) 6" "long join clipping leaves a structure 3 haplotypes share"
+is "$(vg clip common.gfa -D 1000 $LJ --span-only | vg paths -L -x - | grep -c '^N')" "9" "long join clipping with --span-only cuts what 3 haplotypes share"
+
+# collateral: BAD jumps from 10 to 50 through 601-602. a minigraph path also uses 602-50, with no join there: the
+# cut goes to 601-602, unless --rule-edge, which -max-collateral 0 then refuses
+bridge alt.gfa "BAD ctgB 9 10 601 602 50 51" "_MINIGRAPH_ s1 602 50 51"
+is "$(vg clip alt.gfa -D 1000 $LJ | vg view - | awk '$1 == "L"' | grep -c '^L.601.+.602')" "0" "long join clipping cuts at the edge with the least collateral"
+is "$(vg clip alt.gfa -D 1000 $LJ --rule-edge | vg paths -L -x - | grep -c '_MINIGRAPH_')" "2" "long join clipping at the rule's edge splits the paths that use it"
+is "$(vg clip alt.gfa -D 1000 $LJ --rule-edge --max-collateral 0 --join-table alt.tsv | vg stats -E -) $(cut -f 45 alt.tsv | tail -1)" "$(vg stats -E alt.gfa) max_collateral" "long join clipping keeps to --max-collateral"
+is "$(vg clip alt.gfa -D 1000 $LJ --rule-edge --max-collateral 0 --span-only --join-table alt.tsv | vg stats -E -) $(cut -f 45 alt.tsv | tail -1)" "$(vg stats -E alt.gfa) max_collateral" "long join clipping lets an option win over --span-only, before or after it"
+# -d 3 rules out the alternative edge 601-602, which B1, B2 and B3 use, but not B1's rule edge 602-50: cut there.
+# B2 and B3 make the same join (support 2), which the default (--max-support 1) leaves
+bridge dfall.gfa "B1 ctgB 9 10 601 602 50 51" "B2 ctgC 9 10 601 602 30 31" "B3 ctgD 9 10 601 602 30 31" "_MINIGRAPH_ s1 602 50 51"
+is "$(vg clip dfall.gfa -D 1000 $LJ --max-support 2 | vg paths -L -x - | grep -c _MINIGRAPH_) $(vg clip dfall.gfa -D 1000 $LJ --max-support 2 -d 3 --join-table dfall.tsv | vg paths -L -x - | grep -c _MINIGRAPH_) $(awk -F'\t' 'NR > 2 { print $1 ":" substr($2, 1, 2) ":" $44 ":" $45 }' dfall.tsv | tr '\n' ' ')" "1 2 1:B1:rule:chosen 1:B2:rule:chosen 1:B3:rule:chosen " "long join clipping cuts at the rule's edge when -d rules out the alternative"
+is "$(vg clip dfall.gfa -D 1000 $LJ --join-table dfall1.tsv | vg paths -L -x - | grep -c '^B[23]\[') $(awk -F'\t' '$1 == 1 { print substr($2, 1, 2) ":" $17 ":" $45 }' dfall1.tsv | tr '\n' ' ')" "0 B1:1:chosen B2:2:. B3:2:. " "long join clipping leaves a join two haplotypes share by default"
+
+# protection: GRC (say a second reference) jumps from 6 to 40 through N, Q shares that jump, and R leaves it at 304
+# for 701 (support 3). with GRC protected, its join is listed but not chosen, and still counts for support; Q's is
+# refused, as GRC walks both its edges; and R is cut at 304-701, the edge nearest the rule's that GRC does not walk
+bridge prot.gfa "GRC ctgG 5 6 304 40 41" "Q ctgQ 5 6 304 40 41" "R ctgR 5 6 304 701 40 41"
+PO="$LJ --gap-span 1000 --gap-max-support 0"
+vg clip prot.gfa -D 1000 $PO --join-table prot.off.tsv > prot.off.vg
+is "$(vg paths -L -x prot.off.vg | grep -c '\[') $(awk -F'\t' 'NR > 2 { print $1 ":" substr($2, 1, 3) ":" $44 ":" $45 }' prot.off.tsv | tr '\n' ' ')" "3 1:GRC:rule:chosen 1:Q#1:rule:chosen 1:R#1:rule:chosen " "long join clipping cuts a path it is not told to protect"
+vg clip prot.gfa -D 1000 $PO --protect-prefix GRC --join-table prot.tsv > prot.vg
+is "$(walks prot.vg GRC; walks prot.vg Q; walks prot.vg R)" "ctgG:0:>5>6>304>40>41 ctgQ:0:>5>6>304>40>41 ctgR:0:>5>6>304 ctgR:300:>701>40>41 " "long join clipping never splits a protected path, or cuts an edge it walks"
+is "$(awk -F'\t' '$1 == 1 { print substr($2, 1, 3) ":" $17 ":" $27 ":" $34 ":" $44 ":" $45 }' prot.tsv | tr '\n' ' ')" "GRC:3:refused_protected_edge:2:rule:protected_path Q#1:3:refused_protected_edge:2:rule:refused_protected_edge R#1:3:refused_protected_edge:3:alt:chosen " "long join clipping lists a protected path's joins, which still count for support"
+is "$(vg clip prot.gfa -D 1000 $PO --protect-prefix REF --protect-prefix GRC --join-table prot.ref.tsv | vg view - | md5sum) $(tail -n +2 prot.ref.tsv | md5sum)" "$(vg view prot.vg | md5sum) $(tail -n +2 prot.tsv | md5sum)" "long join clipping keeps a -P path a reference when it is protected too"
+is "$(vg clip prot.gfa -D 1000 $PO --protect-prefix REF 2>&1 > prot.ref.vg | grep -c 'protects nothing') $(cmp prot.ref.vg prot.off.vg && echo same)" "1 same" "long join clipping protecting only the reference changes nothing"
+
+# rounds: G1 and G2 jump from 6 to 40 through N, S from 20 to 30. the gap rule (any support) cuts G1 and G2 first;
+# S is not exposed until they are gone, so the support rule (exposure 500 bp or more) cuts it in round 2
+bridge rounds.gfa "G1 ctgG 5 6 304 40 41" "G2 ctgG 5 6 305 40 41" "S ctgS 19 20 701 30 31"
+RO="$LJ --gap-span 1000 --gap-max-support 0 --min-exposure 500"
+vg clip rounds.gfa -D 1000 $RO --join-table rounds.tsv > rounds.cut.vg
+is "$(awk -F'\t' 'NR > 2 { print $1 ":" substr($2, 1, 2) ":" $43 ":" $45 }' rounds.tsv | tr '\n' ' ')" "1:G1:gap:chosen 1:G2:gap:chosen 1:S#:.:. 2:S#:support:chosen " "long join clipping repeats until nothing is chosen"
+is "$(walks rounds.cut.vg S)" "ctgS:0:>19>20>701 ctgS:300:>30>31 " "long join clipping cuts what an earlier round exposes"
+is "$(vg clip rounds.gfa -D 1000 $RO --max-rounds 1 2>&1 >/dev/null | grep -c 'stopping after 1 rounds')" "1" "long join clipping stops after --max-rounds"
+# with -m 250, G1 and G2 lose their 200 bp first pieces in round 1, and S its last in round 2
+vg clip rounds.gfa -D 1000 $RO -m 250 > rounds.m.vg
+is "$(walks rounds.m.vg G1; walks rounds.m.vg G2; walks rounds.m.vg S)" "ctgG:200:>304>40>41 ctgG:200:>305>40>41 ctgS:0:>19>20>701 " "long join clipping with -m drops short pieces in each round"
+# the gap rule is off unless --gap-span is given: G1 and G2 have N at the junction but no exposure, so by default
+# nothing is cut (and the N columns are still filled in)
+is "$(vg clip rounds.gfa -D 1000 $LJ --min-exposure 500 --join-table rounds.def.tsv | vg stats -E -) $(awk -F'\t' 'NR > 2 { print $1 ":" substr($2, 1, 2) ":" $19 ":" $43 ":" $45 }' rounds.def.tsv | tr '\n' ' ')$(vg clip rounds.gfa -D 1000 $LJ --min-exposure 500 --gap-span 1000 | vg paths -L -x - | grep -c '^G1')" "$(vg stats -E rounds.gfa) 1:G1:100:.:. 1:G2:100:.:. 1:S#:0:.:. 2" "long join clipping leaves the gap rule off unless --gap-span is given"
+
+rm -f maj.gfa maj.cut.vg maj.tsv maj.t1.tsv maj.t4.tsv gap.gfa gap.cut.vg gap.off.vg tie.gfa tie.cut.vg common.gfa common.tsv alt.gfa alt.tsv rounds.gfa rounds.cut.vg rounds.tsv
+rm -f gref.gfa gref.cut.vg gref.rest.gfa maj.m.gfa dfall.gfa dfall.tsv dfall1.tsv rounds.m.vg rounds.def.tsv
+rm -f prot.gfa prot.off.tsv prot.off.vg prot.tsv prot.vg prot.ref.tsv prot.ref.vg
 
 vg clip graphs/snarl-clip.gfa -A 2 -d 2 -P x > sc-A2d2.gfa
 is "$(vg find -x sc-A2d2.gfa -n 4 | wc -l)" "0" "Node 4 correctly clipped with snarl length and depth filter"
