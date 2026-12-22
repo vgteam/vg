@@ -12,6 +12,7 @@
 #include <cmath>
 #include <list>
 #include <fstream>
+#include <iomanip>
 #include <sstream>
 
 #include "subcommand.hpp"
@@ -20,6 +21,7 @@
 #include "../graph_caller.hpp"
 #include "../flow_caller.hpp"
 #include "../legacy_caller.hpp"
+#include "../../artifacts/coverage_estimate.hpp"
 #include "../../artifacts/external_program.hpp"
 #include "../../artifacts/limit_counts.hpp"
 #include "../../artifacts/multipass_caller.hpp"
@@ -455,14 +457,17 @@ void help_call(char** argv) {
          << "                            copy's reads (a haploid region, or one haplotype's" << endl
          << "                            reads under --assemble-per-strand) gets none, as" << endl
          << "                            hifiasm would then drop the k-mers of its repeats;" << endl
-         << "                            0 gives no genome size; give X where a call's" << endl
-         << "                            snarls are few or all in one repeat; X > 0 also" << endl
-         << "                            lowers the K of both off-panel bars to the larger" << endl
-         << "                            of 3 (the candidate floor) and F x X rounded up," << endl
-         << "                            where that is below K [for assembly, the median" << endl
-         << "                            read depth (DP) of the top-level snarls called at" << endl
-         << "                            two copies, off-panel variants left out; none" << endl
-         << "                            where fewer than "
+         << "                            0 gives no genome size; give X where a call is" << endl
+         << "                            short or all in one repeat; X > 0 also lowers the" << endl
+         << "                            K of both off-panel bars to the larger of 3 (the" << endl
+         << "                            candidate floor) and F x X rounded up, where that" << endl
+         << "                            is below K [the median coverage of evenly spaced" << endl
+         << "                            diploid reference positions with reads; where" << endl
+         << "                            fewer than " << multipass::COVERAGE_MIN_SAMPLES
+         << ", or under half, of them have" << endl
+         << "                            reads, K is unchanged, and assembly takes the" << endl
+         << "                            median read depth (DP) of the top-level snarls" << endl
+         << "                            called at two copies, if at least "
          << multipass::AssemblyOptions().min_depth_sites << " are]" << endl
          << "      --assemble-chain-predecessors" << endl
          << "                            N: pass --max-chain-predecessors N to the giraffe" << endl
@@ -3050,6 +3055,41 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
     }
 }
 
+/**
+ * Estimate the sample's read coverage of a diploid region from `reads`, for a call not given
+ * --base-coverage. Return nothing where too few reference positions have reads (see
+ * `multipass::estimate_coverage`). With --progress, report the estimate.
+ */
+static optional<double> estimate_base_coverage(const CallOptions& opts, const CallGraph& loaded,
+                                               const ReferenceSelection& refs,
+                                               const SiteReadSource& reads,
+                                               const optional<PloidyRegions>& ploidy_regions) {
+    // The fragments of a gRef are alleles few samples carry, not the reference.
+    vector<string> names;
+    std::ranges::copy_if(opts.ref_paths, std::back_inserter(names), [](const string& name) {
+        return !GRefCover::is_gref_fragment(name);
+    });
+    const multipass::CoverageEstimate estimate = multipass::estimate_coverage(
+        *dynamic_cast<const PathPositionHandleGraph*>(loaded.graph), reads, names,
+        multipass::ReferencePathTable(opts.ref_paths, opts.ref_path_offsets,
+                                      refs.ref_path_ploidies),
+        ploidy_regions.has_value() ? &*ploidy_regions : nullptr);
+    if (opts.show_progress) {
+        // Format the line in its own stream, so that the precision stays off `cerr`.
+        std::ostringstream line;
+        line << "[vg call] base coverage: ";
+        if (estimate.coverage > 0) {
+            line << std::fixed << std::setprecision(1) << estimate.coverage << "x, the median of ";
+        } else {
+            line << "not estimated, from ";
+        }
+        line << estimate.covered << " positions with reads of " << estimate.sampled
+             << " diploid reference positions sampled";
+        cerr << line.str() << endl;
+    }
+    return estimate.coverage > 0 ? optional<double>(estimate.coverage) : std::nullopt;
+}
+
 int main_call(int argc, char** argv) {
     Logger logger("vg call");
 
@@ -3541,12 +3581,17 @@ int main_call(int argc, char** argv) {
         if (multipass_caller != nullptr) {
             multipass_settings.read_phasing = opts.read_phasing;
             multipass_settings.read_phasing_params = opts.read_phasing_params;
+            optional<double> coverage = opts.assembly.coverage;
+            if (!coverage.has_value() && (opts.off_panel || opts.assembly.enabled)) {
+                coverage = estimate_base_coverage(opts, loaded, refs, *genotyper.read_source,
+                                                  multipass_settings.ploidy_regions);
+                multipass_settings.assembly.coverage = coverage;
+            }
             if (opts.off_panel) {
                 // The reads are counted as they are fetched, from the first site on.
                 EditCountParams count_params;
-                if (opts.assembly.coverage.value_or(0.0) > 0) {
-                    opts.off_panel_bar.scale_to_coverage(*opts.assembly.coverage,
-                                                         count_params.min_fragments);
+                if (coverage.value_or(0.0) > 0) {
+                    opts.off_panel_bar.scale_to_coverage(*coverage, count_params.min_fragments);
                 }
                 count_params.bar = &opts.off_panel_bar;
                 genotyper.read_source->count_edits(loaded.graph, count_params);

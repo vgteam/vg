@@ -205,6 +205,7 @@ grouped by the step they serve; the driver and its walk come first.
 | | `read_consensus.hpp` | `read_consensus`, the consensus of the reads that span a window, built by aligning each read to a backbone with the string aligner |
 | | `read_consensus_step.hpp` | `ReadConsensusStep`, which proposes for a snarl, or the snarls of a run of neighbours in one chain, the consensus of the reads of a strand that disagree with what is called there, as an allele (`--read-consensus`) |
 | | `allele_proposal.hpp`, `proposal_step.hpp` | `AlleleProposal`, a new allele for one strand of a site; `ProposalStep`, which makes each proposed-for site one site with its proposals as alleles, genotypes it, and files it in place of the old entries |
+| | `coverage_estimate.hpp` | `estimate_coverage`, which estimates the sample's coverage before the direct pass, to scale the off-panel call bar |
 | | `off_panel_ledger.hpp` | `OffPanelLedger`, which records what became of each off-panel candidate and writes the summary |
 | | `sorted_vcf_writer.hpp`, `site_emitter.hpp`, `vcf_record.hpp` | `SortedVCFWriter`, the record buffer and VCF writer that vg's callers hold; `SiteEmitter`, which builds one site's record from the caller's allele and field callbacks, and which a caller subclasses to change its decisions; and the helpers that build a record |
 | | `symbolic_allele.hpp`, `block_records.hpp` | symbolic alleles, which let a nested site's variation be reported once, and `BlockRecordWriter`, which writes the flat records |

@@ -498,9 +498,14 @@ in-memory source counts them from all its reads.
 
 An off-panel candidate becomes a site when its ALT is on at least K fragments and on a share of at
 least F of the fragments covering it (`--off-panel-bar`, and `--off-panel-indels` for indels).
-Given `--base-coverage X`, the sample's read coverage of a diploid region, K becomes the larger of
-the candidate floor (3 fragments) and F × X rounded up, where that is below K, so that the bar asks
-no more of an ALT than the reads at that coverage can give it.
+Where the sample's read coverage X of a diploid region is known, K becomes the larger of the
+candidate floor (3 fragments) and F × X rounded up, where that is below K, so that the bar asks no
+more of an ALT than the reads at that coverage can give it. `--base-coverage` gives X. Without it, X
+is estimated before the direct pass, from up to about 400 evenly spaced positions, at least 16 kb
+apart, of the called reference paths, leaving out those where the ploidy is not 2. The coverage at a
+position is the aligned bases of the reads on its node over the node's length, and X is the median
+over the positions with reads. There is no estimate, and K is unchanged, where fewer than 100 of the
+positions, or fewer than half of them, have reads.
 
 A read whose alignment crosses the site against the direction of the alleles is reverse-complemented
 before it is scored. We decide the direction by a vote over the read's visits to the nodes that the
