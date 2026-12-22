@@ -114,7 +114,7 @@ struct IndexingParameters {
     static int long_read_minimizer_w;
     // minimizer weighting [true]
     static bool long_read_minimizer_W;
-    // For minimizer weighting, do we use space efficient counting? [false]
+    // For minimizer weighting, do we use space efficient counting? [true]
     static bool space_efficient_counting;
     // For minimizer weighting, downweight kmers with more than N hit [500]
     static int minimizer_downweight_threshold; 
