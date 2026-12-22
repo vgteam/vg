@@ -3067,7 +3067,7 @@ static optional<double> estimate_base_coverage(const CallOptions& opts, const Ca
     // The fragments of a gRef are alleles few samples carry, not the reference.
     vector<string> names;
     std::ranges::copy_if(opts.ref_paths, std::back_inserter(names), [](const string& name) {
-        return !GRefCover::is_gref_fragment(name);
+        return !GrefCover::is_gref_fragment(name);
     });
     const multipass::CoverageEstimate estimate = multipass::estimate_coverage(
         *dynamic_cast<const PathPositionHandleGraph*>(loaded.graph), reads, names,
