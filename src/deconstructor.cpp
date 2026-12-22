@@ -3,6 +3,8 @@
 #include <gbwtgraph/gbwtgraph.h>
 #include "traversal_clusters.hpp"
 
+#include <cstdio>
+
 //#define debug
 
 using namespace std;
@@ -347,12 +349,13 @@ void Deconstructor::get_genotypes(vcflib::Variant& v, const vector<string>& name
     // phasing information from the gbwt where applicable
     vector<int> gbwt_phases(trav_to_allele.size(), -1);
     for (int i = 0; i < names.size(); ++i) {
-        string sample_name = PathMetadata::parse_sample_name(names[i]);
+        PathNameInfo name_info = get_path_name_info(names[i]);
+        string sample_name = std::move(name_info.sample_name);
         // for backward compatibility
         if (sample_name.empty()) {
             sample_name = names[i];
         }
-        auto phase = PathMetadata::parse_haplotype(names[i]);
+        auto phase = name_info.haplotype;
         if (!sample_name.empty() && phase == PathMetadata::NO_HAPLOTYPE) {
             // THis probably won't fit in an int. Use 0 instead.
             phase = 0;
@@ -362,7 +365,7 @@ void Deconstructor::get_genotypes(vcflib::Variant& v, const vector<string>& name
         // sample identity is per-sample: when only one contig's gref reference is
         // selected, the base sample survives via its other contigs, and this traversal
         // would be re-attached to it and inflate AC/AF/AN/NS.
-        if (sample_names.count(sample_name) && !is_other_reference_view(names[i])) {
+        if (sample_names.count(sample_name) && !name_info.other_reference_view) {
             sample_to_traversals[sample_name].push_back(i);
         }
     }
@@ -398,10 +401,11 @@ void Deconstructor::get_genotypes(vcflib::Variant& v, const vector<string>& name
                         v.samples[sample_name]["TS"].push_back(".");
                         v.samples[sample_name]["TL"].push_back(".");
                     } else {
-                        ostringstream ss;
-                        ss.precision(3);
-                        ss << trav_to_cluster_info[chosen_travs[i]].first;
-                        v.samples[sample_name]["TS"].push_back(ss.str());
+                        // Write the similarity to 3 significant digits.
+                        char similarity[32];
+                        snprintf(similarity, sizeof(similarity), "%.3g",
+                                 trav_to_cluster_info[chosen_travs[i]].first);
+                        v.samples[sample_name]["TS"].emplace_back(similarity);
                         v.samples[sample_name]["TL"].push_back(std::to_string(trav_to_cluster_info[chosen_travs[i]].second));
                     }
                 }
@@ -447,8 +451,13 @@ pair<vector<int>, bool> Deconstructor::choose_traversals(const string& sample_na
     assert(trav_to_name.size() == trav_to_allele.size());
     assert(gbwt_phases.size() == trav_to_name.size());
     assert(!travs.empty());
-    // count the number of times each allele comes up in a traversal
-    vector<int> allele_frequencies(std::max(0, *max_element(trav_to_allele.begin(), trav_to_allele.end()) + 1), 0);
+    // Count how many of this sample's traversals carry each allele.  The table stops at the
+    // largest of their alleles, since every later entry would stay 0.
+    int max_allele = -1;
+    for (int trav : travs) {
+        max_allele = std::max(max_allele, trav_to_allele.at(trav));
+    }
+    vector<int> allele_frequencies(std::max(0, max_allele + 1), 0);
     for (auto trav : travs) {
         // we always want to choose alt over ref when possible in sorting logic below, so
         // cap ref frequency at 1
@@ -736,10 +745,10 @@ bool Deconstructor::deconstruct_site(const handle_t& snarl_start, const handle_t
     if (!ref_trav_name.empty()) {
         for (int i = 0; i < trav_steps.size(); ++i) {
             const string& path_trav_name = trav_path_names.at(i);
-            subrange_t subrange ;
-            Paths::strip_subrange(path_trav_name, &subrange);
-            int64_t sub_offset = subrange == PathMetadata::NO_SUBRANGE ? 0 : subrange.first;
             if (path_trav_name == ref_trav_name) {
+                subrange_t subrange;
+                Paths::strip_subrange(path_trav_name, &subrange);
+                int64_t sub_offset = subrange == PathMetadata::NO_SUBRANGE ? 0 : subrange.first;
                 ref_travs.push_back(i);
                 ref_offsets.push_back(sub_offset);
 #ifdef debug
@@ -809,6 +818,14 @@ bool Deconstructor::deconstruct_site(const handle_t& snarl_start, const handle_t
             std::stable_sort(ref_mappings.begin(), ref_mappings.end());
             // the best is the last, which has the highest jaccard
             path_trav_to_ref_trav[i] = ref_mappings.back().second;
+        }
+    }
+
+    // the sample name of each traversal, for get_traversal_order()
+    vector<string> trav_sample_names(trav_count);
+    for (int64_t i = 0; i < trav_count; ++i) {
+        if (!trav_path_names[i].empty()) {
+            trav_sample_names[i] = get_path_sample_name(trav_path_names[i]);
         }
     }
 
@@ -918,7 +935,8 @@ bool Deconstructor::deconstruct_site(const handle_t& snarl_start, const handle_t
         }
 
         // Sort the traversals for clustering
-        vector<int> sorted_travs = get_traversal_order(graph, travs, trav_path_names, ref_travs, ref_trav_idx, use_trav);
+        vector<int> sorted_travs = get_traversal_order(graph, travs, trav_path_names, ref_travs, ref_trav_idx, use_trav,
+                                                       trav_sample_names);
 
         // similarity clustering (over interior handles) on traversals
         vector<pair<double, int64_t>> trav_cluster_info;
@@ -1087,11 +1105,12 @@ bool Deconstructor::deconstruct_site(const handle_t& snarl_start, const handle_t
             // add_star_traversals to detect missing haplotypes at nested sites
             if (sample_to_haps.empty()) {
                 for (int64_t ti = 0; ti < trav_path_names.size(); ++ti) {
-                    string sample_name = PathMetadata::parse_sample_name(trav_path_names[ti]);
+                    PathNameInfo name_info = get_path_name_info(trav_path_names[ti]);
+                    string sample_name = std::move(name_info.sample_name);
                     if (sample_name.empty()) {
                         sample_name = trav_path_names[ti];
                     }
-                    auto phase = PathMetadata::parse_haplotype(trav_path_names[ti]);
+                    auto phase = name_info.haplotype;
                     if (!sample_name.empty() && phase == PathMetadata::NO_HAPLOTYPE) {
                         phase = 0;
                     }
@@ -1133,6 +1152,26 @@ bool Deconstructor::deconstruct_site(const handle_t& snarl_start, const handle_t
     return true;
 }
 
+Deconstructor::PathNameInfo Deconstructor::get_path_name_info(const string& path_name) const {
+    auto found = path_name_info.find(path_name);
+    if (found != path_name_info.end()) {
+        return found->second;
+    }
+    PathNameInfo info;
+    info.sample_name = PathMetadata::parse_sample_name(path_name);
+    info.haplotype = PathMetadata::parse_haplotype(path_name);
+    info.other_reference_view = is_other_reference_view(path_name);
+    return info;
+}
+
+string Deconstructor::get_path_sample_name(const string& path_name) const {
+    auto found = path_name_info.find(path_name);
+    if (found != path_name_info.end()) {
+        return found->second.sample_name;
+    }
+    return PathMetadata::parse_sample_name(path_name);
+}
+
 bool Deconstructor::is_other_reference_view(const string& path_name) const {
     // A gref cover writes the reference twice: once under its own name and once in the
     // gref_ namespace, plus the gref fragments.  Whichever of the two we were asked to
@@ -1169,14 +1208,26 @@ void Deconstructor::find_samples() {
     // name cannot carry one), so gref_GRCh38#0#chr1 does not name GRCh38#0#chr1#0, which
     // is what a GFA without an RS header gives you.
     other_ref_samples.clear();
-    auto note_other_reference_view = [&](const string& path_name, const string& sample_name) {
+    // Parse the names of the graph's paths and the GBWT's paths here, once, for use at every site.
+    // These are the names that get_traversals() gives the traversals.  Then note the sample if the
+    // path is the other view of a reference.
+    path_name_info.clear();
+    auto note_path_name = [&](const string& path_name, const string& sample_name) {
+        auto found = path_name_info.find(path_name);
+        if (found == path_name_info.end()) {
+            PathNameInfo info;
+            info.sample_name = PathMetadata::parse_sample_name(path_name);
+            info.haplotype = PathMetadata::parse_haplotype(path_name);
+            info.other_reference_view = is_other_reference_view(path_name);
+            found = path_name_info.emplace(path_name, std::move(info)).first;
+        }
         if (!ref_paths.count(path_name) && sample_name != PathMetadata::NO_SAMPLE_NAME &&
-            is_other_reference_view(path_name)) {
+            found->second.other_reference_view) {
             other_ref_samples.insert(sample_name);
         }
     };
     graph->for_each_path_handle([&](const path_handle_t& path_handle) {
-        note_other_reference_view(graph->get_path_name(path_handle),
+        note_path_name(graph->get_path_name(path_handle),
                                   graph->get_sample_name(path_handle));
     });
     if (gbwt) {
@@ -1185,7 +1236,7 @@ void Deconstructor::find_samples() {
         // haplotype sense, so this scan is the only thing that can spot it.
         for (size_t i = 0; i < gbwt->metadata.paths(); i++) {
             PathSense sense = gbwtgraph::get_path_sense(*gbwt, i, gbwt_reference_samples);
-            note_other_reference_view(PathMetadata::create_path_name(
+            note_path_name(PathMetadata::create_path_name(
                                           sense,
                                           gbwtgraph::get_path_sample_name(*gbwt, i, sense),
                                           gbwtgraph::get_path_locus_name(*gbwt, i, sense),
