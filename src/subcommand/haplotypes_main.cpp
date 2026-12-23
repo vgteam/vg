@@ -111,7 +111,8 @@ struct HaplotypesConfig {
     std::string gbz_output, haplotype_output;
     std::string distance_name, r_index_name;
     std::string haplotype_input, kmer_input;
-    std::string tree_pieces_input, tree_pieces_output;
+    std::string tree_pieces_input;
+    std::string tree_pieces_output;
 
     // Computational parameters.
     size_t k = haplotypes_defaults::k(), w = haplotypes_defaults::w();

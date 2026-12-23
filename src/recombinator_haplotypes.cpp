@@ -689,6 +689,64 @@ hash_map<Haplotypes::Subchain::kmer_type, size_t> Haplotypes::kmer_counts(const 
     return result;
 }
 
+namespace {
+
+// When kmers are counted for two `Haplotypes` objects, the high bits of a value in the
+// hash map tell which objects have the kmer, and the low bits are the count, which
+// cannot reach the flags with any real KFF file. While the counts are added, other
+// threads read the flags of the same values, so the values are read and updated
+// atomically.
+constexpr size_t KMER_IN_THIS = size_t(1) << 62;
+constexpr size_t KMER_IN_EXTRA = size_t(1) << 61;
+constexpr size_t KMER_FLAGS = KMER_IN_THIS | KMER_IN_EXTRA;
+
+using kmer_map_type = hash_map<Haplotypes::Subchain::kmer_type, size_t>;
+
+// Adds the kmers of the subchains of `haplotypes` to the map, with the flag set.
+void add_flagged_kmers(kmer_map_type& result, const Haplotypes& haplotypes, size_t flag) {
+    for (const Haplotypes::TopLevelChain& chain : haplotypes.chains) {
+        for (const Haplotypes::Subchain& subchain : chain.subchains) {
+            for (Haplotypes::Subchain::kmer_type kmer : subchain.kmers) {
+                result[kmer] |= flag;
+            }
+        }
+    }
+}
+
+// Returns true if the kmer at the iterator has the flag.
+bool has_flag(kmer_map_type::iterator iter, size_t flag) {
+    return (__atomic_load_n(&iter->second, __ATOMIC_RELAXED) & flag) != 0;
+}
+
+// Returns the first of the kmer at `forward` and its reverse complement at `reverse`
+// that has the flag, or `result.end()` if neither has it. Either may be `result.end()`.
+kmer_map_type::iterator first_with_flag(
+    kmer_map_type& result, kmer_map_type::iterator forward, kmer_map_type::iterator reverse, size_t flag
+) {
+    for (kmer_map_type::iterator iter : { forward, reverse }) {
+        if (iter != result.end() && has_flag(iter, flag)) {
+            return iter;
+        }
+    }
+    return result.end();
+}
+
+// Removes the flags from the values of the map, leaving the counts, and sets the
+// histogram to the number of kmers with each count above 1, among those flagged with
+// `KMER_IN_THIS`.
+void remove_kmer_flags(kmer_map_type& result, std::map<size_t, size_t>& histogram) {
+    histogram.clear();
+    for (auto& [kmer, value] : result) {
+        size_t count = value & ~KMER_FLAGS;
+        if ((value & KMER_IN_THIS) && count > 1) {
+            histogram[count]++;
+        }
+        value = count;
+    }
+}
+
+} // anonymous namespace
+
 hash_map<Haplotypes::Subchain::kmer_type, size_t> Haplotypes::kmer_counts(
     const std::string& kff_file, Verbosity verbosity, const Haplotypes& extra, std::map<size_t, size_t>& histogram
 ) const {
@@ -698,24 +756,11 @@ hash_map<Haplotypes::Subchain::kmer_type, size_t> Haplotypes::kmer_counts(
     }
     ParallelKFFReader reader(kff_file);
 
-    // The high bits of a value tell which objects have the kmer, and the low bits are
-    // the count, which cannot reach the flags with any real KFF file. While the counts
-    // are added, other threads read the flags of the same values, so the values are
-    // read and updated atomically.
-    constexpr size_t IN_THIS = size_t(1) << 62, IN_EXTRA = size_t(1) << 61, FLAGS = IN_THIS | IN_EXTRA;
     double checkpoint = gbwt::readTimer();
-    hash_map<Subchain::kmer_type, size_t> result;
+    kmer_map_type result;
     result.reserve(this->header.total_kmers + extra.header.total_kmers);
-    for (const Haplotypes* haplotypes : { this, &extra }) {
-        size_t flag = (haplotypes == this ? IN_THIS : IN_EXTRA);
-        for (const TopLevelChain& chain : haplotypes->chains) {
-            for (const Subchain& subchain : chain.subchains) {
-                for (size_t kmer_id = 0; kmer_id < subchain.kmers.size(); kmer_id++) {
-                    result[subchain.kmers[kmer_id]] |= flag;
-                }
-            }
-        }
-    }
+    add_flagged_kmers(result, *this, KMER_IN_THIS);
+    add_flagged_kmers(result, extra, KMER_IN_EXTRA);
     if (verbosity >= verbosity_detailed) {
         double seconds = gbwt::readTimer() - checkpoint;
         std::cerr << "Initialized the hash map with " << result.size() << " kmers in " << seconds << " seconds" << std::endl;
@@ -736,26 +781,22 @@ hash_map<Haplotypes::Subchain::kmer_type, size_t> Haplotypes::kmer_counts(
                 if (block.empty()) {
                     break;
                 }
-                std::vector<std::pair<hash_map<Subchain::kmer_type, size_t>::iterator, size_t>> buffer;
-                for (auto kmer : block) {
-                    auto forward = result.find(kmer.first);
-                    auto reverse = result.find(minimizer_reverse_complement(kmer.first, this->k()));
-                    auto has = [&](hash_map<Subchain::kmer_type, size_t>::iterator iter, size_t flag) {
-                        return (iter != result.end() && (__atomic_load_n(&iter->second, __ATOMIC_RELAXED) & flag));
-                    };
-                    auto in_this = (has(forward, IN_THIS) ? forward : (has(reverse, IN_THIS) ? reverse : result.end()));
-                    if (in_this != result.end()) {
-                        buffer.push_back({ in_this, kmer.second });
+                std::vector<std::pair<kmer_map_type::iterator, size_t>> buffer;
+                for (const auto& [kmer, count] : block) {
+                    auto forward = result.find(kmer);
+                    auto reverse = result.find(minimizer_reverse_complement(kmer, this->k()));
+                    if (auto in_this = first_with_flag(result, forward, reverse, KMER_IN_THIS); in_this != result.end()) {
+                        buffer.emplace_back(in_this, count);
                     }
-                    auto in_extra = (has(forward, IN_EXTRA) ? forward : (has(reverse, IN_EXTRA) ? reverse : result.end()));
-                    if (in_extra != result.end() && !has(in_extra, IN_THIS)) {
-                        buffer.push_back({ in_extra, kmer.second });
+                    auto in_extra = first_with_flag(result, forward, reverse, KMER_IN_EXTRA);
+                    if (in_extra != result.end() && !has_flag(in_extra, KMER_IN_THIS)) {
+                        buffer.emplace_back(in_extra, count);
                     }
                 }
                 #pragma omp critical
                 {
-                    for (auto to_update : buffer) {
-                        __atomic_fetch_add(&to_update.first->second, to_update.second, __ATOMIC_RELAXED);
+                    for (const auto& [iter, count] : buffer) {
+                        __atomic_fetch_add(&iter->second, count, __ATOMIC_RELAXED);
                     }
                     kmer_count += block.size();
                 }
@@ -770,14 +811,7 @@ hash_map<Haplotypes::Subchain::kmer_type, size_t> Haplotypes::kmer_counts(
     if (error) {
         std::rethrow_exception(error);
     }
-    histogram.clear();
-    for (auto iter = result.begin(); iter != result.end(); ++iter) {
-        size_t count = iter->second & ~FLAGS;
-        if ((iter->second & IN_THIS) && count > 1) {
-            histogram[count]++;
-        }
-        iter->second = count;
-    }
+    remove_kmer_flags(result, histogram);
     if (verbosity >= verbosity_detailed) {
         double seconds = gbwt::readTimer() - checkpoint;
         std::cerr << "Read " << kmer_count << " kmers in " << seconds << " seconds" << std::endl;

@@ -561,7 +561,7 @@ TEST_CASE("Checking tree pieces against the haplotype information", "[haplotypes
         tree.chains[0].subchains[0].end = fwd(7);
         REQUIRE_THROWS_AS(check_tree_pieces(fixture.gbz, haplotypes, tree), std::runtime_error);
         tree.chains[0].subchains[0].end = fwd(4);
-        tree.chains[0].subchains[0].sequences[0].first = gbwt::Path::encode(4, false);
+        tree.chains[0].subchains[0].sequences[0].first = static_cast<Haplotypes::compact_sequence_type::first_type>(gbwt::Path::encode(4, false));
         REQUIRE_THROWS_AS(check_tree_pieces(fixture.gbz, haplotypes, tree), std::runtime_error);
     }
 

@@ -196,7 +196,8 @@ private:
     // giant snarl in the chain, and whether most sequences cross the giant snarl in
     // reverse.
     struct TreePiece {
-        handle_t start, end;
+        handle_t start;
+        handle_t end;
         size_t giant;
         bool reverse = false;
     };
@@ -223,6 +224,11 @@ private:
     // is a piece of its own. The other snarls of the chain are combined greedily into
     // pieces of at most `subchain_length` bp, as `get_subchains()` combines snarls.
     void tree_chain_pieces(const handlegraph::net_handle_t& chain, size_t giant, const Parameters& parameters, std::vector<TreePiece>& out) const;
+
+    // Returns the span of the snarl between `start` and `end` if it is a giant snarl (at
+    // least `giant_snarl_length` bp with a nontrivial child chain), or nothing if it is
+    // not.
+    std::optional<size_t> giant_snarl_span(handle_t start, handle_t end, const handlegraph::net_handle_t& snarl, const Parameters& parameters) const;
 
     // Returns the tree pieces of the giant snarls in each top-level chain and appends
     // (chain, subchain) for each giant snarl to `giant_subchains`. A giant snarl must

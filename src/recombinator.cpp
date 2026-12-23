@@ -348,10 +348,11 @@ void HaplotypePartitioner::for_each_chain_snarl(
     // As in `get_subchains()`, we list the children of the chain from its start bound
     // to its end bound, inclusive.
     handle_t prev = empty_gbwtgraph_handle();
-    bool has_prev = false, was_snarl = false;
+    bool has_prev = false;
+    bool was_snarl = false;
     net_handle_t last_snarl;
     net_handle_t chain_end = this->distance_index.get_bound(chain, true, false);
-    this->distance_index.for_each_child(chain, [&](const net_handle_t& curr) -> bool {
+    this->distance_index.for_each_child(chain, [&](const net_handle_t& curr) {
         if (this->distance_index.is_node(curr)) {
             handle_t handle = this->distance_index.get_handle(curr, &this->gbz.graph);
             if (was_snarl && has_prev) {
@@ -371,7 +372,7 @@ void HaplotypePartitioner::for_each_chain_snarl(
 void HaplotypePartitioner::for_each_nontrivial_child_chain(
     const net_handle_t& snarl, const std::function<bool(const net_handle_t&)>& visit_chain
 ) const {
-    this->distance_index.for_each_child(snarl, [&](const net_handle_t& child) -> bool {
+    this->distance_index.for_each_child(snarl, [&](const net_handle_t& child) {
         if (this->distance_index.is_chain(child) && !this->distance_index.is_trivial_chain(child)) {
             return visit_chain(child);
         }
@@ -381,7 +382,7 @@ void HaplotypePartitioner::for_each_nontrivial_child_chain(
 
 bool HaplotypePartitioner::has_nontrivial_child_chain(const net_handle_t& snarl) const {
     bool found = false;
-    this->for_each_nontrivial_child_chain(snarl, [&](const net_handle_t&) -> bool {
+    this->for_each_nontrivial_child_chain(snarl, [&](const net_handle_t&) {
         found = true;
         return false;
     });
@@ -392,7 +393,8 @@ void HaplotypePartitioner::tree_chain_pieces(const net_handle_t& chain, size_t g
     // The snarls of the chain. A snarl is a piece of its own if it has nontrivial child
     // chains and spans at least `subchain_length` bp.
     struct Unit {
-        handle_t start, end;
+        handle_t start;
+        handle_t end;
         size_t length;
         bool own_piece;
         net_handle_t snarl;
@@ -401,7 +403,7 @@ void HaplotypePartitioner::tree_chain_pieces(const net_handle_t& chain, size_t g
     this->for_each_chain_snarl(chain, [&](handle_t start, handle_t end, const net_handle_t& snarl) {
         size_t length = this->haplotype_span(start, end);
         bool own_piece = (length >= parameters.subchain_length && this->has_nontrivial_child_chain(snarl));
-        units.push_back({ start, end, length, own_piece, snarl });
+        units.emplace_back(start, end, length, own_piece, snarl);
     });
 
     // Combine the other snarls greedily, as `get_subchains()` does, without crossing a
@@ -409,8 +411,8 @@ void HaplotypePartitioner::tree_chain_pieces(const net_handle_t& chain, size_t g
     size_t head = 0;
     while (head < units.size()) {
         if (units[head].own_piece) {
-            out.push_back({ units[head].start, units[head].end, giant });
-            this->for_each_nontrivial_child_chain(units[head].snarl, [&](const net_handle_t& child) -> bool {
+            out.emplace_back(units[head].start, units[head].end, giant);
+            this->for_each_nontrivial_child_chain(units[head].snarl, [&](const net_handle_t& child) {
                 this->tree_chain_pieces(child, giant, parameters, out);
                 return true;
             });
@@ -427,9 +429,44 @@ void HaplotypePartitioner::tree_chain_pieces(const net_handle_t& chain, size_t g
             length = next;
             tail++;
         }
-        out.push_back({ units[head].start, units[tail].end, giant });
+        out.emplace_back(units[head].start, units[tail].end, giant);
         head = tail + 1;
     }
+}
+
+namespace {
+
+// Returns the id of the normal subchain of the chain from `start` to `end`, or the
+// number of subchains if there is none.
+size_t normal_subchain_id(const Haplotypes::TopLevelChain& chain, gbwt::node_type start, gbwt::node_type end) {
+    auto found = std::ranges::find_if(chain.subchains, [&](const Haplotypes::Subchain& subchain) {
+        return subchain.type == Haplotypes::Subchain::normal && subchain.start == start && subchain.end == end;
+    });
+    return static_cast<size_t>(found - chain.subchains.begin());
+}
+
+// Returns true if most of the sequences, given as (GBWT sequence id, offset), are in
+// reverse orientation.
+template<class Sequence>
+bool mostly_reverse(const std::vector<Sequence>& sequences) {
+    auto reverse = std::ranges::count_if(sequences, [](const Sequence& sequence) {
+        return gbwt::Path::is_reverse(sequence.first);
+    });
+    return (2 * static_cast<size_t>(reverse) > sequences.size());
+}
+
+} // anonymous namespace
+
+std::optional<size_t> HaplotypePartitioner::giant_snarl_span(handle_t start, handle_t end, const net_handle_t& snarl, const Parameters& parameters) const {
+    size_t distance = this->get_distance(start, end);
+    if (distance == std::numeric_limits<size_t>::max() || !this->has_nontrivial_child_chain(snarl)) {
+        return std::nullopt;
+    }
+    size_t span = (distance >= parameters.giant_snarl_length ? distance : this->haplotype_span(start, end));
+    if (span < parameters.giant_snarl_length) {
+        return std::nullopt;
+    }
+    return span;
 }
 
 std::vector<std::vector<HaplotypePartitioner::TreePiece>> HaplotypePartitioner::giant_snarl_pieces(
@@ -437,54 +474,41 @@ std::vector<std::vector<HaplotypePartitioner::TreePiece>> HaplotypePartitioner::
     std::vector<std::pair<size_t, size_t>>& giant_subchains
 ) const {
     std::vector<std::vector<TreePiece>> pieces(result.components());
-    size_t giants = 0, unmatched = 0;
+    size_t giants = 0;
+    size_t unmatched = 0;
     for (const gbwtgraph::TopLevelChain* chain : chains) {
         const Haplotypes::TopLevelChain& output = result.chains[chain->offset];
+        std::vector<TreePiece>& chain_pieces = pieces[chain->offset];
         this->for_each_chain_snarl(chain->chain, [&](handle_t start, handle_t end, const net_handle_t& snarl) {
-            size_t distance = this->get_distance(start, end);
-            if (distance == std::numeric_limits<size_t>::max() || !this->has_nontrivial_child_chain(snarl)) {
+            std::optional<size_t> span = this->giant_snarl_span(start, end, snarl, parameters);
+            if (!span.has_value()) {
                 return;
             }
-            size_t span = (distance >= parameters.giant_snarl_length ? distance : this->haplotype_span(start, end));
-            if (span < parameters.giant_snarl_length) {
-                return;
-            }
+            std::string name = "giant snarl " + std::to_string(this->gbz.graph.get_id(start)) + " -> " + std::to_string(this->gbz.graph.get_id(end));
             // The giant snarl must be a subchain of its own.
-            gbwt::node_type s = gbwtgraph::GBWTGraph::handle_to_node(start);
-            gbwt::node_type e = gbwtgraph::GBWTGraph::handle_to_node(end);
-            size_t subchain_id = 0;
-            while (subchain_id < output.subchains.size() && !(output.subchains[subchain_id].type == Haplotypes::Subchain::normal &&
-                output.subchains[subchain_id].start == s && output.subchains[subchain_id].end == e)) {
-                subchain_id++;
-            }
+            size_t subchain_id = normal_subchain_id(output, gbwtgraph::GBWTGraph::handle_to_node(start), gbwtgraph::GBWTGraph::handle_to_node(end));
             if (subchain_id >= output.subchains.size()) {
                 unmatched++;
                 if (this->verbosity >= Haplotypes::verbosity_basic) {
-                    std::cerr << "Tree pieces: giant snarl " << this->gbz.graph.get_id(start) << " -> " << this->gbz.graph.get_id(end)
-                        << " (chain " << chain->offset << ", span " << span << ") is not a subchain of its own; no pieces" << std::endl;
+                    std::cerr << "Tree pieces: " << name << " (chain " << chain->offset << ", span " << *span << ") is not a subchain of its own; no pieces" << std::endl;
                 }
                 return;
             }
             // The pieces take the orientation of most sequences crossing the giant snarl.
-            const Haplotypes::Subchain& subchain = output.subchains[subchain_id];
-            size_t reverse = 0;
-            for (const Haplotypes::compact_sequence_type& sequence : subchain.sequences) {
-                reverse += gbwt::Path::is_reverse(sequence.first);
-            }
-            size_t before = pieces[chain->offset].size();
-            this->for_each_nontrivial_child_chain(snarl, [&](const net_handle_t& child) -> bool {
-                this->tree_chain_pieces(child, subchain_id, parameters, pieces[chain->offset]);
+            bool reverse = mostly_reverse(output.subchains[subchain_id].sequences);
+            size_t before = chain_pieces.size();
+            this->for_each_nontrivial_child_chain(snarl, [&](const net_handle_t& child) {
+                this->tree_chain_pieces(child, subchain_id, parameters, chain_pieces);
                 return true;
             });
-            for (size_t i = before; i < pieces[chain->offset].size(); i++) {
-                pieces[chain->offset][i].reverse = (2 * reverse > subchain.sequences.size());
+            for (size_t i = before; i < chain_pieces.size(); i++) {
+                chain_pieces[i].reverse = reverse;
             }
             giants++;
             giant_subchains.emplace_back(chain->offset, subchain_id);
             if (this->verbosity >= Haplotypes::verbosity_basic) {
-                std::cerr << "Tree pieces: giant snarl " << this->gbz.graph.get_id(start) << " -> " << this->gbz.graph.get_id(end)
-                    << " (chain " << chain->offset << ", subchain " << subchain_id << ", span " << span << "): "
-                    << (pieces[chain->offset].size() - before) << " candidate pieces" << std::endl;
+                std::cerr << "Tree pieces: " << name << " (chain " << chain->offset << ", subchain " << subchain_id << ", span " << *span << "): "
+                    << (chain_pieces.size() - before) << " candidate pieces" << std::endl;
             }
         });
     }
@@ -518,11 +542,7 @@ void HaplotypePartitioner::build_tree_pieces(const Haplotypes& result, const std
         const TreePiece& piece = pieces[tasks[t].first][tasks[t].second];
         Subchain subchain { Haplotypes::Subchain::normal, piece.start, piece.end, 0, 0 };
         std::vector<sequence_type> found = this->get_sequences(subchain);
-        size_t reverse = 0;
-        for (const sequence_type& sequence : found) {
-            reverse += gbwt::Path::is_reverse(sequence.first);
-        }
-        if ((2 * reverse > found.size()) != piece.reverse) {
+        if (mostly_reverse(found) != piece.reverse) {
             subchain.start = this->gbz.graph.flip(piece.end);
             subchain.end = this->gbz.graph.flip(piece.start);
             found = this->get_sequences(subchain);
@@ -535,7 +555,7 @@ void HaplotypePartitioner::build_tree_pieces(const Haplotypes& result, const std
     Haplotypes tree;
     tree.header = result.header;
     tree.tags = result.tags;
-    std::sort(giant_subchains.begin(), giant_subchains.end());
+    std::ranges::sort(giant_subchains);
     tree.tags.set(GIANT_SNARLS_TAG, giant_snarls_tag(result, giant_subchains));
     tree.jobs_for_paths = result.jobs_for_paths;
     tree.chains.resize(result.chains.size());
@@ -631,26 +651,24 @@ size_t HaplotypePartitioner::haplotype_span(handle_t start, handle_t end) const 
     const gbwtgraph::GBWTGraph& graph = this->gbz.graph;
     gbwt::node_type start_node = gbwtgraph::GBWTGraph::handle_to_node(start);
     gbwt::node_type end_node = gbwtgraph::GBWTGraph::handle_to_node(end);
-    nid_t start_id = graph.get_id(start), end_id = graph.get_id(end);
+    nid_t start_id = graph.get_id(start);
+    nid_t end_id = graph.get_id(end);
     size_t sequences = std::min<size_t>(this->gbz.index.nodeSize(start_node), SPAN_SEQUENCES);
     for (size_t i = 0; i < sequences; i++) {
         gbwt::edge_type pos(start_node, i);
         size_t offset = 0; // From the first base of `start` to the first base of the visit.
-        while (true) {
-            if (pos.first != start_node) {
-                nid_t id = gbwt::Node::id(pos.first);
-                if (pos.first == end_node) {
-                    return walk_gap(0, graph.get_length(start), offset);
-                }
-                if (id == start_id || id == end_id) {
-                    break; // A visit to either node in the other orientation.
-                }
+        // Follow the sequence until it visits `end`, either node in the other
+        // orientation, or the end of the sequence.
+        while (pos.first != gbwt::ENDMARKER) {
+            bool other_node = (pos.first != start_node);
+            if (other_node && pos.first == end_node) {
+                return walk_gap(0, graph.get_length(start), offset);
+            }
+            if (other_node && (gbwt::Node::id(pos.first) == start_id || gbwt::Node::id(pos.first) == end_id)) {
+                break;
             }
             offset += graph.get_length(gbwtgraph::GBWTGraph::node_to_handle(pos.first));
             pos = this->gbz.index.LF(pos);
-            if (pos.first == gbwt::ENDMARKER) {
-                break;
-            }
         }
     }
     return 0;
@@ -2139,76 +2157,102 @@ std::string giant_snarls_tag(const Haplotypes& haplotypes, const std::vector<std
     return result;
 }
 
+namespace {
+
+[[noreturn]] void tree_pieces_error(const std::string& message) {
+    throw std::runtime_error("check_tree_pieces(): " + message);
+}
+
+// Returns the giant snarls listed in the tag of the tree pieces as (chain id, subchain
+// id), after checking that each is a normal subchain of the haplotype information with
+// the bounds the tag gives.
+std::set<std::pair<size_t, size_t>> listed_giant_snarls(const Haplotypes& haplotypes, const std::string& tag) {
+    std::set<std::pair<size_t, size_t>> result;
+    std::vector<std::pair<size_t, size_t>> listed;
+    std::stringstream in(tag);
+    std::string item;
+    while (std::getline(in, item, ',')) {
+        size_t chain_id = 0;
+        size_t subchain_id = 0;
+        size_t start = 0;
+        size_t end = 0;
+        char a = 0;
+        char b = 0;
+        char c = 0;
+        if (std::stringstream fields(item); !(fields >> chain_id >> a >> subchain_id >> b >> start >> c >> end) || a != ':' || b != ':' || c != ':') {
+            tree_pieces_error("cannot parse giant snarl " + item);
+        }
+        if (chain_id >= haplotypes.chains.size() || subchain_id >= haplotypes.chains[chain_id].subchains.size() ||
+            haplotypes.chains[chain_id].subchains[subchain_id].type != Haplotypes::Subchain::normal) {
+            tree_pieces_error("giant snarl " + item + " is not a normal subchain of the haplotype information");
+        }
+        listed.emplace_back(chain_id, subchain_id);
+        result.insert(listed.back());
+    }
+    if (tag != giant_snarls_tag(haplotypes, listed)) {
+        tree_pieces_error("the bounds of the giant snarls differ from the subchains of the haplotype information");
+    }
+    return result;
+}
+
+// Checks tree piece `piece_id` of chain `chain_id`: a normal subchain that names a
+// normal subchain of the chain as its giant snarl (one of `giants`, if given), with
+// bound nodes in the graph and sequences in the GBWT index.
+void check_tree_piece(
+    const gbwtgraph::GBZ& gbz, const Haplotypes& haplotypes, size_t chain_id, size_t piece_id, const Haplotypes::Subchain& piece,
+    const std::set<std::pair<size_t, size_t>>* giants
+) {
+    const Haplotypes::TopLevelChain& chain = haplotypes.chains[chain_id];
+    std::string name = "piece " + std::to_string(piece_id) + " of chain " + std::to_string(chain_id);
+    if (piece.type != Haplotypes::Subchain::normal) {
+        tree_pieces_error(name + " is not a normal subchain");
+    }
+    if (piece.placeholder == 0 || piece.placeholder > chain.subchains.size() ||
+        chain.subchains[piece.placeholder - 1].type != Haplotypes::Subchain::normal) {
+        tree_pieces_error(name + " does not name a normal subchain of the chain as its giant snarl");
+    }
+    if (giants != nullptr && !giants->contains({ chain_id, piece.placeholder - 1 })) {
+        tree_pieces_error(name + " names a subchain that is not a giant snarl");
+    }
+    if (!gbz.graph.has_node(gbwt::Node::id(piece.start)) || !gbz.graph.has_node(gbwt::Node::id(piece.end))) {
+        tree_pieces_error(name + " has a bound node that is not in the graph");
+    }
+    bool in_index = std::ranges::all_of(piece.sequences, [&](const Haplotypes::compact_sequence_type& sequence) {
+        return sequence.first < gbz.index.sequences();
+    });
+    if (!in_index) {
+        tree_pieces_error(name + " has a sequence that is not in the GBWT index");
+    }
+}
+
+} // anonymous namespace
+
 void check_tree_pieces(const gbwtgraph::GBZ& gbz, const Haplotypes& haplotypes, const Haplotypes& tree) {
-    auto fail = [](const std::string& message) {
-        throw std::runtime_error("check_tree_pieces(): " + message);
-    };
     if (tree.k() != haplotypes.k()) {
-        fail("kmer length " + std::to_string(tree.k()) + ", expected " + std::to_string(haplotypes.k()));
+        tree_pieces_error("kmer length " + std::to_string(tree.k()) + ", expected " + std::to_string(haplotypes.k()));
     }
     if (tree.has_copies() != haplotypes.has_copies()) {
-        fail("subchain kmers with copies differ");
+        tree_pieces_error("subchain kmers with copies differ");
     }
     if (tree.components() != haplotypes.components() || tree.chains.size() != haplotypes.chains.size()) {
-        fail(std::to_string(tree.chains.size()) + " top-level chains, expected " + std::to_string(haplotypes.chains.size()));
+        tree_pieces_error(std::to_string(tree.chains.size()) + " top-level chains, expected " + std::to_string(haplotypes.chains.size()));
     }
     for (size_t chain_id = 0; chain_id < tree.chains.size(); chain_id++) {
         const Haplotypes::TopLevelChain& chain = haplotypes.chains[chain_id];
         const Haplotypes::TopLevelChain& tree_chain = tree.chains[chain_id];
         if (tree_chain.offset != chain.offset || tree_chain.contig_name != chain.contig_name) {
-            fail("chain " + std::to_string(chain_id) + " is " + tree_chain.contig_name + ", expected " + chain.contig_name);
+            tree_pieces_error("chain " + std::to_string(chain_id) + " is " + tree_chain.contig_name + ", expected " + chain.contig_name);
         }
     }
     // Files from before the tag was added do not have it.
-    std::set<std::pair<size_t, size_t>> giants;
-    bool has_giants = tree.tags.contains(HaplotypePartitioner::GIANT_SNARLS_TAG);
-    if (has_giants) {
-        std::string tag = tree.tags.get(HaplotypePartitioner::GIANT_SNARLS_TAG);
-        std::vector<std::pair<size_t, size_t>> listed;
-        std::stringstream in(tag);
-        std::string item;
-        while (std::getline(in, item, ',')) {
-            size_t chain_id = 0, subchain_id = 0, start = 0, end = 0;
-            char a = 0, b = 0, c = 0;
-            std::stringstream fields(item);
-            if (!(fields >> chain_id >> a >> subchain_id >> b >> start >> c >> end) || a != ':' || b != ':' || c != ':') {
-                fail("cannot parse giant snarl " + item);
-            }
-            if (chain_id >= haplotypes.chains.size() || subchain_id >= haplotypes.chains[chain_id].subchains.size() ||
-                haplotypes.chains[chain_id].subchains[subchain_id].type != Haplotypes::Subchain::normal) {
-                fail("giant snarl " + item + " is not a normal subchain of the haplotype information");
-            }
-            listed.emplace_back(chain_id, subchain_id);
-            giants.insert(listed.back());
-        }
-        if (tag != giant_snarls_tag(haplotypes, listed)) {
-            fail("the bounds of the giant snarls differ from the subchains of the haplotype information");
-        }
+    std::optional<std::set<std::pair<size_t, size_t>>> giants;
+    if (tree.tags.contains(HaplotypePartitioner::GIANT_SNARLS_TAG)) {
+        giants = listed_giant_snarls(haplotypes, tree.tags.get(HaplotypePartitioner::GIANT_SNARLS_TAG));
     }
     for (size_t chain_id = 0; chain_id < tree.chains.size(); chain_id++) {
-        const Haplotypes::TopLevelChain& chain = haplotypes.chains[chain_id];
-        const Haplotypes::TopLevelChain& tree_chain = tree.chains[chain_id];
-        for (size_t piece_id = 0; piece_id < tree_chain.subchains.size(); piece_id++) {
-            const Haplotypes::Subchain& piece = tree_chain.subchains[piece_id];
-            std::string name = "piece " + std::to_string(piece_id) + " of chain " + std::to_string(chain_id);
-            if (piece.type != Haplotypes::Subchain::normal) {
-                fail(name + " is not a normal subchain");
-            }
-            if (piece.placeholder == 0 || piece.placeholder > chain.subchains.size() ||
-                chain.subchains[piece.placeholder - 1].type != Haplotypes::Subchain::normal) {
-                fail(name + " does not name a normal subchain of the chain as its giant snarl");
-            }
-            if (has_giants && giants.count({ chain_id, piece.placeholder - 1 }) == 0) {
-                fail(name + " names a subchain that is not a giant snarl");
-            }
-            if (!gbz.graph.has_node(gbwt::Node::id(piece.start)) || !gbz.graph.has_node(gbwt::Node::id(piece.end))) {
-                fail(name + " has a bound node that is not in the graph");
-            }
-            for (const Haplotypes::compact_sequence_type& sequence : piece.sequences) {
-                if (sequence.first >= gbz.index.sequences()) {
-                    fail(name + " has a sequence that is not in the GBWT index");
-                }
-            }
+        const std::vector<Haplotypes::Subchain>& pieces = tree.chains[chain_id].subchains;
+        for (size_t piece_id = 0; piece_id < pieces.size(); piece_id++) {
+            check_tree_piece(gbz, haplotypes, chain_id, piece_id, pieces[piece_id], (giants ? &*giants : nullptr));
         }
     }
 }
@@ -2243,7 +2287,7 @@ double get_or_estimate_coverage(
     const Recombinator::Parameters& parameters,
     Haplotypes::Verbosity verbosity) {
     if (parameters.coverage > 0) {
-        return parameters.coverage;
+        return static_cast<double>(parameters.coverage);
     }
 
     double start = gbwt::readTimer();
@@ -2429,6 +2473,60 @@ pair_model::Candidates model_candidates(
     const gbwt::FragmentMap& fragment_map, size_t k, const Recombinator::Parameters& parameters
 );
 
+namespace {
+
+// Counts the kmers of the reads in `kff_file` that are in the subchains, and in the
+// tree pieces if there are any, and returns the kmer coverage. The kmers of the tree
+// pieces are counted in the same pass, and the coverage is estimated from the other
+// kmers.
+double count_sample_kmers(
+    const Recombinator& recombinator, const std::string& kff_file, const Recombinator::Parameters& parameters,
+    hash_map<Haplotypes::Subchain::kmer_type, size_t>& counts
+) {
+    if (parameters.tree != nullptr) {
+        std::map<size_t, size_t> histogram;
+        counts = recombinator.haplotypes.kmer_counts(kff_file, recombinator.verbosity, *parameters.tree, histogram);
+        return get_or_estimate_coverage(std::move(histogram), parameters, recombinator.verbosity);
+    }
+    counts = recombinator.haplotypes.kmer_counts(kff_file, recombinator.verbosity);
+    return get_or_estimate_coverage(counts, parameters, recombinator.verbosity);
+}
+
+// Returns the pair-model candidates of the tree pieces in `parameters.tree`, by chain
+// and piece, for the chains that have model pairs. Other chains get no candidates.
+std::vector<std::vector<pair_model::Candidates>> tree_piece_candidates(
+    const Recombinator& recombinator, const std::vector<std::vector<std::pair<size_t, size_t>>>& pairs,
+    const hash_map<Haplotypes::Subchain::kmer_type, size_t>& counts, const pair_model::CountTable& table,
+    const Recombinator::Parameters& parameters
+) {
+    double start = gbwt::readTimer();
+    const Haplotypes& tree = *parameters.tree;
+    std::vector<std::vector<pair_model::Candidates>> result(tree.chains.size());
+    std::vector<std::pair<size_t, size_t>> tasks;
+    for (size_t c = 0; c < tree.chains.size(); c++) {
+        if (pairs[c].empty()) {
+            continue;
+        }
+        result[c].resize(tree.chains[c].subchains.size());
+        for (size_t i = 0; i < tree.chains[c].subchains.size(); i++) {
+            tasks.emplace_back(c, i);
+        }
+    }
+    #pragma omp parallel for schedule(dynamic, 1)
+    for (size_t t = 0; t < tasks.size(); t++) {
+        auto [c, i] = tasks[t];
+        result[c][i] = model_candidates(
+            recombinator.gbz, tree.chains[c].subchains[i], counts, table, recombinator.fragment_map, recombinator.haplotypes.k(), parameters
+        );
+    }
+    if (recombinator.verbosity >= Haplotypes::verbosity_basic) {
+        std::cerr << "Tree pieces: pair model candidates for " << tasks.size() << " pieces in " << (gbwt::readTimer() - start) << " seconds" << std::endl;
+    }
+    return result;
+}
+
+} // anonymous namespace
+
 gbwt::GBWT Recombinator::generate_haplotypes(const std::string& kff_file, const Parameters& input_parameters) const {
 
     // Input validation (may throw).
@@ -2444,17 +2542,7 @@ gbwt::GBWT Recombinator::generate_haplotypes(const std::string& kff_file, const 
 
     // Get kmer counts (may throw) and determine coverage.
     hash_map<Haplotypes::Subchain::kmer_type, size_t> counts;
-    double coverage = 0.0;
-    if (parameters.tree != nullptr) {
-        // The kmers of the tree pieces are counted in the same pass; the coverage is
-        // estimated from the other kmers.
-        std::map<size_t, size_t> histogram;
-        counts = this->haplotypes.kmer_counts(kff_file, this->verbosity, *parameters.tree, histogram);
-        coverage = get_or_estimate_coverage(std::move(histogram), parameters, this->verbosity);
-    } else {
-        counts = this->haplotypes.kmer_counts(kff_file, this->verbosity);
-        coverage = get_or_estimate_coverage(counts, parameters, this->verbosity);
-    }
+    double coverage = count_sample_kmers(*this, kff_file, parameters, counts);
 
     double start = gbwt::readTimer();
     if (this->verbosity >= Haplotypes::verbosity_basic) {
@@ -2508,29 +2596,8 @@ gbwt::GBWT Recombinator::generate_haplotypes(const std::string& kff_file, const 
     // Pair model candidates for the tree pieces, in the chains that have model pairs.
     std::vector<std::vector<pair_model::Candidates>> tree_candidates;
     if (parameters.tree != nullptr && parameters.model_pair) {
-        double tree_start = gbwt::readTimer();
-        tree_candidates.resize(parameters.tree->chains.size());
-        std::vector<std::pair<size_t, size_t>> tasks;
-        for (size_t c = 0; c < parameters.tree->chains.size(); c++) {
-            if (pairs[c].empty()) {
-                continue;
-            }
-            tree_candidates[c].resize(parameters.tree->chains[c].subchains.size());
-            for (size_t i = 0; i < parameters.tree->chains[c].subchains.size(); i++) {
-                tasks.emplace_back(c, i);
-            }
-        }
-        #pragma omp parallel for schedule(dynamic, 1)
-        for (size_t t = 0; t < tasks.size(); t++) {
-            auto [c, i] = tasks[t];
-            tree_candidates[c][i] = model_candidates(
-                this->gbz, parameters.tree->chains[c].subchains[i], counts, table, this->fragment_map, this->haplotypes.k(), parameters
-            );
-        }
+        tree_candidates = tree_piece_candidates(*this, pairs, counts, table, parameters);
         parameters.tree_candidates = &tree_candidates;
-        if (this->verbosity >= Haplotypes::verbosity_basic) {
-            std::cerr << "Tree pieces: pair model candidates for " << tasks.size() << " pieces in " << (gbwt::readTimer() - tree_start) << " seconds" << std::endl;
-        }
     }
 
     std::vector<std::vector<SubchainSelection>> selections = this->select_in_parallel(counts, coverage, parameters, pairs);
@@ -3099,6 +3166,62 @@ void adjust_kmer_scores(
     });
 }
 
+// A scoreboard for the sequences of a subchain during greedy selection. It holds the
+// kmer types with their scores, which change as sequences are selected, and the score
+// of each sequence from the last scoring round. A round scores every sequence, which is
+// cheaper than finding the ones still relevant. With a scoring plan, the rounds after
+// the first are cheaper.
+class SequenceScoreboard {
+public:
+    using kmer_types_type = std::vector<std::pair<KmerPresenceMatrix::kmer_classification, double>>;
+
+    SequenceScoreboard(const Haplotypes::Subchain& subchain, kmer_types_type kmer_types, const Recombinator::Parameters& parameters) :
+        subchain(subchain), parameters(parameters), kmer_types(std::move(kmer_types)), scores(subchain.num_sequences(), 0.0) {}
+
+    // Builds the scoring plan, unless the subchain is too large for one. Worth it only
+    // when there are at least two rounds left.
+    void plan_rounds() {
+        this->plan = this->subchain.scoring_plan(MAX_SCORING_PLAN);
+    }
+
+    // Scores every sequence with the current kmer scores.
+    void rescore(size_t threads = 1) {
+        auto set_score = [this](size_t seq_offset, double score) {
+            this->scores[seq_offset] = score;
+        };
+        if (this->plan) {
+            this->subchain.score_sequences(this->kmer_types, *this->plan, set_score, threads);
+        } else {
+            this->subchain.score_sequences(this->kmer_types, set_score, threads);
+        }
+    }
+
+    // The score of the sequence in the last round.
+    double score(size_t seq_offset) const {
+        return this->scores[seq_offset];
+    }
+
+    // Updates the kmer scores after the sequence has been selected.
+    void select(size_t seq_offset) {
+        adjust_kmer_scores(this->subchain, seq_offset, this->kmer_types, this->parameters);
+    }
+
+    const kmer_types_type& kmers() const {
+        return this->kmer_types;
+    }
+
+    const Haplotypes::Subchain& scored_subchain() const {
+        return this->subchain;
+    }
+
+private:
+    const Haplotypes::Subchain& subchain;
+    const Recombinator::Parameters& parameters;
+    kmer_types_type kmer_types;
+    std::optional<KmerPresenceMatrix::ScoringPlan> plan;
+    std::vector<double> scores;
+};
+
 // A judge of whether a candidate in a subchain stays within the new-bp and N-base limits
 // (`max_new_bp`, `bp_escape` and `max_n_bp` in `Recombinator::Parameters`), given the
 // haplotypes already selected there. It is told each selected haplotype, and it finds
@@ -3301,14 +3424,14 @@ void visit_walk(const Index& index, const gbwt::FragmentMap& fragment_map,
 // of that selection.
 class StructuralPenalty {
 public:
-    // With `threads > 1`, `prepare()` finds the walks of the candidates in parallel.
+    // With `helper_threads > 1`, `prepare()` finds the walks of the candidates in parallel.
     StructuralPenalty(
         const gbwtgraph::GBZ& gbz, const Haplotypes::Subchain& subchain, const gbwt::FragmentMap& fragment_map,
         const std::vector<std::pair<KmerPresenceMatrix::kmer_classification, double>>& kmer_types,
-        const Recombinator::Parameters& parameters, size_t threads = 1
-    ) : graph(gbz.graph), index(gbz.index), subchain(subchain), fragment_map(fragment_map), parameters(parameters), cache(gbz.index),
-        threads(std::max<size_t>(threads, 1)), words((subchain.num_kmers() + 63) / 64), sample_bits(words, 0), selected_bits(words, 0),
-        walks(subchain.num_sequences()) {
+        const Recombinator::Parameters& parameters, size_t helper_threads = 1
+    ) : walks(subchain.num_sequences()), graph(gbz.graph), index(gbz.index), subchain(subchain), fragment_map(fragment_map),
+        parameters(parameters), cache(gbz.index), threads(std::max<size_t>(helper_threads, 1)), words((subchain.num_kmers() + 63) / 64),
+        sample_bits(words, 0), selected_bits(words, 0) {
         for (size_t kmer_id = 0; kmer_id < kmer_types.size(); kmer_id++) {
             KmerPresenceMatrix::kmer_classification type = kmer_types[kmer_id].first;
             if (type == KmerPresenceMatrix::present || type == KmerPresenceMatrix::heterozygous) {
@@ -3367,14 +3490,12 @@ public:
                 this->update(tasks[i], this->index, bits);
             }
         };
-        std::vector<std::thread> pool;
+        // The helpers join when the pool goes out of scope.
+        std::vector<std::jthread> pool;
         for (size_t t = 1; t < std::min(this->threads, tasks.size()); t++) {
             pool.emplace_back(worker);
         }
         worker();
-        for (std::thread& thread : pool) {
-            thread.join();
-        }
     }
 
     // The penalty of the candidate, or a value of at least `cutoff` if it is that large.
@@ -3383,12 +3504,10 @@ public:
         if (this->count == 0) {
             return 0.0;
         }
-        auto iter = this->cached.find(seq_offset);
-        if (iter != this->cached.end() && iter->second.count == this->count) {
-            // Exact values, and lower bounds that already reach the cutoff, can be reused.
-            if (iter->second.exact || iter->second.value >= cutoff) {
-                return iter->second.value;
-            }
+        // Exact values, and lower bounds that already reach the cutoff, can be reused.
+        if (auto iter = this->cached.find(seq_offset);
+            iter != this->cached.end() && iter->second.count == this->count && (iter->second.exact || iter->second.value >= cutoff)) {
+            return iter->second.value;
         }
         bool exact = true;
         double result = this->compute(seq_offset, cutoff, exact);
@@ -3413,10 +3532,13 @@ private:
     // that ends at a break, and `total` adds the final run.
     struct Walk {
         bool ready = false;
-        size_t filtered_count = 0, runs_count = 0;
+        size_t filtered_count = 0;
+        size_t runs_count = 0;
         std::vector<std::uint8_t> tokens; // See `TokenWriter`.
         std::vector<size_t> run_ends;
-        size_t total = 0, own = 0, supported = 0;
+        size_t total = 0;
+        size_t own = 0;
+        size_t supported = 0;
     };
     std::vector<Walk> walks;
 
@@ -3513,7 +3635,8 @@ private:
         }
         // Structural runs, as `compute()` in the original walk order.
         walk.run_ends.clear();
-        size_t structural = 0, run = 0;
+        size_t structural = 0;
+        size_t run = 0;
         for_each_token(walk.tokens, [&](nid_t id) {
             if (id == 0) {
                 if (run >= this->parameters.sv_run_length) {
@@ -3547,15 +3670,14 @@ private:
         std::vector<std::uint64_t> bits;
         this->update(seq_offset, this->cache, bits);
         const Walk& walk = this->walks[seq_offset];
-        size_t own = walk.own, supported = walk.supported;
         double lambda = this->parameters.sv_penalty;
-        double unsupported = (own == 0 ? 1.0 : 1.0 - double(supported) / double(own));
+        double unsupported = (walk.own == 0 ? 1.0 : 1.0 - double(walk.supported) / double(walk.own));
         // Structural bp x the share of private kmers the sample lacks (no private kmers: all charged).
-        auto charge = [&](size_t structural) -> double {
+        auto charge = [&](size_t structural) {
             return lambda * unsupported * double(structural);
         };
         // The charge does not decrease along the walk.
-        auto stop = std::partition_point(walk.run_ends.begin(), walk.run_ends.end(), [&](size_t structural) {
+        auto stop = std::ranges::partition_point(walk.run_ends, [&](size_t structural) {
             return !(charge(structural) >= cutoff);
         });
         exact = (stop == walk.run_ends.end());
@@ -3570,7 +3692,8 @@ private:
     gbwt::CachedGBWT cache;
     size_t threads;
     size_t words;
-    std::vector<std::uint64_t> sample_bits, selected_bits;
+    std::vector<std::uint64_t> sample_bits;
+    std::vector<std::uint64_t> selected_bits;
     hash_set<nid_t> selected_nodes;
     size_t count = 0;
 };
@@ -3612,7 +3735,7 @@ size_t penalized_choice(
             order.push_back(s);
         }
     }
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return value(a) > value(b); });
+    std::ranges::stable_sort(order, [&](size_t a, size_t b) { return value(a) > value(b); });
     penalty.prepare(order);
     for (size_t s : order) {
         double v = value(s);
@@ -3666,6 +3789,57 @@ std::optional<size_t> best_within_limits(
     return std::nullopt;
 }
 
+// Selects haplotypes one at a time with the structural penalty, as `penalized_choice()`
+// says, until there are `parameters.num_haplotypes` or no candidate qualifies. The
+// selected haplotypes count as closed, the remaining ones as fresh, and the continuity
+// bonus is part of the value. Fresh candidates must be within the N-base limit; the
+// penalty takes the place of the new-bp limit. A fresh pick leaves the remaining
+// haplotypes, and a closed one is selected again. Long snarls are selected with helper
+// threads.
+void select_with_structural_penalty(
+    const gbwtgraph::GBZ& gbz, const Recombinator::SelectionContext& context, const Recombinator::Parameters& parameters,
+    const std::vector<bool>& continues, SequenceScoreboard& board,
+    std::vector<std::pair<size_t, double>>& remaining_haplotypes, std::vector<std::pair<size_t, double>>& selected_haplotypes
+) {
+    const Haplotypes::Subchain& subchain = board.scored_subchain();
+    Recombinator::Parameters n_only = parameters;
+    n_only.max_new_bp = std::numeric_limits<size_t>::max();
+    SelectionLimits n_limits(gbz, subchain, context.fragment_map, board.kmers(), n_only);
+    size_t helpers = (parameters.scaffold_selection ? parameters.helper_threads : 1);
+    StructuralPenalty penalty(gbz, subchain, context.fragment_map, board.kmers(), parameters, helpers);
+    for (const auto& [seq_offset, score] : selected_haplotypes) {
+        penalty.add_selected(seq_offset);
+    }
+    auto value = [&](size_t s) { return board.score(s) + (continues[s] ? parameters.continuity_bonus : 0.0); };
+    const std::vector<size_t> open;
+    while (selected_haplotypes.size() < parameters.num_haplotypes) {
+        board.rescore(helpers);
+        std::set<size_t> distinct;
+        for (const auto& [seq_offset, score] : selected_haplotypes) {
+            distinct.insert(seq_offset);
+        }
+        std::vector<size_t> repeats(distinct.begin(), distinct.end());
+        std::vector<size_t> fresh;
+        for (const auto& [seq_offset, score] : remaining_haplotypes) {
+            fresh.push_back(seq_offset);
+        }
+        bool first = selected_haplotypes.empty();
+        auto allowed = [&](size_t s) { return n_limits.allows(s, first); };
+        bool is_new = false;
+        size_t pick = penalized_choice(open, repeats, fresh, penalty, value, allowed, is_new);
+        if (pick == std::numeric_limits<size_t>::max()) {
+            return;
+        }
+        if (is_new) {
+            remove_candidate(remaining_haplotypes, pick);
+            penalty.add_selected(pick);
+            n_limits.add_selected(pick);
+        }
+        selected_haplotypes.emplace_back(pick, board.score(pick));
+        board.select(pick);
+    }
+}
+
 } // anonymous namespace
 
 std::vector<std::pair<size_t, double>> select_haplotypes(
@@ -3679,28 +3853,25 @@ std::vector<std::pair<size_t, double>> select_haplotypes(
     const Recombinator::SelectionContext& context
 ) {
     // Classify the kmers.
-    std::vector<std::pair<KmerPresenceMatrix::kmer_classification, double>> kmer_types = classify_kmers(
-        subchain, kmer_counts, coverage, k, statistics, parameters
-    );
+    SequenceScoreboard board(subchain, classify_kmers(subchain, kmer_counts, coverage, k, statistics, parameters), parameters);
 
     // Select the haplotypes greedily.
     std::vector<std::pair<size_t, double>> selected_haplotypes;
     std::vector<std::pair<size_t, double>> remaining_haplotypes = selectable_sequences(gbz, subchain, parameters);
-    std::vector<double> scores(subchain.num_sequences(), 0.0);
     std::vector<bool> continues = continuing_sequences(subchain, context, parameters);
-    SelectionLimits limits(gbz, subchain, context.fragment_map, kmer_types, parameters);
+    SelectionLimits limits(gbz, subchain, context.fragment_map, board.kmers(), parameters);
     auto select = [&](std::pair<size_t, double> pick) {
         selected_haplotypes.push_back(pick);
         limits.add_selected(pick.first);
-        adjust_kmer_scores(subchain, pick.first, kmer_types, parameters);
+        board.select(pick.first);
     };
 
     // The model pair becomes the first two haplotypes. A haplotype may pair with itself.
     // The members get the kmer scores they have before either is selected.
     if (context.pair != nullptr && !remaining_haplotypes.empty()) {
         std::array<std::pair<size_t, double>, 2> pair {
-            std::make_pair(context.pair->first, subchain.score_sequence(context.pair->first, kmer_types)),
-            std::make_pair(context.pair->second, subchain.score_sequence(context.pair->second, kmer_types))
+            std::make_pair(context.pair->first, subchain.score_sequence(context.pair->first, board.kmers())),
+            std::make_pair(context.pair->second, subchain.score_sequence(context.pair->second, board.kmers()))
         };
         for (const std::pair<size_t, double>& member : pair) {
             if (bool repeated = (!selected_haplotypes.empty() && selected_haplotypes.front().first == member.first);
@@ -3711,69 +3882,16 @@ std::vector<std::pair<size_t, double>> select_haplotypes(
         }
     }
 
-    // Each round scores the haplotypes. We score all of them, as that is cheaper than
-    // determining which ones are still relevant. A scoring plan makes the rounds cheaper
-    // after the first, so it is built when there are at least two rounds left, unless
-    // the subchain is too large for one.
-    std::optional<KmerPresenceMatrix::ScoringPlan> plan;
     if (parameters.num_haplotypes > selected_haplotypes.size() + 1) {
-        plan = subchain.scoring_plan(MAX_SCORING_PLAN);
+        board.plan_rounds();
     }
-    auto set_score = [&scores](size_t haplotype_id, double score) {
-        scores[haplotype_id] = score;
-    };
     if (parameters.sv_penalty > 0.0) {
-        Recombinator::Parameters n_only = parameters;
-        n_only.max_new_bp = std::numeric_limits<size_t>::max();
-        SelectionLimits n_limits(gbz, subchain, context.fragment_map, kmer_types, n_only);
-        // Long snarls are selected one at a time, with helper threads.
-        size_t helpers = (parameters.scaffold_selection ? parameters.helper_threads : 1);
-        StructuralPenalty penalty(gbz, subchain, context.fragment_map, kmer_types, parameters, helpers);
-        for (auto& pick : selected_haplotypes) {
-            penalty.add_selected(pick.first);
-        }
-        while (selected_haplotypes.size() < parameters.num_haplotypes) {
-            if (plan) {
-                subchain.score_sequences(kmer_types, *plan, set_score, helpers);
-            } else {
-                subchain.score_sequences(kmer_types, set_score, helpers);
-            }
-            std::vector<size_t> open, repeats, fresh;
-            {
-                std::set<size_t> distinct;
-                for (auto& pick : selected_haplotypes) {
-                    distinct.insert(pick.first);
-                }
-                repeats.assign(distinct.begin(), distinct.end());
-            }
-            for (auto& candidate : remaining_haplotypes) {
-                fresh.push_back(candidate.first);
-            }
-            auto value = [&](size_t s) { return scores[s] + (continues[s] ? parameters.continuity_bonus : 0.0); };
-            bool first = selected_haplotypes.empty();
-            auto allowed = [&](size_t s) { return n_limits.allows(s, first); };
-            bool is_new = false;
-            size_t pick = penalized_choice(open, repeats, fresh, penalty, value, allowed, is_new);
-            if (pick == std::numeric_limits<size_t>::max()) {
-                break;
-            }
-            if (is_new) {
-                remove_candidate(remaining_haplotypes, pick);
-                penalty.add_selected(pick);
-                n_limits.add_selected(pick);
-            }
-            selected_haplotypes.push_back({ pick, scores[pick] });
-            adjust_kmer_scores(subchain, pick, kmer_types, parameters);
-        }
+        select_with_structural_penalty(gbz, context, parameters, continues, board, remaining_haplotypes, selected_haplotypes);
     }
     while (selected_haplotypes.size() < parameters.num_haplotypes && !remaining_haplotypes.empty()) {
-        if (plan) {
-            subchain.score_sequences(kmer_types, *plan, set_score);
-        } else {
-            subchain.score_sequences(kmer_types, set_score);
-        }
+        board.rescore();
         for (auto& [seq_offset, score] : remaining_haplotypes) {
-            score = scores[seq_offset];
+            score = board.score(seq_offset);
             if (continues[seq_offset]) {
                 score += parameters.continuity_bonus;
             }
@@ -3803,13 +3921,13 @@ std::vector<std::pair<size_t, double>> select_haplotypes(
         // The selected haplotype keeps its kmer score without the continuity bonus.
         size_t pick = remaining_haplotypes[*selected].first;
         remaining_haplotypes.erase(remaining_haplotypes.begin() + *selected);
-        select({ pick, scores[pick] });
+        select({ pick, board.score(pick) });
     }
 
     if (parameters.diploid_sampling) {
         // Do diploid sampling. If this is a bad subchain, we also return the
         // extra fragments starting from the third haplotype.
-        return select_diploid(gbz, subchain, selected_haplotypes, kmer_types, parameters);
+        return select_diploid(gbz, subchain, selected_haplotypes, board.kmers(), parameters);
     } else {
         // If we did not have enough haplotypes in the subchain, repeat them as necessary.
         size_t original_selected = selected_haplotypes.size();
@@ -4065,11 +4183,10 @@ public:
     // `multiplicity[s]` is the number of slots whose source is offset `s`.
     PieceSelector(
         const gbwtgraph::GBZ& gbz, const gbwt::FragmentMap& fragment_map, const Haplotypes::Subchain& piece,
-        const hash_map<Haplotypes::Subchain::kmer_type, size_t>& kmer_counts, double coverage, size_t k,
-        const Recombinator::Parameters& parameters, const std::vector<size_t>& multiplicity, size_t slots
-    ) : taken(piece.num_sequences(), 0), gbz(gbz), fragment_map(fragment_map), piece(piece), parameters(parameters),
-        multiplicity(multiplicity), slots(slots), usable(piece.num_sequences(), false), scores(piece.num_sequences(), 0.0) {
-        this->kmer_types = classify_kmers(piece, kmer_counts, coverage, k, nullptr, parameters);
+        SequenceScoreboard::kmer_types_type kmer_types, const Recombinator::Parameters& parameters,
+        const std::vector<size_t>& multiplicity, size_t slots
+    ) : gbz(gbz), fragment_map(fragment_map), piece(piece), parameters(parameters), multiplicity(multiplicity), slots(slots),
+        board(piece, std::move(kmer_types), parameters), usable(piece.num_sequences(), false), taken_count(piece.num_sequences(), 0) {
         // A source is always usable.
         for (size_t s = 0; s < piece.num_sequences(); s++) {
             bool ok = can_select(gbz, piece, s, parameters);
@@ -4079,7 +4196,7 @@ public:
             this->usable[s] = ok || multiplicity[s] > 0;
         }
         if (slots > 1) {
-            this->plan = piece.scoring_plan(MAX_SCORING_PLAN);
+            this->board.plan_rounds();
         }
     }
 
@@ -4088,7 +4205,7 @@ public:
     void select(const std::pair<size_t, size_t>* pair) {
         if (pair != nullptr) {
             for (size_t member : { pair->first, pair->second }) {
-                if (this->picks.size() < this->slots && member < this->piece.num_sequences()) {
+                if (this->pick_list.size() < this->slots && member < this->piece.num_sequences()) {
                     this->take(member);
                 }
             }
@@ -4099,62 +4216,82 @@ public:
         this->select_greedily();
     }
 
-    // The picks in the order they were taken, and the number of times each sequence was
-    // taken.
-    std::vector<size_t> picks;
-    std::vector<size_t> taken;
+    // Replaces each pick taken beyond the slots of its sources (or not a source at all)
+    // with a source that has the same walk and slots left, if there is one.
+    void tie_to_sources(PieceWalks& walks) {
+        size_t n = this->taken_count.size();
+        std::vector<size_t> want(n, 0);
+        for (size_t s = 0; s < n; s++) {
+            want[s] = (this->multiplicity[s] > this->taken_count[s] ? this->multiplicity[s] - this->taken_count[s] : 0);
+        }
+        for (size_t& pick : this->pick_list) {
+            if (this->multiplicity[pick] > 0 && this->taken_count[pick] <= this->multiplicity[pick]) {
+                continue; // Already a source within its slots.
+            }
+            for (size_t s = 0; s < n; s++) {
+                if (want[s] > 0 && s != pick && walks.same(s, pick)) {
+                    this->taken_count[pick]--;
+                    this->taken_count[s]++;
+                    want[s]--;
+                    pick = s;
+                    break;
+                }
+            }
+        }
+    }
+
+    // The picks in the order they were taken.
+    const std::vector<size_t>& picks() const {
+        return this->pick_list;
+    }
+
+    // The number of times each sequence was taken.
+    const std::vector<size_t>& taken() const {
+        return this->taken_count;
+    }
 
 private:
     // Score with the source bonus.
     double value(size_t s) const {
-        return this->scores[s] + (this->taken[s] < this->multiplicity[s] ? this->parameters.tree_bonus : 0.0);
-    }
-
-    void score() {
-        auto set_score = [this](size_t haplotype_id, double score) {
-            this->scores[haplotype_id] = score;
-        };
-        if (this->plan) {
-            this->piece.score_sequences(this->kmer_types, *this->plan, set_score);
-        } else {
-            this->piece.score_sequences(this->kmer_types, set_score);
-        }
+        return this->board.score(s) + (this->taken_count[s] < this->multiplicity[s] ? this->parameters.tree_bonus : 0.0);
     }
 
     void take(size_t s) {
-        this->picks.push_back(s);
-        this->taken[s]++;
-        adjust_kmer_scores(this->piece, s, this->kmer_types, this->parameters);
+        this->pick_list.push_back(s);
+        this->taken_count[s]++;
+        this->board.select(s);
     }
 
     // The sources and the picks so far count as selected haplotypes for the penalty.
     void select_with_penalty() {
         size_t n = this->piece.num_sequences();
-        StructuralPenalty penalty(this->gbz, this->piece, this->fragment_map, this->kmer_types, this->parameters);
+        StructuralPenalty penalty(this->gbz, this->piece, this->fragment_map, this->board.kmers(), this->parameters);
         std::vector<bool> in_penalty(n, false);
         for (size_t s = 0; s < n; s++) {
-            if (this->usable[s] && (this->taken[s] > 0 || this->multiplicity[s] > 0)) {
+            if (this->usable[s] && (this->taken_count[s] > 0 || this->multiplicity[s] > 0)) {
                 penalty.add_selected(s);
                 in_penalty[s] = true;
             }
         }
-        while (this->picks.size() < this->slots) {
-            this->score();
-            std::vector<size_t> open, closed, fresh;
+        auto value = [this](size_t s) { return this->value(s); };
+        auto allowed = [](size_t) { return true; };
+        while (this->pick_list.size() < this->slots) {
+            this->board.rescore();
+            std::vector<size_t> open;
+            std::vector<size_t> closed;
+            std::vector<size_t> fresh;
             for (size_t s = 0; s < n; s++) {
                 if (!this->usable[s]) {
                     continue;
                 }
                 if (!in_penalty[s]) {
                     fresh.push_back(s);
-                } else if (this->taken[s] < this->multiplicity[s]) {
+                } else if (this->taken_count[s] < this->multiplicity[s]) {
                     open.push_back(s);
                 } else {
                     closed.push_back(s);
                 }
             }
-            auto value = [this](size_t s) { return this->value(s); };
-            auto allowed = [](size_t) { return true; };
             bool is_new = false;
             size_t best = penalized_choice(open, closed, fresh, penalty, value, allowed, is_new);
             if (best == std::numeric_limits<size_t>::max()) {
@@ -4168,26 +4305,32 @@ private:
         }
     }
 
+    // Returns the usable sequence with the best value, or `n` if there is none. Unless
+    // `any`, only sources with slots left and sequences not taken yet count.
+    size_t best_usable(bool any) const {
+        size_t n = this->piece.num_sequences();
+        size_t best = n;
+        double best_score = -std::numeric_limits<double>::infinity();
+        for (size_t s = 0; s < n; s++) {
+            if (!this->usable[s] || (!any && this->taken_count[s] >= std::max<size_t>(this->multiplicity[s], 1))) {
+                continue;
+            }
+            if (this->value(s) > best_score) {
+                best_score = this->value(s);
+                best = s;
+            }
+        }
+        return best;
+    }
+
     // Sources with slots left and sequences not taken yet first, then any usable one.
     void select_greedily() {
         size_t n = this->piece.num_sequences();
-        while (this->picks.size() < this->slots) {
-            this->score();
-            size_t best = n;
-            double best_score = -std::numeric_limits<double>::infinity();
-            for (bool any : { false, true }) {
-                for (size_t s = 0; s < n; s++) {
-                    if (!this->usable[s] || (!any && this->taken[s] >= std::max<size_t>(this->multiplicity[s], 1))) {
-                        continue;
-                    }
-                    if (this->value(s) > best_score) {
-                        best_score = this->value(s);
-                        best = s;
-                    }
-                }
-                if (best != n) {
-                    break;
-                }
+        while (this->pick_list.size() < this->slots) {
+            this->board.rescore();
+            size_t best = this->best_usable(false);
+            if (best == n) {
+                best = this->best_usable(true);
             }
             if (best == n) {
                 return;
@@ -4202,56 +4345,29 @@ private:
     const Recombinator::Parameters& parameters;
     const std::vector<size_t>& multiplicity;
     size_t slots;
-    std::vector<std::pair<KmerPresenceMatrix::kmer_classification, double>> kmer_types;
-    std::optional<KmerPresenceMatrix::ScoringPlan> plan;
+    // Scores the sequences of the piece for the sample.
+    SequenceScoreboard board;
     std::vector<bool> usable;
-    std::vector<double> scores;
+    std::vector<size_t> pick_list;
+    std::vector<size_t> taken_count;
 };
 
-// Replaces each pick taken beyond the slots of its sources (or not a source at all)
-// with a source that has the same walk and slots left, if there is one.
-void tie_picks_to_sources(std::vector<size_t>& picks, std::vector<size_t>& taken, const std::vector<size_t>& multiplicity, PieceWalks& walks) {
-    size_t n = taken.size();
-    std::vector<size_t> want(n, 0);
-    for (size_t s = 0; s < n; s++) {
-        want[s] = (multiplicity[s] > taken[s] ? multiplicity[s] - taken[s] : 0);
+// Returns the number of kmers present in one of the two presence rows but not in both.
+std::uint64_t presence_distance(const std::vector<std::uint64_t>& a, const std::vector<std::uint64_t>& b) {
+    std::uint64_t distance = 0;
+    for (size_t w = 0; w < a.size(); w++) {
+        distance += __builtin_popcountll(a[w] ^ b[w]);
     }
-    for (size_t i = 0; i < picks.size(); i++) {
-        size_t pick = picks[i];
-        if (multiplicity[pick] > 0 && taken[pick] <= multiplicity[pick]) {
-            continue; // Already a source within its slots.
-        }
-        for (size_t s = 0; s < n; s++) {
-            if (want[s] > 0 && s != pick && walks.same(s, pick)) {
-                picks[i] = s;
-                taken[pick]--; taken[s]++;
-                want[s]--;
-                break;
-            }
-        }
-    }
+    return distance;
 }
 
-// Assigns the picks to the slots. A slot keeps its source if the source was taken. A
-// slot whose source was not taken gets the remaining pick with the most similar kmer
-// presence, closest pairs first, and the slots without a source get the remaining picks
-// in the order they were taken. Last, a slot whose pick has the same walk as its source
-// gets the source. Returns the offset for each slot, or `n` for a slot without a
-// source when there are no picks.
-std::vector<size_t> assign_slots(
-    const Haplotypes::Subchain& piece, const std::vector<size_t>& source,
-    const std::vector<size_t>& picks, const std::vector<size_t>& taken, PieceWalks& walks
+// Gives each slot that has a source in the piece but no offset in `result` (the number
+// of sequences) the pick left in `left` with the most similar kmer presence to its
+// source, closest pairs first, and takes the pick from `left`.
+void assign_by_presence(
+    const Haplotypes::Subchain& piece, const std::vector<size_t>& source, std::vector<size_t>& left, std::vector<size_t>& result
 ) {
     size_t n = piece.num_sequences();
-    std::vector<size_t> result(source.size(), n);
-    std::vector<size_t> left = taken;
-    for (size_t slot = 0; slot < source.size(); slot++) {
-        if (source[slot] < n && left[source[slot]] > 0) {
-            result[slot] = source[slot];
-            left[source[slot]]--;
-        }
-    }
-
     std::map<size_t, std::vector<std::uint64_t>> rows;
     auto row_of = [&](size_t offset) -> const std::vector<std::uint64_t>& {
         auto [iter, inserted] = rows.try_emplace(offset);
@@ -4267,18 +4383,12 @@ std::vector<size_t> assign_slots(
         }
         const std::vector<std::uint64_t>& a = row_of(source[slot]);
         for (size_t offset = 0; offset < n; offset++) {
-            if (left[offset] == 0) {
-                continue;
+            if (left[offset] > 0) {
+                pairs.emplace_back(presence_distance(a, row_of(offset)), slot, offset);
             }
-            const std::vector<std::uint64_t>& b = row_of(offset);
-            std::uint64_t distance = 0;
-            for (size_t w = 0; w < a.size(); w++) {
-                distance += __builtin_popcountll(a[w] ^ b[w]);
-            }
-            pairs.emplace_back(distance, slot, offset);
         }
     }
-    std::sort(pairs.begin(), pairs.end());
+    std::ranges::sort(pairs);
     for (const auto& [distance, slot, offset] : pairs) {
         if (result[slot] < n || left[offset] == 0) {
             continue;
@@ -4286,6 +4396,29 @@ std::vector<size_t> assign_slots(
         result[slot] = offset;
         left[offset]--;
     }
+}
+
+// Assigns the picks to the slots. A slot keeps its source if the source was taken. A
+// slot whose source was not taken gets the remaining pick with the most similar kmer
+// presence, closest pairs first, and the slots without a source get the remaining picks
+// in the order they were taken. Last, a slot whose pick has the same walk as its source
+// gets the source. Returns the offset for each slot, or `n` for a slot without a
+// source when there are no picks.
+std::vector<size_t> assign_slots(
+    const Haplotypes::Subchain& piece, const std::vector<size_t>& source,
+    const std::vector<size_t>& picks, const std::vector<size_t>& taken, PieceWalks& walks
+) {
+    size_t n = piece.num_sequences();
+    std::vector result(source.size(), n);
+    std::vector<size_t> left = taken;
+    for (size_t slot = 0; slot < source.size(); slot++) {
+        if (source[slot] < n && left[source[slot]] > 0) {
+            result[slot] = source[slot];
+            left[source[slot]]--;
+        }
+    }
+
+    assign_by_presence(piece, source, left, result);
 
     size_t next = 0;
     for (size_t slot = 0; slot < source.size(); slot++) {
@@ -4298,8 +4431,10 @@ std::vector<size_t> assign_slots(
         if (next < picks.size()) {
             result[slot] = picks[next];
             left[picks[next]]--;
-        } else {
-            result[slot] = (source[slot] < n ? source[slot] : (picks.empty() ? n : picks.front()));
+        } else if (source[slot] < n) {
+            result[slot] = source[slot];
+        } else if (!picks.empty()) {
+            result[slot] = picks.front();
         }
     }
 
@@ -4328,20 +4463,42 @@ std::vector<size_t> select_slots(
             multiplicity[src]++;
         }
     }
-    PieceSelector selector(gbz, fragment_map, piece, kmer_counts, coverage, k, parameters, multiplicity, source.size());
+    PieceSelector selector(gbz, fragment_map, piece, classify_kmers(piece, kmer_counts, coverage, k, nullptr, parameters),
+        parameters, multiplicity, source.size());
     selector.select(pair);
     PieceWalks walks(gbz.index, fragment_map, piece);
-    tie_picks_to_sources(selector.picks, selector.taken, multiplicity, walks);
-    return assign_slots(piece, source, selector.picks, selector.taken, walks);
+    selector.tie_to_sources(walks);
+    return assign_slots(piece, source, selector.picks(), selector.taken(), walks);
 }
 
 namespace {
+
+// A giant snarl with tree pieces: its subchain in the chain and the tree pieces inside
+// it. The pieces are among the tree pieces of the chain, which may have pair-model
+// candidates.
+struct GiantSnarl {
+    const Haplotypes::Subchain& subchain;
+    const std::vector<const Haplotypes::Subchain*>& pieces;
+    // The tree pieces of the chain, in the order of `candidates`.
+    const Haplotypes::Subchain* chain_pieces;
+    // Pair-model candidates for each tree piece of the chain, or null if the chain has
+    // none.
+    const std::vector<pair_model::Candidates>* candidates;
+    // The giant snarl is the last subchain of its chain.
+    bool is_last;
+
+    // The pair-model candidates of piece `p`. Requires candidates for the chain.
+    const pair_model::Candidates& candidates_of(size_t p) const {
+        return (*this->candidates)[this->pieces[p] - this->chain_pieces];
+    }
+};
 
 // A traversal of a tree piece by a scaffold, from a visit to its start node to the
 // next visit to its end node.
 struct Crossing {
     size_t piece;
-    size_t from, to; // Indexes of the start and end visits on the scaffold's walk.
+    size_t from; // Index of the start visit on the scaffold's walk.
+    size_t to; // Index of the end visit on the scaffold's walk.
     size_t own; // Offset of the scaffold's own sequence in the piece.
     Recombinator::sequence_type after; // Scaffold position at the end node.
 };
@@ -4358,38 +4515,128 @@ struct ScaffoldCrossings {
     }
 };
 
+// Returns the offset of the sequence in the piece, or the number of sequences if the
+// piece does not have it.
+size_t offset_of_sequence(const Haplotypes::Subchain& piece, Recombinator::sequence_type sequence) {
+    for (size_t s = 0; s < piece.num_sequences(); s++) {
+        if (piece.sequences[s].first == sequence.first && piece.sequences[s].second == sequence.second) {
+            return s;
+        }
+    }
+    return piece.num_sequences();
+}
+
+// Returns the offset of the first sequence of the piece on GBWT sequence `sequence_id`,
+// or `none` if there is no such sequence.
+size_t offset_of_sequence_id(const Haplotypes::Subchain& piece, gbwt::size_type sequence_id, size_t none) {
+    for (size_t s = 0; s < piece.num_sequences(); s++) {
+        if (piece.sequences[s].first == sequence_id) {
+            return s;
+        }
+    }
+    return none;
+}
+
+// Follows the haplotype from the end of GBWT sequence `sequence_id` to the first node
+// of its next fragment that is not empty, and sets `sequence_id` to that fragment.
+// Throws if the haplotype ends.
+gbwt::edge_type next_fragment_start(const gbwt::FragmentMap& fragment_map, const gbwt::CachedGBWT& cache, gbwt::size_type& sequence_id) {
+    gbwt::edge_type pos(gbwt::ENDMARKER, 0);
+    while (pos.first == gbwt::ENDMARKER) {
+        gbwt::size_type next = fragment_map.oriented_next(sequence_id);
+        if (next == gbwt::invalid_sequence()) {
+            throw std::runtime_error("scaffold_crossings(): no successor for GBWT sequence " + std::to_string(sequence_id));
+        }
+        sequence_id = next;
+        pos = cache.start(sequence_id);
+    }
+    return pos;
+}
+
+// A tracker of the first traversal of each tree piece along a scaffold's walk. It is
+// told each visit to a bound of a piece. The first visit to the end of a piece after a
+// visit to its start ends the first traversal, which starts at the last visit to the
+// start. The traversal is a crossing if the scaffold is on one of the sequences of the
+// piece at the start.
+class CrossingTracker {
+public:
+    explicit CrossingTracker(const std::vector<const Haplotypes::Subchain*>& pieces) :
+        pieces(pieces), last_start(pieces.size(), { NO_VISIT, { 0, 0 } }), crossed(pieces.size(), false) {}
+
+    // The walk visits the start or the end of piece `p` at visit `index`, at the
+    // position.
+    void visit(size_t p, bool is_start, size_t index, Recombinator::sequence_type position) {
+        if (is_start) {
+            this->last_start[p] = { index, position };
+            return;
+        }
+        if (this->crossed[p] || this->last_start[p].first == NO_VISIT) {
+            return;
+        }
+        this->crossed[p] = true;
+        const Haplotypes::Subchain& piece = *this->pieces[p];
+        size_t own = offset_of_sequence(piece, this->last_start[p].second);
+        if (own < piece.num_sequences()) {
+            this->found.emplace_back(p, this->last_start[p].first, index, own, position);
+        }
+    }
+
+    // The crossings found so far, in the order their traversals ended.
+    const std::vector<Crossing>& crossings() const {
+        return this->found;
+    }
+
+private:
+    static constexpr size_t NO_VISIT = std::numeric_limits<size_t>::max();
+
+    const std::vector<const Haplotypes::Subchain*>& pieces;
+    // The last visit to the start of each piece, as (visit index, position).
+    std::vector<std::pair<size_t, Recombinator::sequence_type>> last_start;
+    std::vector<bool> crossed;
+    std::vector<Crossing> found;
+};
+
+// Returns the crossings that do not overlap, keyed by their start visits. Innermost
+// crossings are chosen first, and a crossing that overlaps one already chosen is left
+// out.
+std::map<size_t, Crossing> innermost_crossings(std::vector<Crossing> found) {
+    std::ranges::sort(found, [](const Crossing& a, const Crossing& b) {
+        return (a.to - a.from < b.to - b.from) || (a.to - a.from == b.to - b.from && a.from < b.from);
+    });
+    std::map<size_t, Crossing> kept;
+    for (const Crossing& crossing : found) {
+        auto next = kept.lower_bound(crossing.from);
+        if (next != kept.end() && next->second.from < crossing.to) {
+            continue;
+        }
+        if (next != kept.begin() && std::prev(next)->second.to > crossing.from) {
+            continue;
+        }
+        kept.try_emplace(crossing.from, crossing);
+    }
+    return kept;
+}
+
 // Walks the scaffold at `offset` through the giant snarl and finds its crossings of the
 // pieces: the first traversal of each piece that is one of the piece's sequences, the
 // innermost first where pieces are nested, without overlaps, and only where the
 // scaffold visits the start node of the piece first at the crossing after the previous
-// crossing (where a walk following the scaffold from there stops).
+// crossing (where a walk following the scaffold from there stops). `bounds` lists the
+// pieces each bound node starts or ends.
 ScaffoldCrossings scaffold_crossings(
-    const Recombinator& recombinator, const Haplotypes::Subchain& giant, const std::vector<const Haplotypes::Subchain*>& pieces,
-    const hash_map<gbwt::node_type, std::vector<std::pair<size_t, bool>>>& bounds, size_t offset, gbwt::CachedGBWT& cache
+    const Recombinator& recombinator, const GiantSnarl& snarl,
+    const hash_map<gbwt::node_type, std::vector<std::pair<size_t, bool>>>& bounds, size_t offset, const gbwt::CachedGBWT& cache
 ) {
-    typedef Recombinator::sequence_type sequence_type;
-    constexpr size_t NO_VISIT = std::numeric_limits<size_t>::max();
     ScaffoldCrossings result;
-    sequence_type seq = giant.get_sequence(offset);
-    gbwt::size_type sequence_id = seq.first;
-    gbwt::edge_type pos(giant.start, seq.second);
+    auto [sequence_id, start_offset] = snarl.subchain.get_sequence(offset);
+    gbwt::edge_type pos(snarl.subchain.start, start_offset);
     size_t index = 0;
     hash_map<gbwt::node_type, std::vector<size_t>> occurrences;
-    std::vector<std::pair<size_t, sequence_type>> last_start(pieces.size(), { NO_VISIT, { 0, 0 } });
-    std::vector<bool> crossed(pieces.size(), false);
-    std::vector<Crossing> found;
-    while (pos.first != giant.end) {
+    CrossingTracker tracker(snarl.pieces);
+    while (pos.first != snarl.subchain.end) {
         pos = cache.LF(pos);
         if (pos.first == gbwt::ENDMARKER) {
-            gbwt::size_type prev = sequence_id;
-            do {
-                sequence_id = recombinator.fragment_map.oriented_next(prev);
-                if (sequence_id == gbwt::invalid_sequence()) {
-                    throw std::runtime_error("scaffold_crossings(): no successor for GBWT sequence " + std::to_string(prev));
-                }
-                pos = cache.start(sequence_id);
-                prev = sequence_id;
-            } while (pos.first == gbwt::ENDMARKER);
+            pos = next_fragment_start(recombinator.fragment_map, cache, sequence_id);
         }
         index++;
         result.bp += recombinator.gbz.graph.get_length(gbwtgraph::GBWTGraph::node_to_handle(pos.first));
@@ -4399,47 +4646,17 @@ ScaffoldCrossings scaffold_crossings(
         }
         occurrences[pos.first].push_back(index);
         for (auto [p, is_start] : iter->second) {
-            if (is_start) {
-                last_start[p] = { index, { sequence_id, pos.second } };
-            } else if (!crossed[p] && last_start[p].first != NO_VISIT) {
-                const Haplotypes::Subchain& piece = *pieces[p];
-                size_t own = piece.num_sequences();
-                for (size_t s = 0; s < piece.num_sequences(); s++) {
-                    if (piece.sequences[s].first == last_start[p].second.first && piece.sequences[s].second == last_start[p].second.second) {
-                        own = s;
-                        break;
-                    }
-                }
-                crossed[p] = true;
-                if (own < piece.num_sequences()) {
-                    found.push_back({ p, last_start[p].first, index, own, { sequence_id, pos.second } });
-                }
-            }
+            tracker.visit(p, is_start, index, { sequence_id, pos.second });
         }
     }
 
-    // Innermost crossings first; keep those that do not overlap the ones kept.
-    std::sort(found.begin(), found.end(), [](const Crossing& a, const Crossing& b) {
-        return (a.to - a.from < b.to - b.from) || (a.to - a.from == b.to - b.from && a.from < b.from);
-    });
-    std::map<size_t, size_t> kept; // from -> crossing
-    for (size_t c = 0; c < found.size(); c++) {
-        size_t from = found[c].from, to = found[c].to;
-        auto next = kept.lower_bound(from);
-        if (next != kept.end() && found[next->second].from < to) {
-            continue;
-        }
-        if (next != kept.begin() && found[std::prev(next)->second].to > from) {
-            continue;
-        }
-        kept[from] = c;
-    }
+    // Keep the crossings that start at the first visit to their start node after the
+    // previous crossing.
     size_t gap_start = 0;
-    for (auto& [from, c] : kept) {
-        const Crossing& crossing = found[c];
-        const std::vector<size_t>& occ = occurrences[pieces[crossing.piece]->start];
-        auto first = std::upper_bound(occ.begin(), occ.end(), gap_start);
-        if (crossing.from != gap_start && (first == occ.end() || *first != crossing.from)) {
+    for (const auto& [from, crossing] : innermost_crossings(tracker.crossings())) {
+        const std::vector<size_t>& occ = occurrences[snarl.pieces[crossing.piece]->start];
+        if (auto first = std::ranges::upper_bound(occ, gap_start);
+            crossing.from != gap_start && (first == occ.end() || *first != crossing.from)) {
             continue;
         }
         result.crossings.push_back(crossing);
@@ -4448,17 +4665,35 @@ ScaffoldCrossings scaffold_crossings(
     return result;
 }
 
+// Returns the crossings of each distinct scaffold, by its offset in the giant snarl.
+std::map<size_t, ScaffoldCrossings> crossings_of_scaffolds(
+    const Recombinator& recombinator, const GiantSnarl& snarl, const std::vector<size_t>& scaffold, const gbwt::CachedGBWT& cache
+) {
+    hash_map<gbwt::node_type, std::vector<std::pair<size_t, bool>>> bounds; // Node -> (piece, is start)
+    for (size_t p = 0; p < snarl.pieces.size(); p++) {
+        bounds[snarl.pieces[p]->start].emplace_back(p, true);
+        bounds[snarl.pieces[p]->end].emplace_back(p, false);
+    }
+    std::map<size_t, ScaffoldCrossings> result;
+    for (size_t offset : scaffold) {
+        if (!result.contains(offset)) {
+            result[offset] = scaffold_crossings(recombinator, snarl, bounds, offset, cache);
+        }
+    }
+    return result;
+}
+
 // Runs the pair model along each chain of abutting pieces with slots (a piece followed
 // by the one that starts where it ends) and returns the pair for each piece, or
 // nothing for a piece without slots or pair-model candidates.
 std::vector<std::optional<std::pair<size_t, size_t>>> piece_pairs(
-    const std::vector<const Haplotypes::Subchain*>& pieces, const std::vector<std::vector<std::pair<size_t, size_t>>>& slots,
-    const std::vector<pair_model::Candidates>& candidates, const Haplotypes::Subchain* base
+    const GiantSnarl& snarl, const std::vector<std::vector<std::pair<size_t, size_t>>>& slots
 ) {
+    const std::vector<const Haplotypes::Subchain*>& pieces = snarl.pieces;
     std::vector<std::optional<std::pair<size_t, size_t>>> result(pieces.size());
     std::vector<size_t> order;
     for (size_t p = 0; p < pieces.size(); p++) {
-        if (!slots[p].empty() && candidates[pieces[p] - base].size() > 0) {
+        if (!slots[p].empty() && snarl.candidates_of(p).size() > 0) {
             order.push_back(p);
         }
     }
@@ -4481,7 +4716,7 @@ std::vector<std::optional<std::pair<size_t, size_t>>> piece_pairs(
         while (!used[i]) {
             used[i] = true;
             run.push_back(order[i]);
-            run_candidates.push_back(candidates[pieces[order[i]] - base]);
+            run_candidates.push_back(snarl.candidates_of(order[i]));
             auto iter = by_start.find(pieces[order[i]]->end);
             if (iter == by_start.end()) {
                 break;
@@ -4537,12 +4772,8 @@ std::vector<size_t> piece_order(
     size_t head = 0;
     while (result.size() < pieces) {
         if (head == ready.size()) {
-            for (size_t p = 0; p < pieces; p++) {
-                if (!queued[p]) {
-                    ready.push_back(p);
-                    break;
-                }
-            }
+            // Break a cycle.
+            ready.push_back(static_cast<size_t>(std::ranges::find(queued, false) - queued.begin()));
         }
         size_t p = ready[head++];
         if (queued[p]) {
@@ -4551,7 +4782,11 @@ std::vector<size_t> piece_order(
         queued[p] = true;
         result.push_back(p);
         for (size_t q : next[p]) {
-            if (indegree[q] > 0 && --indegree[q] == 0 && !queued[q]) {
+            if (indegree[q] == 0) {
+                continue;
+            }
+            indegree[q]--;
+            if (indegree[q] == 0 && !queued[q]) {
                 ready.push_back(q);
             }
         }
@@ -4559,135 +4794,155 @@ std::vector<size_t> piece_order(
     return result;
 }
 
-} // anonymous namespace
+// Returns the slots of each piece as (haplotype, crossing): the crossings of the
+// scaffolds of the generated haplotypes.
+std::vector<std::vector<std::pair<size_t, size_t>>> piece_slots(
+    size_t pieces, const std::map<size_t, ScaffoldCrossings>& scaffolds, const std::vector<size_t>& scaffold
+) {
+    std::vector<std::vector<std::pair<size_t, size_t>>> result(pieces);
+    for (size_t h = 0; h < scaffold.size(); h++) {
+        const ScaffoldCrossings& walk = scaffolds.at(scaffold[h]);
+        for (size_t c = 0; c < walk.crossings.size(); c++) {
+            result[walk.crossings[c].piece].emplace_back(h, c);
+        }
+    }
+    return result;
+}
+
+// A pick that has not been made yet.
+constexpr size_t NO_PICK = std::numeric_limits<size_t>::max();
+
+// Returns the source of each slot of piece `p`: the sequence of the piece the
+// haplotype is on when it enters the piece. That is the haplotype's pick in the
+// previous crossing if that crossing ends where this one starts, has a pick, and is on
+// another GBWT sequence than the scaffold; otherwise it is the scaffold's own sequence.
+// A source the piece does not have is the number of sequences.
+std::vector<size_t> slot_sources(
+    const GiantSnarl& snarl, size_t p, const std::vector<std::pair<size_t, size_t>>& slots,
+    const std::map<size_t, ScaffoldCrossings>& scaffolds, const std::vector<size_t>& scaffold,
+    const std::vector<std::vector<size_t>>& picks
+) {
+    const Haplotypes::Subchain& piece = *snarl.pieces[p];
+    std::vector result(slots.size(), piece.num_sequences());
+    for (size_t i = 0; i < slots.size(); i++) {
+        auto [h, c] = slots[i];
+        const ScaffoldCrossings& walk = scaffolds.at(scaffold[h]);
+        size_t own = walk.crossings[c].own;
+        gbwt::size_type prev_id = gbwt::invalid_sequence();
+        if (walk.abuts(c) && picks[h][c - 1] != NO_PICK) {
+            prev_id = snarl.pieces[walk.crossings[c - 1].piece]->sequences[picks[h][c - 1]].first;
+        }
+        if (prev_id == gbwt::invalid_sequence() || prev_id == piece.sequences[own].first) {
+            result[i] = own;
+        } else {
+            result[i] = offset_of_sequence_id(piece, prev_id, result[i]);
+        }
+    }
+    return result;
+}
+
+// Extends the haplotype over the giant snarl along its scaffold, with its picks in the
+// crossings, and returns the number of switches between panel haplotypes.
+size_t extend_along_scaffold(
+    RecombinatorHaplotype& haplotype, const GiantSnarl& snarl, size_t scaffold, const ScaffoldCrossings& walk,
+    const std::vector<size_t>& picks, const gbwt::CachedGBWT& cache
+) {
+    if (walk.crossings.empty()) {
+        haplotype.extend(snarl.subchain.get_sequence(scaffold), snarl.subchain, snarl.is_last, cache);
+        return 0;
+    }
+    size_t switches = 0;
+    Haplotypes::Subchain gap;
+    gap.type = Haplotypes::Subchain::normal;
+    Recombinator::sequence_type at = snarl.subchain.get_sequence(scaffold);
+    gbwt::node_type node = snarl.subchain.start;
+    size_t index = 0;
+    gbwt::size_type source = at.first;
+    for (size_t c = 0; c < walk.crossings.size(); c++) {
+        const Crossing& crossing = walk.crossings[c];
+        const Haplotypes::Subchain& piece = *snarl.pieces[crossing.piece];
+        if (crossing.from > index) {
+            gap.start = node;
+            gap.end = piece.start;
+            haplotype.extend(at, gap, false, cache);
+            switches += (source != at.first ? 1 : 0);
+            source = at.first;
+        }
+        Recombinator::sequence_type pick = piece.get_sequence(picks[c]);
+        haplotype.extend(pick, piece, false, cache);
+        switches += (pick.first != source ? 1 : 0);
+        source = pick.first;
+        at = crossing.after;
+        node = piece.end;
+        index = crossing.to;
+    }
+    gap.start = node;
+    gap.end = snarl.subchain.end;
+    haplotype.extend(at, gap, false, cache);
+    switches += (source != at.first ? 1 : 0);
+    return switches;
+}
+
+// The totals of extending the generated haplotypes over a giant snarl.
+struct TreeExtension {
+    size_t resampled = 0; // Pieces resampled.
+    size_t slots = 0; // Slots in the resampled pieces.
+    size_t switches = 0; // Switches between panel haplotypes.
+    size_t bp = 0; // Bp of the scaffolds.
+};
 
 // Extends the generated haplotypes over a giant snarl that has tree pieces. Each
 // haplotype follows its scaffold (the panel haplotype selected for it in the giant
 // snarl), except in the pieces the scaffold crosses from start to end, where the piece
 // is resampled from the panel haplotypes crossing it. The source of a slot is the
 // haplotype's pick in the previous piece if that ends where this one starts and was
-// resampled already, and otherwise its scaffold. Returns (pieces resampled, slots,
-// switches between panel haplotypes, bp of the scaffolds).
-std::array<size_t, 4> extend_with_tree(
-    const Recombinator& recombinator, const Haplotypes::Subchain& giant,
-    const std::vector<const Haplotypes::Subchain*>& pieces,
+// resampled already, and otherwise its scaffold.
+TreeExtension extend_with_tree(
+    const Recombinator& recombinator, const GiantSnarl& snarl,
     std::vector<RecombinatorHaplotype>& haplotypes, const std::vector<size_t>& scaffold,
-    const hash_map<Haplotypes::Subchain::kmer_type, size_t>& kmer_counts, double coverage, size_t k,
-    const Recombinator::Parameters& parameters, bool is_last_subchain,
-    const std::vector<pair_model::Candidates>* candidates, const Haplotypes::Subchain* base
+    const hash_map<Haplotypes::Subchain::kmer_type, size_t>& kmer_counts, double coverage,
+    const Recombinator::Parameters& parameters
 ) {
-    typedef Recombinator::sequence_type sequence_type;
-    const gbwtgraph::GBZ& gbz = recombinator.gbz;
-    gbwt::CachedGBWT cache(gbz.index);
-
-    // Crossings of each distinct scaffold.
-    hash_map<gbwt::node_type, std::vector<std::pair<size_t, bool>>> bounds; // Node -> (piece, is start)
-    for (size_t p = 0; p < pieces.size(); p++) {
-        bounds[pieces[p]->start].emplace_back(p, true);
-        bounds[pieces[p]->end].emplace_back(p, false);
-    }
-    std::map<size_t, ScaffoldCrossings> scaffolds;
-    for (size_t offset : scaffold) {
-        if (scaffolds.find(offset) == scaffolds.end()) {
-            scaffolds[offset] = scaffold_crossings(recombinator, giant, pieces, bounds, offset, cache);
-        }
+    gbwt::CachedGBWT cache(recombinator.gbz.index);
+    std::map<size_t, ScaffoldCrossings> scaffolds = crossings_of_scaffolds(recombinator, snarl, scaffold, cache);
+    std::vector<std::vector<std::pair<size_t, size_t>>> slots = piece_slots(snarl.pieces.size(), scaffolds, scaffold);
+    std::vector<std::optional<std::pair<size_t, size_t>>> pairs(snarl.pieces.size());
+    if (snarl.candidates != nullptr) {
+        pairs = piece_pairs(snarl, slots);
     }
 
-    // Slots of each piece as (haplotype, crossing), and the pick of each crossing.
-    std::vector<std::vector<std::pair<size_t, size_t>>> slots(pieces.size());
+    // The pick of each crossing of each haplotype.
+    TreeExtension result;
     std::vector<std::vector<size_t>> picks(haplotypes.size());
     for (size_t h = 0; h < haplotypes.size(); h++) {
-        const ScaffoldCrossings& walk = scaffolds[scaffold[h]];
-        for (size_t c = 0; c < walk.crossings.size(); c++) {
-            slots[walk.crossings[c].piece].emplace_back(h, c);
-        }
-        picks[h].resize(walk.crossings.size());
+        picks[h].resize(scaffolds.at(scaffold[h]).crossings.size(), NO_PICK);
     }
-    std::vector<std::optional<std::pair<size_t, size_t>>> pairs(pieces.size());
-    if (candidates != nullptr) {
-        pairs = piece_pairs(pieces, slots, *candidates, base);
-    }
-
-    size_t resampled = 0, total_slots = 0;
-    std::vector<bool> processed(pieces.size(), false);
     for (size_t p : piece_order(slots, scaffolds, scaffold)) {
-        processed[p] = true;
         if (slots[p].empty()) {
             continue;
         }
-        const Haplotypes::Subchain& piece = *pieces[p];
-        std::vector<size_t> source(slots[p].size(), piece.num_sequences());
-        for (size_t i = 0; i < slots[p].size(); i++) {
-            auto [h, c] = slots[p][i];
-            const ScaffoldCrossings& walk = scaffolds[scaffold[h]];
-            gbwt::size_type prev_id = gbwt::invalid_sequence();
-            if (walk.abuts(c)) {
-                size_t q = walk.crossings[c - 1].piece;
-                if (processed[q] && q != p) {
-                    prev_id = pieces[q]->sequences[picks[h][c - 1]].first;
-                }
-            }
-            gbwt::size_type own_id = piece.sequences[walk.crossings[c].own].first;
-            if (prev_id == gbwt::invalid_sequence() || prev_id == own_id) {
-                source[i] = walk.crossings[c].own;
-            } else {
-                for (size_t s = 0; s < piece.num_sequences(); s++) {
-                    if (piece.sequences[s].first == prev_id) {
-                        source[i] = s;
-                        break;
-                    }
-                }
-            }
-        }
-        std::vector<size_t> chosen = select_slots(gbz, recombinator.fragment_map, piece, kmer_counts, coverage, k, parameters, source,
-            (pairs[p] ? &*pairs[p] : nullptr));
+        const Haplotypes::Subchain& piece = *snarl.pieces[p];
+        std::vector<size_t> source = slot_sources(snarl, p, slots[p], scaffolds, scaffold, picks);
+        std::vector<size_t> chosen = select_slots(recombinator.gbz, recombinator.fragment_map, piece, kmer_counts, coverage,
+            recombinator.haplotypes.k(), parameters, source, (pairs[p] ? &*pairs[p] : nullptr));
         for (size_t i = 0; i < slots[p].size(); i++) {
             auto [h, c] = slots[p][i];
             // A slot without a pick stays on its scaffold.
-            picks[h][c] = (chosen[i] < piece.num_sequences() ? chosen[i] : scaffolds[scaffold[h]].crossings[c].own);
+            picks[h][c] = (chosen[i] < piece.num_sequences() ? chosen[i] : scaffolds.at(scaffold[h]).crossings[c].own);
         }
-        resampled++;
-        total_slots += slots[p].size();
+        result.resampled++;
+        result.slots += slots[p].size();
     }
 
-    // Extend each haplotype along its scaffold, with its picks in the crossings.
-    size_t switches = 0, bp = 0;
     for (size_t h = 0; h < haplotypes.size(); h++) {
-        const ScaffoldCrossings& walk = scaffolds[scaffold[h]];
-        bp += walk.bp;
-        Haplotypes::Subchain gap;
-        gap.type = Haplotypes::Subchain::normal;
-        sequence_type at = giant.get_sequence(scaffold[h]);
-        gbwt::node_type node = giant.start;
-        size_t index = 0;
-        gbwt::size_type source = at.first;
-        for (size_t c = 0; c < walk.crossings.size(); c++) {
-            const Crossing& crossing = walk.crossings[c];
-            const Haplotypes::Subchain& piece = *pieces[crossing.piece];
-            if (crossing.from > index) {
-                gap.start = node; gap.end = piece.start;
-                haplotypes[h].extend(at, gap, false, cache);
-                switches += (source != at.first);
-                source = at.first;
-            }
-            sequence_type pick = piece.get_sequence(picks[h][c]);
-            haplotypes[h].extend(pick, piece, false, cache);
-            switches += (pick.first != source);
-            source = pick.first;
-            at = crossing.after;
-            node = piece.end;
-            index = crossing.to;
-        }
-        if (walk.crossings.empty()) {
-            haplotypes[h].extend(at, giant, is_last_subchain, cache);
-        } else {
-            gap.start = node; gap.end = giant.end;
-            haplotypes[h].extend(at, gap, false, cache);
-            switches += (source != at.first);
-        }
+        const ScaffoldCrossings& walk = scaffolds.at(scaffold[h]);
+        result.bp += walk.bp;
+        result.switches += extend_along_scaffold(haplotypes[h], snarl, scaffold[h], walk, picks[h], cache);
     }
-    return { resampled, total_slots, switches, bp };
+    return result;
 }
+
+} // anonymous namespace
 
 Recombinator::Statistics Recombinator::generate_haplotypes(const Haplotypes::TopLevelChain& chain,
     const hash_map<Haplotypes::Subchain::kmer_type, size_t>& kmer_counts,
@@ -4731,11 +4986,18 @@ Recombinator::Statistics Recombinator::generate_haplotypes(const Haplotypes::Top
     } else {
         bool have_haplotypes = false;
         std::vector<RecombinatorFragment> extra_fragments;
-        // Tree pieces of the giant snarls in this chain, by subchain id.
+        // Tree pieces of the giant snarls in this chain, by subchain id, and the pair
+        // model candidates of the tree pieces of the chain.
         std::map<size_t, std::vector<const Haplotypes::Subchain*>> tree_pieces;
+        const Haplotypes::Subchain* chain_pieces = nullptr;
+        const std::vector<pair_model::Candidates>* piece_candidates = nullptr;
         if (parameters.tree != nullptr && chain.offset < parameters.tree->chains.size()) {
             for (const Haplotypes::Subchain& piece : parameters.tree->chains[chain.offset].subchains) {
                 tree_pieces[piece.placeholder - 1].push_back(&piece);
+            }
+            chain_pieces = parameters.tree->chains[chain.offset].subchains.data();
+            if (parameters.tree_candidates != nullptr && !(*parameters.tree_candidates)[chain.offset].empty()) {
+                piece_candidates = &(*parameters.tree_candidates)[chain.offset];
             }
         }
         for (size_t subchain_id = 0; subchain_id < chain.subchains.size(); subchain_id++) {
@@ -4773,8 +5035,8 @@ Recombinator::Statistics Recombinator::generate_haplotypes(const Haplotypes::Top
             }
             if (is_giant && this->verbosity >= Haplotypes::verbosity_basic) {
                 std::set<size_t> distinct;
-                for (auto& pick : selected_haplotypes) {
-                    distinct.insert(pick.first);
+                for (const auto& [seq_offset, score] : selected_haplotypes) {
+                    distinct.insert(seq_offset);
                 }
                 #pragma omp critical
                 {
@@ -4857,14 +5119,8 @@ Recombinator::Statistics Recombinator::generate_haplotypes(const Haplotypes::Top
                     extended.push_back(scaffold[haplotype]);
                 }
                 double piece_start = gbwt::readTimer();
-                const std::vector<pair_model::Candidates>* candidates = nullptr;
-                if (parameters.tree_candidates != nullptr && !(*parameters.tree_candidates)[chain.offset].empty()) {
-                    candidates = &(*parameters.tree_candidates)[chain.offset];
-                }
-                auto [resampled, slots, switches, bp] = extend_with_tree(
-                    *this, subchain, giant_iter->second, haplotypes, scaffold, kmer_counts, coverage, this->haplotypes.k(),
-                    parameters, is_last_subchain, candidates, parameters.tree->chains[chain.offset].subchains.data()
-                );
+                GiantSnarl snarl { subchain, giant_iter->second, chain_pieces, piece_candidates, is_last_subchain };
+                auto [resampled, slots, switches, bp] = extend_with_tree(*this, snarl, haplotypes, scaffold, kmer_counts, coverage, parameters);
                 if (this->verbosity >= Haplotypes::verbosity_basic) {
                     #pragma omp critical
                     {
