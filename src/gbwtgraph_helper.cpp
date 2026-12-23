@@ -2,13 +2,9 @@
 #include "gbwt_helper.hpp"
 #include "gbzgraph.hpp"
 #include "gref.hpp"
+#include "../artifacts/sharded_frequent_kmers.hpp"
 
 #include <gbwtgraph/index.h>
-
-#include <algorithm>
-#include <limits>
-#include <memory>
-#include <mutex>
 
 #include <omp.h>
 #include <vg/io/alignment_io.hpp>
@@ -464,168 +460,6 @@ using key_type = gbwtgraph::DefaultMinimizerIndex::key_type;
 using code_type = gbwtgraph::KmerEncoding::code_type;
 using payload_t = ZipCode::payload_type;
 
-// The space-efficient algorithm of gbwtgraph::frequent_kmers(), with each pass's hash table split
-// into shards that threads fill at the same time.
-//
-// Returns the kmers with more than `threshold` hits (distinct graph positions) in the haplotypes,
-// treating a kmer and its reverse complement as the same kmer, in sorted order. Like the library
-// function, this makes four passes over the haplotypes, one for each middle base, and counts each
-// pass in `hash_table_size` cells. The library inserts every kmer into one table inside a critical
-// section, so threads mostly wait for each other. Here the cells are split into shards chosen by
-// the high bits of the kmer hash, each with its own lock. A kmer always goes to the same shard, so
-// the shards hold what the single table would, and the result is the same. The one difference is
-// that a kmer's hits are no longer added once it has more than `threshold` of them: it is frequent
-// by then whatever follows. Memory use is the same, less the hits not kept.
-static std::vector<key_type> sharded_frequent_kmers(const gbwtgraph::GBWTGraph& graph, size_t k,
-                                                    size_t threshold, size_t hash_table_size,
-                                                    bool progress) {
-    using index_type = gbwtgraph::KmerIndex<key_type>;
-    using kmer_type = gbwtgraph::Kmer<key_type>;
-    using value_type = gbwtgraph::KmerEncoding::value_type;
-    using multi_value_type = gbwtgraph::KmerEncoding::multi_value_type;
-
-    // 2^10 shards, so that dozens of threads rarely want the same shard at the same time, unless
-    // that would make a shard smaller than the smallest hash table.
-    size_t shard_bits = 10;
-    while (shard_bits > 0 && (hash_table_size >> shard_bits) < index_type::INITIAL_CAPACITY) {
-        shard_bits--;
-    }
-    const size_t shard_count = size_t(1) << shard_bits;
-    const size_t shard_cells = hash_table_size >> shard_bits;
-    // A hash table finds a cell from the low bits of the hash, so the shard comes from the high bits.
-    auto shard_of = [shard_bits](size_t hash) -> size_t {
-        return (shard_bits == 0 ? 0 : hash >> (std::numeric_limits<size_t>::digits - shard_bits));
-    };
-
-    struct alignas(gbwtgraph::CACHE_LINE_SIZE) Shard {
-        std::mutex mutex;
-        index_type index;
-        explicit Shard(size_t cells) : index(cells, 0) {}
-    };
-
-    // A kmer occurrence waiting in a thread's cache. Sorting by hash first groups them by shard.
-    struct Occurrence {
-        key_type key;
-        size_t hash;
-        gbwtgraph::Position pos;
-
-        bool operator<(const Occurrence& another) const {
-            if (this->hash != another.hash) {
-                return this->hash < another.hash;
-            }
-            if (this->key != another.key) {
-                return this->key < another.key;
-            }
-            return this->pos < another.pos;
-        }
-        bool operator==(const Occurrence& another) const {
-            return this->key == another.key && this->pos == another.pos;
-        }
-    };
-    struct alignas(gbwtgraph::CACHE_LINE_SIZE) Cache {
-        std::vector<Occurrence> data;
-    };
-    // Flush a thread's cache when it holds about 32 kmers per shard, so that taking a lock pays off.
-    const size_t cache_size = std::max(size_t(1024), 32 * shard_count);
-    const int threads = omp_get_max_threads();
-
-    std::vector<key_type> result;
-    for (char base : { 'A', 'C', 'G', 'T' }) {
-        double pass_start = gbwt::readTimer();
-
-        // Creating a hash table writes all of its cells, so create the shards in parallel.
-        std::vector<std::unique_ptr<Shard>> shards(shard_count);
-        #pragma omp parallel for schedule(dynamic, 1)
-        for (size_t i = 0; i < shard_count; i++) {
-            shards[i].reset(new Shard(shard_cells));
-        }
-
-        std::vector<Cache> cache(threads);
-        auto flush_cache = [&](int thread_id) {
-            std::vector<Occurrence>& data = cache[thread_id].data;
-            std::sort(data.begin(), data.end());
-            data.erase(std::unique(data.begin(), data.end()), data.end());
-            for (size_t start = 0, end = 0; start < data.size(); start = end) {
-                size_t shard = shard_of(data[start].hash);
-                end = start + 1;
-                while (end < data.size() && shard_of(data[end].hash) == shard) {
-                    end++;
-                }
-                std::lock_guard<std::mutex> lock(shards[shard]->mutex);
-                index_type& index = shards[shard]->index;
-                for (size_t i = start; i < end; i++) {
-                    // A kmer with more than `threshold` hits is frequent already. Skipping its
-                    // further hits keeps the most repeated kmers from holding up their shard.
-                    if (index.count(data[i].key, data[i].hash) > threshold) {
-                        continue;
-                    }
-                    index.insert(data[i].key, value_type(data[i].pos, nullptr), data[i].hash);
-                }
-            }
-            data.clear();
-        };
-
-        // The same kmers at the same positions as gbwtgraph::build_kmer_index() with this middle base.
-        auto find_kmers = [&](const std::vector<handle_t>& traversal, const std::string& seq) {
-            std::vector<kmer_type> kmers = gbwtgraph::canonical_kmers<key_type>(seq, k);
-            auto iter = traversal.begin();
-            size_t node_start = 0;
-            int thread_id = omp_get_thread_num();
-            std::vector<Occurrence>& data = cache[thread_id].data;
-            for (const kmer_type& kmer : kmers) {
-                if (kmer.empty() || kmer.key.access(k, k / 2) != base) {
-                    continue;
-                }
-                // Find the node covering the kmer starting position.
-                size_t node_length = graph.get_length(*iter);
-                while (node_start + node_length <= kmer.offset) {
-                    node_start += node_length;
-                    ++iter;
-                    node_length = graph.get_length(*iter);
-                }
-                gbwtgraph::pos_t pos { graph.get_id(*iter), graph.get_is_reverse(*iter), kmer.offset - node_start };
-                if (kmer.is_reverse) {
-                    pos = gbwtgraph::reverse_base_pos(pos, node_length);
-                }
-                data.push_back({ kmer.key, kmer.hash, gbwtgraph::Position(pos) });
-            }
-            if (data.size() >= cache_size) {
-                flush_cache(thread_id);
-            }
-        };
-        gbwtgraph::for_each_haplotype_window(graph, k, find_kmers, threads > 1);
-        #pragma omp parallel for schedule(dynamic, 1)
-        for (int thread_id = 0; thread_id < threads; thread_id++) {
-            flush_cache(thread_id);
-        }
-
-        // Select the frequent kmers, freeing each shard after it.
-        std::vector<std::vector<key_type>> selected(shard_count);
-        #pragma omp parallel for schedule(dynamic, 1)
-        for (size_t i = 0; i < shard_count; i++) {
-            shards[i]->index.for_each_kmer([&](key_type key, multi_value_type values) {
-                if (threshold == 0 || values.second > threshold) {
-                    selected[i].push_back(key);
-                    selected[i].back().clear_pointer();
-                }
-            });
-            shards[i].reset();
-        }
-        size_t found = 0;
-        for (const std::vector<key_type>& keys : selected) {
-            result.insert(result.end(), keys.begin(), keys.end());
-            found += keys.size();
-        }
-        if (progress) {
-            std::cerr << "Middle base " << base << ": " << found << " kmers with more than " << threshold
-                      << " hits in " << (gbwt::readTimer() - pass_start) << " seconds" << std::endl;
-        }
-    }
-
-    gbwt::parallelQuickSort(result.begin(), result.end());
-    return result;
-}
-
 std::vector<key_type> find_frequent_kmers(const gbwtgraph::GBZ& gbz, const MinimizerIndexParameters& params) {
     std::vector<key_type> frequent_kmers;
     if (!params.use_weighted_minimizers) {
@@ -643,6 +477,8 @@ std::vector<key_type> find_frequent_kmers(const gbwtgraph::GBZ& gbz, const Minim
     } else {
         hash_table_size = size_t(1) << params.hash_table_width;
     }
+    // The space-efficient count is our own, in which the threads rarely wait for each other.
+    // Both algorithms return the same kmers.
     if (params.space_efficient_counting) {
         frequent_kmers = sharded_frequent_kmers(gbz.graph, params.k, params.threshold, hash_table_size, params.progress);
     } else {
