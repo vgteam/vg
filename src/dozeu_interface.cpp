@@ -336,7 +336,8 @@ size_t DozeuInterface::push_edit(Mapping *mapping, uint8_t op, char const *alt, 
 }
 
 void DozeuInterface::calculate_and_save_alignment(Alignment &alignment, const OrderedGraph& graph, const vector<graph_pos_s>& head_positions,
-                                                  size_t tail_node_index, bool left_to_right, const vector<const dz_forefront_s*>& forefronts)
+                                                  size_t tail_node_index, bool left_to_right, const vector<const dz_forefront_s*>& forefronts,
+                                                  int8_t head_full_length_bonus)
 {
     // clear existing alignment (no matter if any significant path is not obtained)
 	alignment.clear_path();
@@ -483,7 +484,12 @@ void DozeuInterface::calculate_and_save_alignment(Alignment &alignment, const Or
 	size_t query_offset = 0;
 
 	// set score and pos
-	alignment.set_score(aln->score);
+	int32_t score = aln->score;
+	// The downward pass starts at head_pos, so its score has no bonus for the head end of the read.
+	if (left_to_right ? query_min_pos == 0 : query_max_pos == query_seq.size()) {
+		score += head_full_length_bonus;
+	}
+	alignment.set_score(score);
 	alignment.set_identity((double)aln->match_count / (double)query_seq.length());
 	alignment.set_query_position(0);		// always zero?
 
@@ -606,15 +612,18 @@ void DozeuInterface::debug_print(const Alignment& alignment, const OrderedGraph&
  * Then we extend the head seed backing-downstream, and trace that back to find the optimal alignment.
  */
 void DozeuInterface::align(Alignment& alignment, const HandleGraph& graph, const vector<MaximalExactMatch>& mems,
-                           bool reverse_complemented, int8_t full_length_bonus, uint16_t max_gap_length)
+                           bool reverse_complemented, int8_t left_full_length_bonus, int8_t right_full_length_bonus,
+                           uint16_t max_gap_length)
 {
     vector<handle_t> topological_order = handlealgs::lazy_topological_order(&graph);
-    return align(alignment, graph, topological_order, mems, reverse_complemented, max_gap_length);
+    return align(alignment, graph, topological_order, mems, reverse_complemented,
+                 left_full_length_bonus, right_full_length_bonus, max_gap_length);
 }
   
 void DozeuInterface::align(Alignment& alignment, const HandleGraph& graph, const vector<handle_t>& order,
                            const vector<MaximalExactMatch>& mems, bool reverse_complemented,
-                           int8_t full_length_bonus, uint16_t max_gap_length)
+                           int8_t left_full_length_bonus, int8_t right_full_length_bonus,
+                           uint16_t max_gap_length)
 {
 
     const OrderedGraph ordered_graph(graph, order);
@@ -623,6 +632,10 @@ void DozeuInterface::align(Alignment& alignment, const HandleGraph& graph, const
 
 	// compute direction (currently just copied), FIXME: direction (and position) may contradict the MEMs when the function is called via the unfold -> dagify path
 	bool direction = reverse_complemented;
+
+    // the upward pass ends at the start of the read if direction is set
+    int8_t head_full_length_bonus = direction ? left_full_length_bonus : right_full_length_bonus;
+    int8_t tail_full_length_bonus = direction ? right_full_length_bonus : left_full_length_bonus;
 
 	// extract query
 	const string& query_seq = alignment.sequence();
@@ -639,7 +652,7 @@ void DozeuInterface::align(Alignment& alignment, const HandleGraph& graph, const
         // scan seed position mems is empty
         bool scan_success;
 		tie(head_pos, scan_success) = scan_seed_position(ordered_graph, alignment, direction, forefronts,
-                                                         full_length_bonus, max_gap_length);
+                                                         head_full_length_bonus, max_gap_length);
         if (!scan_success) {
             // we failed to find a seed, so we will not attempt an alignment
             // clear the path just in case we're realigning a GAM
@@ -661,8 +674,8 @@ void DozeuInterface::align(Alignment& alignment, const HandleGraph& graph, const
         
         // pack query (upward)
 		const dz_query_s* packed_query_seq_up = (direction
-			? pack_query_reverse(pack_seq, pack_qual, full_length_bonus, seed_pos.query_offset)
-			: pack_query_forward(pack_seq, pack_qual, full_length_bonus, query_seq.size() - seed_pos.query_offset)
+			? pack_query_reverse(pack_seq, pack_qual, head_full_length_bonus, seed_pos.query_offset)
+			: pack_query_forward(pack_seq, pack_qual, head_full_length_bonus, query_seq.size() - seed_pos.query_offset)
 		);
 		// upward extension
 		head_pos = calculate_max_position(ordered_graph, seed_pos,
@@ -673,7 +686,8 @@ void DozeuInterface::align(Alignment& alignment, const HandleGraph& graph, const
 	// fprintf(stderr, "head_node_index(%lu), rpos(%lu, %u), qpos(%u), direction(%d)\n", head_pos.node_index, head_pos.node_index, head_pos.ref_offset, head_pos.query_offset, direction);
     
     // Now that we have determined head_pos, do the downward alignment from there, and the traceback.
-    align_downward(alignment, ordered_graph, {head_pos}, reverse_complemented, forefronts, full_length_bonus, max_gap_length);
+    align_downward(alignment, ordered_graph, {head_pos}, reverse_complemented, forefronts,
+                   head_full_length_bonus, tail_full_length_bonus, max_gap_length);
     
     #ifdef DEBUG
 		if (mems.empty()) {
@@ -686,7 +700,8 @@ void DozeuInterface::align(Alignment& alignment, const HandleGraph& graph, const
     
 void DozeuInterface::align_downward(Alignment& alignment, const OrderedGraph& graph, const vector<graph_pos_s>& head_positions,
                                     bool left_to_right, vector<const dz_forefront_s*>& forefronts,
-                                    int8_t full_length_bonus, uint16_t max_gap_length)
+                                    int8_t head_full_length_bonus, int8_t tail_full_length_bonus,
+                                    uint16_t max_gap_length)
 { 
 
     // we're now allowing multiple graph start positions, but not multiple read start positions
@@ -707,15 +722,15 @@ void DozeuInterface::align_downward(Alignment& alignment, const OrderedGraph& gr
     
 	// pack query (downward)
 	const dz_query_s* packed_query_seq_dn = (left_to_right
-		? pack_query_forward(pack_seq, pack_qual, full_length_bonus, qlen - head_positions.front().query_offset)
-		: pack_query_reverse(pack_seq, pack_qual, full_length_bonus, head_positions.front().query_offset)
+		? pack_query_forward(pack_seq, pack_qual, tail_full_length_bonus, qlen - head_positions.front().query_offset)
+		: pack_query_reverse(pack_seq, pack_qual, tail_full_length_bonus, head_positions.front().query_offset)
 	);
 
 	// downward extension
 	calculate_and_save_alignment(alignment, graph, head_positions,
                                  do_poa(graph, packed_query_seq_dn, head_positions, !left_to_right,
                                         forefronts, max_gap_length),
-                                 left_to_right, forefronts);
+                                 left_to_right, forefronts, head_full_length_bonus);
     
     // clear the memory
 	flush();
@@ -762,7 +777,7 @@ void DozeuInterface::align_pinned(Alignment& alignment, const HandleGraph& g, bo
     vector<const dz_forefront_s*> forefronts(ordered.order.size(), nullptr);
     
     // Do the left-to-right alignment from the fixed head_pos seed, and then do the traceback.
-    align_downward(alignment, ordered, head_positions, pin_left, forefronts, full_length_bonus, max_gap_length);
+    align_downward(alignment, ordered, head_positions, pin_left, forefronts, 0, full_length_bonus, max_gap_length);
 }
 
 /**
