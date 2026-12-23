@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 139
+plan tests 152
 
 # The test graph consists of two subgraphs of the HPRC Minigraph-Cactus v1.1 graph:
 # - GRCh38#chr6:31498145-31511124 (micb)
@@ -288,6 +288,35 @@ vg haplotypes -i full.hapl -k haplotype-sampling/HG003.kff --bp-escape 300 -g /d
 is $? 1 "the bp escape needs a new-bp limit"
 is $(grep -c "bp escape needs a new-bp limit" escape_log.txt) 1 "an appropriate error message is printed"
 
+# Tree pieces. With short subchains, three snarls of the test graph with nested chains
+# are giant snarls of at least 20 bp and subchains of their own.
+TREE_INDEX="--subchain-length 10 --subchain-kmers -H tree.hapl"
+vg haplotypes ${TREE_INDEX} --giant-snarl-length 20 --tree-output tree.pieces full.gbz
+is $? 0 "generating tree pieces"
+is $(vg describe tree.pieces | grep "giant_snarls = " | tr ',' '\n' | wc -l) 3 "the tree pieces list three giant snarls"
+vg haplotypes ${TREE_INDEX} --tree-output no_giants.pieces full.gbz
+is "$(vg describe no_giants.pieces | grep -c '0 subchains')" 1 "no giant snarls with the default length"
+TREE_SAMPLING="--preset model --num-haplotypes 8 -i tree.hapl -k haplotype-sampling/HG003.kff"
+OMP_NUM_THREADS=4 vg haplotypes --validate -t 4 ${TREE_SAMPLING} --tree-pieces tree.pieces -g tree_t4.gbz full.gbz
+is $? 0 "sampling with tree pieces"
+is $(vg gbwt -H -Z tree_t4.gbz) 10 "8 generated + 2 reference haplotypes"
+vg haplotypes -t 1 ${TREE_SAMPLING} --tree-pieces tree.pieces -g tree_t1.gbz full.gbz
+cmp -s tree_t1.gbz tree_t4.gbz
+is $? 0 "sampling with tree pieces does not depend on the number of threads"
+vg haplotypes -t 1 ${TREE_SAMPLING} -g no_tree.gbz full.gbz
+cmp -s tree_t1.gbz no_tree.gbz
+is $? 1 "tree pieces change the output"
+vg haplotypes --subchain-length 30 --subchain-kmers -H other.hapl --giant-snarl-length 20 --tree-output other.pieces full.gbz
+vg haplotypes ${TREE_SAMPLING} --tree-pieces other.pieces -g /dev/null full.gbz 2> tree_log.txt
+is $? 1 "tree pieces must match the haplotype information"
+is $(grep -c "do not match the haplotype information" tree_log.txt) 1 "an appropriate error message is printed"
+vg haplotypes -i tree.hapl -k haplotype-sampling/HG003.kff --diploid-sampling --tree-pieces tree.pieces -g /dev/null full.gbz 2> tree_log.txt
+is $? 1 "tree pieces cannot be used with diploid sampling"
+is $(grep -c "cannot be used with --diploid-sampling" tree_log.txt) 1 "an appropriate error message is printed"
+vg haplotypes -i tree.hapl --tree-output again.pieces -k haplotype-sampling/HG003.kff -g /dev/null full.gbz 2> tree_log.txt
+is $? 1 "tree pieces are built with the haplotype information"
+is $(grep -c "needs haplotype information to be generated" tree_log.txt) 1 "an appropriate error message is printed"
+
 # The subchains of all chains are built as one set of tasks, and a large subchain uses
 # all threads by itself. Selection without a continuity bonus is parallel as well. None of
 # it may depend on the number of threads. OMP_NUM_THREADS lets vg use 4 threads on a
@@ -541,6 +570,7 @@ rm -f diploid_ignore.gbz diploid_ont.gbz
 rm -f subchain.hapl model_pair.gbz model_pair_t1.gbz preset_model.gbz no_model_pair.gbz no_similar.gbz no_bonus.gbz
 rm -f no_limit.gbz bp_limit.gbz bp_escape.gbz bp_limit_no_ref.gbz model_pair_unique.gbz
 rm -f hicov_subchain.gbz hicov_model_pair.gbz preset_log.txt escape_log.txt
+rm -f tree.hapl tree.pieces no_giants.pieces tree_t4.gbz tree_t1.gbz no_tree.gbz other.hapl other.pieces again.pieces tree_log.txt
 rm -f micb.gfa micb.gbz micb.ri micb.dist micb_t1.hapl micb_t4.hapl micb_log.txt micb_unique_t1.hapl micb_unique_t4.hapl
 rm -f full_t1.hapl full_t4.hapl full_unique_t1.hapl full_unique_t4.hapl parallel_t1.gbz parallel_t4.gbz diploid_t1.gbz diploid_t4.gbz
 rm -f micb_n.gfa micb_n.gbz micb_n.ri micb_n.dist micb_n.hapl

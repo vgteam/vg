@@ -1,7 +1,8 @@
 /** \file
  *
  * Unit tests for recombinator.cpp: clipping gref fragments to a sampled graph,
- * selecting haplotypes in a subchain, and threading the generated haplotypes.
+ * selecting haplotypes in a subchain and in a tree piece, the structural penalty,
+ * checking tree pieces, and threading the generated haplotypes.
  */
 
 #include "../recombinator.hpp"
@@ -426,6 +427,166 @@ TEST_CASE("Model pair candidates in a subchain", "[haplotypes][recombinator]") {
     }
 }
 
+TEST_CASE("Structural penalty in haplotype selection", "[haplotypes][recombinator]") {
+    SelectionFixture fixture;
+    Recombinator::Parameters parameters;
+    parameters.num_haplotypes = 4;
+    Recombinator::SelectionContext context { .fragment_map = fixture.fragment_map };
+
+    SECTION("no penalty without a weight") {
+        parameters.sv_penalty = 0.0;
+        REQUIRE(fixture.select(parameters, context) == std::vector<size_t>({ 0, 3, 1, 2 }));
+    }
+
+    SECTION("a structural run supported by the sample is not charged") {
+        // Sequence 1 has 2000 bp of node 3 that no selected haplotype visits, but the
+        // sample has both of its private kmers.
+        parameters.sv_penalty = 1.0;
+        REQUIRE(fixture.select(parameters, context) == std::vector<size_t>({ 0, 3, 1, 2 }));
+    }
+
+    SECTION("an unsupported structural run is charged") {
+        // Without the sample kmers 4 and 5, all of the 2000 bp of node 3 are charged.
+        fixture.kmer_counts[5] = 0;
+        fixture.kmer_counts[6] = 0;
+        std::vector<size_t> plain = fixture.select(parameters, context);
+        parameters.sv_penalty = 1.0;
+        std::vector<size_t> penalized = fixture.select(parameters, context);
+        REQUIRE(std::ranges::find(plain, 1) != plain.end());
+        REQUIRE(std::ranges::find(penalized, 1) == penalized.end());
+    }
+
+    SECTION("runs shorter than the run length are not charged") {
+        fixture.kmer_counts[5] = 0;
+        fixture.kmer_counts[6] = 0;
+        std::vector<size_t> plain = fixture.select(parameters, context);
+        parameters.sv_penalty = 1.0;
+        parameters.sv_run_length = 2001; // Node 3 is 2000 bp.
+        REQUIRE(fixture.select(parameters, context) == plain);
+    }
+}
+
+TEST_CASE("Selection in a tree piece", "[haplotypes][recombinator]") {
+    // Sequences 0 and 3 have the same walk through the piece and the same kmers.
+    SelectionFixture fixture;
+    Recombinator::Parameters parameters;
+    parameters.sv_penalty = 0.0;
+    const Haplotypes::Subchain& piece = fixture.subchain;
+    size_t n = piece.num_sequences();
+    auto select = [&](const std::vector<size_t>& source, const std::pair<size_t, size_t>* pair = nullptr) {
+        return select_slots(fixture.gbz, fixture.fragment_map, piece, fixture.kmer_counts, fixture.coverage, 29, parameters, source, pair);
+    };
+
+    SECTION("with a large bonus, slots keep their sources") {
+        parameters.tree_bonus = 10.0;
+        REQUIRE(select({ 1, 2 }) == std::vector<size_t>({ 1, 2 }));
+        REQUIRE(select({ 2, 2, 1 }) == std::vector<size_t>({ 2, 2, 1 }));
+        REQUIRE(select({ 2, n }) == std::vector<size_t>({ 2, 0 }));
+    }
+
+    SECTION("with the default bonus, kmer scores can override the sources") {
+        // The picks are 0 and 3. The source of slot 1 differs from them in 5 kmers and
+        // the source of slot 0 in 6, so slot 1 chooses first.
+        REQUIRE(select({ 1, 2 }) == std::vector<size_t>({ 3, 0 }));
+        REQUIRE(select({ 2, n }) == std::vector<size_t>({ 0, 3 }));
+    }
+
+    SECTION("a slot without a source gets the best sequence") {
+        REQUIRE(select({ n }) == std::vector<size_t>({ 0 }));
+    }
+
+    SECTION("a slot whose source cannot compete gets the closest pick") {
+        // Without the source bonus, the pick is sequence 0, and the tie to the source
+        // puts the slot back on sequence 3, which has the same walk.
+        parameters.tree_bonus = 0.0;
+        REQUIRE(select({ 3 }) == std::vector<size_t>({ 3 }));
+        // Sequence 2 loses to sequence 0, which has a different walk.
+        fixture.kmer_counts[7] = 0;
+        REQUIRE(select({ 2 }) == std::vector<size_t>({ 0 }));
+    }
+
+    SECTION("the pair comes first") {
+        parameters.tree_bonus = 0.0;
+        std::pair<size_t, size_t> pair(2, 1);
+        REQUIRE(select({ n, n }, &pair) == std::vector<size_t>({ 2, 1 }));
+        // Slots on the pair members keep them.
+        REQUIRE(select({ 1, 2 }, &pair) == std::vector<size_t>({ 1, 2 }));
+    }
+
+    SECTION("with no sequence that can be selected, slots stay on their sources") {
+        parameters.banned_samples = { "s0", "s1", "s2", "s3" };
+        REQUIRE(select({ 1, n }) == std::vector<size_t>({ 1, 1 }));
+        REQUIRE(select({ n }) == std::vector<size_t>({ n }));
+    }
+}
+
+TEST_CASE("Checking tree pieces against the haplotype information", "[haplotypes][recombinator]") {
+    SelectionFixture fixture;
+    Haplotypes haplotypes;
+    haplotypes.header.k = 29;
+    haplotypes.header.top_level_chains = 1;
+    haplotypes.chains.resize(1);
+    haplotypes.chains[0].offset = 0;
+    haplotypes.chains[0].contig_name = "chr";
+    // Subchain 1 is the giant snarl.
+    Haplotypes::Subchain prefix;
+    prefix.type = Haplotypes::Subchain::prefix;
+    prefix.end = fwd(1);
+    haplotypes.chains[0].subchains = { prefix, fixture.subchain };
+    Haplotypes tree = haplotypes;
+    Haplotypes::Subchain piece = fixture.subchain;
+    piece.start = fwd(2);
+    piece.end = fwd(4);
+    piece.placeholder = 2;
+    tree.chains[0].subchains = { piece };
+    REQUIRE_NOTHROW(check_tree_pieces(fixture.gbz, haplotypes, tree));
+
+    SECTION("same kmer length and chains") {
+        Haplotypes other_k = tree;
+        other_k.header.k = 31;
+        REQUIRE_THROWS_AS(check_tree_pieces(fixture.gbz, haplotypes, other_k), std::runtime_error);
+        Haplotypes other_contig = tree;
+        other_contig.chains[0].contig_name = "other";
+        REQUIRE_THROWS_AS(check_tree_pieces(fixture.gbz, haplotypes, other_contig), std::runtime_error);
+    }
+
+    SECTION("a piece must name a normal subchain") {
+        for (size_t placeholder : { 0, 1, 3 }) {
+            tree.chains[0].subchains[0].placeholder = placeholder;
+            REQUIRE_THROWS_AS(check_tree_pieces(fixture.gbz, haplotypes, tree), std::runtime_error);
+        }
+    }
+
+    SECTION("a piece must be in the graph") {
+        tree.chains[0].subchains[0].end = fwd(7);
+        REQUIRE_THROWS_AS(check_tree_pieces(fixture.gbz, haplotypes, tree), std::runtime_error);
+        tree.chains[0].subchains[0].end = fwd(4);
+        tree.chains[0].subchains[0].sequences[0].first = gbwt::Path::encode(4, false);
+        REQUIRE_THROWS_AS(check_tree_pieces(fixture.gbz, haplotypes, tree), std::runtime_error);
+    }
+
+    SECTION("the listed giant snarls must match the subchains") {
+        tree.tags.set(HaplotypePartitioner::GIANT_SNARLS_TAG, giant_snarls_tag(haplotypes, { { 0, 1 } }));
+        REQUIRE(tree.tags.get(HaplotypePartitioner::GIANT_SNARLS_TAG) ==
+            "0:1:" + std::to_string(fwd(1)) + ":" + std::to_string(fwd(6)));
+        REQUIRE_NOTHROW(check_tree_pieces(fixture.gbz, haplotypes, tree));
+        Haplotypes moved = haplotypes;
+        moved.chains[0].subchains[1].end = fwd(4);
+        REQUIRE_THROWS_AS(check_tree_pieces(fixture.gbz, moved, tree), std::runtime_error);
+        tree.tags.set(HaplotypePartitioner::GIANT_SNARLS_TAG, "0:0:0:" + std::to_string(fwd(1)));
+        REQUIRE_THROWS_AS(check_tree_pieces(fixture.gbz, haplotypes, tree), std::runtime_error);
+        tree.tags.set(HaplotypePartitioner::GIANT_SNARLS_TAG, "0:1");
+        REQUIRE_THROWS_AS(check_tree_pieces(fixture.gbz, haplotypes, tree), std::runtime_error);
+    }
+
+    SECTION("a piece must name a listed giant snarl") {
+        Haplotypes two = haplotypes;
+        two.chains[0].subchains.push_back(fixture.subchain);
+        tree.tags.set(HaplotypePartitioner::GIANT_SNARLS_TAG, giant_snarls_tag(two, { { 0, 2 } }));
+        REQUIRE_THROWS_AS(check_tree_pieces(fixture.gbz, two, tree), std::runtime_error);
+    }
+}
+
 TEST_CASE("Validating the sampling parameters", "[haplotypes][recombinator]") {
     Recombinator::Parameters parameters;
     REQUIRE_NOTHROW(validate_recombinator_parameters(parameters));
@@ -460,6 +621,21 @@ TEST_CASE("Validating the sampling parameters", "[haplotypes][recombinator]") {
         Recombinator::Parameters haploid = parameters;
         haploid.haploid_scoring = true;
         REQUIRE_THROWS_AS(validate_recombinator_parameters(haploid), std::runtime_error);
+    }
+
+    SECTION("tree pieces") {
+        Haplotypes tree;
+        parameters.tree = &tree;
+        REQUIRE_NOTHROW(validate_recombinator_parameters(parameters));
+        Recombinator::Parameters diploid = parameters;
+        diploid.diploid_sampling = true;
+        REQUIRE_THROWS_AS(validate_recombinator_parameters(diploid), std::runtime_error);
+        Recombinator::Parameters negative = parameters;
+        negative.sv_penalty = -0.01;
+        REQUIRE_THROWS_AS(validate_recombinator_parameters(negative), std::runtime_error);
+        Recombinator::Parameters no_runs = parameters;
+        no_runs.sv_run_length = 0;
+        REQUIRE_THROWS_AS(validate_recombinator_parameters(no_runs), std::runtime_error);
     }
 
     SECTION("the model preset") {

@@ -12,6 +12,7 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <optional>
 
 namespace vg {
@@ -120,7 +121,7 @@ public:
     /// independently. This is due to numerical instability with floating point arithmetic.
     void score_sequences(
         const std::vector<std::pair<kmer_classification, double>>& kmers,
-        const std::function<void(size_t, double)>& sequence_score
+        const std::function<void(size_t, double)>& sequence_score, size_t threads = 1
     ) const;
 
     /// Scores one sequence, with the same floating point additions in the same order
@@ -149,10 +150,10 @@ public:
     std::optional<ScoringPlan> scoring_plan(size_t max_differences) const;
 
     /// Scores every sequence as `score_sequences()` does, giving the same scores, with
-    /// the plan of this matrix.
+    /// the plan of this matrix. With `threads > 1`, the parents are scored in parallel.
     void score_sequences(
         const std::vector<std::pair<kmer_classification, double>>& kmers, const ScoringPlan& plan,
-        const std::function<void(size_t, double)>& sequence_score
+        const std::function<void(size_t, double)>& sequence_score, size_t threads = 1
     ) const;
 
     /// Serializes the object to a stream in the Simple-SDS format.
@@ -196,6 +197,9 @@ private:
 
     // Returns the score of the parent stored from `parent_start` in `parents`.
     double parent_score(size_t parent_start, const std::vector<std::pair<kmer_classification, double>>& kmers) const;
+
+    // Returns the scores of the parents, computed in parallel, or nothing with one thread.
+    std::vector<double> parent_scores(const std::vector<std::pair<kmer_classification, double>>& kmers, size_t threads) const;
 
     // Returns `score` plus the score changes of the kmers in which the child sequence
     // differs from its parent, which is stored from `parent_start` in `parents`.
@@ -487,9 +491,9 @@ public:
         /// `sequence_score(sequence, score)` in an arbitrary order.
         void score_sequences(
             const std::vector<std::pair<KmerPresenceMatrix::kmer_classification, double>>& kmers,
-            const std::function<void(size_t, double)>& haplotype_score
+            const std::function<void(size_t, double)>& haplotype_score, size_t threads = 1
         ) const {
-            this->kmers_present.score_sequences(kmers, haplotype_score);
+            this->kmers_present.score_sequences(kmers, haplotype_score, threads);
         }
 
         /// Returns the scoring plan of the kmer presence matrix, or nothing if it is too large.
@@ -502,9 +506,9 @@ public:
         void score_sequences(
             const std::vector<std::pair<KmerPresenceMatrix::kmer_classification, double>>& kmers,
             const KmerPresenceMatrix::ScoringPlan& plan,
-            const std::function<void(size_t, double)>& haplotype_score
+            const std::function<void(size_t, double)>& haplotype_score, size_t threads = 1
         ) const {
-            this->kmers_present.score_sequences(kmers, plan, haplotype_score);
+            this->kmers_present.score_sequences(kmers, plan, haplotype_score, threads);
         }
 
         /// Scores one sequence in the subchain, giving the score `score_sequences()` gives.
@@ -642,6 +646,17 @@ public:
       * counts cannot be used.
      */
     hash_map<Subchain::kmer_type, size_t> kmer_counts(const std::string& kff_file, Verbosity verbosity) const;
+
+    /**
+      * As `kmer_counts()`, but with the kmers of `extra` as well, in one pass over the
+      * KFF file. Each count is the one `kmer_counts()` of this object would give for a
+      * kmer of this object, and the one `extra.kmer_counts()` would give for the other
+      * kmers. Sets `histogram` to the number of kmers of this object with each count
+      * above 1.
+     */
+    hash_map<Subchain::kmer_type, size_t> kmer_counts(
+        const std::string& kff_file, Verbosity verbosity, const Haplotypes& extra, std::map<size_t, size_t>& histogram
+    ) const;
 
     /// Returns `true` if a subchain stores kmer copies, which an index built with
     /// subchain kmers does.

@@ -111,6 +111,7 @@ struct HaplotypesConfig {
     std::string gbz_output, haplotype_output;
     std::string distance_name, r_index_name;
     std::string haplotype_input, kmer_input;
+    std::string tree_pieces_input, tree_pieces_output;
 
     // Computational parameters.
     size_t k = haplotypes_defaults::k(), w = haplotypes_defaults::w();
@@ -272,6 +273,25 @@ void help_haplotypes(char** argv, bool developer_options) {
     std::cerr << "      --subchain-kmers         use minimizers that occur only in the subchain," << std::endl;
     std::cerr << "                               and store their copies in each haplotype" << std::endl;
     std::cerr << std::endl;
+    std::cerr << "Options for giant snarls (experimental):" << std::endl;
+    std::cerr << "      --tree-output FILE       when generating haplotype information, also" << std::endl;
+    std::cerr << "                               cut the chains in each giant snarl into tree" << std::endl;
+    std::cerr << "                               pieces of about --subchain-length bp and write" << std::endl;
+    std::cerr << "                               them to FILE" << std::endl;
+    std::cerr << "      --giant-snarl-length N   a top-level snarl is giant if its minimum" << std::endl;
+    std::cerr << "                               distance or haplotype span is at least N bp" << std::endl;
+    std::cerr << "                               [" << HaplotypePartitioner::GIANT_SNARL_LENGTH << "]" << std::endl;
+    std::cerr << "      --tree-pieces FILE       sample giant snarls with the tree pieces in" << std::endl;
+    std::cerr << "                               FILE (from --tree-output with the same .hapl):" << std::endl;
+    std::cerr << "                               choose scaffold haplotypes for each giant snarl," << std::endl;
+    std::cerr << "                               then resample every piece a scaffold crosses" << std::endl;
+    std::cerr << "                               (not with --diploid-sampling)" << std::endl;
+    std::cerr << "      --sv-penalty F           in every subchain, replace the new-bp limit" << std::endl;
+    std::cerr << "                               and its escape with a penalty of F per bp of" << std::endl;
+    std::cerr << "                               new structural sequence, scaled by the share" << std::endl;
+    std::cerr << "                               of the haplotype's new kmers the reads lack" << std::endl;
+    std::cerr << "                               (0: off) [" << Recombinator::TREE_SV_PENALTY << " with --tree-pieces, else 0]" << std::endl;
+    std::cerr << std::endl;
     std::cerr << "Options for sampling haplotypes:" << std::endl;
     std::cerr << "      --preset STR             preset X (use as the first sampling option)" << std::endl;
     std::cerr << "                               " << Recombinator::Parameters::preset_list(", ") << std::endl;
@@ -356,6 +376,8 @@ HaplotypesConfig::HaplotypesConfig(int argc, char** argv, size_t max_threads) {
     constexpr int OPT_SUBCHAIN_LENGTH = 1202;
     constexpr int OPT_LINEAR_STRUCTURE = 1203;
     constexpr int OPT_SUBCHAIN_KMERS = 1204;
+    constexpr int OPT_TREE_OUTPUT = 1205;
+    constexpr int OPT_GIANT_SNARL_LENGTH = 1206;
     constexpr int OPT_PRESET = 1300;
     constexpr int OPT_COVERAGE = 1301;
     constexpr int OPT_NUM_HAPLOTYPES = 1302;
@@ -383,6 +405,8 @@ HaplotypesConfig::HaplotypesConfig(int argc, char** argv, size_t max_threads) {
     constexpr int OPT_MAX_N_BP = 1324;
     constexpr int OPT_SIMILAR_THREADING = 1325;
     constexpr int OPT_MODEL_PAIR = 1326;
+    constexpr int OPT_TREE_PIECES = 1327;
+    constexpr int OPT_SV_PENALTY = 1328;
     constexpr int OPT_VALIDATE = 1400;
     constexpr int OPT_STATISTICS = 1500;
     constexpr int OPT_DENSITY = 1600;
@@ -400,6 +424,8 @@ HaplotypesConfig::HaplotypesConfig(int argc, char** argv, size_t max_threads) {
         { "subchain-length", required_argument, 0, OPT_SUBCHAIN_LENGTH },
         { "linear-structure", no_argument, 0, OPT_LINEAR_STRUCTURE },
         { "subchain-kmers", no_argument, 0, OPT_SUBCHAIN_KMERS },
+        { "tree-output", required_argument, 0, OPT_TREE_OUTPUT },
+        { "giant-snarl-length", required_argument, 0, OPT_GIANT_SNARL_LENGTH },
         { "preset", required_argument, 0, OPT_PRESET },
         { "coverage", required_argument, 0, OPT_COVERAGE },
         { "num-haplotypes", required_argument, 0, OPT_NUM_HAPLOTYPES },
@@ -413,6 +439,8 @@ HaplotypesConfig::HaplotypesConfig(int argc, char** argv, size_t max_threads) {
         { "max-n-bp", required_argument, 0, OPT_MAX_N_BP },
         { "similar-threading", no_argument, 0, OPT_SIMILAR_THREADING },
         { "model-pair", no_argument, 0, OPT_MODEL_PAIR },
+        { "tree-pieces", required_argument, 0, OPT_TREE_PIECES },
+        { "sv-penalty", required_argument, 0, OPT_SV_PENALTY },
         { "haploid-scoring", no_argument, 0, OPT_HAPLOID_SCORING },
         { "diploid-sampling", no_argument, 0, OPT_DIPLOID_SAMPLING },
         { "extra-fragments", no_argument, 0, OPT_EXTRA_FRAGMENTS },
@@ -440,6 +468,7 @@ HaplotypesConfig::HaplotypesConfig(int argc, char** argv, size_t max_threads) {
     int c;
     optind = 2; // force optind past command positional argument
     bool num_haplotypes_set = false;
+    bool sv_penalty_set = false;
     while (true) {
         int option_index = 0;
         c = getopt_long(argc, argv, "g:H:d:r:i:k:v:t:h?", long_options, &option_index);
@@ -491,6 +520,15 @@ HaplotypesConfig::HaplotypesConfig(int argc, char** argv, size_t max_threads) {
             break;
         case OPT_SUBCHAIN_KMERS:
             this->partitioner_parameters.subchain_kmers = true;
+            break;
+        case OPT_TREE_OUTPUT:
+            this->tree_pieces_output = ensure_writable(logger, optarg);
+            break;
+        case OPT_GIANT_SNARL_LENGTH:
+            this->partitioner_parameters.giant_snarl_length = parse<size_t>(optarg);
+            if (this->partitioner_parameters.giant_snarl_length == 0) {
+                this->logger.error() << "giant snarl length cannot be 0" << std::endl;
+            }
             break;
 
         case OPT_PRESET:
@@ -562,6 +600,16 @@ HaplotypesConfig::HaplotypesConfig(int argc, char** argv, size_t max_threads) {
             break;
         case OPT_MODEL_PAIR:
             this->recombinator_parameters.model_pair = true;
+            break;
+        case OPT_TREE_PIECES:
+            this->tree_pieces_input = require_exists(logger, optarg);
+            break;
+        case OPT_SV_PENALTY:
+            this->recombinator_parameters.sv_penalty = parse<double>(optarg);
+            if (!(this->recombinator_parameters.sv_penalty >= 0.0)) {
+                this->logger.error() << "structural penalty must be non-negative" << std::endl;
+            }
+            sv_penalty_set = true;
             break;
         case OPT_HAPLOID_SCORING:
             this->recombinator_parameters.haploid_scoring = true;
@@ -674,9 +722,27 @@ HaplotypesConfig::HaplotypesConfig(int argc, char** argv, size_t max_threads) {
         }
     }
 
+    // Tree pieces are written while generating haplotype information and used while
+    // sampling.
+    bool generating = (this->mode == mode_sample_graph || this->mode == mode_preprocess);
+    bool sampling = (this->mode == mode_sample_graph || this->mode == mode_sample_haplotypes);
+    if (!this->tree_pieces_output.empty() && !generating) {
+        this->logger.error() << "--tree-output needs haplotype information to be generated (no -i)" << std::endl;
+    }
+    if (!this->tree_pieces_input.empty() && !sampling) {
+        this->logger.error() << "--tree-pieces needs sampling (-k and -g)" << std::endl;
+    }
+    if (!this->tree_pieces_input.empty() && this->recombinator_parameters.diploid_sampling) {
+        this->logger.error() << "--tree-pieces cannot be used with --diploid-sampling" << std::endl;
+    }
+    this->partitioner_parameters.tree_pieces_output = this->tree_pieces_output;
+
     // Use conditional defaults if the user did not override them.
     if (this->recombinator_parameters.diploid_sampling && !num_haplotypes_set) {
         this->recombinator_parameters.num_haplotypes = haplotypes_defaults::candidates();
+    }
+    if (!this->tree_pieces_input.empty() && !sv_penalty_set) {
+        this->recombinator_parameters.sv_penalty = Recombinator::TREE_SV_PENALTY;
     }
 }
 
@@ -846,6 +912,28 @@ void sample_haplotypes(const gbwtgraph::GBZ& gbz, const Haplotypes& haplotypes, 
         }
     }
 
+    // Tree pieces for the giant snarls.
+    Haplotypes tree_pieces;
+    if (!config.tree_pieces_input.empty()) {
+        try {
+            sdsl::simple_sds::load_from(tree_pieces, config.tree_pieces_input);
+        } catch (const std::runtime_error& e) {
+            config.logger.error() << "cannot load tree pieces from " << config.tree_pieces_input << ": " << e.what() << std::endl;
+        }
+        require_compatible_graphs(gbz, "GBZ", tree_pieces, "Tree pieces");
+        try {
+            check_tree_pieces(gbz, haplotypes, tree_pieces);
+        } catch (const std::runtime_error& e) {
+            config.logger.error() << "tree pieces in " << config.tree_pieces_input << " do not match the haplotype information: "
+                                  << e.what() << std::endl;
+        }
+        parameters.tree = &tree_pieces;
+        if (config.verbosity >= Haplotypes::verbosity_basic) {
+            config.logger.info() << "Loaded " << tree_pieces.header.total_subchains << " tree pieces from "
+                                 << config.tree_pieces_input << std::endl;
+        }
+    }
+
     gbwt::GBWT merged;
     try {
         merged = recombinator.generate_haplotypes(config.kmer_input, parameters);
@@ -853,6 +941,7 @@ void sample_haplotypes(const gbwtgraph::GBZ& gbz, const Haplotypes& haplotypes, 
         config.logger.error() << e.what() << std::endl;
     }
     omp_set_num_threads(config.threads); // Restore the number of threads.
+    tree_pieces = Haplotypes(); // No longer needed.
 
     // Build and serialize GBWTGraph.
     if (config.verbosity >= Haplotypes::verbosity_basic) {

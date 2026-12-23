@@ -3,6 +3,8 @@
 #include "kff.hpp"
 
 #include <array>
+#include <atomic>
+#include <thread>
 #include <cmath>
 
 //#define debug_selected_haplotypes
@@ -316,17 +318,65 @@ void KmerPresenceMatrix::presence_row(size_t sequence, std::vector<std::uint64_t
     }
 }
 
+// Calls `task(i)` for each `i` in `[0, n)` with the given number of threads.
+template<class Task>
+static void parallel_tasks(size_t n, size_t threads, Task task) {
+    std::atomic<size_t> next(0);
+    auto worker = [&]() {
+        for (size_t i = next++; i < n; i = next++) {
+            task(i);
+        }
+    };
+    std::vector<std::thread> pool;
+    for (size_t t = 1; t < std::min(threads, n); t++) {
+        pool.emplace_back(worker);
+    }
+    worker();
+    for (std::thread& thread : pool) {
+        thread.join();
+    }
+}
+
+std::vector<double> KmerPresenceMatrix::parent_scores(
+    const std::vector<std::pair<KmerPresenceMatrix::kmer_classification, double>>& kmers, size_t threads
+) const {
+    std::vector<double> result;
+    size_t num_parents = this->get_num_parents();
+    if (threads <= 1 || num_parents == 0) {
+        return result;
+    }
+    result.resize(num_parents);
+    parallel_tasks(num_parents, threads, [&](size_t parent) {
+        result[parent] = this->parent_score(parent * this->num_kmers, kmers);
+    });
+    return result;
+}
+
 void KmerPresenceMatrix::score_sequences(
     const std::vector<std::pair<KmerPresenceMatrix::kmer_classification, double>>& kmers,
-    const std::function<void(size_t, double)>& sequence_score
+    const std::function<void(size_t, double)>& sequence_score, size_t threads
 ) const {
+    std::vector<double> parent_scores = this->parent_scores(kmers, threads);
+    if (!parent_scores.empty()) {
+        // Each child is scored from its parent as below, in parallel.
+        std::vector<double> scores(this->get_num_sequences());
+        parallel_tasks(scores.size(), threads, [&](size_t rank) {
+            double parent_score = parent_scores[this->parent(rank)];
+            scores[rank] = (this->is_parent(rank) ? parent_score :
+                this->add_child_differences(rank, this->parent(rank) * this->num_kmers, parent_score, kmers));
+        });
+        for (size_t rank = 0; rank < scores.size(); rank++) {
+            sequence_score(rank, scores[rank]);
+        }
+        return;
+    }
     size_t parent_start = 0;
     double parent_score = 0.0;
 
     for (size_t rank = 0; rank < this->get_num_sequences(); rank++) {
         if (this->is_parent(rank)) {
             parent_start = this->parent(rank) * this->num_kmers;
-            parent_score = this->parent_score(parent_start, kmers);
+            parent_score = (parent_scores.empty() ? this->parent_score(parent_start, kmers) : parent_scores[this->parent(rank)]);
             sequence_score(rank, parent_score);
         } else {
             sequence_score(rank, this->add_child_differences(rank, parent_start, parent_score, kmers));
@@ -394,36 +444,58 @@ std::optional<KmerPresenceMatrix::ScoringPlan> KmerPresenceMatrix::scoring_plan(
     return plan;
 }
 
+// The score of a child with the list of differences, given the score of its parent: the
+// same additions as in `add_child_differences()`, -2 if the kmer is present in the parent
+// and +2 if it is absent.
+static double score_list(
+    const KmerPresenceMatrix::ScoringPlan& plan, size_t list, double parent_score,
+    const std::vector<std::pair<KmerPresenceMatrix::kmer_classification, double>>& kmers
+) {
+    double score = parent_score;
+    auto [first, last] = plan.lists[list];
+    for (size_t i = first; i < last; i++) {
+        std::int32_t difference = plan.differences[i];
+        if (difference < 0) {
+            score += -2.0 * kmers[-1 - difference].second;
+        } else {
+            score += 2.0 * kmers[difference].second;
+        }
+    }
+    return score;
+}
+
 void KmerPresenceMatrix::score_sequences(
     const std::vector<std::pair<KmerPresenceMatrix::kmer_classification, double>>& kmers, const ScoringPlan& plan,
-    const std::function<void(size_t, double)>& sequence_score
+    const std::function<void(size_t, double)>& sequence_score, size_t threads
 ) const {
+    std::vector<double> parent_scores = this->parent_scores(kmers, threads);
     // The score of each list of differences, computed when first needed for the
     // current parent; a list belongs to the children of one parent.
     std::vector<double> list_scores(plan.lists.size());
     std::vector<bool> scored(plan.lists.size(), false);
+    if (!parent_scores.empty() && !plan.lists.empty()) {
+        // Score the lists in parallel from the scores of their parents.
+        std::vector<size_t> list_parent(plan.lists.size(), 0);
+        for (size_t rank = 0; rank < this->get_num_sequences(); rank++) {
+            if (plan.list_of[rank] != ScoringPlan::PARENT) {
+                list_parent[plan.list_of[rank]] = this->parent(rank);
+            }
+        }
+        parallel_tasks(plan.lists.size(), threads, [&](size_t list) {
+            list_scores[list] = score_list(plan, list, parent_scores[list_parent[list]], kmers);
+        });
+        scored.assign(plan.lists.size(), true);
+    }
     double parent_score = 0.0;
     for (size_t rank = 0; rank < this->get_num_sequences(); rank++) {
         std::uint32_t list = plan.list_of[rank];
         if (list == ScoringPlan::PARENT) {
-            parent_score = this->parent_score(this->parent(rank) * this->num_kmers, kmers);
+            parent_score = (parent_scores.empty() ? this->parent_score(this->parent(rank) * this->num_kmers, kmers) : parent_scores[this->parent(rank)]);
             sequence_score(rank, parent_score);
             continue;
         }
         if (!scored[list]) {
-            // The same additions as in `add_child_differences()`: -2 if the kmer is
-            // present in the parent and +2 if it is absent.
-            double score = parent_score;
-            auto [first, last] = plan.lists[list];
-            for (size_t i = first; i < last; i++) {
-                std::int32_t difference = plan.differences[i];
-                if (difference < 0) {
-                    score += -2.0 * kmers[-1 - difference].second;
-                } else {
-                    score += 2.0 * kmers[difference].second;
-                }
-            }
-            list_scores[list] = score;
+            list_scores[list] = score_list(plan, list, parent_score, kmers);
             scored[list] = true;
         }
         sequence_score(rank, list_scores[list]);
@@ -433,11 +505,16 @@ void KmerPresenceMatrix::score_sequences(
 double KmerPresenceMatrix::parent_score(
     size_t parent_start, const std::vector<std::pair<KmerPresenceMatrix::kmer_classification, double>>& kmers
 ) const {
+    // +1 x the kmer score if the kmer is present and -1 x it if it is absent, added in
+    // kmer order. The bits are read a word at a time.
     double score = 0.0;
-    for (size_t kmer_id = 0; kmer_id < this->num_kmers; kmer_id++) {
-        // +1 if the kmer is present and -1 if it is absent.
-        double multiplier = -1.0 + 2.0 * this->parents[parent_start + kmer_id];
-        score += multiplier * kmers[kmer_id].second;
+    for (size_t kmer_id = 0; kmer_id < this->num_kmers; kmer_id += 64) {
+        size_t width = std::min(size_t(64), this->num_kmers - kmer_id);
+        std::uint64_t word = this->parents.get_int(parent_start + kmer_id, static_cast<std::uint8_t>(width));
+        for (size_t i = 0; i < width; i++) {
+            double value = kmers[kmer_id + i].second;
+            score += ((word >> i) & 1 ? value : -value);
+        }
     }
     return score;
 }
@@ -605,6 +682,106 @@ hash_map<Haplotypes::Subchain::kmer_type, size_t> Haplotypes::kmer_counts(const 
         std::cerr << "Read " << kmer_count << " kmers in " << seconds << " seconds" << std::endl;
     }
 
+    if (verbosity >= verbosity_basic) {
+        double seconds = gbwt::readTimer() - start;
+        std::cerr << "Read the kmer counts in " << seconds << " seconds" << std::endl;
+    }
+    return result;
+}
+
+hash_map<Haplotypes::Subchain::kmer_type, size_t> Haplotypes::kmer_counts(
+    const std::string& kff_file, Verbosity verbosity, const Haplotypes& extra, std::map<size_t, size_t>& histogram
+) const {
+    double start = gbwt::readTimer();
+    if (verbosity >= verbosity_basic) {
+        std::cerr << "Reading kmer counts" << std::endl;
+    }
+    ParallelKFFReader reader(kff_file);
+
+    // The high bits of a value tell which objects have the kmer, and the low bits are
+    // the count, which cannot reach the flags with any real KFF file. While the counts
+    // are added, other threads read the flags of the same values, so the values are
+    // read and updated atomically.
+    constexpr size_t IN_THIS = size_t(1) << 62, IN_EXTRA = size_t(1) << 61, FLAGS = IN_THIS | IN_EXTRA;
+    double checkpoint = gbwt::readTimer();
+    hash_map<Subchain::kmer_type, size_t> result;
+    result.reserve(this->header.total_kmers + extra.header.total_kmers);
+    for (const Haplotypes* haplotypes : { this, &extra }) {
+        size_t flag = (haplotypes == this ? IN_THIS : IN_EXTRA);
+        for (const TopLevelChain& chain : haplotypes->chains) {
+            for (const Subchain& subchain : chain.subchains) {
+                for (size_t kmer_id = 0; kmer_id < subchain.kmers.size(); kmer_id++) {
+                    result[subchain.kmers[kmer_id]] |= flag;
+                }
+            }
+        }
+    }
+    if (verbosity >= verbosity_detailed) {
+        double seconds = gbwt::readTimer() - checkpoint;
+        std::cerr << "Initialized the hash map with " << result.size() << " kmers in " << seconds << " seconds" << std::endl;
+    }
+
+    // A kmer is counted for the first of itself and its reverse complement that this
+    // object has, and for the first of them that `extra` has, if this object does not
+    // have that one.
+    checkpoint = gbwt::readTimer();
+    size_t kmer_count = 0;
+    std::exception_ptr error;
+    #pragma omp parallel
+    {
+        #pragma omp task
+        try {
+            while (true) {
+                std::vector<std::pair<ParallelKFFReader::kmer_type, size_t>> block = reader.read(KFF_BLOCK_SIZE);
+                if (block.empty()) {
+                    break;
+                }
+                std::vector<std::pair<hash_map<Subchain::kmer_type, size_t>::iterator, size_t>> buffer;
+                for (auto kmer : block) {
+                    auto forward = result.find(kmer.first);
+                    auto reverse = result.find(minimizer_reverse_complement(kmer.first, this->k()));
+                    auto has = [&](hash_map<Subchain::kmer_type, size_t>::iterator iter, size_t flag) {
+                        return (iter != result.end() && (__atomic_load_n(&iter->second, __ATOMIC_RELAXED) & flag));
+                    };
+                    auto in_this = (has(forward, IN_THIS) ? forward : (has(reverse, IN_THIS) ? reverse : result.end()));
+                    if (in_this != result.end()) {
+                        buffer.push_back({ in_this, kmer.second });
+                    }
+                    auto in_extra = (has(forward, IN_EXTRA) ? forward : (has(reverse, IN_EXTRA) ? reverse : result.end()));
+                    if (in_extra != result.end() && !has(in_extra, IN_THIS)) {
+                        buffer.push_back({ in_extra, kmer.second });
+                    }
+                }
+                #pragma omp critical
+                {
+                    for (auto to_update : buffer) {
+                        __atomic_fetch_add(&to_update.first->second, to_update.second, __ATOMIC_RELAXED);
+                    }
+                    kmer_count += block.size();
+                }
+            }
+        } catch (...) {
+            #pragma omp critical (kmer_count_error)
+            if (!error) {
+                error = std::current_exception();
+            }
+        }
+    }
+    if (error) {
+        std::rethrow_exception(error);
+    }
+    histogram.clear();
+    for (auto iter = result.begin(); iter != result.end(); ++iter) {
+        size_t count = iter->second & ~FLAGS;
+        if ((iter->second & IN_THIS) && count > 1) {
+            histogram[count]++;
+        }
+        iter->second = count;
+    }
+    if (verbosity >= verbosity_detailed) {
+        double seconds = gbwt::readTimer() - checkpoint;
+        std::cerr << "Read " << kmer_count << " kmers in " << seconds << " seconds" << std::endl;
+    }
     if (verbosity >= verbosity_basic) {
         double seconds = gbwt::readTimer() - start;
         std::cerr << "Read the kmer counts in " << seconds << " seconds" << std::endl;
