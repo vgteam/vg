@@ -208,9 +208,12 @@ int main_pack(int argc, char** argv) {
     Packer packer(graph, true, true, record_edits, true, bin_size, bin_count, data_width);
     
     // todo one packer per thread and merge
-    if (packs_in.size() == 1) {
+    if (packs_in.size() == 1 && gam_in.empty() && gaf_in.empty()) {
+        // Nothing to add, so we can use the compact pack as it is.
         packer.load_from_file(packs_in.front());
-    } else if (packs_in.size() > 1) {
+    } else if (!packs_in.empty()) {
+        // A loaded pack is compact and can't count more reads, so sum the
+        // packs into our dynamic counters.
         packer.merge_from_files(packs_in);
     }
 

@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 22
+plan tests 28
 
 vg construct -m 1000 -r tiny/tiny.fa >flat.vg
 vg view flat.vg| sed 's/CAAATAAGGCTTGGAAATTTTCTGGAGTTCTATTATATTCCAACTCTCTG/CAAATAAGGCTTGGAAATTTTCTGGAGATCTATTATACTCCAACTCTCTG/' | vg view -Fv - >2snp.vg
@@ -154,3 +154,54 @@ diff span2.tsv span2.s9.tsv
 is "$?" 0 "pack -s 9 sets fist and last 9bp of coverage to 0 like expected"
 
 rm -f flat.vg flat.gcsa span2.gam span2.pack span2.s10.pack span2.tsv span2.s10.tsv span2.s9.tsv
+
+# Adding alignments to an existing pack must give the same result as packing
+# all of them at once. The graph has more than 16384 edges, so that pack uses
+# several coverage bins with one thread.
+vg construct -r 1mb1kgp/z.fa -m 32 > z.vg
+vg index -x z.xg z.vg
+vg sim -s 1 -n 2000 -l 150 -x z.xg -a > z1.gam
+vg sim -s 2 -n 3000 -l 150 -x z.xg -a > z2.gam
+# Simulated reads have no mapping quality, so set one.
+vg convert z.xg -G z1.gam | awk 'BEGIN {FS=OFS="\t"} {$12=60; print}' > z1.gaf
+vg convert z.xg -G z2.gam | awk 'BEGIN {FS=OFS="\t"} {$12=60; print}' > z2.gaf
+vg convert z.xg -F z2.gaf > z2.gam
+cat z1.gaf z2.gaf > z12.gaf
+pack_tables() { vg pack -x z.xg -i "$1" -d; vg pack -x z.xg -i "$1" -D; vg pack -x z.xg -i "$1" -u; }
+
+vg pack -t 1 -x z.xg -a z1.gaf -o z1.pack
+vg pack -t 1 -x z.xg -a z2.gaf -o z2.pack
+vg pack -t 1 -x z.xg -a z12.gaf -o z12.pack
+pack_tables z12.pack > z12.tsv
+is "$(vg pack -x z.xg -i z12.pack -u | awk 'NR > 1 && $3 == 60' | wc -l | awk '{print ($1 > 1000)}')" "1" "test reads give nodes a mapping quality"
+
+vg pack -t 1 -x z.xg -i z1.pack -a z2.gaf -o z.added.pack
+pack_tables z.added.pack > z.added.tsv
+cmp z12.tsv z.added.tsv
+is "$?" 0 "GAF alignments are added to an existing pack"
+
+vg pack -t 1 -x z.xg -i z1.pack -g z2.gam -o z.added.pack
+pack_tables z.added.pack > z.added.tsv
+cmp z12.tsv z.added.tsv
+is "$?" 0 "GAM alignments are added to an existing pack"
+
+vg pack -t 1 -x z.xg -i z1.pack -i z2.pack -o z.merged.pack
+pack_tables z.merged.pack > z.merged.tsv
+cmp z12.tsv z.merged.tsv
+is "$?" 0 "packs are merged on a graph that needs several coverage bins"
+
+# The same with edits, where the bin size comes from the existing pack
+vg construct -r small/x.fa -v small/x.vcf.gz > x.vg
+vg sim -s 1 -n 200 -l 100 -e 0.02 -x x.vg -a > x1.gam
+vg sim -s 2 -n 300 -l 100 -e 0.02 -x x.vg -a > x2.gam
+cat x1.gam x2.gam > x12.gam
+# One thread, because packing edits into several bins in parallel can crash
+vg pack -t 1 -x x.vg -g x1.gam -e -b 100 -o x1.pack
+vg pack -t 1 -x x.vg -g x12.gam -e -b 100 -d | cut -f 1-5 | cut -d " " -f 1 > x12.tsv
+is "$(awk 'NR > 1 {sum += $5} END {print (sum > 0)}' x12.tsv)" "1" "test reads have edits"
+vg pack -t 1 -x x.vg -i x1.pack -g x2.gam -e -d | cut -f 1-5 | cut -d " " -f 1 > x.added.tsv
+cmp x12.tsv x.added.tsv
+is "$?" 0 "edits are added to an existing pack that has bins"
+
+rm -f z.vg z.xg z1.gam z2.gam z1.gaf z2.gaf z12.gaf z1.pack z2.pack z12.pack z.added.pack z.merged.pack z12.tsv z.added.tsv z.merged.tsv
+rm -f x.vg x1.gam x2.gam x12.gam x1.pack x12.tsv x.added.tsv
