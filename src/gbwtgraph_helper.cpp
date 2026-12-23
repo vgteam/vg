@@ -2,6 +2,7 @@
 #include "gbwt_helper.hpp"
 #include "gbzgraph.hpp"
 #include "gref.hpp"
+#include "../artifacts/sharded_frequent_kmers.hpp"
 
 #include <gbwtgraph/index.h>
 
@@ -476,9 +477,15 @@ std::vector<key_type> find_frequent_kmers(const gbwtgraph::GBZ& gbz, const Minim
     } else {
         hash_table_size = size_t(1) << params.hash_table_width;
     }
-    frequent_kmers = gbwtgraph::frequent_kmers<gbwtgraph::Key64>(
-        gbz.graph, params.k, params.threshold, params.space_efficient_counting, hash_table_size
-    );
+    // The space-efficient count is our own, in which the threads rarely wait for each other.
+    // Both algorithms return the same kmers.
+    if (params.space_efficient_counting) {
+        frequent_kmers = sharded_frequent_kmers(gbz.graph, params.k, params.threshold, hash_table_size, params.progress);
+    } else {
+        frequent_kmers = gbwtgraph::frequent_kmers<gbwtgraph::Key64>(
+            gbz.graph, params.k, params.threshold, false, hash_table_size
+        );
+    }
     if (params.progress) {
         double seconds = gbwt::readTimer() - start;
         std::cerr << "Found " << frequent_kmers.size() << " kmers with more than " << params.threshold << " hits in " << seconds << " seconds" << std::endl;

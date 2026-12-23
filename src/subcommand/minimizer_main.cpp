@@ -154,8 +154,8 @@ void help_minimizer(char** argv) {
                                            << "[" << MinimizerIndexParameters::DEFAULT_THRESHOLD << "]" << std::endl;
     std::cerr << "      --iterations N         downweight frequent kmers by N iterations "
                                            << "[" << MinimizerIndexParameters::DEFAULT_ITERATIONS << "]" << std::endl;
-    std::cerr << "      --fast-counting        use the fast kmer counting algorithm (default)" << std::endl;
-    std::cerr << "      --save-memory          use the space-efficient kmer counting algorithm" << std::endl;
+    std::cerr << "      --fast-counting        count kmers in one pass, four hash tables (default)" << std::endl;
+    std::cerr << "      --save-memory          count kmers in four passes, one hash table" << std::endl;
     std::cerr << "      --hash-table N         use 2^N-cell hash tables for kmer counting" << std::endl;
     std::cerr << "                             (default: guess)" << std::endl;
     std::cerr << std::endl;
