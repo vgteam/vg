@@ -177,16 +177,27 @@ void Packer::merge_from_files(const vector<string>& file_names) {
     // load into our dynamic structures, then compact
     bool first = true;
     for (auto& file_name : file_names) {
-        Packer c;
+        // Reading total node qualities from a compact pack needs the graph.
+        Packer c(graph);
         ifstream f(file_name);
         c.load(f);
         // take bin size and counts from the first, assume they are all the same
         if (first) {
-            bin_size = c.get_bin_size();
-            n_bins = c.get_n_bins();
+            // If we record edits and the first pack has none, keep our own bins.
+            if (!record_edits || c.get_n_bins() > 0) {
+                if (record_edits && n_bins != c.get_n_bins()) {
+                    // We already opened files for a different number of bins.
+                    close_edit_tmpfiles();
+                    remove_edit_tmpfiles();
+                    delete [] tmpfstream_locks;
+                    tmpfstream_locks = new std::mutex[c.get_n_bins()];
+                }
+                bin_size = c.get_bin_size();
+                n_bins = c.get_n_bins();
+            }
             ensure_edit_tmpfiles_open();
             first = false;
-        } else {
+        } else if (!record_edits || c.get_n_bins() > 0) {
             assert(bin_size == c.get_bin_size());
             assert(n_bins == c.get_n_bins());
         }
@@ -283,10 +294,11 @@ void Packer::collect_coverage(const vector<Packer*>& packers) {
     }
     if (record_qualities) {
 #pragma omp parallel for
-        for (size_t i = 1; i < node_quality_dynamic.size(); ++i) {
+        for (size_t i = 0; i < node_quality_dynamic.size(); ++i) {
             size_t qual_base_offset = i * node_qual_bin_size;
             size_t qual_bin_size = node_quality_bin_size(i);
-            for (size_t j = 0; j < qual_bin_size; ++j) {
+            // Node ranks are 1-based, so there is no node at 0.
+            for (size_t j = (i == 0 ? 1 : 0); j < qual_bin_size; ++j) {
                 size_t inc_qual_cov = 0;
                 for (size_t k = 0; k < packers.size(); ++k) {
                     inc_qual_cov += packers[k]->total_node_quality(j + qual_base_offset);
