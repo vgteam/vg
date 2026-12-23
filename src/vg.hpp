@@ -529,16 +529,9 @@ public:
     void build_indexes(void);
     void build_node_indexes(void);
     void build_edge_indexes(void);
-    void build_indexes_no_init_size(void);
-    void build_node_indexes_no_init_size(void);
-    void build_edge_indexes_no_init_size(void);
     void clear_node_indexes(void);
-    void clear_node_indexes_no_resize(void);
     void clear_edge_indexes(void);
-    void clear_edge_indexes_no_resize(void);
     void clear_indexes(void);
-    void clear_indexes_no_resize(void);
-    void resize_indexes(void);
     void rebuild_indexes(void);
     void rebuild_edge_indexes(void);
 
