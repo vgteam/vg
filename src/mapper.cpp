@@ -3330,34 +3330,45 @@ pair<vector<Alignment>, vector<Alignment>> Mapper::align_paired_multi(
     vector<pair<Alignment, Alignment> > pe_alns;
     vector<pair<vector<MaximalExactMatch>*, vector<MaximalExactMatch>*> > pe_cluster_ptrs;
     double mix_threshold = max_possible_score * 0.1;
-    int x = 0;
-    for (auto& p1 : aln_ptrs) {
-        //if (++x > total_multimaps) break;
-        auto& aln1a = p1->first;
-        auto& aln2a = p1->second;
-        auto cluster_ptrA = cluster_ptrs[aln_index[p1]];
-        int y = 0;
-        for (auto& p2 : aln_ptrs) {
-            //if (++y > total_multimaps) break;
-            if (p1 == p2) continue;
-            auto& aln1b = p2->first;
-            auto& aln2b = p2->second;
-            auto cluster_ptrB = cluster_ptrs[aln_index[p2]];
-            bool consistent1a2b = aln1a.score() > mix_threshold && aln2b.score() > mix_threshold && pair_consistent(aln1a, aln2b, 1e-6);
-            bool consistent1b2a = aln1b.score() > mix_threshold && aln2a.score() > mix_threshold && pair_consistent(aln1b, aln2a, 1e-6);
-            if (consistent1a2b) {
-                pe_alns.emplace_back();
-                auto& p = pe_alns.back();
-                p.first = aln1a;
-                p.second = aln2b;
-                pe_cluster_ptrs.push_back(make_pair(cluster_ptrA.first, cluster_ptrB.second));
+    // aln_ptrs is only deduplicated by pair, so the same alignment of one mate often repeats
+    // across entries; deduplicate per mate (matching signature()) to avoid redundant pair checks.
+    auto distinct_alignments = [&](bool second_mate) {
+        map<pair<pos_t, pos_t>, pair<Alignment, Alignment>*> kept;
+        for (auto& p : aln_ptrs) {
+            const Alignment& aln = second_mate ? p->second : p->first;
+            if (aln.score() <= mix_threshold || aln.path().mapping_size() == 0) {
+                continue;
             }
-            if (consistent1b2a) {
-                pe_alns.emplace_back();
-                auto& p = pe_alns.back();
-                p.first = aln1b;
-                p.second = aln2a;
-                pe_cluster_ptrs.push_back(make_pair(cluster_ptrB.first, cluster_ptrA.second));
+            const Path& path = aln.path();
+            pos_t start = make_pos_t(path.mapping(0).position());
+            const Mapping& last = path.mapping(path.mapping_size() - 1);
+            pos_t end = make_pos_t(last.position());
+            get_offset(end) += mapping_from_length(last);
+            auto res = kept.emplace(make_pair(start, end), p);
+            if (!res.second &&
+                aln.score() > (second_mate ? res.first->second->second : res.first->second->first).score()) {
+                res.first->second = p;
+            }
+        }
+        vector<pair<Alignment, Alignment>*> distinct;
+        distinct.reserve(kept.size());
+        for (auto& entry : kept) {
+            distinct.push_back(entry.second);
+        }
+        return distinct;
+    };
+    auto distinct1 = distinct_alignments(false);
+    auto distinct2 = distinct_alignments(true);
+    for (auto p1 : distinct1) {
+        for (auto p2 : distinct2) {
+            if (p1 == p2) {
+                // already a candidate pair
+                continue;
+            }
+            if (pair_consistent(p1->first, p2->second, 1e-6)) {
+                pe_alns.emplace_back(p1->first, p2->second);
+                pe_cluster_ptrs.push_back(make_pair(cluster_ptrs[aln_index[p1]].first,
+                                                    cluster_ptrs[aln_index[p2]].second));
             }
         }
     }
