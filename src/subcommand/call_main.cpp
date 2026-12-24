@@ -666,9 +666,8 @@ void help_call(char** argv) {
          << "      --gaf-base-query-log=FILE" << endl
          << "                            write a TSV of the queries sent to gaf-base, with" << endl
          << "                            the size and time of each answer, to FILE" << endl
-         << "  nested snarls:" << endl
-         << "      --atomize-blocks      the same as --nested" << endl
-         << "      --no-atomize-blocks   the same as --no-nested" << endl
+         << "  nested snarls: --atomize-blocks is an alias of --nested, and" << endl
+         << "  the option --no-atomize-blocks an alias of --no-nested" << endl
          << "  allele assembly:" << endl
          << "      --assemble-per-strand" << endl
          << "                            assemble each called haplotype's reads apart, the" << endl
