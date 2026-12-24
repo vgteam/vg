@@ -758,6 +758,8 @@ these cases:
 - When the reference paths include a [gRef fragment](#graph). A chain on a gRef fragment then gets
   records, with the fragment as their contig; with flat records, through a
   [parent](#records-on-gref-fragments).
+- With `--off-ref-nesting`, which turns their genotyping on by itself. A chain that is not on a
+  gRef fragment among the reference paths still gets no records.
 
 ### Choosing among alleles that differ inside child chains
 
@@ -1678,7 +1680,7 @@ also turns off a setting that a preset turned on.
 The table includes general `vg call` options: `--pack`, `--gbwt`, `--gbz`, `--max-snarl-edges`,
 the Ploidy row, `--cluster` and `--cluster-min-len`. Its other options are rejected on the
 pack-based path, that is without reads or `--read-likelihood`. The options
-that modify `--anchors-out` (`--no-off-ref-nesting` among them), `--mosaic-out`, `--graph-out` or
+that modify `--gaf-base` (`--gaf-base-binary` excepted), `--anchors-out` (`--no-off-ref-nesting` among them), `--mosaic-out`, `--graph-out` or
 `--gaf-out`, and `--regenotype` are also rejected when those are not in use. Other general options used on this page, such as
 `--genotype-snarls`, `--sample`, `--snarls`, `--ref-path`, `--path-prefix`, `--ref-sample`,
 `--all-snarls`, `--translation` and `--gbz-translation`, are described by `vg call --help`.
@@ -1687,7 +1689,7 @@ The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `-
 
 | Part | Options |
 |---|---|
-| [Reads](read-likelihood-direct-genotyping.md#read-input) | `--gam`, `--gaf-reads`, `--gam-index`, `--gaf-index`, `--gaf-base`, `--gaf-base-binary`, `--read-window`, `--read-min-mapq` |
+| [Reads](read-likelihood-direct-genotyping.md#read-input) | `--gam`, `--gaf-reads`, `--gam-index`, `--gaf-index`, `--gaf-base`, `--gaf-base-binary`, `--gaf-base-args`, `--gaf-base-locking`, `--gaf-base-progress-dir`, `--gaf-base-query-log`, `--read-window`, `--read-min-mapq` |
 | [Sites](#read-likelihood-genotyping-vg-call---read-likelihood) | `--dist-name` |
 | [Candidate alleles](#candidate-alleles) | `--enumerate-support`, `--pack`, `--gbwt`, `--gbz`, `--max-snarl-edges` |
 | [Relative likelihood](read-likelihood-direct-genotyping.md#relative-likelihood) | `--gap-open`, `--gap-extend`, `--insertion-nats`, `--optimal-pairing` |
@@ -1698,7 +1700,7 @@ The read-likelihood path cannot be combined with `--bottom-up`, `--top-down`, `-
 | [Alleles assembled from the reads](#alleles-assembled-from-the-reads---assemble-alleles) | `--assemble-alleles` |
 | [Marked stretches](#marked-stretches---marks-out) | `--marks-out` |
 | [Linkage](read-likelihood-linkage-model.md) | `--linkage-weight`, `--linkage-scale`, `--linkage-prior`, `--linkage-mutation`, `--linkage-haps`, `--hp-prior`, `--hp-prior-run`, `--sv-prior` |
-| [Nested sites](#nested-sites) | `--nested`, `--no-nested`, `--group-candidates`, `--no-group-candidates`, `--atomize-blocks`, `--no-atomize-blocks`, `--no-off-ref-nesting` |
+| [Nested sites](#nested-sites) | `--nested`, `--no-nested`, `--group-candidates`, `--no-group-candidates`, `--atomize-blocks`, `--no-atomize-blocks`, `--off-ref-nesting`, `--no-off-ref-nesting` |
 | [Ploidy](#ploidy) | `--ploidy`, `--ploidy-regex`, `--ploidy-bed`, `--ploidy-preset` |
 | [Phasing](#phasing) | `--phased`, `--no-phased`, `--read-phasing`, `--no-read-phasing`, `--phase-min-q`, `--phase-coherence`, `--phase-coh-rounds`, `--phase-break`, `--phase-relink`, `--phase-hang`, `--phase-prior`, `--phase-cap` |
 | [Re-genotyping](#re-genotyping-from-the-phase) | `--regenotype`, `--no-regenotype`, `--regeno-temper`, `--regeno-ceiling`, `--regeno-passes`, `--no-regeno-haploid` |

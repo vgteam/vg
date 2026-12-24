@@ -884,14 +884,19 @@ public:
     /// can be reference-based. window_size is in node IDs, and cache_entries is how many windows
     /// the cache shared by all threads holds. binary is the gaf-base executable, as a path or a
     /// name to look up on PATH. batch_arguments go on each process's command line, such as the
-    /// sizes of its caches.
+    /// sizes of its caches. locking gives gaf-base the plain database path, so that SQLite locks the
+    /// file. progress_dir is the directory each process's stderr is kept in, and query_log_path the
+    /// file the queries are logged to; either is empty for none.
     GafBaseSiteReadSource(const HandleGraph& graph,
                           const string& gaf_base_filename,
                           const SiteReadFilter& filter = SiteReadFilter(),
                           size_t window_size = 16384,
                           size_t cache_entries = 2,
                           const string& binary = "gaf-base",
-                          const vector<string>& batch_arguments = {});
+                          const vector<string>& batch_arguments = {},
+                          bool locking = false,
+                          const string& progress_dir = "",
+                          const string& query_log_path = "");
 
     /// Stop the processes that are still running.
     ~GafBaseSiteReadSource() override;
@@ -976,7 +981,7 @@ private:
         int answer_fd = -1;
         /// The file the process's stderr goes to.
         string err_path;
-        /// Whether `err_path` is kept when the process stops (see VG_GAFBASE_PROGRESS_DIR).
+        /// Whether `err_path` is kept when the process stops (see `progress_dir`).
         bool keep_err = false;
         /// Answer bytes read and not yet handed out, in `buffer[begin, end)`.
         vector<char> buffer;
@@ -1026,8 +1031,8 @@ private:
     string binary;
     /// Extra arguments for every process.
     vector<string> batch_arguments;
-    /// Where each process's stderr is kept, with `-p` progress lines, when VG_GAFBASE_PROGRESS_DIR
-    /// names a directory; otherwise empty, and stderr goes to a temporary file.
+    /// The directory each process's stderr is kept in, with its progress lines
+    /// (--gaf-base-progress-dir), or empty, when stderr goes to a temporary file.
     string progress_dir;
 
     /// Whether the database is handed to gaf-base as a SQLite immutable URI.
@@ -1037,8 +1042,7 @@ private:
     /// all of those lock and unlock calls land on the same file, and the kernel's bookkeeping for
     /// them took most of every query's time in the per-query gbz-base processes this source
     /// replaced. vg only reads the database, so by default it hands it over as an immutable URI,
-    /// which takes no locks. Setting VG_GAFBASE_LOCKING=1 in the environment passes the plain path
-    /// instead.
+    /// which takes no locks. --gaf-base-locking passes the plain path instead.
     bool immutable = true;
     /// The database argument gaf-base is given: the plain path, or `file:<path>?immutable=1`.
     string database_argument;
@@ -1065,7 +1069,7 @@ private:
     mutable atomic<size_t> skipped{0};
     mutable atomic<size_t> duplicates_dropped{0};
 
-    /// The query log, when VG_GAFBASE_QUERY_LOG names a file, or null.
+    /// The query log, when --gaf-base-query-log names a file, or null.
     ///
     /// It has one line per query. The columns are named in its header line.
     FILE* query_log = nullptr;
@@ -1223,6 +1227,16 @@ struct ReadInputOptions {
     string gaf_base;
     /// The gaf-base program, which answers GAF-Base queries (--gaf-base-binary).
     string gaf_base_binary = "gaf-base";
+    /// Extra arguments for each gaf-base process, such as the sizes of its caches, separated by
+    /// spaces (--gaf-base-args).
+    string gaf_base_args;
+    /// Whether gaf-base opens the database with SQLite's file locking (--gaf-base-locking).
+    bool gaf_base_locking = false;
+    /// The directory to keep each gaf-base process's stderr in, or empty
+    /// (--gaf-base-progress-dir).
+    string gaf_base_progress_dir;
+    /// The file to log the gaf-base queries to, or empty (--gaf-base-query-log).
+    string gaf_base_query_log;
     /// The width, in node IDs, of the windows that reads are fetched by (--read-window), or 0 for
     /// the default of the read source.
     size_t window_size = 0;

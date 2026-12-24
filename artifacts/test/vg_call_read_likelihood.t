@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 342
+plan tests 351
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -848,6 +848,38 @@ is "$?" "0" "GAF-Base calls do not depend on the thread count"
 vg call x.vg -k x.pack --read-likelihood --gaf-base sim.gaf --gaf-base-binary ./fake_gaf_base --read-window 32 -t 1 2>/dev/null > rl_fakebase_w32.vcf
 diff <(grep -v "^#" rl_fakebase.vcf) <(grep -v "^#" rl_fakebase_w32.vcf) >/dev/null
 is "$?" "0" "GAF-Base calls do not depend on the read window size"
+
+# The options of the GAF-Base read source need --gaf-base.
+vg call x.vg -k x.pack --read-likelihood --gam sim.sorted.gam --gaf-base-args "--record-cache 2M" --gaf-base-locking \
+    --gaf-base-progress-dir . --gaf-base-query-log gb_log.tsv -t 1 >/dev/null 2>gb_opts.txt
+is "$(grep -o -- '--gaf-base-args,.*source' gb_opts.txt)" \
+   "--gaf-base-args, --gaf-base-locking, --gaf-base-progress-dir, --gaf-base-query-log only apply to the GAF-Base read source" \
+   "the options of the GAF-Base read source without --gaf-base are refused"
+
+# With it, they give each process its arguments, keep its stderr and log its queries, and leave the
+# calls alone. This stand-in says on stderr what it was run with.
+{ printf '#!/bin/sh\necho "$@" >&2\n'; printf 'exec ./fake_gaf_base "$@"\n'; } > echo_gaf_base
+chmod +x echo_gaf_base
+mkdir gb_progress
+vg call x.vg -k x.pack --read-likelihood --gaf-base sim.gaf --gaf-base-binary ./echo_gaf_base \
+    --gaf-base-args "--record-cache 2M" --gaf-base-progress-dir gb_progress --gaf-base-query-log gb_log.tsv \
+    -t 1 2>/dev/null > rl_fakebase_opts.vcf
+diff <(grep -v "^#" rl_fakebase.vcf) <(grep -v "^#" rl_fakebase_opts.vcf) >/dev/null
+is "$?" "0" "the options of the GAF-Base read source do not change the calls"
+is "$(cat gb_progress/gaf-base.0.log)" "batch --ids --progress --record-cache 2M sim.gaf" \
+   "--gaf-base-args reaches gaf-base, and --gaf-base-progress-dir keeps its stderr"
+is "$(awk -F'\t' 'NF != 8 {bad++} END {print (NR > 1 && !bad)}' gb_log.tsv)" "1" "--gaf-base-query-log logs the queries"
+
+# A SQLite database is given as an immutable URI, and under --gaf-base-locking as its plain path.
+printf 'SQLite format 3\0' > gb_sqlite.db
+printf '#!/bin/sh\necho "given $3" >&2\nexit 2\n' > arg_gaf_base
+chmod +x arg_gaf_base
+vg call x.vg -k x.pack --read-likelihood --gaf-base gb_sqlite.db --gaf-base-binary ./arg_gaf_base -t 1 >/dev/null 2>gb_uri.txt
+is "$(grep -c 'given file:/.*/gb_sqlite.db?immutable=1' gb_uri.txt)" "1" "gaf-base is given a SQLite database as an immutable URI"
+vg call x.vg -k x.pack --read-likelihood --gaf-base gb_sqlite.db --gaf-base-binary ./arg_gaf_base \
+    --gaf-base-locking -t 1 >/dev/null 2>gb_plain.txt
+is "$(grep -c 'given gb_sqlite.db' gb_plain.txt)" "1" "--gaf-base-locking gives gaf-base the plain path"
+rm -rf gb_progress gb_opts.txt gb_log.tsv echo_gaf_base arg_gaf_base rl_fakebase_opts.vcf gb_sqlite.db gb_uri.txt gb_plain.txt
 
 # A gaf-base that fails is reported with what it said, and not as a vg crash.
 printf '#!/bin/sh\necho "no such database here" >&2\nexit 2\n' > dead_gaf_base
@@ -1985,7 +2017,16 @@ vg sim -x rlg_sim.gbz -n 300 -l 30 -a -s 13 --path "T#1#chr1#0" >> rlg.gam 2>/de
 # real data, where mapping qualities vary.
 vg call rlg.gref.gbz --read-likelihood --mismap-max 0.7 --gam rlg.gam -t 1 -s samp --phased \
     -p x#0#chr1 > rlg_base.vcf 2>/dev/null
-# No env var: selecting a gref reference is itself the signal to descend into off-reference chains.
+# --off-ref-nesting descends into the chain inside the insertion without a gref reference. The chain
+# still has no contig to be reported on.
+vg call rlg.gref.gbz --read-likelihood --mismap-max 0.7 --gam rlg.gam -t 1 -s samp --phased \
+    -p x#0#chr1 --off-ref-nesting --progress > rlg_off.vcf 2> rlg_off.err
+is "$(grep -c '1 chains the reference does not cross were descended into' rlg_off.err)" "1" "--off-ref-nesting descends without a gref reference"
+is "$(grep -v '^#' rlg_off.vcf | cut -f1-5)" "$(grep -v '^#' rlg_base.vcf | cut -f1-5)" "and adds no record without a gref reference"
+vg call rlg.gref.gbz -k rlg.gam --off-ref-nesting -t 1 >/dev/null 2>rlg_norl.txt
+is "$(grep -c -- '--off-ref-nesting only applies to the read-likelihood genotyper' rlg_norl.txt)" "1" "--off-ref-nesting is refused on the pack-based path"
+rm -f rlg_off.vcf rlg_off.err rlg_norl.txt
+# Selecting a gref reference is itself the signal to descend into off-reference chains.
 vg call rlg.gref.gbz --read-likelihood --mismap-max 0.7 --gam rlg.gam -t 1 -s samp --phased \
     -P x#0#chr1 -P 'gref_x#0#chr1_' --linkage-scale 40 --progress \
     --mosaic-out rlg.mosaic.tsv > rlg_gref.vcf 2> rlg_gref.err
@@ -2002,7 +2043,7 @@ is "$(rlg_row rlg_gref.vcf chr1_1_alt | cut -f8 | grep -c 'CH=1')" "1" "INFO/CH 
 is "$(awk -F'\t' '!/^#/ && $1!="chr1" && $8 ~ /CH=0/' rlg_gref.vcf | wc -l | tr -d ' ')" "0" "no record on a gref fragment is marked as being on the linear reference"
 is "$(grep -o 'gref nesting levels:.*' rlg_gref.err)" "gref nesting levels: 1:1 2:1" "fragment levels are read off the graph, and the level-2 fragment inside the insertion is seen as such"
 is "$(rlg_row rlg_gref.vcf chr1_1_alt | cut -f3 | grep -c '^>1>6_')" "1" "and its ID names the enclosing top-level snarl, whose flat record it is"
-is "$(grep -c 'descending into chains the reference does not cross' rlg_gref.err)" "1" "selecting a gref reference self-enables the descent, with no env var"
+is "$(grep -c 'descending into chains the reference does not cross' rlg_gref.err)" "1" "selecting a gref reference self-enables the descent"
 is "$(rlg_row rlg_gref.vcf chr1 | cut -f8 | grep -c 'RT=chr1_1_alt:')" "1" "the top-level record on the base contig is the parent, routed through the fragment"
 is "$(grep -c '^##contig' rlg_gref.vcf)" "2" "only the fragment that carries a call is declared, not the whole cover"
 is "$(grep -c '^#reference' rlg.mosaic.tsv)" "1" "the mosaic header names the base reference once"

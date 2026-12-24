@@ -95,9 +95,8 @@ struct CallOptions {
     // Whether to genotype off-reference chains: nested chains that the reference paths do not
     // pass through. Their variants have no position on the reference, so they only get VCF records
     // when a gref fragment path (see gref.hpp) gives them a contig of their own. Selecting such a
-    // path as a reference turns this on, as does --anchors-out. VG_CALL_OFF_REF_NESTING turns it
-    // on without either, for testing.
-    bool off_ref_nesting = getenv("VG_CALL_OFF_REF_NESTING") != nullptr;
+    // path as a reference turns this on, as do --anchors-out and --off-ref-nesting.
+    bool off_ref_nesting = false;
     AnchorParams anchor_params;
     // The spacing of the fill anchors in bp, from --anchors-fill.
     int64_t anchors_fill = 1000;
@@ -380,6 +379,16 @@ void help_call(char** argv) {
          << "                            need them through gaf-base batch, which must be" << endl
          << "                            on the PATH" << endl
          << "      --gaf-base-binary P   gaf-base executable to run [gaf-base]" << endl
+         << "      --gaf-base-args ARGS  extra arguments for each gaf-base batch process," << endl
+         << "                            separated by spaces, given as one quoted argument" << endl
+         << "      --gaf-base-locking    let SQLite lock the --gaf-base database file while" << endl
+         << "                            reading it, instead of opening it as immutable" << endl
+         << "      --gaf-base-progress-dir=DIR" << endl
+         << "                            keep each gaf-base process's stderr, with its" << endl
+         << "                            progress lines, in DIR, which must exist" << endl
+         << "      --gaf-base-query-log=FILE" << endl
+         << "                            write a TSV of the queries sent to gaf-base, with" << endl
+         << "                            the size and time of each answer, to FILE" << endl
          << "      --read-window N       node-ID window for indexed read fetches" << endl
          << "                            [16384 for --gaf-base and --gaf-index, 256 for" << endl
          << "                            --gam-index]" << endl
@@ -614,6 +623,9 @@ void help_call(char** argv) {
          << "      --no-anchors-phase-hets" << endl
          << "                            place reads at a heterozygous site by allele" << endl
          << "                            match alone, not also by strand log-odds" << endl
+         << "      --off-ref-nesting     genotype nested chains that the reference paths do" << endl
+         << "                            not pass through [on with --anchors-out or a gref" << endl
+         << "                            fragment as a reference path]" << endl
          << "      --no-off-ref-nesting  do not genotype chains off the reference just to" << endl
          << "                            write their anchors" << endl
          << "  mosaic:" << endl
@@ -760,6 +772,10 @@ constexpr int OPT_GAM_INDEX = 1013;
 constexpr int OPT_READ_WINDOW = 1014;
 constexpr int OPT_GAF_BASE = 1015;
 constexpr int OPT_GAF_BASE_BINARY = 1017;
+constexpr int OPT_GAF_BASE_ARGS = 1162;
+constexpr int OPT_GAF_BASE_LOCKING = 1163;
+constexpr int OPT_GAF_BASE_PROGRESS_DIR = 1164;
+constexpr int OPT_GAF_BASE_QUERY_LOG = 1165;
 constexpr int OPT_GAF_INDEX = 1112;
 constexpr int OPT_MISMAP_MAX = 1019;
 constexpr int OPT_MISMAP_MIN = 1020;
@@ -809,6 +825,7 @@ constexpr int OPT_PLOIDY_BED = 1043;
 constexpr int OPT_PLOIDY_PRESET = 1120;
 constexpr int OPT_NESTED = 1044;
 constexpr int OPT_NO_NESTED = 1045;
+constexpr int OPT_OFF_REF_NESTING = 1166;
 constexpr int OPT_NO_OFF_REF_NESTING = 1101;
 constexpr int OPT_NO_PHASED = 1046;
 constexpr int OPT_LINKAGE_WEIGHT = 1028;
@@ -967,6 +984,7 @@ static map<string, OptionGroup> call_option_groups() {
             {"no-group-candidates", no_argument, nullptr, OPT_NO_GROUP_CANDIDATES},
             {"atomize-blocks", no_argument, nullptr, OPT_NESTED},
             {"no-atomize-blocks", no_argument, nullptr, OPT_NO_NESTED},
+            {"off-ref-nesting", no_argument, nullptr, OPT_OFF_REF_NESTING},
             {"phased", no_argument, nullptr, OPT_PHASED},
             {"mosaic-out", required_argument, nullptr, OPT_MOSAIC_OUT},
             {"graph-out", required_argument, nullptr, OPT_GRAPH_OUT},
@@ -981,6 +999,13 @@ static map<string, OptionGroup> call_option_groups() {
             {"gaf-base-binary", required_argument, nullptr, OPT_GAF_BASE_BINARY},
             {"read-window", required_argument, nullptr, OPT_READ_WINDOW},
             {"base-coverage", required_argument, nullptr, OPT_BASE_COVERAGE},
+        }}},
+        {"the GAF-Base read source", {"--gaf-base", "the read-likelihood genotyper",
+         [](const CallOptions& opts) { return !opts.reads.gaf_base.empty(); }, {
+            {"gaf-base-args", required_argument, nullptr, OPT_GAF_BASE_ARGS},
+            {"gaf-base-locking", no_argument, nullptr, OPT_GAF_BASE_LOCKING},
+            {"gaf-base-progress-dir", required_argument, nullptr, OPT_GAF_BASE_PROGRESS_DIR},
+            {"gaf-base-query-log", required_argument, nullptr, OPT_GAF_BASE_QUERY_LOG},
         }}},
         {"off-panel variant calling", {"--off-panel", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.off_panel; }, {
@@ -1496,6 +1521,9 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
     case OPT_NESTED:
         opts.nested_calling = true;
         break;
+    case OPT_OFF_REF_NESTING:
+        opts.off_ref_nesting = true;
+        break;
     case OPT_NO_OFF_REF_NESTING:
         opts.off_ref_nesting = false;
         break;
@@ -1583,6 +1611,18 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_GAF_BASE_BINARY:
         opts.reads.gaf_base_binary = optarg;
+        break;
+    case OPT_GAF_BASE_ARGS:
+        opts.reads.gaf_base_args = optarg;
+        break;
+    case OPT_GAF_BASE_LOCKING:
+        opts.reads.gaf_base_locking = true;
+        break;
+    case OPT_GAF_BASE_PROGRESS_DIR:
+        opts.reads.gaf_base_progress_dir = require_exists(logger, optarg);
+        break;
+    case OPT_GAF_BASE_QUERY_LOG:
+        opts.reads.gaf_base_query_log = optarg;
         break;
     case OPT_READ_WINDOW:
         opts.reads.window_size = parse<size_t>(optarg);

@@ -470,8 +470,22 @@ are discarded as they are read in. The reads come from one of four sources:
   by `gaf-base construct` from a GAF file sorted by `vg gamsort -G`. Each thread that fetches reads
   starts one `gaf-base batch` process, which keeps the database open, and asks it for one range of
   node IDs at a time. `--gaf-base-binary` gives the path to `gaf-base`; vg needs its `batch --ids`,
-  added to gbz-base after v0.6.2. Extra arguments for the processes, such as `--record-cache 2M`,
-  can be given in the environment variable `VG_GAFBASE_BATCH_ARGS`.
+  added to gbz-base after v0.6.2.
+
+These options modify `--gaf-base` and are rejected without it:
+
+- `--gaf-base-args ARGS` adds arguments to the command line of each `gaf-base batch` process. They
+  are given as one string and separated by spaces, as in `--gaf-base-args "--record-cache 2M"`.
+- `--gaf-base-locking` gives `gaf-base` the plain path of the database, so SQLite locks the file
+  around each read. Without it, vg gives a SQLite database as an immutable URI, which takes no
+  locks and must not change during the run. A path with `?`, `#` or `%` in it needs this option.
+- `--gaf-base-progress-dir DIR` runs each process with `--progress` and keeps its standard error in
+  `DIR/gaf-base.N.log`, where `N` counts the processes from 0 in the order they start. `DIR` must
+  exist.
+- `--gaf-base-query-log FILE` writes one tab-separated line per query to `FILE`: the start time in
+  seconds since the epoch, the process number, the first and last node ID, the lines and bytes of
+  the answer, the seconds spent waiting for it, and the seconds the query took in all. Queries for
+  the reads below `--read-min-mapq` are left out.
 
 Loading the reads into memory suits a small read set or a region. For many reads, such as a whole
 genome, `--gaf-reads` with `--gaf-index` is recommended: on a whole human genome of long reads,
