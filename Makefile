@@ -345,7 +345,10 @@ ifeq ($(plegma),on)
     LD_STATIC_LIB_DEPS += $(PLEGMA_DIR)/build/libplegma.a
     $(ARTIFACTS_OBJ_DIR)/plegma_consensus.o $(ARTIFACTS_SHARED_OBJ_DIR)/plegma_consensus.o: | $(PLEGMA_DIR)/capi/plegma.h
 ifeq ($(PLEGMA_AUTO_FETCH),1)
-$(PLEGMA_DIR)/build/libplegma.a $(PLEGMA_DIR)/capi/plegma.h:
+# One recipe makes both files, so the header depends on the library, whose recipe runs once. A
+# download, checksum or unpacking that fails stops it, and leaves neither file.
+$(PLEGMA_DIR)/capi/plegma.h: $(PLEGMA_DIR)/build/libplegma.a ;
+$(PLEGMA_DIR)/build/libplegma.a:
 	@if [ "$$(uname -s)" != "Linux" ] || [ "$$(uname -m)" != "x86_64" ]; then \
 		echo "Error: prebuilt plegma is Linux x86_64 only; pass PLEGMA_DIR=/path/to/plegma" >&2; \
 		exit 1; \
@@ -353,11 +356,14 @@ $(PLEGMA_DIR)/build/libplegma.a $(PLEGMA_DIR)/capi/plegma.h:
 	@mkdir -p $(PLEGMA_DIR)
 	@tmp="$(PLEGMA_DIR)/$(PLEGMA_TARBALL)"; \
 		echo "Fetching $(PLEGMA_URL)"; \
-		curl -fsSL -o "$$tmp" "$(PLEGMA_URL)"; \
-		echo "$(PLEGMA_SHA256)  $$tmp" | sha256sum -c -; \
-		tar -xzf "$$tmp" -C $(PLEGMA_DIR); \
-		rm -f "$$tmp"; \
-		touch $(PLEGMA_DIR)/capi/plegma.h $(PLEGMA_DIR)/build/libplegma.a
+		{ curl -fsSL -o "$$tmp" "$(PLEGMA_URL)" && \
+		echo "$(PLEGMA_SHA256)  $$tmp" | sha256sum -c - && \
+		tar -xzf "$$tmp" -C $(PLEGMA_DIR) && \
+		rm -f "$$tmp" && \
+		touch $(PLEGMA_DIR)/build/libplegma.a $(PLEGMA_DIR)/capi/plegma.h; } || { \
+			echo "Error: could not fetch, check or unpack $(PLEGMA_URL)" >&2; \
+			rm -f "$$tmp" $(PLEGMA_DIR)/build/libplegma.a $(PLEGMA_DIR)/capi/plegma.h; \
+			exit 1; }
 endif
 endif
 
