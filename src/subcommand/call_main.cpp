@@ -379,12 +379,6 @@ void help_call(char** argv) {
          << "                            need them through gaf-base batch, which must be" << endl
          << "                            on the PATH" << endl
          << "      --gaf-base-binary P   gaf-base executable to run [gaf-base]" << endl
-         << "      --gaf-base-progress-dir=DIR" << endl
-         << "                            keep each gaf-base process's stderr, with its" << endl
-         << "                            progress lines, in DIR, which must exist" << endl
-         << "      --gaf-base-query-log=FILE" << endl
-         << "                            write a TSV of the queries sent to gaf-base, with" << endl
-         << "                            the size and time of each answer, to FILE" << endl
          << "      --read-min-mapq N     ignore reads with MAPQ below N [0]" << endl
          << "  nested snarls:" << endl
          << "      --nested              genotype nested snarls through their parents, and" << endl
@@ -416,13 +410,6 @@ void help_call(char** argv) {
          << "                            (found on PATH), build each haplotype's allele" << endl
          << "                            from the contigs laid along it, and offer it;" << endl
          << "                            needs --phased and --preset ont" << endl
-         << "      --assemble-per-strand" << endl
-         << "                            assemble each called haplotype's reads apart, the" << endl
-         << "                            reads the read strand table puts on it, instead" << endl
-         << "                            of all of a unit's reads together; reads with no" << endl
-         << "                            strand, which include all reads below the mapping" << endl
-         << "                            quality floor, go to both; a unit whose sites are" << endl
-         << "                            not all in one phase set is assembled together" << endl
          << "      --base-coverage X     the sample's read coverage of a diploid region," << endl
          << "                            both copies together (44 for 22x per haplotype," << endl
          << "                            or about a human sample's read bases over" << endl
@@ -443,20 +430,10 @@ void help_call(char** argv) {
          << "                            median read depth (DP) of the top-level snarls" << endl
          << "                            called at two copies, if at least "
          << multipass::AssemblyOptions().min_depth_sites << " are]" << endl
-         << "      --assemble-no-realign" << endl
-         << "                            do not align reads to assembled alleles (no" << endl
-         << "                            giraffe runs): each strand of an assembled site" << endl
-         << "                            is called as its assembled allele, or as before" << endl
-         << "                            where it keeps none, and AD, GQ, GQI, GQN, GP" << endl
-         << "                            and GL are left missing there; not with" << endl
-         << "                            --gaf-out" << endl
          << "  read scoring:" << endl
-         << "      --no-mismap-term      do not model the chance that a read is mismapped" << endl
          << "      --mismap-max P        cap on the mismapping probability derived from a" << endl
          << "                            read's MAPQ [0.95]" << endl
          << "      --mismap-min P        floor on any read's mismapping probability [0.02]" << endl
-         << "      --depth-count-raw     count each read as one in the read-count term," << endl
-         << "                            instead of as its chance of being correctly mapped" << endl
          << "  linkage between sites:" << endl
          << "      --linkage-weight W    weight of the linkage model, which favours runs of" << endl
          << "                            genotypes that the -z/-g haplotypes carry; 0" << endl
@@ -479,10 +456,6 @@ void help_call(char** argv) {
          << "      --read-phasing        phase heterozygous sites with the reads that span" << endl
          << "                            them, not only with the haplotypes" << endl
          << "      --no-read-phasing     phase with the haplotypes only (default)" << endl
-         << "      --phase-cap N         maximum evidence, in log10 units, from the reads" << endl
-         << "                            linking two sites, or phasing a site outside the" << endl
-         << "                            chain against one read-linked stretch of it; 0 for" << endl
-         << "                            no maximum [0]" << endl
          << "  re-genotyping (a read's strand log-odds, in nats, say which haplotype its" << endl
          << "  other heterozygous sites place it on):" << endl
          << "      --regenotype          re-genotype sites after phasing, weighting each" << endl
@@ -512,8 +485,6 @@ void help_call(char** argv) {
          << "  mosaic:" << endl
          << "      --mosaic-out FILE     write the genome as a mosaic of the -z/-g" << endl
          << "                            haplotypes to FILE (implies --phased)" << endl
-         << "      --no-mosaic-nested    ignore nested sites, following each enclosing" << endl
-         << "                            site's haplotype through its nested snarls" << endl
          << "  output graph, GAF and FASTA:" << endl
          << "      --graph-out FILE      write the input graph with the called strands as" << endl
          << "                            paths of sample <sample>.vgcall to FILE, as GFA" << endl
@@ -529,9 +500,6 @@ void help_call(char** argv) {
          << "                            ends, writing FILE.translation" << endl
          << "      --graph-out-uncompressed" << endl
          << "                            write the --graph-out GFA as plain text" << endl
-         << "      --check-output        debug: check the records against the called" << endl
-         << "                            strands, and the --graph-out graph and --gaf-out" << endl
-         << "                            GAF, and report on stderr" << endl
          << "  marks:" << endl
          << "      --marks-out FILE      write a TSV of marked reference stretches to FILE:" << endl
          << "                            path, start (0-based), end, kind and detail;" << endl
@@ -541,13 +509,8 @@ void help_call(char** argv) {
          << "                            contig is placed), assembly-dropped (a site whose" << endl
          << "                            assembly is not used, with why)" << endl
          << "  quality reporting (does not change genotypes):" << endl
-         << "      --depth-quality A     scale GQ by exp(-A * |ln DR|) at records whose" << endl
-         << "                            alleles differ in length by 50 bp or more [0]" << endl
          << "      --min-confidence X    set FILTER to lowconf on records with GQN below X;" << endl
          << "                            0 disables it [0]" << endl
-         << "  debugging and evaluation:" << endl
-         << "      --flat-mixture        weight a genotype's haplotypes equally, instead of" << endl
-         << "                            by the reads each is expected to produce" << endl
          << "advanced options (the presets set some of these, and the defaults are fitted):" << endl
          << "  read input:" << endl
          << "      --read-window N       node-ID window for indexed read fetches" << endl
@@ -695,6 +658,69 @@ void help_call(char** argv) {
          << "  quality reporting (does not change genotypes):" << endl
          << "      --no-share-quality    do not scale GQ by the fraction of reads the" << endl
          << "                            called genotype explains (GQI is never scaled)" << endl
+         << "debug and test options (for measurement and testing; not needed for calling):" << endl
+         << "  read input:" << endl
+         << "      --gaf-base-progress-dir=DIR" << endl
+         << "                            keep each gaf-base process's stderr, with its" << endl
+         << "                            progress lines, in DIR, which must exist" << endl
+         << "      --gaf-base-query-log=FILE" << endl
+         << "                            write a TSV of the queries sent to gaf-base, with" << endl
+         << "                            the size and time of each answer, to FILE" << endl
+         << "  nested snarls:" << endl
+         << "      --atomize-blocks      the same as --nested" << endl
+         << "      --no-atomize-blocks   the same as --no-nested" << endl
+         << "  allele assembly:" << endl
+         << "      --assemble-per-strand" << endl
+         << "                            assemble each called haplotype's reads apart, the" << endl
+         << "                            reads the read strand table puts on it, instead" << endl
+         << "                            of all of a unit's reads together; reads with no" << endl
+         << "                            strand, which include all reads below the mapping" << endl
+         << "                            quality floor, go to both; a unit whose sites are" << endl
+         << "                            not all in one phase set is assembled together" << endl
+         << "      --assemble-no-realign" << endl
+         << "                            do not align reads to assembled alleles (no" << endl
+         << "                            giraffe runs): each strand of an assembled site" << endl
+         << "                            is called as its assembled allele, or as before" << endl
+         << "                            where it keeps none, and AD, GQ, GQI, GQN, GP" << endl
+         << "                            and GL are left missing there; not with" << endl
+         << "                            --gaf-out" << endl
+         << "      --assemble-walk-reads" << endl
+         << "                            give an assembly unit only the reads on the called" << endl
+         << "                            walks of its strands, and on the reference path" << endl
+         << "                            between and beside its sites, not the reads on" << endl
+         << "                            every node of its sites" << endl
+         << "      --assemble-no-partition" << endl
+         << "                            let a contig be placed at a site without landing in" << endl
+         << "                            the site's flanks, and at more than one site of its" << endl
+         << "                            unit" << endl
+         << "      --assemble-pool=U1,U2.." << endl
+         << "                            assemble the reads of these units together, each" << endl
+         << "                            unit named as its directory under --assemble-keep" << endl
+         << "                            is (may repeat)" << endl
+         << "      --assemble-no-auto-pool" << endl
+         << "                            do not assemble units together where the reads'" << endl
+         << "                            secondary alignments link them" << endl
+         << "  read scoring:" << endl
+         << "      --no-mismap-term      do not model the chance that a read is mismapped" << endl
+         << "      --flat-mixture        weight a genotype's haplotypes equally, instead of" << endl
+         << "                            by the reads each is expected to produce" << endl
+         << "      --depth-count-raw     count each read as one in the read-count term," << endl
+         << "                            instead of as its chance of being correctly mapped" << endl
+         << "  read-based phasing:" << endl
+         << "      --phase-cap N         maximum evidence, in log10 units, from the reads" << endl
+         << "                            linking two sites, or phasing a site outside the" << endl
+         << "                            chain against one read-linked stretch of it; 0 for" << endl
+         << "                            no maximum [0]" << endl
+         << "  mosaic:" << endl
+         << "      --no-mosaic-nested    ignore nested sites, following each enclosing" << endl
+         << "                            site's haplotype through its nested snarls" << endl
+         << "  output:" << endl
+         << "      --check-output        debug: check the records against the called" << endl
+         << "                            strands, and the --graph-out graph and --gaf-out" << endl
+         << "                            GAF, and report on stderr" << endl
+         << "  quality reporting (does not change genotypes):" << endl
+         << "      --depth-quality A     scale GQ by exp(-A * |ln DR|) at records whose" << endl
+         << "                            alleles differ in length by 50 bp or more [0]" << endl
          << "pack-based calling options (the path a pack alone chooses):" << endl
          << "  -k, --pack FILE           supports created from vg pack for given input graph" << endl
          << "  -m, --min-support M,N     min allele (M) and site (N) support to call [2,4]" << endl
@@ -875,13 +901,13 @@ constexpr int OPT_MARKS_OUT = 1141;
 constexpr int OPT_BASE_COVERAGE = 1142;
 constexpr int OPT_ASSEMBLE_CHAIN_PREDECESSORS = 1143;
 constexpr int OPT_ASSEMBLE_NO_REALIGN = 1144;
-// Not in the help: for comparing read selection only.
+// For comparing read selection only.
 constexpr int OPT_ASSEMBLE_WALK_READS = 1145;
-// Not in the help: for comparing the scaffolder's rules only.
+// For comparing the scaffolder's rules only.
 constexpr int OPT_ASSEMBLE_NO_PARTITION = 1146;
-// Not in the help: test scaffolding for pooling units.
+// Test scaffolding for pooling units.
 constexpr int OPT_ASSEMBLE_POOL = 1147;
-// Not in the help: the automatic pooling of units the reads' secondary records link.
+// The automatic pooling of units the reads' secondary records link.
 constexpr int OPT_ASSEMBLE_NO_AUTO_POOL = 1148;
 constexpr int OPT_ASSEMBLE_POOL_LINK_FRACTION = 1149;
 constexpr int OPT_ASSEMBLE_POOL_DISTANCE = 1150;
