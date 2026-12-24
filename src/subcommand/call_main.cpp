@@ -379,19 +379,12 @@ void help_call(char** argv) {
          << "                            need them through gaf-base batch, which must be" << endl
          << "                            on the PATH" << endl
          << "      --gaf-base-binary P   gaf-base executable to run [gaf-base]" << endl
-         << "      --gaf-base-args ARGS  extra arguments for each gaf-base batch process," << endl
-         << "                            separated by spaces, given as one quoted argument" << endl
-         << "      --gaf-base-locking    let SQLite lock the --gaf-base database file while" << endl
-         << "                            reading it, instead of opening it as immutable" << endl
          << "      --gaf-base-progress-dir=DIR" << endl
          << "                            keep each gaf-base process's stderr, with its" << endl
          << "                            progress lines, in DIR, which must exist" << endl
          << "      --gaf-base-query-log=FILE" << endl
          << "                            write a TSV of the queries sent to gaf-base, with" << endl
          << "                            the size and time of each answer, to FILE" << endl
-         << "      --read-window N       node-ID window for indexed read fetches" << endl
-         << "                            [16384 for --gaf-base and --gaf-index, 256 for" << endl
-         << "                            --gam-index]" << endl
          << "      --read-min-mapq N     ignore reads with MAPQ below N [0]" << endl
          << "  nested snarls:" << endl
          << "      --nested              genotype nested snarls through their parents, and" << endl
@@ -401,28 +394,12 @@ void help_call(char** argv) {
          << "                            [on]" << endl
          << "      --no-nested           report variation inside nested snarls as part of" << endl
          << "                            the enclosing snarl's alleles" << endl
-         << "      --group-candidates    choose a snarl's genotype over groups of its" << endl
-         << "                            alleles that differ only inside nested snarls," << endl
-         << "                            then the alleles within the chosen groups [on]" << endl
-         << "      --no-group-candidates" << endl
-         << "                            choose a snarl's genotype over its alleles alone" << endl
          << "  read consensus:" << endl
          << "      --read-consensus      add to a snarl, or to a run of neighbouring" << endl
          << "                            snarls of a chain, the consensus of the reads of" << endl
          << "                            a called haplotype that span it, where they gain" << endl
          << "                            by it over what is called on it, and genotype" << endl
          << "                            the snarls again; needs --phased" << endl
-         << "      --consensus-min-gain=N" << endl
-         << "                            add a consensus by which the reads of a" << endl
-         << "                            haplotype gain N nats or more over what is" << endl
-         << "                            called, each read counting at most the say" << endl
-         << "                            that --mismap-min leaves one read; test a snarl" << endl
-         << "                            where its spanning reads lose N nats in all under" << endl
-         << "                            the call, counted the same way" << endl
-         << "                            [9; 5 with plegma, 4 on hifi]" << endl
-         << "      --consensus-run-min-gain=N" << endl
-         << "                            minimum nats to seed a primary multi-snarl run," << endl
-         << "                            floored at --consensus-min-gain [9]" << endl
          << "      --consensus-method=NAME" << endl
          << "                            build a consensus as NAME does: vote, the vote of" << endl
          << "                            the reads aligned to what is called, or plegma," << endl
@@ -432,16 +409,6 @@ void help_call(char** argv) {
          << "      --consensus-hp-model=FILE" << endl
          << "                            shasta2 CSV homopolymer model for plegma consensus" << endl
          << "                            (needs --consensus-method plegma)" << endl
-         << "      --consensus-hp-min-run=N" << endl
-         << "                            keep the called length of homopolymer runs of at" << endl
-         << "                            least N bases; 0 disables the rule [9; 0 on hifi]" << endl
-         << "      --consensus-max-reads=N" << endl
-         << "                            at most N reads used per strand consensus" << endl
-         << "                            [12; 64 with plegma]" << endl
-         << "      --consensus-flank=N   minimum flanking bases passed to plegma [24]" << endl
-         << "      --consensus-no-backbone" << endl
-         << "                            do not include the called backbone in plegma" << endl
-         << "                            (default on --preset hifi)" << endl
          << "  allele assembly:" << endl
          << "      --assemble-alleles    at a top-level snarl read consensus cannot take," << endl
          << "                            where a called haplotype's reads show a large" << endl
@@ -449,10 +416,6 @@ void help_call(char** argv) {
          << "                            (found on PATH), build each haplotype's allele" << endl
          << "                            from the contigs laid along it, and offer it;" << endl
          << "                            needs --phased and --preset ont" << endl
-         << "      --assemble-keep DIR   debug: keep each assembly unit's hifiasm directory" << endl
-         << "                            in DIR/UNIT, with its site strands' bases, their" << endl
-         << "                            alleles and its reads' strands, instead of" << endl
-         << "                            removing it" << endl
          << "      --assemble-per-strand" << endl
          << "                            assemble each called haplotype's reads apart, the" << endl
          << "                            reads the read strand table puts on it, instead" << endl
@@ -480,11 +443,6 @@ void help_call(char** argv) {
          << "                            median read depth (DP) of the top-level snarls" << endl
          << "                            called at two copies, if at least "
          << multipass::AssemblyOptions().min_depth_sites << " are]" << endl
-         << "      --assemble-chain-predecessors" << endl
-         << "                            N: pass --max-chain-predecessors N to the giraffe" << endl
-         << "                            runs that align reads to assembled alleles;" << endl
-         << "                            0 for no cap ["
-         << multipass::AssemblyOptions().chain_predecessors << "]" << endl
          << "      --assemble-no-realign" << endl
          << "                            do not align reads to assembled alleles (no" << endl
          << "                            giraffe runs): each strand of an assembled site" << endl
@@ -493,45 +451,21 @@ void help_call(char** argv) {
          << "                            and GL are left missing there; not with" << endl
          << "                            --gaf-out" << endl
          << "  read scoring:" << endl
-         << "      --gap-open N          gap-open penalty for scoring reads [6]" << endl
-         << "      --gap-extend N        gap-extension penalty for scoring reads [1]" << endl
-         << "      --insertion-nats X    add X nats to a read's log-likelihood for each gap" << endl
-         << "                            where the read has bases the allele lacks [0]" << endl
-         << "      --optimal-pairing     pair a read's node visits with an allele's" << endl
-         << "                            optimally, rather than greedily" << endl
          << "      --no-mismap-term      do not model the chance that a read is mismapped" << endl
          << "      --mismap-max P        cap on the mismapping probability derived from a" << endl
          << "                            read's MAPQ [0.95]" << endl
          << "      --mismap-min P        floor on any read's mismapping probability [0.02]" << endl
-         << "      --depth-term W        weight of the term ln P(read count | genotype) in" << endl
-         << "                            the likelihood; 0 disables it [0.1]" << endl
          << "      --depth-count-raw     count each read as one in the read-count term," << endl
          << "                            instead of as its chance of being correctly mapped" << endl
          << "  linkage between sites:" << endl
          << "      --linkage-weight W    weight of the linkage model, which favours runs of" << endl
          << "                            genotypes that the -z/-g haplotypes carry; 0" << endl
          << "                            disables it [2]" << endl
-         << "      --linkage-scale N     distance scale of linkage decay, in bp [10000]" << endl
-         << "      --linkage-prior F     exponent on the haplotypes' allele-frequency prior" << endl
-         << "                            [5]" << endl
-         << "      --linkage-mutation P  chance that a strand carries another allele than the" << endl
-         << "                            haplotype it copies, so that an allele no haplotype" << endl
-         << "                            carries is a mutation on one ["
-         << LinkageModel::Params().mutation << "]" << endl
          << "      --linkage-haps N      panel haplotypes the linkage model keeps at each" << endl
          << "                            site by rank, plus a carrier of each plausible" << endl
          << "                            allele and any pinned or window-edge haplotypes;" << endl
          << "                            0 keeps all [" << LinkageModel::Params().haplotypes
          << "]" << endl
-         << "      --hp-prior F          exponent used instead of --linkage-prior where an" << endl
-         << "                            allele differs from the reference only in the" << endl
-         << "                            length of a homopolymer run; 0 disables it [0]" << endl
-         << "      --hp-prior-run N      shortest homopolymer run for --hp-prior [11]" << endl
-         << "      --sv-prior F          exponent used instead of --linkage-prior, and of" << endl
-         << "                            --hp-prior, where the longest and shortest" << endl
-         << "                            candidate alleles differ in length by "
-         << LinkageModel::SV_PRIOR_MIN_SPREAD << " bp or" << endl
-         << "                            more; 0 disables it [0]" << endl
          << "      --no-phased           write unphased genotypes, without FORMAT/PS" << endl
          << "      --phased              write phased genotypes, failing if the linkage" << endl
          << "                            model cannot run [on when the linkage model runs]" << endl
@@ -540,58 +474,21 @@ void help_call(char** argv) {
          << "                            walk spells, found as edits recurring in the reads" << endl
          << "                            [on]" << endl
          << "      --no-off-panel        do not call off-panel variants" << endl
-         << "      --off-panel-bar B     call a candidate whose ALT is on >= K fragments" << endl
-         << "                            and a fraction >= F of them, at GQ >= G and a" << endl
-         << "                            depth ratio (DR) <= D (D 0: no limit), with B" << endl
-         << "                            given as K,F,G[,D]; a base coverage can lower K" << endl
-         << "                            [7,0.25,0,3]" << endl
-         << "      --off-panel-indels B  call an indel candidate whose ALT is on >= K" << endl
-         << "                            fragments and a fraction >= F of them, unless its" << endl
-         << "                            tract starts with a run of >= H of one base (H 0:" << endl
-         << "                            no limit; 1: no indels), with B given as K,F,H;" << endl
-         << "                            a base coverage can lower K [7,0.25,0]" << endl
          << "  read-based phasing (reliable heterozygous sites are joined into a phase" << endl
          << "  chain by the reads they share; other sites are phased from the chain):" << endl
          << "      --read-phasing        phase heterozygous sites with the reads that span" << endl
          << "                            them, not only with the haplotypes" << endl
          << "      --no-read-phasing     phase with the haplotypes only (default)" << endl
-         << "      --phase-min-q N       minimum mean read confidence (phred) for a site to" << endl
-         << "                            join the phase chain" << endl
-         << "                            [9.5, or 8.5 under --optimal-pairing]" << endl
-         << "      --phase-break N       break the phase chain where the reads linking two" << endl
-         << "                            neighbouring sites give under N log10 units of" << endl
-         << "                            evidence [20]" << endl
-         << "      --phase-relink N      sites of the chain used on each side of a break to" << endl
-         << "                            decide how to rejoin it [10]" << endl
-         << "      --phase-hang N        sites of the chain used to phase a site outside" << endl
-         << "                            it: the nearest N/2+1 on each side [4]" << endl
-         << "      --phase-prior N       weight, in log10 units, of the haplotypes' phase" << endl
-         << "                            when phasing a site that is not in the chain, where" << endl
-         << "                            too few sites measure how often it is wrong [3]" << endl
          << "      --phase-cap N         maximum evidence, in log10 units, from the reads" << endl
          << "                            linking two sites, or phasing a site outside the" << endl
          << "                            chain against one read-linked stretch of it; 0 for" << endl
          << "                            no maximum [0]" << endl
-         << "      --phase-coherence F   minimum fraction of a site's reads that agree with" << endl
-         << "                            their phase at other sites, for the site to stay" << endl
-         << "                            in the phase chain; 0 disables the check [0.70]" << endl
-         << "      --phase-coh-rounds N  maximum rounds of removing incoherent sites from" << endl
-         << "                            the phase chain [2]" << endl
          << "  re-genotyping (a read's strand log-odds, in nats, say which haplotype its" << endl
          << "  other heterozygous sites place it on):" << endl
          << "      --regenotype          re-genotype sites after phasing, weighting each" << endl
          << "                            read toward the haplotype its other sites put it" << endl
          << "                            on (needs --read-phasing)" << endl
          << "      --no-regenotype       do not re-genotype sites (default)" << endl
-         << "      --regeno-temper N     scale on each read's strand log-odds; 0 leaves the" << endl
-         << "                            genotypes unchanged [fitted to the data]" << endl
-         << "      --regeno-passes N     rounds to run, each with one linkage pass," << endl
-         << "                            counting the first, which comes before any" << endl
-         << "                            re-genotyping; stops early if genotypes stop" << endl
-         << "                            changing. 1 only reports what re-genotyping" << endl
-         << "                            would change [2]" << endl
-         << "      --regeno-ceiling N    scale on how far a read's haplotype probability" << endl
-         << "                            may move from 1/2; 1 means no limit [1]" << endl
          << "      --no-regeno-haploid   at a nested site that only one haplotype carries," << endl
          << "                            do not down-weight reads whose strand log-odds" << endl
          << "                            place them on the other haplotype" << endl
@@ -601,44 +498,22 @@ void help_call(char** argv) {
          << "                            called allele they fit, and at points spaced" << endl
          << "                            along unbranched node runs" << endl
          << "      --anchors-het-only    write anchors only at heterozygous sites" << endl
-         << "      --anchors-leaf-only   write anchors only at leaf snarls" << endl
-         << "      --anchors-reads N     minimum reads per anchor [2]" << endl
          << "      --anchors-min-gqn F   minimum site GQN for a site's anchors [0]" << endl
          << "      --anchors-min-q F     minimum confidence (phred) of a read's placement" << endl
          << "                            [0]" << endl
-         << "      --anchors-keep-off-call" << endl
-         << "                            keep reads whose best-fitting allele was not" << endl
-         << "                            called" << endl
-         << "      --anchors-end-new N   write a snarl's end anchor only if it has at least" << endl
-         << "                            N reads that its start anchor lacks [0]" << endl
          << "      --anchors-fill N      also pin points every N bp inside unbranched node" << endl
          << "                            runs longer than N bp; 0 turns this off [1000]" << endl
          << "      --anchors-hom-split   with --read-phasing, split the reads at a" << endl
          << "                            homozygous site into two haplotypes by their" << endl
          << "                            strand log-odds" << endl
-         << "      --split-min-q N       minimum |strand log-odds|, tempered, for a read" << endl
-         << "                            to count as confidently placed when splitting [0.5]" << endl
-         << "      --split-min-side N    confidently placed reads needed on each haplotype" << endl
-         << "                            to split a homozygous site [10]" << endl
          << "      --no-anchors-phase-hets" << endl
          << "                            place reads at a heterozygous site by allele" << endl
          << "                            match alone, not also by strand log-odds" << endl
-         << "      --off-ref-nesting     genotype nested chains that the reference paths do" << endl
-         << "                            not pass through [on with --anchors-out or a gref" << endl
-         << "                            fragment as a reference path]" << endl
-         << "      --no-off-ref-nesting  do not genotype chains off the reference just to" << endl
-         << "                            write their anchors" << endl
          << "  mosaic:" << endl
          << "      --mosaic-out FILE     write the genome as a mosaic of the -z/-g" << endl
          << "                            haplotypes to FILE (implies --phased)" << endl
-         << "      --mosaic-break-unexplained" << endl
-         << "                            end a mosaic segment where no haplotype explains" << endl
-         << "                            a stretch, instead of continuing the flanking one" << endl
          << "      --no-mosaic-nested    ignore nested sites, following each enclosing" << endl
          << "                            site's haplotype through its nested snarls" << endl
-         << "      --no-mosaic-patch-gaps" << endl
-         << "                            leave a gap where no haplotype can be followed," << endl
-         << "                            instead of filling it with the reference" << endl
          << "  output graph, GAF and FASTA:" << endl
          << "      --graph-out FILE      write the input graph with the called strands as" << endl
          << "                            paths of sample <sample>.vgcall to FILE, as GFA" << endl
@@ -666,8 +541,6 @@ void help_call(char** argv) {
          << "                            contig is placed), assembly-dropped (a site whose" << endl
          << "                            assembly is not used, with why)" << endl
          << "  quality reporting (does not change genotypes):" << endl
-         << "      --no-share-quality    do not scale GQ by the fraction of reads the" << endl
-         << "                            called genotype explains (GQI is never scaled)" << endl
          << "      --depth-quality A     scale GQ by exp(-A * |ln DR|) at records whose" << endl
          << "                            alleles differ in length by 50 bp or more [0]" << endl
          << "      --min-confidence X    set FILTER to lowconf on records with GQN below X;" << endl
@@ -675,6 +548,153 @@ void help_call(char** argv) {
          << "  debugging and evaluation:" << endl
          << "      --flat-mixture        weight a genotype's haplotypes equally, instead of" << endl
          << "                            by the reads each is expected to produce" << endl
+         << "advanced options (the presets set some of these, and the defaults are fitted):" << endl
+         << "  read input:" << endl
+         << "      --read-window N       node-ID window for indexed read fetches" << endl
+         << "                            [16384 for --gaf-base and --gaf-index, 256 for" << endl
+         << "                            --gam-index]" << endl
+         << "      --gaf-base-args ARGS  extra arguments for each gaf-base batch process," << endl
+         << "                            separated by spaces, given as one quoted argument" << endl
+         << "      --gaf-base-locking    let SQLite lock the --gaf-base database file while" << endl
+         << "                            reading it, instead of opening it as immutable" << endl
+         << "  nested snarls:" << endl
+         << "      --group-candidates    choose a snarl's genotype over groups of its" << endl
+         << "                            alleles that differ only inside nested snarls," << endl
+         << "                            then the alleles within the chosen groups [on]" << endl
+         << "      --no-group-candidates" << endl
+         << "                            choose a snarl's genotype over its alleles alone" << endl
+         << "      --off-ref-nesting     genotype nested chains that the reference paths do" << endl
+         << "                            not pass through [on with --anchors-out or a gref" << endl
+         << "                            fragment as a reference path]" << endl
+         << "      --no-off-ref-nesting  do not genotype chains off the reference just to" << endl
+         << "                            write their anchors" << endl
+         << "  read consensus:" << endl
+         << "      --consensus-min-gain=N" << endl
+         << "                            add a consensus by which the reads of a" << endl
+         << "                            haplotype gain N nats or more over what is" << endl
+         << "                            called, each read counting at most the say" << endl
+         << "                            that --mismap-min leaves one read; test a snarl" << endl
+         << "                            where its spanning reads lose N nats in all under" << endl
+         << "                            the call, counted the same way" << endl
+         << "                            [9; 5 with plegma, 4 on hifi]" << endl
+         << "      --consensus-run-min-gain=N" << endl
+         << "                            minimum nats to seed a primary multi-snarl run," << endl
+         << "                            floored at --consensus-min-gain [9]" << endl
+         << "      --consensus-hp-min-run=N" << endl
+         << "                            keep the called length of homopolymer runs of at" << endl
+         << "                            least N bases; 0 disables the rule [9; 0 on hifi]" << endl
+         << "      --consensus-max-reads=N" << endl
+         << "                            at most N reads used per strand consensus" << endl
+         << "                            [12; 64 with plegma]" << endl
+         << "      --consensus-flank=N   minimum flanking bases passed to plegma [24]" << endl
+         << "      --consensus-no-backbone" << endl
+         << "                            do not include the called backbone in plegma" << endl
+         << "                            (default on --preset hifi)" << endl
+         << "  allele assembly:" << endl
+         << "      --assemble-keep DIR   debug: keep each assembly unit's hifiasm directory" << endl
+         << "                            in DIR/UNIT, with its site strands' bases, their" << endl
+         << "                            alleles and its reads' strands, instead of" << endl
+         << "                            removing it" << endl
+         << "      --assemble-chain-predecessors" << endl
+         << "                            N: pass --max-chain-predecessors N to the giraffe" << endl
+         << "                            runs that align reads to assembled alleles;" << endl
+         << "                            0 for no cap ["
+         << multipass::AssemblyOptions().chain_predecessors << "]" << endl
+         << "      --assemble-pool-link-fraction=F" << endl
+         << "                            assemble two units together where each has reads" << endl
+         << "                            with secondary alignments on the other, at least F" << endl
+         << "                            times as many as the smaller unit has reads [0.05]" << endl
+         << "      --assemble-pool-distance=N" << endl
+         << "                            assemble units together only within N bp of each" << endl
+         << "                            other on one reference path [5000000]" << endl
+         << "  read scoring:" << endl
+         << "      --gap-open N          gap-open penalty for scoring reads [6]" << endl
+         << "      --gap-extend N        gap-extension penalty for scoring reads [1]" << endl
+         << "      --insertion-nats X    add X nats to a read's log-likelihood for each gap" << endl
+         << "                            where the read has bases the allele lacks [0]" << endl
+         << "      --optimal-pairing     pair a read's node visits with an allele's" << endl
+         << "                            optimally, rather than greedily" << endl
+         << "      --depth-term W        weight of the term ln P(read count | genotype) in" << endl
+         << "                            the likelihood; 0 disables it [0.1]" << endl
+         << "  linkage between sites:" << endl
+         << "      --linkage-scale N     distance scale of linkage decay, in bp [10000]" << endl
+         << "      --linkage-prior F     exponent on the haplotypes' allele-frequency prior" << endl
+         << "                            [5]" << endl
+         << "      --linkage-mutation P  chance that a strand carries another allele than the" << endl
+         << "                            haplotype it copies, so that an allele no haplotype" << endl
+         << "                            carries is a mutation on one ["
+         << LinkageModel::Params().mutation << "]" << endl
+         << "      --hp-prior F          exponent used instead of --linkage-prior where an" << endl
+         << "                            allele differs from the reference only in the" << endl
+         << "                            length of a homopolymer run; 0 disables it [0]" << endl
+         << "      --hp-prior-run N      shortest homopolymer run for --hp-prior [11]" << endl
+         << "      --sv-prior F          exponent used instead of --linkage-prior, and of" << endl
+         << "                            --hp-prior, where the longest and shortest" << endl
+         << "                            candidate alleles differ in length by "
+         << LinkageModel::SV_PRIOR_MIN_SPREAD << " bp or" << endl
+         << "                            more; 0 disables it [0]" << endl
+         << "  off-panel variants:" << endl
+         << "      --off-panel-bar B     call a candidate whose ALT is on >= K fragments" << endl
+         << "                            and a fraction >= F of them, at GQ >= G and a" << endl
+         << "                            depth ratio (DR) <= D (D 0: no limit), with B" << endl
+         << "                            given as K,F,G[,D]; a base coverage can lower K" << endl
+         << "                            [7,0.25,0,3]" << endl
+         << "      --off-panel-indels B  call an indel candidate whose ALT is on >= K" << endl
+         << "                            fragments and a fraction >= F of them, unless its" << endl
+         << "                            tract starts with a run of >= H of one base (H 0:" << endl
+         << "                            no limit; 1: no indels), with B given as K,F,H;" << endl
+         << "                            a base coverage can lower K [7,0.25,0]" << endl
+         << "  read-based phasing:" << endl
+         << "      --phase-min-q N       minimum mean read confidence (phred) for a site to" << endl
+         << "                            join the phase chain" << endl
+         << "                            [9.5, or 8.5 under --optimal-pairing]" << endl
+         << "      --phase-break N       break the phase chain where the reads linking two" << endl
+         << "                            neighbouring sites give under N log10 units of" << endl
+         << "                            evidence [20]" << endl
+         << "      --phase-relink N      sites of the chain used on each side of a break to" << endl
+         << "                            decide how to rejoin it [10]" << endl
+         << "      --phase-hang N        sites of the chain used to phase a site outside" << endl
+         << "                            it: the nearest N/2+1 on each side [4]" << endl
+         << "      --phase-prior N       weight, in log10 units, of the haplotypes' phase" << endl
+         << "                            when phasing a site that is not in the chain, where" << endl
+         << "                            too few sites measure how often it is wrong [3]" << endl
+         << "      --phase-coherence F   minimum fraction of a site's reads that agree with" << endl
+         << "                            their phase at other sites, for the site to stay" << endl
+         << "                            in the phase chain; 0 disables the check [0.70]" << endl
+         << "      --phase-coh-rounds N  maximum rounds of removing incoherent sites from" << endl
+         << "                            the phase chain [2]" << endl
+         << "  re-genotyping:" << endl
+         << "      --regeno-temper N     scale on each read's strand log-odds; 0 leaves the" << endl
+         << "                            genotypes unchanged [fitted to the data]" << endl
+         << "      --regeno-passes N     rounds to run, each with one linkage pass," << endl
+         << "                            counting the first, which comes before any" << endl
+         << "                            re-genotyping; stops early if genotypes stop" << endl
+         << "                            changing. 1 only reports what re-genotyping" << endl
+         << "                            would change [2]" << endl
+         << "      --regeno-ceiling N    scale on how far a read's haplotype probability" << endl
+         << "                            may move from 1/2; 1 means no limit [1]" << endl
+         << "  anchors:" << endl
+         << "      --anchors-leaf-only   write anchors only at leaf snarls" << endl
+         << "      --anchors-reads N     minimum reads per anchor [2]" << endl
+         << "      --anchors-keep-off-call" << endl
+         << "                            keep reads whose best-fitting allele was not" << endl
+         << "                            called" << endl
+         << "      --anchors-end-new N   write a snarl's end anchor only if it has at least" << endl
+         << "                            N reads that its start anchor lacks [0]" << endl
+         << "      --split-min-q N       minimum |strand log-odds|, tempered, for a read" << endl
+         << "                            to count as confidently placed when splitting [0.5]" << endl
+         << "      --split-min-side N    confidently placed reads needed on each haplotype" << endl
+         << "                            to split a homozygous site [10]" << endl
+         << "  mosaic:" << endl
+         << "      --mosaic-break-unexplained" << endl
+         << "                            end a mosaic segment where no haplotype explains" << endl
+         << "                            a stretch, instead of continuing the flanking one" << endl
+         << "      --no-mosaic-patch-gaps" << endl
+         << "                            leave a gap where no haplotype can be followed," << endl
+         << "                            instead of filling it with the reference" << endl
+         << "  quality reporting (does not change genotypes):" << endl
+         << "      --no-share-quality    do not scale GQ by the fraction of reads the" << endl
+         << "                            called genotype explains (GQI is never scaled)" << endl
          << "pack-based calling options (the path a pack alone chooses):" << endl
          << "  -k, --pack FILE           supports created from vg pack for given input graph" << endl
          << "  -m, --min-support M,N     min allele (M) and site (N) support to call [2,4]" << endl
