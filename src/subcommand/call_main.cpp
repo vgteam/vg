@@ -490,7 +490,6 @@ void help_call(char** argv) {
          << "                            where the read has bases the allele lacks [0]" << endl
          << "      --optimal-pairing     pair a read's node visits with an allele's" << endl
          << "                            optimally, rather than greedily" << endl
-         << "      --no-optimal-pairing  pair them greedily (default)" << endl
          << "      --no-mismap-term      do not model the chance that a read is mismapped" << endl
          << "      --mismap-max P        cap on the mismapping probability derived from a" << endl
          << "                            read's MAPQ [0.95]" << endl
@@ -767,11 +766,9 @@ constexpr int OPT_MISMAP_MIN = 1020;
 constexpr int OPT_INSERTION_GAP_NATS = 1091;
 constexpr int OPT_OPTIMAL_PAIRING = 1092;
 constexpr int OPT_ANCHORS_HOM_SPLIT = 1094;
-constexpr int OPT_ANCHORS_PHASE_HETS = 1102;
 constexpr int OPT_NO_ANCHORS_PHASE_HETS = 1103;
 constexpr int OPT_ANCHORS_PHASE_MIN = 1095;
 constexpr int OPT_ANCHORS_PHASE_MIN_SIDE = 1096;
-constexpr int OPT_NO_OPTIMAL_PAIRING = 1093;
 constexpr int OPT_NO_SHARE_QUALITY = 1021;
 constexpr int OPT_FLAT_MIXTURE = 1023;
 constexpr int OPT_MAX_SNARL_EDGES = 1109;
@@ -804,7 +801,6 @@ constexpr int OPT_PHASE_COH_ROUNDS = 1108;
 constexpr int OPT_REGENOTYPE = 1082;
 constexpr int OPT_NO_REGENOTYPE = 1087;
 constexpr int OPT_REGENO_CEILING = 1088;
-constexpr int OPT_REGENO_HAPLOID = 1089;
 constexpr int OPT_NO_REGENO_HAPLOID = 1090;
 constexpr int OPT_REGENO_TEMPER = 1083;
 constexpr int OPT_REGENO_PASSES = 1084;
@@ -831,7 +827,6 @@ constexpr int OPT_ANCHORS_KEEP_OFF_CALL = 1066;
 constexpr int OPT_ANCHORS_END_PIN_MIN_NEW = 1067;
 constexpr int OPT_ANCHORS_FILL = 1123;
 constexpr int OPT_NO_MOSAIC_PATCH = 1053;
-constexpr int OPT_MOSAIC_PATCH = 1054;
 constexpr int OPT_NO_MOSAIC_NESTED = 1055;
 constexpr int OPT_MOSAIC_BREAK_UNEXPL = 1056;
 constexpr int OPT_READ_CONSENSUS = 1126;
@@ -933,7 +928,6 @@ static map<string, OptionGroup> call_option_groups() {
             {"mismap-min", required_argument, nullptr, OPT_MISMAP_MIN},
             {"insertion-nats", required_argument, nullptr, OPT_INSERTION_GAP_NATS},
             {"optimal-pairing", no_argument, nullptr, OPT_OPTIMAL_PAIRING},
-            {"no-optimal-pairing", no_argument, nullptr, OPT_NO_OPTIMAL_PAIRING},
             {"no-share-quality", no_argument, nullptr, OPT_NO_SHARE_QUALITY},
             {"flat-mixture", no_argument, nullptr, OPT_FLAT_MIXTURE},
             {"depth-term", required_argument, nullptr, OPT_DEPTH_TERM},
@@ -997,7 +991,6 @@ static map<string, OptionGroup> call_option_groups() {
          [](const CallOptions& opts) { return !opts.anchors_out.empty(); }, {
             {"no-off-ref-nesting", no_argument, nullptr, OPT_NO_OFF_REF_NESTING},
             {"anchors-hom-split", no_argument, nullptr, OPT_ANCHORS_HOM_SPLIT},
-            {"anchors-phase-hets", no_argument, nullptr, OPT_ANCHORS_PHASE_HETS},
             {"no-anchors-phase-hets", no_argument, nullptr, OPT_NO_ANCHORS_PHASE_HETS},
             {"split-min-q", required_argument, nullptr, OPT_ANCHORS_PHASE_MIN},
             {"split-min-side", required_argument, nullptr, OPT_ANCHORS_PHASE_MIN_SIDE},
@@ -1012,7 +1005,6 @@ static map<string, OptionGroup> call_option_groups() {
         }}},
         {"the mosaic", {"--mosaic-out", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return !opts.mosaic_out.empty(); }, {
-            {"mosaic-patch-gaps", no_argument, nullptr, OPT_MOSAIC_PATCH},
             {"no-mosaic-patch-gaps", no_argument, nullptr, OPT_NO_MOSAIC_PATCH},
             {"no-mosaic-nested", no_argument, nullptr, OPT_NO_MOSAIC_NESTED},
             {"mosaic-break-unexplained", no_argument, nullptr, OPT_MOSAIC_BREAK_UNEXPL},
@@ -1055,7 +1047,6 @@ static map<string, OptionGroup> call_option_groups() {
         {"re-genotyping", {"--regenotype", "the read-likelihood genotyper",
          [](const CallOptions& opts) { return opts.regenotype && opts.read_phasing; }, {
             {"regeno-ceiling", required_argument, nullptr, OPT_REGENO_CEILING},
-            {"regeno-haploid", no_argument, nullptr, OPT_REGENO_HAPLOID},
             {"no-regeno-haploid", no_argument, nullptr, OPT_NO_REGENO_HAPLOID},
             {"regeno-temper", required_argument, nullptr, OPT_REGENO_TEMPER},
             {"regeno-passes", required_argument, nullptr, OPT_REGENO_PASSES},
@@ -1150,9 +1141,6 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case OPT_GRAPH_OUT_SPLIT:
         opts.graph_out_split = true;
-        break;
-    case OPT_MOSAIC_PATCH:
-        opts.mosaic_patch_gaps = true;
         break;
     case OPT_NO_MOSAIC_PATCH:
         opts.mosaic_patch_gaps = false;
@@ -1455,9 +1443,6 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
             logger.error() << "--regeno-ceiling must be in (0, 1]; 1 means no limit" << endl;
         }
         break;
-    case OPT_REGENO_HAPLOID:
-        opts.regenotype_params.haploid_include = true;
-        break;
     case OPT_NO_REGENO_HAPLOID:
         opts.regenotype_params.haploid_include = false;
         break;
@@ -1569,9 +1554,6 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
     case OPT_ANCHORS_HOM_SPLIT:
         opts.anchor_params.hom_split = true;
         break;
-    case OPT_ANCHORS_PHASE_HETS:
-        opts.anchor_params.phase_hets = true;
-        break;
     case OPT_NO_ANCHORS_PHASE_HETS:
         opts.anchor_params.phase_hets = false;
         break;
@@ -1586,9 +1568,6 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         if (opts.anchor_params.phase_min_side < 1) {
             logger.error() << "--split-min-side must be at least 1" << endl;
         }
-        break;
-    case OPT_NO_OPTIMAL_PAIRING:
-        opts.optimal_pairing = false;
         break;
     case OPT_READ_MIN_MAPQ:
         opts.read_min_mapq = parse<int>(optarg);
@@ -2518,17 +2497,11 @@ static void resolve_call_settings(CallOptions& opts,
         }
         opts.regenotype = false;
     }
-    // Splitting homozygous sites, placing heterozygous reads by phase, and re-genotyping all use
-    // each read's strand log-odds, which read phasing computes.
+    // Splitting homozygous sites and re-genotyping use each read's strand log-odds, which read
+    // phasing computes.
     if (opts.anchor_params.hom_split && !opts.read_phasing) {
         refuse("--anchors-hom-split needs --read-phasing, which gives each read"
                " the strand log-odds the split uses");
-    }
-    // Placing heterozygous reads by phase is on by default, and has no effect without read
-    // phasing, so we only refuse it when it was asked for.
-    if (opts.anchor_params.phase_hets && opts.is_explicit("anchors-phase-hets") && !opts.read_phasing) {
-        refuse("--anchors-phase-hets needs --read-phasing,"
-               " which gives each read the strand log-odds it uses");
     }
     // -A already calls every nested snarl as a snarl of its own, so with nested calling each would
     // be called twice.

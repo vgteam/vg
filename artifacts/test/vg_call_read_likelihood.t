@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 343
+plan tests 342
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -555,13 +555,9 @@ is $(if [ $(wc -l < rl_ins.vcf | tr -d ' ') -gt 0 ]; then echo 1; else echo 0; f
 rm -f rl_ins.vcf
 
 # --optimal-pairing selects the optimal read-to-allele walk over the greedy default. It means
-# nothing without --read-likelihood, so it is refused without it. It is off by default, so the
-# greedy path is what an unflagged run exercises -- assert both directions here.
+# nothing without --read-likelihood, so it is refused without it. It is off by default.
 vg call x.vg -k x.pack --optimal-pairing 2>/dev/null >/dev/null
 is "$?" "1" "--optimal-pairing without --read-likelihood is refused"
-
-vg call x.vg -k x.pack --no-optimal-pairing 2>/dev/null >/dev/null
-is "$?" "1" "--no-optimal-pairing without --read-likelihood is refused"
 
 vg call x.vg --read-likelihood --gam sim.gam -k x.pack --optimal-pairing 2>/dev/null | grep -v "^#" > rl_ra.vcf
 is $(if [ $(wc -l < rl_ra.vcf | tr -d ' ') -gt 0 ]; then echo 1; else echo 0; fi) "1" "--optimal-pairing is accepted and parsed with --read-likelihood"
@@ -619,12 +615,12 @@ is $(grep -c "mutually exclusive" gb_excl.txt) "1" "--gaf-base and --gam togethe
 # The refused options are the ones outside the option table's "vg call" group.  Guard one of the
 # --mosaic-* modifiers, and guard that a "core" option is still let through -- a check that refuses
 # everything would pass the first assertion and be useless.
-vg call x.vg -k x.pack --mosaic-patch-gaps -t 1 >/dev/null 2>mos_norl.txt
+vg call x.vg -k x.pack --no-mosaic-patch-gaps -t 1 >/dev/null 2>mos_norl.txt
 is $(grep -c "only applies to the read-likelihood genotyper" mos_norl.txt) "1" "a --mosaic-* modifier without --read-likelihood is refused"
 
-vg call x.vg -k x.pack --gap-open 2 --optimal-pairing --mosaic-patch-gaps -t 1 >/dev/null 2>multi_norl.txt
-is "$(grep -o -- "--gap-open, --mosaic-patch-gaps, --optimal-pairing only apply" multi_norl.txt)" \
-   "--gap-open, --mosaic-patch-gaps, --optimal-pairing only apply" \
+vg call x.vg -k x.pack --gap-open 2 --optimal-pairing --no-mosaic-patch-gaps -t 1 >/dev/null 2>multi_norl.txt
+is "$(grep -o -- "--gap-open, --no-mosaic-patch-gaps, --optimal-pairing only apply" multi_norl.txt)" \
+   "--gap-open, --no-mosaic-patch-gaps, --optimal-pairing only apply" \
    "several offenders are named together, in order by name"
 
 vg call x.vg -k x.pack --traversals -t 1 >/dev/null 2>trav_norl.txt
@@ -1668,7 +1664,7 @@ rm -f rl_hifi_pre.err rl_hifi_pre.vcf rl_hifi_long.vcf
 # for any ceiling, so its logit is 0 whatever the ceiling turns out to be.
 rm -f rl_rg_ext.vcf rl_rg_ext.err rl_rg_ceil0.err rl_rg_ceilhi.err rl_rg_nohap.err
 vg call x.gbz --read-likelihood --phased --gam sim.gam --read-phasing --phase-min-q 0 \
-    --regenotype --regeno-temper 0 --regeno-haploid --regeno-ceiling 0.9 -t 1 \
+    --regenotype --regeno-temper 0 --regeno-ceiling 0.9 -t 1 \
     2>rl_rg_ext.err > rl_rg_ext.vcf
 is $(if cmp -s rl_rg_off.vcf rl_rg_ext.vcf; then echo 1; else echo 0; fi) "1" \
    "temper 0 is the identity with the haploid weight and the per-read escape both armed"
