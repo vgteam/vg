@@ -25,6 +25,7 @@
 #include "../../artifacts/external_program.hpp"
 #include "../../artifacts/limit_counts.hpp"
 #include "../../artifacts/multipass_caller.hpp"
+#include "../../artifacts/output_file.hpp"
 #include "../../artifacts/plegma_consensus.hpp"
 #include "../snarl_distance_index.hpp"
 #include "../snarl_manager_decomposition.hpp"
@@ -2675,23 +2676,29 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
                        << "gives each site (--phased), which needs haplotype enumeration (-z or -g)"
                        << endl;
     }
-    if (!opts.fasta_out.empty() && !ofstream(opts.fasta_out, std::ios::app)) {
-        // Like the marks, the FASTA is written once the call finishes, so a path that cannot be
-        // written must stop the run before it starts.
-        logger.error() << "cannot write --fasta-out to " << opts.fasta_out << endl;
-    }
     if (!opts.gaf_out.empty() && opts.reads.gaf.empty()) {
         logger.error() << "--gaf-out needs --gaf-reads, whose records it writes" << endl;
-    }
-    if (!opts.marks_out.empty() && !ofstream(opts.marks_out, std::ios::app)) {
-        // The marks are written once the call finishes, so a path that cannot be written must
-        // stop the run before it starts. Appending creates the file without emptying it.
-        logger.error() << "cannot write --marks-out to " << opts.marks_out << endl;
     }
     if (!opts.mosaic_out.empty() && opts.is_explicit("phased") && !opts.phased_output) {
         // The mosaic is written from the phasing, so it cannot be written without it.
         logger.error() << "--mosaic-out cannot be combined with --no-phased, because the mosaic "
                        << "is written from the phasing" << endl;
+    }
+    // These files are written once the call finishes, so one that cannot be written must stop the
+    // run before it starts.
+    const vector<pair<const char*, string>> output_files{
+        {"--anchors-out", opts.anchors_out},
+        {"--mosaic-out", opts.mosaic_out},
+        {"--graph-out", opts.graph_out},
+        {"--graph-out", opts.graph_out_split && !opts.graph_out.empty()
+                            ? opts.graph_out + ".translation" : string()},
+        {"--gaf-out", opts.gaf_out},
+        {"--fasta-out", opts.fasta_out},
+        {"--marks-out", opts.marks_out}};
+    for (const auto& [option, path] : output_files) {
+        if (!path.empty() && !can_write_file(path)) {
+            logger.error() << "cannot write " << option << " to " << path << endl;
+        }
     }
     if (opts.phased_output && opts.linkage_weight <= 0.0) {
         // Phasing comes from the linkage model. Without it, an explicit --phased is an error,

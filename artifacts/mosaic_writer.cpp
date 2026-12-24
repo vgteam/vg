@@ -15,6 +15,7 @@
 
 #include "mosaic_writer.hpp"
 #include "allele_splicer.hpp"
+#include "output_file.hpp"
 #include "../src/sorted_vcf_writer.hpp"
 #include "../src/graph_caller.hpp"
 #include "symbolic_allele.hpp"
@@ -1508,12 +1509,7 @@ void MosaicWriter::write(const vector<PhaseCall>& phasing, const PanelLookup& pa
     ofstream file;
     std::ostream nowhere(nullptr);
     if (!params.path.empty()) {
-        file.open(params.path);
-        if (!file) {
-            cerr << "error [vg call]: could not open " << params.path << " for the mosaic output"
-                 << endl;
-            return;
-        }
+        file = open_output_file(params.path);
     }
     ostream& out = params.path.empty() ? nowhere : file;
     write_header(out, params, sample_name);
@@ -1588,6 +1584,9 @@ void MosaicWriter::write(const vector<PhaseCall>& phasing, const PanelLookup& pa
         if (params.called_paths) {
             std::ranges::move(called[task], std::back_inserter(paths));
         }
+    }
+    if (!params.path.empty()) {
+        close_output_file(file, params.path);
     }
     cerr << "[vg call] mosaic: " << total_segments << " segments over " << phasing.size()
          << " sites, written to " << params.path << endl;

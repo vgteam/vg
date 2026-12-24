@@ -1,6 +1,7 @@
 #include "anchor.hpp"
 #include "read_phasing.hpp"
 #include "read_strand_table.hpp"
+#include "output_file.hpp"
 
 #include "../src/version.hpp"
 
@@ -1501,7 +1502,7 @@ static void write_anchor_rows(ostream& out, const vector<AnchorWriter::Anchor>& 
     }
 }
 
-bool AnchorWriter::write(const string& path, const string& graph_name, const string& sample,
+void AnchorWriter::write(const string& path, const string& graph_name, const string& sample,
                          const string& reads_source, double mismap_min,
                          const AnchorParams& params) {
     vector<Anchor> all = take_sorted();
@@ -1515,14 +1516,10 @@ bool AnchorWriter::write(const string& path, const string& graph_name, const str
     }
     const FileReadTable table = build_file_read_table(all);
 
-    ofstream out(path);
-    if (!out) {
-        cerr << "error [vg call]: could not open " << path << " for the anchor output" << endl;
-        return false;
-    }
+    ofstream out = open_output_file(path);
     write_header(out, graph_name, sample, reads_source, mismap_min, params, table);
     write_anchor_rows(out, all, table.row_of);
-    return (bool)out;
+    close_output_file(out, path);
 }
 
 void AnchorCollector::configure(string_view anchor_path, const AnchorParams& anchor_params,
@@ -1598,9 +1595,7 @@ void AnchorCollector::write(const string& sample_name) {
     if (path.empty() || writer == nullptr) {
         return;
     }
-    if (!writer->write(path, graph_name, sample_name, reads_source, mismap_min, params)) {
-        return;
-    }
+    writer->write(path, graph_name, sample_name, reads_source, mismap_min, params);
     cerr << "[vg call] anchors: " << writer->tally().anchors_written << " written over "
          << writer->tally().placements_written << " read placements to " << path << "; "
          << writer->tally().placements_left_out << " off-panel read placements left out because a "

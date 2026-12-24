@@ -496,9 +496,9 @@ public:
      * fill anchor in the file. Each off-panel and fill anchor is then left out itself if it holds
      * fewer than `params.min_reads` reads.
      *
-     * @returns false if the file could not be opened.
+     * Throw where the file cannot be opened or written.
      */
-    bool write(const string& path, const string& graph_name, const string& sample,
+    void write(const string& path, const string& graph_name, const string& sample,
                const string& reads_source, double mismap_min, const AnchorParams& params);
 
     /// Return what the last `write` wrote and left out.

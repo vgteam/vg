@@ -16,6 +16,7 @@
 #include <htslib/kstring.h>
 #include <vg/io/alignment_io.hpp>
 
+#include "output_file.hpp"
 #include "../src/alignment.hpp"
 #include "../src/utility.hpp"
 #include "vcf_record.hpp"
@@ -60,24 +61,28 @@ private:
 void write_maybe_compressed(const string& path, bool compress,
                             const function<void(ostream&)>& write) {
     if (!compress) {
-        ofstream file(path);
+        ofstream file = open_output_file(path);
         write(file);
+        close_output_file(file, path);
         return;
     }
     BGZF* file = bgzf_open(path.c_str(), "w");
     if (file == nullptr) {
-        throw std::runtime_error("cannot write " + path);
+        throw_cannot_write(path);
     }
     // The blocks are compressed on threads, as the output GAF's are. The file is the same.
     bgzf_mt(file, std::max(1, omp_get_max_threads()), 256);
+    bool stored = false;
     {
         BgzfBuffer buffer(file);
         ostream out(&buffer);
         write(out);
-        out.flush();
+        stored = (bool)out.flush();
     }
-    if (bgzf_close(file) != 0) {
-        throw std::runtime_error("cannot write " + path);
+    // A thread that fails to write does not pass its error number on.
+    errno = 0;
+    if (bgzf_close(file) != 0 || !stored) {
+        throw_cannot_write(path);
     }
 }
 
@@ -786,7 +791,7 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
     }
     BGZF* written = bgzf_open(out.c_str(), "w");
     if (written == nullptr) {
-        throw std::runtime_error("cannot write " + out);
+        throw_cannot_write(out);
     }
     bgzf_mt(written, std::max(1, omp_get_max_threads()), 256);
     auto put = [&](const string& text) {

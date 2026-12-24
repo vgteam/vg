@@ -8,6 +8,7 @@
 
 #include "multipass_caller.hpp"
 #include "symbolic_allele.hpp"
+#include "output_file.hpp"
 #include "../src/utility.hpp"
 
 namespace vg::multipass {
@@ -1761,8 +1762,8 @@ void MultiPassCaller::write_graph_out() {
             out.write_gfa(file, *panel_lookup.gbwt(), paths, sample_name + ".vgcall");
         });
         if (graph_out.split) {
-            ofstream table(graph_out.graph_path + ".translation");
-            out.write_translation(table);
+            write_maybe_compressed(graph_out.graph_path + ".translation", false,
+                                   [&](ostream& table) { out.write_translation(table); });
         }
     }
     if (!graph_out.fasta_path.empty()) {
@@ -2050,11 +2051,9 @@ void MultiPassCaller::write_marks() const {
         const vector<RegionMark>& unused = assembly.counts().unused;
         table.insert(table.end(), unused.begin(), unused.end());
     }
-    ofstream out(marks_path);
-    if (!out) {
-        throw std::runtime_error("cannot write the marks to " + marks_path);
-    }
+    ofstream out = open_output_file(marks_path);
     vg::multipass::write_marks(out, table);
+    close_output_file(out, marks_path);
 }
 
 void MultiPassCaller::set_nested_calling(bool on) {

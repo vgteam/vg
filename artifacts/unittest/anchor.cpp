@@ -885,7 +885,7 @@ static vector<string> write_anchors(vector<AnchorWriter::Anchor> anchors, size_t
     const string path = temp_file::create();
     AnchorParams params;
     params.min_reads = min_reads;
-    REQUIRE(writer.write(path, "g", "s", "r", 0.01, params));
+    writer.write(path, "g", "s", "r", 0.01, params);
     vector<pair<string, size_t>> rows;
     ifstream in(path);
     string line;
@@ -1139,7 +1139,7 @@ TEST_CASE("The anchor file is version 10, and every anchor row ends with its kin
     AnchorParams params;
     params.min_reads = 2;
     params.fill_spacing = 1000;
-    REQUIRE(writer.write(path, "g", "s", "r", 0.01, params));
+    writer.write(path, "g", "s", "r", 0.01, params);
     vector<vector<string>> a_rows;
     vector<string> header;
     ifstream in(path);

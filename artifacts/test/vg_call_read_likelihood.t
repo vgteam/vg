@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 351
+plan tests 365
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -810,6 +810,31 @@ rm -f gb_placeholder.db gb_nobin.txt
 vg convert -G sim.sorted.gam x.gbz 2>/dev/null | grep -v "^@" > sim.unsorted.gaf
 vg gamsort -G sim.unsorted.gaf > sim.gaf 2>/dev/null
 vg call x.vg -k x.pack --read-likelihood --gaf-reads sim.gaf -t 1 2>/dev/null > rl_gafmem.vcf
+
+# The files besides the VCF are written once the call ends. One that cannot be opened stops the run
+# before it calls. One that cannot be stored, here because no file may grow past 0 bytes, makes the
+# run fail.
+OW_CALL="vg call x.gbz --read-likelihood --gaf-reads sim.gaf --phased -t 1"
+ow_refused() {
+    $OW_CALL "$@" > ow.vcf 2> ow.err
+    echo "$?/$(grep -c "cannot write $1 to no_such_dir/ow" ow.err)/$(wc -c < ow.vcf | tr -d ' ')"
+}
+ow_full() {
+    ( trap '' XFSZ; ulimit -f 0; $OW_CALL "$@" 2>&1 >/dev/null; echo "rc $?" ) \
+        | awk '/cannot write ow\.out/ { said = 1 } /^rc / { rc = $2 } END { print (rc != 0) "/" said + 0 }'
+}
+for OPTION in --anchors-out --mosaic-out --graph-out --gaf-out --fasta-out --marks-out; do
+    is "$(ow_refused $OPTION no_such_dir/ow)" "1/1/0" "an unwritable $OPTION path stops the run before it calls"
+    is "$(ow_full $OPTION ow.out)" "1/1" "a $OPTION file that cannot be stored makes the run fail"
+done
+is "$(ow_full --graph-out ow.out --graph-out-uncompressed)" "1/1" \
+   "so does an uncompressed --graph-out file"
+mkdir ow.split.translation
+$OW_CALL --graph-out ow.split --graph-out-split > /dev/null 2> ow.err
+is "$?/$(grep -c "cannot write --graph-out to ow.split.translation" ow.err)" "1/1" \
+   "a --graph-out-split translation that cannot be written stops the run"
+rmdir ow.split.translation
+rm -f ow.vcf ow.err ow.out ow.split
 
 # A stand-in for `gaf-base batch --ids`, so that the read source is checked without gaf-base. Its
 # "database" is the GAF itself, each line a block of its own. It answers each query line, the

@@ -280,7 +280,8 @@ public:
 
     /// Write the mosaic of `phasing`, the phase calls of the sites that have a VCF line, in the
     /// order the linkage model produced them. The runs are walked through `panel`'s GBWT, and the
-    /// header names `sample_name`. Reports the counters on stderr.
+    /// header names `sample_name`. Reports the counters on stderr. Throws where the file cannot be
+    /// opened or written.
     ///
     /// An exact mosaic also needs `genotyped`, the phase calls of every genotyped site in the
     /// same order, with or without a line, and `graph`, for the sequences of nodes.
