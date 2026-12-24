@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 
 #include <climits>
 #include <fcntl.h>
@@ -136,10 +137,16 @@ ExternalProgramResult run_program(const ExternalProgram& program) {
     ExternalProgramResult result;
     const string name = program.arguments.empty() ? string("(no program)")
                                                   : program.arguments.front();
-    const optional<string> path = program.arguments.empty() ? std::nullopt
-                                                            : find_program(name);
+    optional<string> path = program.arguments.empty() ? std::nullopt : find_program(name);
     if (!path) {
         result.error = name + ": program not found";
+        return result;
+    }
+    // A relative path is from this process's directory, not the one the program runs in.
+    std::error_code unresolved;
+    path = std::filesystem::absolute(*path, unresolved).string();
+    if (unresolved) {
+        result.error = name + ": could not find its path: " + unresolved.message();
         return result;
     }
     if (program.stop != nullptr && program.stop->load()) {
@@ -152,8 +159,9 @@ ExternalProgramResult run_program(const ExternalProgram& program) {
         argv.push_back(const_cast<char*>(argument.c_str()));
     }
     argv.push_back(nullptr);
-    // The program runs in its directory, with its output in its files and no other descriptor of
-    // this process open.
+    // The program runs in its directory, with its output in its files. On a Mac it gets no other
+    // descriptor of this process but standard input. Elsewhere it inherits every descriptor that
+    // is not marked close-on-exec.
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     if (!program.directory.empty()) {

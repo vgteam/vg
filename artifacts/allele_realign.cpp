@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -124,6 +125,16 @@ static bool build_indexes(const RealignParams& params, const string& directory,
     return true;
 }
 
+/// A temporary directory, removed when it goes out of scope.
+struct TemporaryDirectory {
+    const string path = temp_file::create_directory();
+
+    TemporaryDirectory() = default;
+    TemporaryDirectory(const TemporaryDirectory&) = delete;
+    TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
+    ~TemporaryDirectory() { temp_file::remove(path); }
+};
+
 Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& reads,
                         const RealignParams& params) {
     Realigned out;
@@ -145,7 +156,7 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
     // by its number, and what went wrong.
     struct Target {
         size_t allele = 0;
-        string directory;
+        unique_ptr<TemporaryDirectory> directory = make_unique<TemporaryDirectory>();
         vector<optional<Alignment>> aligned;
         string error;
     };
@@ -156,7 +167,6 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
         if (first_of[a] == a) {
             Target& target = targets.emplace_back();
             target.allele = a;
-            target.directory = temp_file::create_directory();
             target.aligned.resize(order.size());
         }
     }
@@ -166,7 +176,7 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
         vector<std::jthread> builders;
         for (Target& target : targets) {
             builders.emplace_back([&params, &alleles, &target]() {
-                build_indexes(params, target.directory, alleles[target.allele], target.error);
+                build_indexes(params, target.directory->path, alleles[target.allele], target.error);
             });
         }
         for (std::jthread& builder : builders) {
@@ -221,7 +231,7 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
     // giraffe runs in each allele's directory, so it is given the reads by their whole path.
     const string reads_directory =
         targets.empty() ? string()
-                        : std::filesystem::absolute(targets.front().directory).string();
+                        : std::filesystem::absolute(targets.front().directory->path).string();
     for (size_t i = 0; i < task_of.size(); ++i) {
         const auto [t, r] = task_of[i];
         tasks.push_back(RealignTask{files[r].end - files[r].begin, [&, i, t, r](size_t threads) {
@@ -235,7 +245,7 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
                 errors[i] = "could not write the reads in " + reads_directory;
                 return;
             }
-            run_giraffe(params, threads, target.directory, path,
+            run_giraffe(params, threads, target.directory->path, path,
                         "reads_" + to_string(file.begin) + ".gam", order.size(), target.aligned,
                         errors[i]);
         }});
@@ -247,8 +257,7 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
             task.run(params.threads);
         }
     }
-    for (Target& target : targets) {
-        temp_file::remove(target.directory);
+    for (const Target& target : targets) {
         if (out.error.empty()) {
             out.error = target.error;
         }

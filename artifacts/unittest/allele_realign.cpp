@@ -3,13 +3,16 @@
 /// Unit tests for aligning a region's reads to new alleles.
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <random>
 #include <sstream>
 
 #include "../../src/unittest/catch.hpp"
+#include "../../src/utility.hpp"
 #include "../allele_realign.hpp"
+#include "../external_program.hpp"
 
 namespace vg {
 namespace unittest {
@@ -40,6 +43,28 @@ TEST_CASE("A failing program is reported", "[allele_realign]") {
     const Realigned realigned = realign_reads({"ACGTACGTACGTACGT"}, {read}, params);
     REQUIRE(!realigned.error.empty());
     REQUIRE(realigned.by_allele.empty());
+}
+
+TEST_CASE("Realignment that throws leaves no directory behind", "[allele_realign]") {
+    Alignment read;
+    read.set_name("read");
+    read.set_sequence("ACGTACGTACGT");
+    // Programs that do nothing, and a scheduler that throws once the directories are made.
+    const string beside = temp_file::create_directory();
+    const auto directories = [&beside]() {
+        const std::filesystem::directory_iterator entries(std::filesystem::path(beside).parent_path());
+        return std::distance(begin(entries), end(entries));
+    };
+    const auto before = directories();
+    auto during = before;
+    RealignParams params{.vg = find_program("true").value(), .run_tasks = [&](vector<RealignTask>&) {
+        during = directories();
+        throw std::runtime_error("no threads");
+    }};
+    REQUIRE_THROWS(realign_reads({"ACGTACGTACGTACGT", "ACGTACGTACGTACGA"}, {read}, params));
+    REQUIRE(during == before + 2);
+    REQUIRE(directories() == before);
+    temp_file::remove(beside);
 }
 
 TEST_CASE("A read with more than one record is not aligned", "[.][allele_realign_vg]") {

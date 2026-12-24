@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <thread>
@@ -87,6 +88,23 @@ TEST_CASE("A program runs in its directory, with its output in files", "[externa
     const string printed = contents(directory + "/stdout.txt");
     REQUIRE(printed.find(directory.substr(directory.rfind('/'))) != string::npos);
     REQUIRE(contents(directory + "/stderr.txt") == "said\n");
+    temp_file::remove(directory);
+}
+
+TEST_CASE("A program given by a relative path is found from this process's directory",
+          "[external_program]") {
+    const string directory = temp_file::create_directory();
+    {
+        ofstream script(directory + "/tool");
+        script << "#!/bin/sh\necho ran\n";
+    }
+    std::filesystem::permissions(directory + "/tool", std::filesystem::perms::owner_all);
+    const string relative = std::filesystem::relative(directory).string() + "/tool";
+    REQUIRE(relative.front() != '/');
+    ExternalProgram program{.arguments = {relative}, .directory = directory, .stdout_file = "out"};
+    const ExternalProgramResult result = run_program(program);
+    REQUIRE(result.error == "");
+    REQUIRE(contents(directory + "/out") == "ran\n");
     temp_file::remove(directory);
 }
 

@@ -19,7 +19,7 @@ using namespace std;
 /// One run of another program.
 struct ExternalProgram {
     /// The program and its arguments. The first is a path, or a name looked up on PATH where
-    /// it has no slash.
+    /// it has no slash. A relative path is from the caller's directory, not from `directory`.
     vector<string> arguments;
     /// The directory the program runs in, or the caller's own where it is empty.
     string directory;
