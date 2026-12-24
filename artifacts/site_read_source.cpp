@@ -654,6 +654,19 @@ static bool quiet_fetch() {
     return below_floor_fetch || secondary_fetch;
 }
 
+/// Sets a flag of this thread for as long as it lives, so that a fetch that throws leaves the flag
+/// as it was.
+class FetchMode {
+public:
+    explicit FetchMode(bool& flag) : flag(flag) { flag = true; }
+    ~FetchMode() { flag = false; }
+    FetchMode(const FetchMode&) = delete;
+    FetchMode& operator=(const FetchMode&) = delete;
+
+private:
+    bool& flag;
+};
+
 bool WindowedSiteReadSource::passes_filter(const Alignment& aln) const {
     if (secondary_fetch) {
         return aln.is_secondary() && aln.path().mapping_size() != 0;
@@ -798,7 +811,7 @@ void WindowedSiteReadSource::for_each_read_below_floor(
         return;
     }
     const vector<pair<nid_t, nid_t>> merged = merge_ranges(ranges);
-    below_floor_fetch = true;
+    const FetchMode mode(below_floor_fetch);
     fetch_span_keyed(ranges, [&](Alignment& aln, uint64_t) {
         if (touches(aln, merged)) {
             SiteRead read;
@@ -806,7 +819,6 @@ void WindowedSiteReadSource::for_each_read_below_floor(
             iteratee(read);
         }
     });
-    below_floor_fetch = false;
 }
 
 void WindowedSiteReadSource::for_each_secondary(const vector<pair<nid_t, nid_t>>& ranges,
@@ -815,18 +827,12 @@ void WindowedSiteReadSource::for_each_secondary(const vector<pair<nid_t, nid_t>>
         return;
     }
     const vector<pair<nid_t, nid_t>> merged = merge_ranges(ranges);
-    secondary_fetch = true;
-    try {
-        fetch_span_keyed(ranges, [&](const Alignment& aln, uint64_t) {
-            if (touches(aln, merged)) {
-                iteratee(aln);
-            }
-        });
-    } catch (...) {
-        secondary_fetch = false;
-        throw;
-    }
-    secondary_fetch = false;
+    const FetchMode mode(secondary_fetch);
+    fetch_span_keyed(ranges, [&](const Alignment& aln, uint64_t) {
+        if (touches(aln, merged)) {
+            iteratee(aln);
+        }
+    });
 }
 
 void WindowedSiteReadSource::deliver_wide(const vector<pair<nid_t, nid_t>>& ranges, nid_t min_id,

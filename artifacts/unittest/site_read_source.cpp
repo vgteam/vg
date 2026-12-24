@@ -58,8 +58,8 @@ static Alignment read_on(const string& name, const vector<nid_t>& nodes, int32_t
 class FakeWindowedSource : public WindowedSiteReadSource {
 public:
     FakeWindowedSource(const vector<pair<string, nid_t>>& reads, size_t window_size,
-                       size_t cache_entries = 2)
-        : WindowedSiteReadSource(SiteReadFilter(), window_size, cache_entries) {
+                       size_t cache_entries = 2, const SiteReadFilter& filter = SiteReadFilter())
+        : WindowedSiteReadSource(filter, window_size, cache_entries) {
         for (const auto& read : reads) {
             Alignment aln;
             aln.set_name(read.first);
@@ -616,6 +616,22 @@ TEST_CASE("Secondary records are only given to a fetch of secondaries", "[site_r
     std::ranges::sort(secondaries);
     REQUIRE(secondaries == vector<string>{"r@12", "s@10"});
     REQUIRE(names_for(source, {{10, 12}}) == vector<string>{"r"});
+}
+
+TEST_CASE("A fetch of one kind of read that throws leaves the next fetch its own reads", "[site_read_source]") {
+    SiteReadFilter filter;
+    filter.min_mapq = 5;
+    FakeWindowedSource source({{"r", 10}}, 100, 2, filter);
+
+    source.fail_next_fetch();
+    REQUIRE_THROWS(source.for_each_read_below_floor({{10, 12}}, [](const SiteRead&) {}));
+    REQUIRE(names_for(source, {{10, 12}}) == vector<string>{"r"});
+
+    // A source of its own, whose window is not cached.
+    FakeWindowedSource other({{"s", 10}}, 100, 2, filter);
+    other.fail_next_fetch();
+    REQUIRE_THROWS(other.for_each_secondary({{10, 12}}, [](const Alignment&) {}));
+    REQUIRE(names_for(other, {{10, 12}}) == vector<string>{"s"});
 }
 
 TEST_CASE("An in-memory source leaves out records marked secondary by their GAF tag", "[site_read_source][pool_links]") {
