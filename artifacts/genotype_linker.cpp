@@ -288,9 +288,6 @@ void GenotypeLinker::revise_chain(
     } else {
         ++counts.gained;
     }
-    // The chosen pair of this chain has changed, or the chain is new, so the crossing sets of
-    // its children are out of date.
-    recompute_child_crossings(sites, pr);
 }
 
 void GenotypeLinker::place_chain(
@@ -390,24 +387,6 @@ bool GenotypeLinker::adopt_ploidy(StagedSite& pr, int copies, PassCounts& counts
     pr.ploidy = copies;
     pr.score = std::move(promoted);
     return true;
-}
-
-void GenotypeLinker::recompute_child_crossings(StagedSiteTable& sites,
-                                               const StagedSite& pr) const {
-    const vector<size_t>* kids = sites.children_of(pr.record_key);
-    if (kids == nullptr) {
-        return;
-    }
-    vector<ChildCrossingFinder> pr_walks;
-    pr_walks.reserve(pr.alleles.walks.size());
-    for (const Traversal& t : pr.alleles.walks) {
-        pr_walks.emplace_back(*reader.sites, *reader.graph, t);
-    }
-    vector<StagedSite>& pending = sites.nested();
-    for (size_t ci : *kids) {
-        StagedSite& child = pending[ci];
-        child.placement.parent_crossing = crossing_set(pr_walks, child.net);
-    }
 }
 
 size_t GenotypeLinker::drop_subtree(StagedSiteTable& sites, size_t root) {

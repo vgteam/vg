@@ -177,9 +177,6 @@ private:
     /// @return Whether the chain has an answer at that ploidy.
     static bool adopt_ploidy(StagedSite& pr, int copies, PassCounts& counts);
 
-    /// Compute the crossing sets of the children of a chain again, from its traversals.
-    void recompute_child_crossings(StagedSiteTable& sites, const StagedSite& pr) const;
-
     /// Drop the nested site `root` and its whole subtree.
     ///
     /// The parent chosen does not carry the chain, so the sample has no copy of it or of
