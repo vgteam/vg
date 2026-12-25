@@ -971,7 +971,7 @@ static void pair_window_posteriors(const LinkageModel& model,
                                      const vector<LinkageModel::Site>& sites, size_t from,
                                      size_t to, size_t m, size_t k,
                                      vector<vector<double>>& out, const vector<double>* alpha_in,
-                                     const vector<double>* beta_in, size_t out_base) {
+                                     size_t out_base) {
     const size_t n = to - from;
     PairWindow w;
     w.table.resize(n);
@@ -985,7 +985,6 @@ static void pair_window_posteriors(const LinkageModel& model,
     if (pruned) {
         vector<vector<uint32_t>> forced(n);
         force_message_argmax(alpha_in, m, forced[0]);
-        force_message_argmax(beta_in, m, forced[n - 1]);
         const vector<double> single_in = single_strand_marginal(alpha_in, m);
         choose_active(model, sites, from, m, k, single_in.empty() ? nullptr : &single_in, forced,
                       w);
@@ -1028,16 +1027,7 @@ static void pair_window_posteriors(const LinkageModel& model,
         alpha[t] = std::move(moved);
     }
     // Backward, combined as we go.
-    const vector<uint32_t>& last = w.active[n - 1];
-    vector<double> beta(last.size() * last.size(), 1.0);
-    if (beta_in != nullptr && beta_in->size() == m * m) {
-        const size_t q = last.size();
-        for (size_t i = 0; i < q; ++i) {
-            for (size_t j = 0; j < q; ++j) {
-                beta[i * q + j] = (*beta_in)[(size_t)last[i] * m + last[j]];
-            }
-        }
-    }
+    vector<double> beta(w.active[n - 1].size() * w.active[n - 1].size(), 1.0);
     for (size_t t = n; t-- > 0;) {
         const LinkageModel::Site& site = sites[from + t];
         const double freq_prior = diploid_freq_prior(site, m, params);
@@ -1284,13 +1274,12 @@ static void pair_window_phasing(const LinkageModel& model, const LinkageModel::P
 void LinkageModel::window_posteriors(const vector<Site>& sites, size_t from, size_t to,
                                      vector<vector<double>>& out,
                                      const vector<double>* alpha_in,
-                                     const vector<double>* beta_in,
                                      size_t out_base) const {
     if (to == from) {
         return;
     }
     pair_window_posteriors(*this, params, sites, from, to, panel_width(sites, from, to),
-                           params.haplotypes, out, alpha_in, beta_in, out_base);
+                           params.haplotypes, out, alpha_in, out_base);
 }
 
 /// Fill `out` with a per-site quantity over `n` sites, decoded in overlapping windows whose
@@ -1372,7 +1361,7 @@ vector<vector<double>> LinkageModel::posteriors(const vector<Site>& sites, size_
                            if (ploidy == 1) {
                                window_haploid_posteriors(sites, lo, hi, local, enter, lo);
                            } else {
-                               window_posteriors(sites, lo, hi, local, enter, nullptr, lo);
+                               window_posteriors(sites, lo, hi, local, enter, lo);
                            }
                        });
     return out;
@@ -2624,7 +2613,7 @@ LinkageCollector::ChainDecode LinkageCollector::decode_chain(
     if (chain_ploidy == 1) {
         posteriors = model.posteriors(sites, 1, entering);
     } else if (entering != nullptr) {
-        model.segment_posteriors(sites, 0, sites.size(), entering, nullptr, posteriors);
+        model.segment_posteriors(sites, entering, posteriors);
     } else {
         posteriors = model.posteriors(sites, 2);
     }

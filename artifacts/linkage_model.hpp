@@ -310,19 +310,15 @@ public:
     /// weighting.
     double switch_probability(size_t gap) const;
 
-    /// Fill `out` with the posteriors over diploid sites [from, to), decoded as a single window.
+    /// Fill `out` with the posteriors over diploid `sites`, decoded as a single window.
     ///
-    /// The window starts from the message `alpha_in` and ends at `beta_in`, each uniform where
-    /// null. The linkage pass decodes a diploid group this way, from its parent's chosen state.
-    void segment_posteriors(const vector<Site>& sites, size_t from, size_t to,
-                            const vector<double>* alpha_in, const vector<double>* beta_in,
+    /// The window starts from the message `alpha_in`. The linkage pass decodes a diploid group
+    /// this way, from its parent's chosen state.
+    void segment_posteriors(const vector<Site>& sites, const vector<double>* alpha_in,
                             vector<vector<double>>& out) const {
-        // `window_posteriors` writes `out[from + t]` unchecked, so size `out` here. It is grown,
-        // not reassigned, so that several segments can be decoded into one buffer.
-        if (out.size() < sites.size()) {
-            out.resize(sites.size());
-        }
-        window_posteriors(sites, from, to, out, alpha_in, beta_in);
+        // `window_posteriors` writes `out[t]` unchecked, so size `out` here.
+        out.resize(sites.size());
+        window_posteriors(sites, 0, sites.size(), out, alpha_in);
     }
 
     /// Get the counters of this model's runs, which its const methods also count in.
@@ -335,12 +331,11 @@ private:
     /// Site `from + t` goes to `out[from + t - out_base]`, so that a window can be decoded into a
     /// buffer of its own size.
     ///
-    /// `alpha_in` and `beta_in` are the messages over haplotype pairs entering the window's two
-    /// ends, with m*m entries each, at a * m + b. Each is uniform when null.
+    /// `alpha_in` is the message over haplotype pairs entering the window's start, with m*m
+    /// entries, at a * m + b. It is uniform when null.
     void window_posteriors(const vector<Site>& sites, size_t from, size_t to,
                            vector<vector<double>>& out,
                            const vector<double>* alpha_in = nullptr,
-                           const vector<double>* beta_in = nullptr,
                            size_t out_base = 0) const;
 
     /// Fill `out` with the most probable path of haplotype pairs through one window, indexed from
