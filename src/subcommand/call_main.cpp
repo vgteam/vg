@@ -2678,7 +2678,7 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
     }
     if ((!opts.graph_out.empty() || !opts.gaf_out.empty() || !opts.fasta_out.empty())
         && (opts.linkage_weight <= 0.0 || !opts.phased_output)) {
-        // The called paths are the strands of the phase, as the exact mosaic rebuilds them.
+        // The called paths are the strands of the phase, as the mosaic rebuilds them.
         logger.error() << "--graph-out, --gaf-out and --fasta-out need the phase the linkage model "
                        << "gives each site (--phased), which needs haplotype enumeration (-z or -g)"
                        << endl;

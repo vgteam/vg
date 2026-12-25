@@ -51,7 +51,7 @@ struct MosaicParams {
 };
 
 /**
- * One phased stretch of one strand, as the exact mosaic rebuilds the strand: a walk with the
+ * One phased stretch of one strand, as the mosaic rebuilds the strand: a walk with the
  * bases of its steps. It is a path of the called sample in the output graph.
  */
 struct CalledPath {
@@ -109,8 +109,8 @@ vector<PathStretch> cut_into_stretches(const vector<size_t>& step_fragment,
                                        const vector<PathCut>& cuts);
 
 /**
- * What each strand carries at each top-level site, as the records spell it. The exact mosaic's
- * `A` rows are written from these.
+ * What each strand carries at each top-level site, as the records spell it. The mosaic's `A`
+ * rows are written from these.
  *
  * A site's alleles are freed once its record is rendered, and the mosaic is written after every
  * record, so the strands are copied here before the render.
@@ -221,7 +221,7 @@ struct MosaicCounters {
     /// Run boundaries closed by following the second run's haplotype back to the first run.
     std::atomic<size_t> extended_left{0};
 
-    // The rest count the `A` rows of an exact mosaic, and are zero otherwise.
+    // The rest count the `A` rows.
 
     /// `A` rows written.
     std::atomic<size_t> allele_rows{0};
@@ -274,8 +274,7 @@ public:
     /// The records whose genotypes are not phased, for `called_paths`.
     std::unordered_set<size_t>& unphased_records() { return unphased; }
 
-    /// What each strand carries at each top-level site, which an exact mosaic's `A` rows are
-    /// written from.
+    /// What each strand carries at each top-level site, which the `A` rows are written from.
     StrandAlleles& strand_alleles() { return alleles; }
 
     /// Write the mosaic of `phasing`, the phase calls of the sites that have a VCF line, in the
@@ -283,12 +282,11 @@ public:
     /// header names `sample_name`. Reports the counters on stderr. Throws where the file cannot be
     /// opened or written.
     ///
-    /// An exact mosaic also needs `genotyped`, the phase calls of every genotyped site in the
-    /// same order, with or without a line, and `graph`, for the sequences of nodes.
+    /// `genotyped` holds the phase calls of every genotyped site in the same order, with or
+    /// without a line. The sequences of nodes come from `graph`.
     void write(const vector<LinkageCollector::PhaseCall>& phasing, const PanelLookup& panel,
                const string& sample_name,
-               const vector<LinkageCollector::PhaseCall>* genotyped = nullptr,
-               const HandleGraph* graph = nullptr);
+               const vector<LinkageCollector::PhaseCall>& genotyped, const HandleGraph& graph);
 
 private:
     MosaicParams params;

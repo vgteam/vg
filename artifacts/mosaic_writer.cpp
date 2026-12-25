@@ -250,7 +250,7 @@ StrandKind strand_kind(const PhaseCall& call, int strand) {
     return StrandKind::Unexplained;
 }
 
-/// What an exact mosaic's `A` rows are written from, for one contig.
+/// What the `A` rows are written from, for one contig.
 struct ExactInputs {
     /// The phase call of every genotyped site of the contig, with or without a VCF line, in
     /// reference order.
@@ -375,17 +375,17 @@ private:
  */
 class ContigRowWriter {
 public:
-    /// Prepare to write the rows of `sites`, one contig's phase calls in reference order, to
-    /// `out`. `reference_hap` is the reference's index in the panel, or NO_HAPLOTYPE.
+    /// Prepare to write the rows of strand `strand` (0 or 1) of `sites`, one contig's phase calls
+    /// in reference order, to `out`. `reference_hap` is the reference's index in the panel, or NO_HAPLOTYPE.
     ///
-    /// Each strand's `A` rows are written after its `H` rows, from `exact`.
+    /// The strand's `A` rows are written after its `H` rows, from `exact`.
     ContigRowWriter(std::span<const PhaseCall> sites, const PanelLookup& panel,
                     size_t reference_hap, const MosaicParams& params, MosaicCounters& counters,
-                    ostream& out, const ExactInputs* exact, int only_strand = -1)
+                    ostream& out, const ExactInputs& exact, int strand)
         : sites(sites), walk(panel), reference_hap(reference_hap), params(params),
-          counters(counters), out(out), exact(exact), only_strand(only_strand) {}
+          counters(counters), out(out), exact(exact), strand(strand) {}
 
-    /// Write the rows of every strand of the contig.
+    /// Write the strand's rows, or nothing where the contig does not have the strand.
     void write();
 
     /// The number of rows written.
@@ -529,7 +529,7 @@ private:
     };
 
     /// Rebuild the current strand from `visits` with `puts` on it, as a reader of the file
-    /// rebuilds it, and add its phased stretches to `exact->called`.
+    /// rebuilds it, and add its phased stretches to `exact.called`.
     void add_called_paths(vector<Put>& puts);
 
     /// Add an `A` row that puts `walk`, with the bases `changed` gives, on the crossings
@@ -552,17 +552,15 @@ private:
     /// Where the contig's rows go.
     ostream& out;
     /// What the `A` rows are written from.
-    const ExactInputs* exact;
-    /// The one strand to write, or -1 for each of the contig's strands. A strand's rows depend
-    /// only on its own sites, so the strands can be written by writers of their own.
-    int only_strand;
+    const ExactInputs& exact;
+    /// The strand to write, 0 or 1. A strand's rows depend only on its own sites, so each strand
+    /// has a writer of its own.
+    int strand;
     /// The current strand's walk, as its `H` rows spell it.
     RowVisits visits;
     size_t total_rows = 0;
     size_t unexplained = 0;
 
-    /// The strand being written, 0 or 1.
-    int strand = 0;
     /// The sites the strand's rows cover, as indices into `sites`, in reference order.
     vector<size_t> strand_sites;
     /// The strand's current fragment. (contig, strand, fragment) names one contiguous walk, which
@@ -578,19 +576,12 @@ private:
 };
 
 void ContigRowWriter::write() {
-    const int strands = strand_count();
-    for (strand = 0; strand < strands; ++strand) {
-        if (only_strand >= 0 && strand != only_strand) {
-            continue;
-        }
-        pending_from_node = -1;
-        carry = gbwt::ENDMARKER;
-        fragment = 0;
-        visits.clear();
-        collect_strand_sites();
-        write_runs();
-        write_allele_rows();
+    if (strand >= strand_count()) {
+        return;
     }
+    collect_strand_sites();
+    write_runs();
+    write_allele_rows();
 }
 
 void ContigRowWriter::note_row(gbwt::edge_type position, gbwt::node_type end) {
@@ -601,7 +592,7 @@ void ContigRowWriter::note_row(gbwt::edge_type position, gbwt::node_type end) {
 
 void ContigRowWriter::write_allele_rows() {
     visits.index_visits();
-    const HandleGraph& graph = *exact->graph;
+    const HandleGraph& graph = *exact.graph;
     unordered_set<size_t> written;
     written.reserve(sites.size() * 2);
     for (const PhaseCall& call : sites) {
@@ -614,14 +605,14 @@ void ContigRowWriter::write_allele_rows() {
     vector<uint8_t> inside(visits.size(), 0);
     // The changes the strand's edit sites make, by node.
     map<nid_t, vector<AlleleSplicer::StepEdit>> node_edits;
-    for (const PhaseCall& call : exact->genotyped) {
+    for (const PhaseCall& call : exact.genotyped) {
         for (const StrandAlleles::NodeChange& change :
-             exact->alleles->changes_of(call.record_key, strand)) {
+             exact.alleles->changes_of(call.record_key, strand)) {
             node_edits[change.node].push_back(AlleleSplicer::StepEdit{
                 0, change.at, change.removed, change.added, call.record_key});
         }
         StrandAlleles::Allele allele;
-        if (!exact->alleles->find(call.record_key, strand, allele)) {
+        if (!exact.alleles->find(call.record_key, strand, allele)) {
             continue;
         }
         ++counters.strands_compared;
@@ -638,7 +629,7 @@ void ContigRowWriter::write_allele_rows() {
         }
         for (const RowVisits::Crossing& crossing : found) {
             std::fill(inside.begin() + crossing.first + 1, inside.begin() + crossing.second, 1);
-            if (exact->called != nullptr) {
+            if (exact.called != nullptr) {
                 puts.push_back(Put{crossing.first, crossing.second,
                                    {allele.walk.begin(), allele.walk.end()},
                                    {allele.changed.begin(), allele.changed.end()}});
@@ -665,7 +656,7 @@ void ContigRowWriter::write_allele_rows() {
             const StrandAlleles::StepBases changed{
                 0, reversed ? reverse_complement(bases[0]) : bases[0]};
             added += add_allele_rows(found, std::span(&visited, 1), std::span(&changed, 1), rows);
-            for (const RowVisits::Crossing& at : exact->called != nullptr ? found
+            for (const RowVisits::Crossing& at : exact.called != nullptr ? found
                                                  : vector<RowVisits::Crossing>()) {
                 puts.push_back(Put{at.first, at.first, {visited}, {changed}});
             }
@@ -679,7 +670,7 @@ void ContigRowWriter::write_allele_rows() {
         out << row.second;
     }
     counters.allele_rows += rows.size();
-    if (exact->called != nullptr) {
+    if (exact.called != nullptr) {
         add_called_paths(puts);
     }
 }
@@ -748,7 +739,7 @@ void ContigRowWriter::add_called_paths(vector<Put>& puts) {
         if (call.level > 0) {
             continue;
         }
-        const bool left_out = exact->unphased->contains(call.record_key)
+        const bool left_out = exact.unphased->contains(call.record_key)
                               || (strand == 1 && call.ploidy == 1);
         for (bool reversed : {false, true}) {
             const gbwt::node_type start = gbwt::Node::encode(reversed ? call.end_node : call.start_node, reversed);
@@ -774,7 +765,7 @@ void ContigRowWriter::add_called_paths(vector<Put>& puts) {
                                                  steps.begin() + (ptrdiff_t)stretch.to + 1)};
         // Bases after the last step lie between it and a step of another stretch.
         path.steps.back().after.clear();
-        exact->called->push_back(std::move(path));
+        exact.called->push_back(std::move(path));
     }
 }
 
@@ -1354,7 +1345,7 @@ void report_counters(const MosaicCounters& counters) {
     }
 }
 
-/// Print the counters of an exact mosaic's `A` rows to stderr.
+/// Print the counters of the `A` rows to stderr.
 void report_allele_rows(const MosaicCounters& counters, const StrandAlleles& alleles) {
     cerr << "[vg call] mosaic: " << counters.allele_rows.load() << " allele rows, of which "
          << counters.allele_rows_node.load() << " are of one node, "
@@ -1503,8 +1494,8 @@ std::span<const StrandAlleles::NodeChange> StrandAlleles::changes_of(size_t reco
 }
 
 void MosaicWriter::write(const vector<PhaseCall>& phasing, const PanelLookup& panel,
-                         const string& sample_name, const vector<PhaseCall>* genotyped,
-                         const HandleGraph* graph) {
+                         const string& sample_name, const vector<PhaseCall>& genotyped,
+                         const HandleGraph& graph) {
     // Without a file, the rows are made only for the called paths, and written nowhere.
     ofstream file;
     std::ostream nowhere(nullptr);
@@ -1532,15 +1523,10 @@ void MosaicWriter::write(const vector<PhaseCall>& phasing, const PanelLookup& pa
     std::ranges::stable_sort(order, [&](size_t a, size_t b) {
         return contigs[a].second - contigs[a].first > contigs[b].second - contigs[b].first;
     });
-    // An exact mosaic also takes each contig's genotyped sites, which are grouped as the
-    // phasing is.
-    if (genotyped == nullptr || graph == nullptr) {
-        cerr << "error [vg call]: the mosaic needs the genotyped sites and the graph" << endl;
-        return;
-    }
+    // Each contig's genotyped sites are grouped as the phasing is.
     unordered_map<string, pair<size_t, size_t>> genotyped_of_contig;
-    for (const auto& [first, past] : contig_ranges(*genotyped)) {
-        genotyped_of_contig.emplace((*genotyped)[first].contig, make_pair(first, past));
+    for (const auto& [first, past] : contig_ranges(genotyped)) {
+        genotyped_of_contig.emplace(genotyped[first].contig, make_pair(first, past));
     }
     // Each strand of each contig is written by a writer of its own, since a strand's rows depend
     // only on its own sites: a contig of one strand leaves its second writer nothing to write.
@@ -1560,16 +1546,16 @@ void MosaicWriter::write(const vector<PhaseCall>& phasing, const PanelLookup& pa
         ostringstream contig_rows;
         ExactInputs exact;
         const auto [first, past] = genotyped_of_contig.at(phasing[contigs[c].first].contig);
-        exact.genotyped = std::span<const PhaseCall>(*genotyped).subspan(first, past - first);
+        exact.genotyped = std::span<const PhaseCall>(genotyped).subspan(first, past - first);
         exact.alleles = &alleles;
-        exact.graph = graph;
+        exact.graph = &graph;
         exact.called = params.called_paths ? &called[task] : nullptr;
         exact.unphased = &unphased;
         ContigRowWriter writer(
             std::span<const PhaseCall>(phasing).subspan(contigs[c].first,
                                                         contigs[c].second - contigs[c].first),
             panel, reference_hap, params, counters, contig_rows,
-            &exact, strand);
+            exact, strand);
         writer.write();
         rows[task] = contig_rows.str();
         segments[task] = writer.rows_written();

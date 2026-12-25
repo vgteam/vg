@@ -1714,10 +1714,10 @@ void MultiPassCaller::finalise_linkage_outputs() {
                 written.push_back(pc);
             }
         }
-        // An exact mosaic also covers the genotyped sites with no record, since a strand's
+        // The mosaic also covers the genotyped sites with no record, since a strand's
         // haplotype can take another allele than the called one there too.
         mosaic_writer.unphased_records() = std::move(unphased_records);
-        mosaic_writer.write(written, panel_lookup, sample_name, &phase_table.calls(), &graph);
+        mosaic_writer.write(written, panel_lookup, sample_name, phase_table.calls(), graph);
         if (graph_out.enabled()) {
             write_graph_out();
         }
