@@ -284,8 +284,7 @@ struct AnchorReadInfo {
 };
 
 /// Add the transition from anchor `from_anchor`, read as `source_anchor`, to anchor
-/// `to_anchor`, read as `dest_anchor`, if it is legal: add_transition_if_legal() on the read
-/// coordinates alone.
+/// `to_anchor`, read as `dest_anchor`, if it is legal, that is, if the read can take it.
 static inline void add_transition_if_legal(vector<compact_transition>& transitions,
                                            const AnchorReadInfo& source_anchor,
                                            const AnchorReadInfo& dest_anchor,
@@ -454,8 +453,7 @@ static inline void push_compact(vector<compact_transition>& transitions, size_t 
 }
 
 /// Add the transition from anchor `from_anchor`, read as `source_anchor`, to anchor
-/// `to_anchor`, read as `dest_anchor`, if it is legal: add_transition_if_legal() on the read
-/// coordinates alone.
+/// `to_anchor`, read as `dest_anchor`, if it is legal, that is, if the read can take it.
 static inline void add_transition_if_legal(vector<compact_transition>& transitions,
                                            const AnchorReadInfo& source_anchor,
                                            const AnchorReadInfo& dest_anchor,
@@ -509,15 +507,6 @@ static inline void add_transition_if_legal(vector<compact_transition>& transitio
         return;
     }
     push_compact(transitions, from_anchor, to_anchor, indel_size);
-}
-
-void add_transition_if_legal(vector<compact_transition>& transitions, const VectorView<Anchor>& to_chain,
-                             size_t max_read_lookback_bases, size_t max_indel_bases, bool allow_seed_overlaps,
-                             size_t from_anchor, size_t to_anchor, size_t graph_distance) {
-    add_transition_if_legal(transitions, AnchorReadInfo(to_chain[from_anchor]),
-                            AnchorReadInfo(to_chain[to_anchor]), max_read_lookback_bases,
-                            max_indel_bases, allow_seed_overlaps, from_anchor, to_anchor,
-                            graph_distance);
 }
 
 /// Compute a gap score like minimap2.

@@ -2666,11 +2666,6 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
         }
         opts.linkage_weight = 0.0;
     }
-    if (!opts.anchors_out.empty() && !opts.read_likelihood) {
-        // Anchors need the read-likelihood genotyper's per-read allele likelihoods.
-        logger.error() << "--anchors-out needs reads (--gam, --gaf-reads or --gaf-base), whose "
-                       << "per-read allele likelihoods the anchors are built from" << endl;
-    }
     if (!opts.mosaic_out.empty() && opts.linkage_weight <= 0.0) {
         // The mosaic is built from the linkage model's phasing.
         logger.error() << "--mosaic-out needs the linkage model, which needs haplotype "
@@ -3425,11 +3420,6 @@ int main_call(int argc, char** argv) {
     // Validation for nested calling options
     if (opts.star_allele && !opts.top_down) {
         logger.error() << "-Y/--star-allele requires --top-down mode" << endl;
-    }
-
-    // Validation for bottom-up mode
-    if (opts.bottom_up && opts.star_allele) {
-        logger.error() << "-Y/--star-allele cannot be used with --bottom-up mode" << endl;
     }
 
     ReferenceSelection refs = select_reference_paths(opts, loaded, logger);

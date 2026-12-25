@@ -547,16 +547,6 @@ void generate_zip_tree_transitions(
 void sort_transitions_by_destination(std::vector<compact_transition>& transitions,
                                      const VectorView<Anchor>& to_chain);
 /**
- * Add a new transition to the end of "transitions"
- * if said transition is legal (i.e. reachable in the read).
- * 
- * Helper for generate_zip_tree_transitions() to avoid saving useless stuff.
- */
-void add_transition_if_legal(vector<compact_transition>& transitions, const VectorView<Anchor>& to_chain,
-                             size_t max_read_lookback_bases, size_t max_indel_bases, bool allow_seed_overlaps,
-                             size_t from_anchor, size_t to_anchor, size_t graph_distance);
-
-/**
  * Fill in a DP table for the explored chain scores ending with each
  * item. Assumes some items exist.
  *
