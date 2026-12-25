@@ -30,6 +30,7 @@
 #include "allele_placement.hpp"
 #include "allele_realign.hpp"
 #include "external_program.hpp"
+#include "output_file.hpp"
 #include "proposal_step.hpp"
 #include "read_strand_table.hpp"
 #include "repeat_content.hpp"
@@ -388,14 +389,17 @@ struct TakenRead {
 };
 
 /// Write `names` of `reads` to `directory`, as `reads.fq` (or `reads.fa` where a read has no
-/// qualities) and `reads.names`, in the order of their names. Return the bases of the reads written.
+/// qualities) and `reads.names`, in the order of their names. Return the bases of the reads written. Throw
+/// where a file cannot be written.
 static size_t write_reads(const string& directory, const map<string, TakenRead>& reads,
                           const vector<string>& names) {
     const bool qualities = std::ranges::all_of(names, [&](const string& name) {
         return reads.at(name).quality.size() == reads.at(name).sequence.size();
     });
-    ofstream out(directory + (qualities ? "/reads.fq" : "/reads.fa"));
-    ofstream listed(directory + "/reads.names");
+    const string reads_path = directory + (qualities ? "/reads.fq" : "/reads.fa");
+    const string names_path = directory + "/reads.names";
+    ofstream out = open_output_file(reads_path);
+    ofstream listed = open_output_file(names_path);
     size_t bases = 0;
     for (const string& name : names) {
         const TakenRead& read = reads.at(name);
@@ -403,6 +407,8 @@ static size_t write_reads(const string& directory, const map<string, TakenRead>&
         listed << name << '\n';
         bases += read.sequence.size();
     }
+    close_output_file(out, reads_path);
+    close_output_file(listed, names_path);
     return bases;
 }
 

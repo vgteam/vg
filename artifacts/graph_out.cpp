@@ -13,6 +13,7 @@
 
 #include <gbwtgraph/utils.h>
 #include <htslib/bgzf.h>
+#include <htslib/hts.h>
 #include <htslib/kstring.h>
 #include <vg/io/alignment_io.hpp>
 
@@ -767,13 +768,21 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
         if (file == nullptr) {
             throw std::runtime_error("cannot read " + in);
         }
+        // A BGZF file cut short between two blocks lacks only the empty block that ends it.
+        bool whole = bgzf_compression(file) != bgzf || bgzf_check_EOF(file) != 0;
         kstring_t line{0, 0, nullptr};
-        while (bgzf_getline(file, '\n', &line) >= 0) {
+        int got = 0;
+        while (whole && (got = bgzf_getline(file, '\n', &line)) >= 0) {
             string text(line.s, line.l);
             visit(text);
         }
         free(line.s);
+        // -1 is the end of the file, and anything less an error.
+        whole = whole && got == -1;
         bgzf_close(file);
+        if (!whole) {
+            throw std::runtime_error("cannot read " + in + " to its end: it is truncated or damaged");
+        }
     };
     if (!moved.empty()) {
         map<string, size_t> records_of;

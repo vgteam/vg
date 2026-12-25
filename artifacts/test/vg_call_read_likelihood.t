@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 365
+plan tests 369
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -835,6 +835,20 @@ is "$?/$(grep -c "cannot write --graph-out to ow.split.translation" ow.err)" "1/
    "a --graph-out-split translation that cannot be written stops the run"
 rmdir ow.split.translation
 rm -f ow.vcf ow.err ow.out ow.split
+
+# --gaf-out copies the input GAF, so an input cut short makes the run fail. The first cut leaves off
+# only the empty block that ends a BGZF file, and the second cuts a block.
+$OW_CALL --gaf-out ow.whole.gaf.gz > /dev/null 2>&1
+ow_cut() {
+    head -c $(( $(wc -c < ow.whole.gaf.gz) - $1 )) ow.whole.gaf.gz > ow.cut.gaf.gz
+    vg call x.gbz --read-likelihood --gaf-reads ow.cut.gaf.gz --phased -t 1 --gaf-out ow.out \
+        > /dev/null 2> ow.err
+    echo "$(( $? != 0 ))/$(grep -c "$2" ow.err)"
+}
+is "$(ow_cut 0 "cannot read")" "0/0" "--gaf-out copies a whole GAF"
+is "$(ow_cut 28 "cannot read ow.cut.gaf.gz to its end")" "1/1" "a GAF without its end block makes --gaf-out fail"
+is "$(ow_cut 60 "ow.cut.gaf.gz")" "1/1" "and so does one cut inside a block"
+rm -f ow.whole.gaf.gz ow.cut.gaf.gz ow.out ow.err
 
 # A stand-in for `gaf-base batch --ids`, so that the read source is checked without gaf-base. Its
 # "database" is the GAF itself, each line a block of its own. It answers each query line, the
@@ -2681,3 +2695,45 @@ vg pack -x unary.vg -g unary.gam -o unary.pack
 is "$(vg call unary.vg -r unary.snarls --read-likelihood --gam unary.gam -k unary.pack -s S 2>&1 >/dev/null | grep -c "vg snarls -A integrated")" 1 "call: --read-likelihood explains how to find snarls it can call when given a unary snarl"
 
 rm -f unary.gfa unary.vg unary.snarls unary.gam unary.pack
+
+# Reads that each end inside an insertion, so that none spans the snarl and it is assembled.
+cat > asm.py <<'EOF'
+import json, random
+random.seed(23)
+bases = lambda n: "".join(random.choice("ACGT") for _ in range(n))
+left, right, novel = bases(1500), bases(1500), bases(200)
+with open("asm.gfa", "w") as gfa:
+    gfa.write(f"H\tVN:Z:1.1\nS\t1\t{left}\nS\t2\tA\nS\t3\tT\nS\t4\t{right}\n")
+    for a, b in ((1, 2), (1, 3), (2, 4), (3, 4)):
+        gfa.write(f"L\t{a}\t+\t{b}\t+\t0M\n")
+    gfa.write("P\tGRCh#0#chr1\t1+,2+,4+\t*\n")
+    for sample in ("p1", "p2"):
+        for hap, middle in ((0, 2), (1, 3)):
+            gfa.write(f"W\t{sample}\t{hap}\tchr1\t0\t3001\t>1>{middle}>4\n")
+insert = {"to_length": 200, "sequence": novel}
+match = lambda n: {"from_length": n, "to_length": n}
+def on(node, offset, *edits):
+    return {"position": {"node_id": str(node), "offset": str(offset)}, "edit": list(edits)}
+for i in range(6):
+    n = 1300 + 20 * i
+    for name, sequence, path in (
+            ("l", left[-n:] + "A" + novel, [on(1, 1500 - n, match(n)), on(2, 0, match(1), insert)]),
+            ("r", novel + right[:n], [on(4, 0, insert, match(n))])):
+        print(json.dumps({"name": f"{name}{i}", "mapping_quality": 60, "sequence": sequence,
+                          "path": {"mapping": path}}))
+EOF
+python3 -B asm.py > asm.json
+vg gbwt -G asm.gfa --gbz-format -g asm.gbz --set-reference GRCh 2>/dev/null
+vg view -JaG asm.json > asm.gam
+# An assembler that fails.
+mkdir asm_bin asm_tmp
+printf '#!/bin/sh\necho "no memory left" >&2\nexit 7\n' > asm_bin/hifiasm
+chmod +x asm_bin/hifiasm
+asm_call() {
+    TMPDIR=$PWD/asm_tmp PATH=$PWD/asm_bin:$PATH vg call asm.gbz --gam asm.gam -t 1 -s samp --phased \
+        --read-phasing --preset ont --assemble-alleles "$@"
+}
+is "$( ( trap '' XFSZ; ulimit -f 1; asm_call 2>&1 >/dev/null; echo "rc $?" ) \
+        | awk '/cannot write .*\/reads\.fa/ { said = 1 } /^rc / { rc = $2 } END { print (rc != 0) "/" said + 0 }')" \
+   "1/1" "reads that cannot be written for the assembler make the run fail"
+rm -rf asm.py asm.gfa asm.json asm.gbz asm.gam asm_bin asm_tmp
