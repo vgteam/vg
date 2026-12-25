@@ -800,8 +800,7 @@ private:
                                int strand) const;
 
     /// Return the larger of the two strands' `local_share` at `site`, from the reads on it.
-    double share_at(const Parts& parts, const AlleleSplicer& splicer, const StagedSite& site,
-                    double (&shares)[2]) const;
+    double share_at(const Parts& parts, const AlleleSplicer& splicer, const StagedSite& site) const;
 
     /// Return the footprint on the reference of `unit`'s windows, whose sites are on the reference
     /// path of `site`, its first, with the repeat content of the stretch of that path the windows

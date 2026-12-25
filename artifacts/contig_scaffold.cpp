@@ -443,18 +443,6 @@ vector<uint64_t> both_orientations(const string& bases) {
     return out;
 }
 
-/// Return the share of `codes` in `kmers`, both in order, and not a number for no codes.
-double share_in(const vector<uint64_t>& codes, const vector<uint64_t>& kmers) {
-    if (codes.empty()) {
-        return std::nan("");
-    }
-    size_t found = 0;
-    for (const uint64_t code : codes) {
-        found += std::binary_search(kmers.begin(), kmers.end(), code) ? 1 : 0;
-    }
-    return double(found) / double(codes.size());
-}
-
 /**
  * What the scaffolder makes of a site's guides and contigs' bases alone, made once for all the
  * scaffolds of one call of `scaffold_alleles`: they have the same guides and the same contigs in
@@ -877,7 +865,6 @@ optional<Item> Scaffolder::make_item(size_t contig, int strand) {
     if (!found) {
         return nullopt;
     }
-    const int64_t kmer = SCAFFOLD_KMER;
     Item item;
     item.contig = contig;
     item.reverse = found->first;
@@ -1730,15 +1717,8 @@ ScaffoldResult Scaffolder::run() {
         if (!guides[strand]) {
             continue;
         }
-        ScaffoldedAllele allele = walk(strand, bounds[strand][0], bounds[strand][1], taken[strand], false).allele;
-        const string span = joined[strand].substr(allele.start, allele.end - allele.start);
-        if (span.size() < SCAFFOLD_KMER || allele.bases.size() < SCAFFOLD_KMER) {
-            allele.span_in_allele = allele.allele_in_span = std::nan("");
-        } else {
-            allele.span_in_allele = share_in(unique_kmers(span).codes, both_orientations(allele.bases));
-            allele.allele_in_span = share_in(unique_kmers(allele.bases).codes, both_orientations(span));
-        }
-        result.alleles[strand] = std::move(allele);
+        result.alleles[strand] =
+            walk(strand, bounds[strand][0], bounds[strand][1], taken[strand], false).allele;
     }
     result.counters = counted;
     result.flankless = std::move(flankless);

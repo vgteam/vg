@@ -72,11 +72,6 @@ struct ScaffoldedAllele {
     /// The bounds the allele replaces, on the strand's guide.
     size_t start = 0;
     size_t end = 0;
-    /// Reported only: the share of the 31-mers that occur once between the bounds found in the
-    /// allele, in either orientation, and of those that occur once in the allele found between
-    /// the bounds; not a number where there are none.
-    double span_in_allele = 0;
-    double allele_in_span = 0;
 };
 
 /// A site bound moved: the pair it moved to, and the strand that asked for the move.

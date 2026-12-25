@@ -389,7 +389,7 @@ struct TakenRead {
 };
 
 /// Write `names` of `reads` to `directory`, as `reads.fq` (or `reads.fa` where a read has no
-/// qualities) and `reads.names`, in the order of their names. Return the bases of the reads written. Throw
+/// qualities), in the order of their names. Return the bases of the reads written. Throw
 /// where a file cannot be written.
 static size_t write_reads(const string& directory, const map<string, TakenRead>& reads,
                           const vector<string>& names) {
@@ -397,18 +397,14 @@ static size_t write_reads(const string& directory, const map<string, TakenRead>&
         return reads.at(name).quality.size() == reads.at(name).sequence.size();
     });
     const string reads_path = directory + (qualities ? "/reads.fq" : "/reads.fa");
-    const string names_path = directory + "/reads.names";
     ofstream out = open_output_file(reads_path);
-    ofstream listed = open_output_file(names_path);
     size_t bases = 0;
     for (const string& name : names) {
         const TakenRead& read = reads.at(name);
         write_read(out, name, read.sequence, read.quality, qualities);
-        listed << name << '\n';
         bases += read.sequence.size();
     }
     close_output_file(out, reads_path);
-    close_output_file(listed, names_path);
     return bases;
 }
 
@@ -584,16 +580,6 @@ string reference_stretch(const PathPositionHandleGraph& graph, path_handle_t pat
         }
     }
     return bases;
-}
-
-/// Put `counts`' counts of strands (alleles, kept, dropped, refused, realign_failed) back to
-/// `before`.
-static void restore_strands(AssemblyCounts& counts, const array<size_t, 5>& before) {
-    counts.alleles = before[0];
-    counts.kept = before[1];
-    counts.dropped = before[2];
-    counts.refused = before[3];
-    counts.realign_failed = before[4];
 }
 
 /// Add the counts of `more` to `into`.
@@ -785,7 +771,7 @@ array<bool, 2> strands_to_propose(const array<optional<Placement>, 2>& placed,
 }
 
 double AssemblyProposer::share_at(const Parts& parts, const AlleleSplicer& splicer,
-                                  const StagedSite& site, double (&shares)[2]) const {
+                                  const StagedSite& site) const {
     const HandleGraph& graph = *parts.graph;
     // Each strand's steps inside the site, and the step each of their nodes first is.
     vector<size_t> lengths[2];
@@ -794,7 +780,6 @@ double AssemblyProposer::share_at(const Parts& parts, const AlleleSplicer& splic
     for (int strand = 0; strand < 2; ++strand) {
         Traversal walk;
         StepSequences steps;
-        shares[strand] = 0.0;
         if (!splicer.strand_walk(site, strand, walk, steps) || walk.size() < 3) {
             continue;
         }
@@ -840,10 +825,8 @@ double AssemblyProposer::share_at(const Parts& parts, const AlleleSplicer& splic
             }
         }
     });
-    for (int strand = 0; strand < 2; ++strand) {
-        shares[strand] = local_share(lengths[strand], marks[strand], signal_window);
-    }
-    return std::max(shares[0], shares[1]);
+    return std::max(local_share(lengths[0], marks[0], signal_window),
+                    local_share(lengths[1], marks[1], signal_window));
 }
 
 struct AssemblyProposer::Selected {
@@ -1003,8 +986,7 @@ AssemblyProposer::Selection AssemblyProposer::select(const Parts& parts,
 #pragma omp parallel for schedule(dynamic, 1)
     for (size_t i = 0; i < sites.size(); ++i) {
         const auto started = std::chrono::steady_clock::now();
-        double shares[2];
-        chosen[i] = share_at(parts, splicer, *sites[i], shares) >= min_share;
+        chosen[i] = share_at(parts, splicer, *sites[i]) >= min_share;
         took[i] = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     }
     vector<pair<size_t, int>> strands;
