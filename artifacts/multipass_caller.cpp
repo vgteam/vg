@@ -334,9 +334,7 @@ void MultiPassCaller::StagedSiteEmitter::finish_record(const CalledSite& site, S
     caller.add_fill_field(caller.rendered_site(site), record);
 }
 
-void MultiPassCaller::StagedSiteEmitter::on_site_done(const CalledSite& site,
-                                                      const map<int, int>& trav_to_allele,
-                                                      bool has_line) {
+void MultiPassCaller::StagedSiteEmitter::on_site_done(const CalledSite& site, bool has_line) {
     // The linkage model gets the site whether or not it has a line. A parent written as the
     // reference still has two alleles, which differ only inside its children, and the children
     // need them to know which strand carries the chain. In VCF allele numbering such a parent is
@@ -344,18 +342,10 @@ void MultiPassCaller::StagedSiteEmitter::on_site_done(const CalledSite& site,
     if (!caller.linker.enabled()) {
         return;
     }
-    // The site was recorded when it was genotyped. What remains is the traversal-to-VCF-allele
-    // map, which depends on the alleles the record chose, and whether a line was written. A
-    // site written as blocks gives an empty map, since each block numbers its own alleles, and
-    // the linkage model then gets an empty map too.
-    vector trav_to_allele_vec(trav_to_allele.empty() ? 0 : site.traversal_count, -1);
-    for (const auto& [trav, allele] : trav_to_allele) {
-        if (trav >= 0 && (size_t)trav < trav_to_allele_vec.size()) {
-            trav_to_allele_vec[trav] = allele;
-        }
+    // The site was recorded when it was genotyped. What remains is whether a line was written.
+    if (has_line) {
+        caller.linker.collector()->mark_emitted(caller.rendered_site(site).record_key);
     }
-    caller.linker.collector()->set_allele_map(caller.rendered_site(site).record_key,
-                                              trav_to_allele_vec, has_line);
 }
 
 const StagedSite& MultiPassCaller::rendered_site(const CalledSite& site) const {

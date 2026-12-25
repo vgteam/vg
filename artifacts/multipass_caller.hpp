@@ -418,8 +418,7 @@ private:
         int write_blocks(const PathPositionHandleGraph& graph, const CalledSite& site,
                          const SiteRecord& record) override;
         void finish_record(const CalledSite& site, SiteRecord& record) override;
-        void on_site_done(const CalledSite& site, const map<int, int>& trav_to_allele,
-                          bool has_line) override;
+        void on_site_done(const CalledSite& site, bool has_line) override;
 
     private:
         MultiPassCaller& caller;

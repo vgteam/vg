@@ -429,7 +429,7 @@ struct CompactSite {
  * @param site The site, as CONTIG:POSITION.
  * @param offset The largest arena offset the site needs.
  * @param trav A traversal of the site, or -1 for none.
- * @param allele A compact or VCF allele of the site, or -1 for none.
+ * @param allele A compact allele of the site, or -1 for none.
  */
 string narrow_field_error(const string& site, size_t offset, int trav, int allele = -1);
 
@@ -437,7 +437,7 @@ string narrow_field_error(const string& site, size_t offset, int trav, int allel
  * The packed store of the linkage collector's site entries, found by record key or by level.
  *
  * Each site is one fixed-size `Entry`. Its variable-length data, which is its likelihoods, the
- * compact allele of each panel haplotype, and the traversal and VCF allele of each compact allele,
+ * compact allele of each panel haplotype, and the traversal of each compact allele,
  * lives in shared arrays (the arenas), where the entry holds offsets to its slices. Separate
  * vectors per entry would cost more than the entry itself, and the whole genome's entries are held
  * at once.
@@ -472,16 +472,13 @@ public:
         uint32_t contig = 0;
         uint32_t gl_offset = 0;
         uint32_t hap_offset = 0;
-        /// Offsets into `trav_arena` and `allele_arena`, which map each compact allele to its
-        /// candidate traversal and to the VCF allele it was written as.
+        /// Offset into `trav_arena`, which maps each compact allele to its candidate traversal.
         ///
         /// The model works in the compact allele space rather than in VCF alleles, because
         /// symbolic collapsing can write two traversals as one VCF allele. A parent whose alleles
         /// differ only inside a child chain is homozygous in the VCF but heterozygous here, and
-        /// only the second can phase the child. The VCF allele is -1 for a traversal that was not
-        /// written as one.
+        /// only the second can phase the child.
         uint32_t trav_offset = 0;
-        uint32_t allele_offset = 0;
         uint16_t num_alleles = 0;
         /// The called pair, in compact alleles.
         uint16_t called_i = 0;
@@ -496,8 +493,7 @@ public:
         /// later levels can clamp it.
         uint16_t final_i = 0;
         uint16_t final_j = 0;
-        /// Whether this site wrote a VCF line. Only then do its `allele_offset` entries mean
-        /// anything.
+        /// Whether this site wrote a VCF line.
         bool emitted = true;
         /// Whether the site has no reference position, so that `position` is a stand-in. The
         /// difference between a stand-in and another position is a distance only within one
@@ -551,23 +547,19 @@ public:
     ///
     /// Fill every field of `e` but the offsets and `num_alleles`, which this sets from `cs` and
     /// `crossing`. `haplotype_traversal` gives the candidate traversal each panel haplotype
-    /// carries, or -1. `traversal_to_allele` maps candidate traversals to VCF alleles, and may be
-    /// empty while no line exists. `crossing` is the site's crossing set.
+    /// carries, or -1. `crossing` is the site's crossing set.
     void add(Entry e, const CompactSite& cs, const vector<int>& haplotype_traversal,
-             const vector<int>& traversal_to_allele, const CrossingSet& crossing = {});
+             const CrossingSet& crossing = {});
 
     /// Replace the likelihoods and panel alleles of an entry with those of `cs`.
     ///
     /// Where the compact space is unchanged, overwrite the likelihoods in place. Otherwise append
-    /// new slices and point the entry at them, since a slice of another width does not fit, and
-    /// leave the VCF alleles unknown until `set_vcf_alleles`. Leave the called pair alone.
+    /// new slices and point the entry at them, since a slice of another width does not fit.
+    /// Leave the called pair alone.
     ///
     /// @return False, changing nothing, where the space is unchanged but `cs` has the wrong number
     /// of likelihoods for the entry's ploidy.
     bool replace_site_data(Entry& e, const CompactSite& cs, const vector<int>& haplotype_traversal);
-
-    /// Rewrite the VCF allele of each compact allele of an entry from `traversal_to_allele`.
-    void set_vcf_alleles(const Entry& e, const vector<int>& traversal_to_allele);
 
     /// Return the index of the live entry for a key, or NO_ENTRY.
     uint32_t live_index(size_t record_key) const;
@@ -596,9 +588,6 @@ public:
     /// Return the candidate traversal that compact allele `compact` of an entry stands for, or -1.
     int traversal_at(const Entry& e, size_t compact) const;
 
-    /// Return the VCF allele that compact allele `compact` of an entry was written as, or -1.
-    int vcf_allele_at(const Entry& e, size_t compact) const;
-
     /// Return the crossing set an entry was added with.
     CrossingSet crossing_of(const Entry& e) const {
         return {crossing_arena.data() + e.crossing_offset, e.crossing_words};
@@ -622,15 +611,12 @@ public:
 
 private:
 
-    /// Append a site's likelihoods, panel alleles, traversals and VCF alleles to the arenas, and
-    /// point the entry's offsets and allele count at them.
-    void append_site_data(Entry& e, const CompactSite& cs, const vector<int>& haplotype_traversal,
-                          const vector<int>& traversal_to_allele);
+    /// Append a site's likelihoods, panel alleles and traversals to the arenas, and point
+    /// the entry's offsets and allele count at them.
+    void append_site_data(Entry& e, const CompactSite& cs, const vector<int>& haplotype_traversal);
     /// Stop the run where `offset`, `trav` or `allele` does not fit an entry's narrow fields (see
     /// `narrow_field_error`).
     void check_narrow(const Entry& e, size_t offset, int trav, int allele = -1) const;
-    /// Store `allele` as the VCF allele of `allele_arena[at]`, or none where it is negative.
-    void store_vcf_allele(const Entry& e, size_t at, int allele);
 
     size_t n_haplotypes;
 
@@ -645,8 +631,6 @@ private:
     vector<int16_t> hap_arena;
     /// Per compact allele, the candidate traversal index it stands for.
     vector<uint16_t> trav_arena;
-    /// Per compact allele, the VCF allele it was emitted as, or -1 for none.
-    vector<int16_t> allele_arena;
     /// Per entry, the words of its crossing set (`Entry::crossing_offset`).
     vector<uint64_t> crossing_arena;
     /// Contig names, by contig number.
@@ -776,7 +760,7 @@ public:
         /// Whether a VCF line exists for this site.
         ///
         /// `vg call` records every site before its line is written, so it passes false and
-        /// supplies the answer through `set_allele_map`.
+        /// supplies the answer through `mark_emitted`.
         bool emitted = true;
         /// Whether the site has no reference position, so that the `SiteLocus::position` it is
         /// recorded with is a stand-in. The stand-in is the reference start of the parent plus
@@ -800,14 +784,11 @@ public:
      * @param genotype_ln_likelihood The likelihood of each genotype of candidate traversals.
      * @param haplotype_traversal One entry per panel haplotype, holding the candidate traversal
      * it carries, or -1 where it does not visit the site.
-     * @param traversal_to_allele Maps candidate traversals to the VCF alleles they were written
-     * as. Pass it empty, with `ctx.emitted` false, while no line exists.
      */
     void record(const SiteLocus& locus,
                 const map<vector<int>, double>& genotype_ln_likelihood,
                 const vector<int>& haplotype_traversal, const DirectCall& call,
-                const vector<int>& traversal_to_allele, size_t record_key,
-                const SiteContext& ctx);
+                size_t record_key, const SiteContext& ctx);
 
     /// Return the compact allele space `record` builds for one site.
     ///
@@ -825,14 +806,7 @@ public:
         size_t record_key = 0;
         string contig;
         size_t position = 0;
-        /// The VCF allele on strand 0, or the largest `size_t` where the site's
-        /// traversal-to-allele map was not yet known when the site was phased (see
-        /// `set_allele_map`).
-        size_t allele_first = 0;
-        /// The VCF allele on strand 1, or the largest `size_t` where the site's
-        /// traversal-to-allele map was not yet known when the site was phased.
-        size_t allele_second = 0;
-        /// The candidate traversal on strand 0, which is always known.
+        /// The candidate traversal on strand 0.
         ///
         /// A record's GT is phased from the traversals. A child chain's strand is found from them
         /// too, since the parent's crossing set is indexed by candidate traversal.
@@ -949,15 +923,12 @@ public:
     void chosen_traversals_for(const vector<size_t>& record_keys, vector<std::array<int, 3>>& out,
                                vector<char>& found) const;
 
-    /// Fill in the traversal-to-VCF-allele map for a site already recorded, and say whether a line
-    /// exists for it.
+    /// Mark the live entry for a key, if there is one, as having a VCF line.
     ///
-    /// Sites are recorded when they are genotyped, before their VCF alleles are chosen, so the
-    /// writer supplies the map when it writes the line, after every site is phased. Returns false
-    /// for an unknown key.
-    bool set_allele_map(size_t record_key, const vector<int>& traversal_to_allele, bool emitted);
+    /// Sites are recorded when they are genotyped, before their lines are written.
+    void mark_emitted(size_t record_key);
 
-    /// Return the keys of every record that ended up with a VCF line, from `set_allele_map`.
+    /// Return the keys of every record that ended up with a VCF line, from `mark_emitted`.
     std::unordered_set<size_t> emitted_records() const;
 
 
@@ -1043,7 +1014,7 @@ private:
 
     /// Holds every recorded site.
     ///
-    /// `record`, `rescore`, `retract`, `set_allele_map`, `set_position`, `has_entry`,
+    /// `record`, `rescore`, `retract`, `mark_emitted`, `set_position`, `has_entry`,
     /// `emitted_records` and the `chosen_traversals` lookups hold `mutex` while they use it, so
     /// they can run on several threads at once. Every other method uses it without the lock, so it
     /// must not run while any other method does.
@@ -1055,12 +1026,6 @@ private:
 
     /// What the parent's chosen pair implies about a child's chain, by `relate_to_parent`.
     Relation relation_to(const Entry& child, const Entry& parent) const;
-
-    /// Set the traversal and the VCF allele on each strand of `pc`, from the compact alleles
-    /// `c_first` and `c_second` chosen for its strands.
-    ///
-    /// Crossing sets are tested against the traversals, and the record writes the VCF alleles.
-    void finish_phase_call(PhaseCall& pc, const Entry& e, size_t c_first, size_t c_second) const;
 
     /// Build the compact space and translate the likelihoods into it. `ok` is false where the site
     /// cannot be described: no candidates, or a called traversal that is not in the space.

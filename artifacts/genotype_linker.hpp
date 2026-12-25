@@ -52,8 +52,7 @@ public:
      * File a staged site in the linkage model, with its genotype as the called pair.
      *
      * The direct pass files each site when it is genotyped, because the linkage pass reads the
-     * model before any record is written. `LinkageCollector::set_allele_map()` later supplies the
-     * written alleles. The linkage pass files a nested chain again when it revises the chain's
+     * model before any record is written. The linkage pass files a nested chain again when it revises the chain's
      * ploidy.
      *
      * Only a read-likelihood call (`score` not null) of one or two alleles, none of them

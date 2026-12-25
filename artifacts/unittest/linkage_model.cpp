@@ -72,10 +72,6 @@ static void record_dense(LinkageCollector& c, const string& contig, size_t posit
             }
         }
     }
-    vector<int> ident(num_alleles);
-    for (size_t i = 0; i < num_alleles; ++i) {
-        ident[i] = (int)i;
-    }
     c.record(SiteLocus{contig, position}, gls, panel,
              LinkageCollector::DirectCall{
                  .called_i = (int)called_i,
@@ -83,7 +79,7 @@ static void record_dense(LinkageCollector& c, const string& contig, size_t posit
                  .ploidy = ploidy,
                  .quality = LinkageCollector::DirectQuality{.explained_share = share},
              },
-             ident, record_key,
+             record_key,
              LinkageCollector::SiteContext{
                  .start_node = start_node,
                  .end_node = end_node,
@@ -120,10 +116,6 @@ static bool respecify_dense(LinkageCollector& c, size_t record_key,
             }
         }
     }
-    vector<int> ident(num_alleles);
-    for (size_t i = 0; i < num_alleles; ++i) {
-        ident[i] = (int)i;
-    }
     // What the linkage pass does: retract the entry the direct pass added, then record the site
     // again at the chosen ploidy.
     if (c.has_entry(record_key)) {
@@ -132,7 +124,7 @@ static bool respecify_dense(LinkageCollector& c, size_t record_key,
     c.record(SiteLocus{contig, position}, gls, panel,
              LinkageCollector::DirectCall{
                  .called_i = (int)called_i, .called_j = (int)called_j, .ploidy = ploidy},
-             ident, record_key,
+             record_key,
              LinkageCollector::SiteContext{
                  .start_node = start_node,
                  .end_node = end_node,
@@ -398,25 +390,18 @@ TEST_CASE("Sites with many alleles keep every allele, and only overflowing field
         e.contig = table.contig_id("chr1");
         CompactSite cs;
         vector<int> panel(alleles);
-        vector<int> to_allele(alleles);
         for (size_t a = 0; a < alleles; ++a) {
             cs.space.push_back((int)a);
             panel[a] = (int)a;
-            to_allele[a] = (int)a;
         }
         cs.gls.assign(alleles * (alleles + 1) / 2, -1.0f);
         cs.ci = 0;
         cs.cj = (int)alleles - 1;
         cs.site_ploidy = 2;
         cs.ok = true;
-        table.add(e, cs, panel, to_allele);
+        table.add(e, cs, panel);
         REQUIRE(table[0].num_alleles == alleles);
         REQUIRE(table.haplotype_allele(table[0], 200) == 200);
-        REQUIRE(table.vcf_allele_at(table[0], 299) == 299);
-        // Rendering the record again rewrites its VCF alleles in place.
-        to_allele[299] = 250;
-        table.set_vcf_alleles(table[0], to_allele);
-        REQUIRE(table.vcf_allele_at(table[0], 299) == 250);
     }
     SECTION("an entry keeps a crossing set of any width") {
         EntryTable table(1);
@@ -425,8 +410,8 @@ TEST_CASE("Sites with many alleles keep every allele, and only overflowing field
         CrossingSet wide;
         wide.insert(3);
         wide.insert(130);
-        table.add(e, biallelic_compact(-1.0f), {3}, {}, wide);
-        table.add(e, biallelic_compact(-1.0f), {3}, {});
+        table.add(e, biallelic_compact(-1.0f), {3}, wide);
+        table.add(e, biallelic_compact(-1.0f), {3});
         REQUIRE(table.crossing_of(table[0]) == wide);
         REQUIRE(table.crossing_of(table[1]).empty());
     }
@@ -511,8 +496,8 @@ TEST_CASE("An entry table finds each key's live entry and keeps every slice in p
     e.contig = table.contig_id("chr1");
     e.level = 1;
     // Haplotype 0 carries traversal 5, and haplotype 1 does not visit the site.
-    table.add(e, biallelic_compact(-1.0f), {5, -1}, {0, 0, 0, 0, 0, 1});
-    table.add(e, biallelic_compact(-2.0f), {3, 3}, {});
+    table.add(e, biallelic_compact(-1.0f), {5, -1});
+    table.add(e, biallelic_compact(-2.0f), {3, 3});
 
     REQUIRE(table.contig_id("chr1") == 0);
     REQUIRE(table.contig_id("chr2") == 1);
@@ -528,11 +513,9 @@ TEST_CASE("An entry table finds each key's live entry and keeps every slice in p
     const EntryTable::Entry& first = table[0];
     REQUIRE(table.traversal_at(first, 1) == 5);
     REQUIRE(table.traversal_at(first, 2) == -1);
-    REQUIRE(table.vcf_allele_at(first, 1) == 1);
     REQUIRE(table.likelihood_at(first, 1) == -1.0f);
     REQUIRE(table.haplotype_allele(first, 0) == 1);
     REQUIRE(table.haplotype_allele(first, 1) == -1);
-    REQUIRE(table.vcf_allele_at(table[1], 1) == -1);
 
     // An unchanged space is overwritten in place.
     REQUIRE(table.replace_site_data(table[0], biallelic_compact(-3.0f), {5, -1}));
@@ -548,8 +531,6 @@ TEST_CASE("An entry table finds each key's live entry and keeps every slice in p
     REQUIRE(table.traversal_at(table[0], 2) == 6);
     REQUIRE(table.haplotype_allele(table[0], 0) == 2);
     REQUIRE(table.likelihood_at(table[1], 1) == -2.0f);
-    table.set_vcf_alleles(table[0], {0, 0, 0, 0, 0, 1, 2});
-    REQUIRE(table.vcf_allele_at(table[0], 2) == 2);
 
     // Retracting the live entry makes the next one live, and then leaves none.
     REQUIRE(table.retract(7));
@@ -619,7 +600,7 @@ TEST_CASE("moved_quality describes the latest resolution alone", "[linkage_model
                          .quality = LinkageCollector::DirectQuality{
                              .explained_share = 0.75, .gq_factor = 0.5, .achievable_gap = 12.0},
                      },
-                     {0, 1}, 22, LinkageCollector::SiteContext{});
+                     22, LinkageCollector::SiteContext{});
     REQUIRE(collector.resolve() == 1);
     REQUIRE(collector.moved_quality().count(11) == 0);
     REQUIRE(collector.moved_quality().count(22) == 1);
@@ -1920,16 +1901,16 @@ TEST_CASE("A nested site names the haplotype its strand copies, in its strand's 
         const size_t named = child->nested_strand == 0 ? child->hap_first : child->hap_second;
         const size_t other = child->nested_strand == 0 ? child->hap_second : child->hap_first;
         REQUIRE(other == LinkageModel::NO_HAPLOTYPE);
-        REQUIRE(child->allele_first == child->allele_second);    // ploidy 1: one strand, one allele
+        REQUIRE(child->trav_first == child->trav_second);    // ploidy 1: one strand, one allele
         if (margin > 10.0) {
             // An e^30 preference outweighs the chance of leaving the parent's haplotype, or of a
             // mutation on it, so the record says allele 1, which no panel haplotype spells here.
-            REQUIRE(child->allele_first == 1);
+            REQUIRE(child->trav_first == 1);
             REQUIRE(named == 1);
         } else {
             // An e^1 preference does not, so the child stays on the parent's haplotype and says
             // the allele it spells.
-            REQUIRE(child->allele_first == 0);
+            REQUIRE(child->trav_first == 0);
             REQUIRE(named == 1);
         }
     }
@@ -1966,7 +1947,6 @@ TEST_CASE("An off-reference child is linked to its positioned parent by its offs
         for (auto& pc : phased) {
             if (pc.record_key == PARENT && pc.hap_first == 0) {
                 std::swap(pc.hap_first, pc.hap_second);
-                std::swap(pc.allele_first, pc.allele_second);
                 std::swap(pc.trav_first, pc.trav_second);
             }
         }
@@ -1981,8 +1961,8 @@ TEST_CASE("An off-reference child is linked to its positioned parent by its offs
         REQUIRE(child != nullptr);
         REQUIRE(child->hap_first == 1);
         REQUIRE(child->hap_second == 0);
-        REQUIRE(child->allele_first == 1);
-        REQUIRE(child->allele_second == 0);
+        REQUIRE(child->trav_first == 1);
+        REQUIRE(child->trav_second == 0);
     }
 }
 
@@ -2257,7 +2237,7 @@ TEST_CASE("A site's exponent survives the collector into the decode", "[linkage_
         c.record(SiteLocus{"chr1", 1000}, {{{0, 0}, -1.0}, {{0, 1}, 0.0}, {{1, 1}, -20.0}},
                  {0, 0, 0, 1},
                  LinkageCollector::DirectCall{.called_i = 0, .called_j = 1, .ploidy = 2},
-                 {0, 1}, 11, LinkageCollector::SiteContext{.freq_prior = f});
+                 11, LinkageCollector::SiteContext{.freq_prior = f});
         REQUIRE(c.num_site_prior_entries() == (f >= 0.0 ? 1 : 0));
         c.resolve();
         int a = -1, b = -1;

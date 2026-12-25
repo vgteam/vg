@@ -142,13 +142,10 @@ protected:
     /**
      * Handle a site whose records have all been sent to the writer. By default do nothing.
      *
-     * @param trav_to_allele If the site got one record, the VCF allele of each called traversal
-     * in it. If `write_blocks` split the site, empty, since each record numbers its own alleles.
      * @param has_line If the site got one record, whether that record was written rather than
      * hidden or refused. If the site was split, whether any of its records was written.
      */
-    virtual void on_site_done(const CalledSite& site, const map<int, int>& trav_to_allele,
-                              bool has_line);
+    virtual void on_site_done(const CalledSite& site, bool has_line);
 
     /// The output the records go to.
     SortedVCFWriter& output;

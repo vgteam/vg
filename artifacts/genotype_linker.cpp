@@ -61,9 +61,6 @@ bool GenotypeLinker::file(StagedSite& site, bool nested) const {
         return false;
     }
     const NestingPlacement& placement = site.placement;
-    // The written alleles are chosen when the record is built, and `set_allele_map` supplies the
-    // allele map then.
-    static const vector<int> no_allele_map;
     model->record(
         site.reference.locus(*reader.graph, *reader.sites, site.net), site.score->genotype_lls,
         site.panel_alleles(*lookup),
@@ -73,7 +70,7 @@ bool GenotypeLinker::file(StagedSite& site, bool nested) const {
             .ploidy = site_ploidy,
             .quality = direct_quality_of(reader.genotyper, *site.score),
         },
-        no_allele_map, site.record_key,
+        site.record_key,
         LinkageCollector::SiteContext{
             .start_node = (int64_t)reader.graph->get_id(reader.sites->get_site_start(site.net)),
             .end_node = (int64_t)reader.graph->get_id(reader.sites->get_site_end(site.net)),

@@ -1805,8 +1805,8 @@ uint32_t EntryTable::contig_id(const string& contig) {
 }
 
 void EntryTable::add(Entry e, const CompactSite& cs, const vector<int>& haplotype_traversal,
-                     const vector<int>& traversal_to_allele, const CrossingSet& crossing) {
-    append_site_data(e, cs, haplotype_traversal, traversal_to_allele);
+                     const CrossingSet& crossing) {
+    append_site_data(e, cs, haplotype_traversal);
     check_narrow(e, crossing_arena.size(), -1);
     e.crossing_offset = (uint32_t)crossing_arena.size();
     e.crossing_words = (uint32_t)crossing.words().size();
@@ -1861,17 +1861,10 @@ void EntryTable::check_narrow(const Entry& e, size_t offset, int trav, int allel
     }
 }
 
-void EntryTable::store_vcf_allele(const Entry& e, size_t at, int allele) {
-    check_narrow(e, 0, -1, allele);
-    allele_arena[at] = allele >= 0 ? (int16_t)allele : (int16_t)-1;
-}
-
 void EntryTable::append_site_data(Entry& e, const CompactSite& cs,
-                                  const vector<int>& haplotype_traversal,
-                                  const vector<int>& traversal_to_allele) {
+                                  const vector<int>& haplotype_traversal) {
     // The offsets stored are the slices' starts.
-    check_narrow(e, std::max({gl_arena.size(), hap_arena.size(), trav_arena.size(),
-                              allele_arena.size()}),
+    check_narrow(e, std::max({gl_arena.size(), hap_arena.size(), trav_arena.size()}),
                  -1, cs.space.empty() ? -1 : (int)cs.space.size() - 1);
     e.gl_offset = (uint32_t)gl_arena.size();
     for (float v : cs.gls) {
@@ -1884,14 +1877,9 @@ void EntryTable::append_site_data(Entry& e, const CompactSite& cs,
         hap_arena.push_back(a >= 0 ? (int16_t)a : (int16_t)-1);
     }
     e.trav_offset = (uint32_t)trav_arena.size();
-    e.allele_offset = (uint32_t)allele_arena.size();
     for (int trav : cs.space) {
-        trav_arena.push_back((uint16_t)trav);
-        const int allele =
-            (size_t)trav < traversal_to_allele.size() ? traversal_to_allele[trav] : -1;
         check_narrow(e, 0, trav);
-        allele_arena.push_back(-1);
-        store_vcf_allele(e, allele_arena.size() - 1, allele);
+        trav_arena.push_back((uint16_t)trav);
     }
     e.num_alleles = (uint16_t)cs.space.size();
 }
@@ -1914,26 +1902,10 @@ bool EntryTable::replace_site_data(Entry& e, const CompactSite& cs,
         std::ranges::copy(cs.gls, gl_arena.begin() + e.gl_offset);
     } else {
         // A slice of another width does not fit in place, so append new slices and leave the old
-        // ones unused. Every other entry's offsets stay valid. No allele map is known yet, and
-        // `set_vcf_alleles` supplies it when the record is written.
-        append_site_data(e, cs, haplotype_traversal, {});
+        // ones unused. Every other entry's offsets stay valid.
+        append_site_data(e, cs, haplotype_traversal);
     }
     return true;
-}
-
-void EntryTable::set_vcf_alleles(const Entry& e, const vector<int>& traversal_to_allele) {
-    // Rewrite the span `add` filled in place. The compact space has not changed, only what each
-    // of its alleles is called in the VCF.
-    for (size_t c = 0; c < e.num_alleles; ++c) {
-        const size_t at_trav = e.trav_offset + c;
-        const size_t at_allele = e.allele_offset + c;
-        if (at_trav >= trav_arena.size() || at_allele >= allele_arena.size()) {
-            break;
-        }
-        const size_t trav = trav_arena[at_trav];
-        const int allele = trav < traversal_to_allele.size() ? traversal_to_allele[trav] : -1;
-        store_vcf_allele(e, at_allele, allele);
-    }
 }
 
 bool EntryTable::retract(size_t record_key) {
@@ -1969,21 +1941,12 @@ int EntryTable::traversal_at(const Entry& e, size_t compact) const {
     return at < trav_arena.size() ? (int)trav_arena[at] : -1;
 }
 
-int EntryTable::vcf_allele_at(const Entry& e, size_t compact) const {
-    if (compact >= e.num_alleles) {
-        return -1;
-    }
-    const size_t at = e.allele_offset + compact;
-    return at < allele_arena.size() ? (int)allele_arena[at] : -1;
-}
-
 size_t EntryTable::bytes() const {
     // Every arena, and the key index, which costs two hash nodes per site.
     return entries.size() * sizeof(Entry)
            + gl_arena.size() * sizeof(float)
            + hap_arena.size() * sizeof(int16_t)
            + trav_arena.size() * sizeof(uint16_t)
-           + allele_arena.size() * sizeof(int16_t)
            + crossing_arena.size() * sizeof(uint64_t)
            + (first_by_key.size() + last_by_key.size())
                  * (sizeof(std::pair<const size_t, uint32_t>) + sizeof(void*));
@@ -2132,8 +2095,7 @@ bool LinkageModel::run_length_site(const vector<string>& alleles, size_t min_run
 void LinkageCollector::record(const SiteLocus& locus,
                               const map<vector<int>, double>& genotype_ln_likelihood,
                               const vector<int>& haplotype_traversal, const DirectCall& call,
-                              const vector<int>& traversal_to_allele, size_t record_key,
-                              const SiteContext& ctx) {
+                              size_t record_key, const SiteContext& ctx) {
     if (genotype_ln_likelihood.empty() || call.called_i < 0) {
         return;
     }
@@ -2166,7 +2128,7 @@ void LinkageCollector::record(const SiteLocus& locus,
     e.chain_key = ctx.chain_key;
     e.level = (uint8_t)(ctx.level > 255 ? 255 : ctx.level);
     e.freq_prior = (float)ctx.freq_prior;
-    entries.add(e, cs, haplotype_traversal, traversal_to_allele, ctx.parent_crossing);
+    entries.add(e, cs, haplotype_traversal, ctx.parent_crossing);
 }
 
 size_t LinkageCollector::num_sites_at(size_t level) const {
@@ -2240,21 +2202,11 @@ std::unordered_set<size_t> LinkageCollector::emitted_records() const {
     return emitted;
 }
 
-bool LinkageCollector::set_allele_map(size_t record_key,
-                                     const vector<int>& traversal_to_allele, bool emitted) {
+void LinkageCollector::mark_emitted(size_t record_key) {
     std::scoped_lock guard(mutex);
     if (const uint32_t found = entries.live_index(record_key); found != EntryTable::NO_ENTRY) {
-        Entry& e = entries[found];
-        // Only ever set `emitted`, never clear it. When every snarl is genotyped independently,
-        // nested ones included, a record can be rendered by more than one path, and an assignment
-        // would make the result depend on which thread took the mutex last.
-        if (emitted && !e.emitted) {
-            e.emitted = true;
-        }
-        entries.set_vcf_alleles(e, traversal_to_allele);
-        return true;
+        entries[found].emitted = true;
     }
-    return false;
 }
 
 bool LinkageCollector::has_entry(size_t record_key) const {
@@ -2308,25 +2260,6 @@ bool LinkageCollector::retract(size_t record_key) {
     }
     return true;
 }
-
-void LinkageCollector::finish_phase_call(PhaseCall& pc, const Entry& e, size_t c_first,
-                                         size_t c_second) const {
-    pc.trav_first = entries.traversal_at(e, c_first);
-    pc.trav_second = entries.traversal_at(e, c_second);
-    int v_first = entries.vcf_allele_at(e, c_first);
-    int v_second = entries.vcf_allele_at(e, c_second);
-    if (v_first < 0 || v_second < 0) {
-        // The allele map names no VCF allele for one of the pair, because it was not supplied yet
-        // or because the record wrote no ALT for that traversal. Write the called pair instead,
-        // whose order nothing determined.
-        v_first = entries.vcf_allele_at(e, e.called_i);
-        v_second = entries.vcf_allele_at(e, e.called_j);
-        pc.order_arbitrary = pc.order_arbitrary || (v_first != v_second);
-    }
-    pc.allele_first = v_first >= 0 ? (size_t)v_first : numeric_limits<size_t>::max();
-    pc.allele_second = v_second >= 0 ? (size_t)v_second : numeric_limits<size_t>::max();
-}
-
 
 int LinkageCollector::PinnedPhase::strand_carrying(int carrying) const {
     if (carrying < 0) {
@@ -2787,37 +2720,34 @@ size_t LinkageCollector::apply_chosen_genotypes(const vector<size_t>& indices,
 }
 
 /// Put a diploid site's chosen genotype `want` on strands, from the alleles `a` and `b` that the
-/// haplotypes the path chose carry there, or -1 for none. Set `pc.allele_first` and
-/// `pc.allele_second` to compact alleles.
+/// haplotypes the path chose carry there, or -1 for none. Return the compact allele on each strand.
 ///
 /// Where neither haplotype's allele orders the pair, the genotype's own order is written and
 /// `pc.order_arbitrary` is set. The phase is then unsupported rather than wrong.
-static void order_on_strands(LinkageCollector::PhaseCall& pc, size_t want, int a, int b) {
+static std::pair<size_t, size_t> order_on_strands(LinkageCollector::PhaseCall& pc, size_t want,
+                                                  int a, int b) {
     size_t i = 0;
     size_t j = 0;
     genotype_alleles(want, i, j);
     if (a >= 0 && b >= 0 && LinkageModel::genotype_index((size_t)a, (size_t)b) == want) {
-        pc.allele_first = (size_t)a;
-        pc.allele_second = (size_t)b;
-    } else if (a >= 0 && a == b && i != j) {
+        return {(size_t)a, (size_t)b};
+    }
+    if (a >= 0 && a == b && i != j) {
         // Both haplotypes carry the same allele, and a mutation gave one strand another. Either
         // strand could have mutated, so nothing orders the pair.
-        pc.allele_first = i;
-        pc.allele_second = j;
         pc.order_arbitrary = true;
-    } else if (a >= 0 && ((size_t)a == i || (size_t)a == j)) {
-        pc.allele_first = (size_t)a;
-        pc.allele_second = ((size_t)a == i) ? j : i;
-    } else if (b >= 0 && ((size_t)b == i || (size_t)b == j)) {
-        pc.allele_second = (size_t)b;
-        pc.allele_first = ((size_t)b == i) ? j : i;
-    } else {
-        // Neither panel haplotype spells either called allele. Sorted order is written, which
-        // pairs allele_first with hap_first only by accident.
-        pc.allele_first = i;
-        pc.allele_second = j;
-        pc.order_arbitrary = (i != j);
+        return {i, j};
     }
+    if (a >= 0 && ((size_t)a == i || (size_t)a == j)) {
+        return {(size_t)a, ((size_t)a == i) ? j : i};
+    }
+    if (b >= 0 && ((size_t)b == i || (size_t)b == j)) {
+        return {((size_t)b == i) ? j : i, (size_t)b};
+    }
+    // Neither panel haplotype spells either called allele. Sorted order is written, which pairs
+    // the first allele with hap_first only by accident.
+    pc.order_arbitrary = (i != j);
+    return {i, j};
 }
 
 LinkageCollector::PhaseCall LinkageCollector::phase_call_for(
@@ -2857,18 +2787,16 @@ LinkageCollector::PhaseCall LinkageCollector::phase_call_for(
         pc.hap_second = ph.second;
     }
 
-    if (e.ploidy == 1) {
-        // The one strand carries the chosen allele.
-        pc.allele_first = want;
-        pc.allele_second = want;
-    } else {
-        order_on_strands(pc, want, a, b);
-    }
+    // At ploidy 1 the one strand carries the chosen allele.
+    const auto [on_first, on_second] =
+        e.ploidy == 1 ? std::pair(want, want) : order_on_strands(pc, want, a, b);
     // A strand whose haplotype carries another allele than the strand's own is a mutation.
-    model.counters().mutated_strands += (size_t)(a >= 0 && (size_t)a != pc.allele_first)
+    model.counters().mutated_strands += (size_t)(a >= 0 && (size_t)a != on_first)
                                         + (size_t)(e.ploidy != 1 && b >= 0
-                                                   && (size_t)b != pc.allele_second);
-    finish_phase_call(pc, e, pc.allele_first, pc.allele_second);
+                                                   && (size_t)b != on_second);
+    // Crossing sets are tested against the traversals, and the record is phased from them.
+    pc.trav_first = entries.traversal_at(e, on_first);
+    pc.trav_second = entries.traversal_at(e, on_second);
     return pc;
 }
 

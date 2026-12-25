@@ -76,7 +76,6 @@ size_t PhaseTable::swap_strands(const unordered_set<size_t>& flips, vector<Neste
         }
         PhaseCall& pc = phase_calls[found->second];
         std::swap(pc.trav_first, pc.trav_second);
-        std::swap(pc.allele_first, pc.allele_second);
         std::swap(pc.hap_first, pc.hap_second);
     }
 

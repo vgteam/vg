@@ -34,7 +34,7 @@ bool SiteEmitter::withholds_record(const CalledSite&) {
     return false;
 }
 
-void SiteEmitter::on_site_done(const CalledSite&, const map<int, int>&, bool) {
+void SiteEmitter::on_site_done(const CalledSite&, bool) {
     // Only an emitter that tracks how its sites were written needs this.
 }
 
@@ -197,9 +197,8 @@ SiteEmitter::Outcome SiteEmitter::file_record(const PathPositionHandleGraph& gra
     // Let the subclass split the site into several records. A result of -1 means it did not, and
     // the site gets one record.
     if (int block_lines = write_blocks(graph, site, record); block_lines >= 0) {
-        // Each of the records numbers its own alleles, so there is no allele map to report.
         const bool has_line = block_lines > 0;
-        on_site_done(site, map<int, int>(), has_line);
+        on_site_done(site, has_line);
         return has_line ? Outcome::Written : Outcome::Dropped;
     }
 
@@ -213,7 +212,7 @@ SiteEmitter::Outcome SiteEmitter::file_record(const PathPositionHandleGraph& gra
     // A record kept out of the output goes to the writer as a hidden one does.
     bool added = output.add_variant(out_variant, 0, hidden || withholds_record(site));
     const bool has_line = added && !hidden;
-    on_site_done(site, record.trav_to_allele, has_line);
+    on_site_done(site, has_line);
     if (!added) {
         stringstream ss;
         ss << out_variant;

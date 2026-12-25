@@ -1735,7 +1735,7 @@ holds it.
 | `max_yens_traversals` | `src/subcommand/call_main.cpp` | the most candidate alleles support enumeration keeps |
 | the difference limit in `LinkageModel::run_length_site` | `artifacts/linkage_model.cpp` | the largest homopolymer length difference to which `--hp-prior` applies |
 | `LinkageModel::SV_PRIOR_MIN_SPREAD` | `artifacts/linkage_model.hpp` | the smallest difference in length, 50 bp, between a site's longest and shortest candidate alleles at which `--sv-prior` applies |
-| the `int16_t` of `EntryTable::hap_arena` and `allele_arena`, and the `uint16_t` of `trav_arena` | `artifacts/linkage_model.hpp` | the most compact or VCF alleles (32,767) and candidate traversals (65,535) a site may have in the linkage model; past either the run stops (`narrow_field_error`) |
+| the `int16_t` of `EntryTable::hap_arena`, and the `uint16_t` of `trav_arena` | `artifacts/linkage_model.hpp` | the most compact alleles (32,767) and candidate traversals (65,535) a site may have in the linkage model; past either the run stops (`narrow_field_error`) |
 | the `min_length` argument of `set_depth_quality` | `artifacts/read_likelihood_caller.hpp` | the change in allele length at which `--depth-quality` applies |
 | the minimum counted reads in `read_phase_flips` | `artifacts/read_phasing.cpp` | the reads a site needs before low coherence can remove it from the phase chain |
 | `RegenotypeParams::fit_bins`, `fit_min_per_bin`, and the grid in `fit_calibration` | `artifacts/regenotype.hpp`, `artifacts/regenotype.cpp` | the bins, the fewest observations per bin, and the candidate values used to fit $\tau$ |
