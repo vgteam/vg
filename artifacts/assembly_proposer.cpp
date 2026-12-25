@@ -639,6 +639,7 @@ AssemblyCounts& AssemblyCounts::operator+=(const AssemblyCounts& other) {
     dropped += other.dropped;
     refused += other.refused;
     realign_failed += other.realign_failed;
+    programs_failed += other.programs_failed;
     several += other.several;
     merged += other.merged;
     run_sites += other.run_sites;
@@ -2925,6 +2926,14 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
     unit.alleles.clear();
     for (const Assembly& assembly : unit.assemblies) {
         if (!assembly.result.error.empty()) {
+            // The unit's sites have no allele from this assembly.
+            ++counts.programs_failed;
+            report << "[vg call] assembly unit " << unit.name << " failed: "
+                   << assembly.result.error << "\nIts files are "
+                   << (options.keep_directory.empty()
+                           ? keep_failed_run(assembly.directory)
+                           : "kept in " + options.keep_directory + "/" + unit.name)
+                   << endl;
             continue;
         }
         ran = true;
@@ -3215,7 +3224,8 @@ vector<AlleleProposal> AssemblyProposer::propose_strands(
                                            .edits = std::move(placements[strand]->edits)});
     }
     if (!proposals.empty() && !options.no_realign) {
-        realign(parts, both, region_of(parts, scored, both), proposals, counts, run_tasks);
+        realign(parts, "unit " + unit_name + " site " + label, both,
+                region_of(parts, scored, both), proposals, counts, report, run_tasks);
     }
     if (proposals.empty() && why_none != nullptr) {
         // The words of the proposer's report: no strand placed, none kept, or the reads not
@@ -3242,10 +3252,11 @@ void AssemblyProposer::mark_unused(const Parts& parts, const StagedSite& site,
     }
 }
 
-void AssemblyProposer::realign(const Parts& parts, const array<optional<Window>, 2>& windows,
+void AssemblyProposer::realign(const Parts& parts, const string& name,
+                               const array<optional<Window>, 2>& windows,
                                const vector<Alignment>& region,
                                vector<AlleleProposal>& proposals, AssemblyCounts& counts,
-                               const RealignRunner& run_tasks) const {
+                               ostream& report, const RealignRunner& run_tasks) const {
     vector<string> targets;
     vector<shared_ptr<RealignedReads>> realigned;
     for (auto proposal = proposals.begin(); proposal != proposals.end(); ++proposal) {
@@ -3269,6 +3280,9 @@ void AssemblyProposer::realign(const Parts& parts, const array<optional<Window>,
         // Without the reads aligned to them, the new alleles cannot be scored as the design
         // asks, so the site keeps none.
         ++counts.realign_failed;
+        ++counts.programs_failed;
+        report << "[vg call] assembly " << name << ": the reads could not be aligned to its"
+               << " alleles: " << aligned.error << endl;
         proposals.clear();
         return;
     }

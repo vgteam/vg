@@ -40,9 +40,22 @@ TEST_CASE("A failing program is reported", "[allele_realign]") {
     read.set_name("read");
     read.set_sequence("ACGTACGTACGT");
     RealignParams params{.vg = "/nonexistent/vg"};
+    // The files of the failed run are kept beside the temporary files, here in a directory that
+    // the test removes.
+    const string temporary = temp_file::get_dir();
+    const string beside = temp_file::create_directory();
+    temp_file::set_dir(beside);
     const Realigned realigned = realign_reads({"ACGTACGTACGTACGT"}, {read}, params);
+    temp_file::set_dir(temporary);
     REQUIRE(!realigned.error.empty());
     REQUIRE(realigned.by_allele.empty());
+    const string said = "\nIts files are kept in ";
+    const size_t at = realigned.error.find(said);
+    REQUIRE(at != string::npos);
+    const string kept = realigned.error.substr(at + said.size());
+    REQUIRE(kept.find(beside) == 0);
+    REQUIRE(std::filesystem::exists(kept + "/allele.gfa"));
+    temp_file::remove(beside);
 }
 
 TEST_CASE("Realignment that throws leaves no directory behind", "[allele_realign]") {

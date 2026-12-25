@@ -274,6 +274,9 @@ struct AssemblyCounts {
     size_t refused = 0;
     /// Sites whose reads could not be aligned to their kept alleles, which keep none.
     size_t realign_failed = 0;
+    /// Assemblies whose assembler failed, and sites or runs whose realignment did, whatever became
+    /// of their sites after.
+    size_t programs_failed = 0;
     /// Units of two or more selected sites; those made one site across their run, the top-level
     /// sites those runs hold, and the unselected top-level sites between the selected sites of
     /// those runs (not those a growth adds beyond them).
@@ -866,10 +869,12 @@ private:
 
     /// Align `region`, the records of the reads of a site's region, to each of its proposals in
     /// `proposals` with flanks from `windows`, in runs of giraffe that `run_tasks` runs, and set
-    /// their `realigned`. Remove the proposals where that fails, counting it in `counts`.
-    void realign(const Parts& parts, const array<optional<Window>, 2>& windows,
+    /// their `realigned`. Remove the proposals where that fails, counting it in `counts` and
+    /// writing why to `report`, where the site or run is named `name`.
+    void realign(const Parts& parts, const string& name,
+                 const array<optional<Window>, 2>& windows,
                  const vector<Alignment>& region, vector<AlleleProposal>& proposals,
-                 AssemblyCounts& counts,
+                 AssemblyCounts& counts, ostream& report,
                  const RealignRunner& run_tasks) const;
 
     AssemblyOptions options;

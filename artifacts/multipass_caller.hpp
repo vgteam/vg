@@ -217,6 +217,9 @@ public:
     /// Get what the read-consensus step did.
     const ReadConsensusCounts& read_consensus_counts() const { return read_consensus.counts(); }
 
+    /// Get what the assembly proposer did.
+    const AssemblyCounts& assembly_counts() const { return assembly.counts(); }
+
     /// Get what the commit of the read-consensus step's proposals did.
     const CommitCounts& read_consensus_commit_counts() const { return proposal_step.counts(); }
 

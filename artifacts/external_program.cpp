@@ -5,7 +5,9 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
+#include <fstream>
 
 #include <climits>
 #include <fcntl.h>
@@ -16,6 +18,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../src/utility.hpp"
 #include "external_program.hpp"
 
 extern char** environ;
@@ -115,6 +118,25 @@ static ProgramEnd wait_for_end(pid_t child, int& status, const std::atomic<bool>
     // A program that ended on its own just before the kill keeps its own status.
     return killed && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL ? ProgramEnd::stopped
                                                                         : ProgramEnd::ended;
+}
+
+/// Return the last lines of the file at `path`, each on a line of its own after a line saying that
+/// they are the end of a program's standard error, or nothing where the file is empty.
+static string last_lines(const string& path) {
+    constexpr size_t LINES = 10;
+    ifstream in(path);
+    std::deque<string> lines;
+    for (string line; getline(in, line);) {
+        lines.push_back(line);
+        if (lines.size() > LINES) {
+            lines.pop_front();
+        }
+    }
+    string text = lines.empty() ? "" : "\nThe end of its standard error:";
+    for (const string& line : lines) {
+        text += "\n    " + line;
+    }
+    return text;
 }
 
 /// Return what went wrong with the program `name`, which ended with wait status `status` and wrote
@@ -221,7 +243,21 @@ ExternalProgramResult run_program(const ExternalProgram& program) {
         return result;
     }
     result.error = status_error(name, status, program.stderr_file);
+    if (!result.ok()) {
+        // An absolute `stderr_file` replaces the directory.
+        result.error += last_lines(std::filesystem::path(program.directory) / program.stderr_file);
+    }
     return result;
+}
+
+string keep_failed_run(const string& directory) {
+    string kept = temp_file::get_dir() + "/vg-failed-XXXXXX";
+    if (mkdtemp(kept.data()) == nullptr) {
+        return string("not kept: ") + strerror(errno);
+    }
+    std::error_code error;
+    std::filesystem::copy(directory, kept, std::filesystem::copy_options::recursive, error);
+    return error ? "not all kept in " + kept + ": " + error.message() : "kept in " + kept;
 }
 
 }

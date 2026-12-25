@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 369
+plan tests 371
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -2736,4 +2736,10 @@ asm_call() {
 is "$( ( trap '' XFSZ; ulimit -f 1; asm_call 2>&1 >/dev/null; echo "rc $?" ) \
         | awk '/cannot write .*\/reads\.fa/ { said = 1 } /^rc / { rc = $2 } END { print (rc != 0) "/" said + 0 }')" \
    "1/1" "reads that cannot be written for the assembler make the run fail"
-rm -rf asm.py asm.gfa asm.json asm.gbz asm.gam asm_bin asm_tmp
+asm_call > asm.vcf 2> asm.err
+is "$(( $? != 0 ))/$(grep -c '^    no memory left$' asm.err)/$(grep -vc '^#' asm.vcf)" "1/1/1" \
+   "an assembler that fails is reported in its own words, and the run writes its calls and fails"
+ASM_KEPT=$(sed -n 's/^Its files are kept in //p' asm.err)
+is "$(cat "$ASM_KEPT/hifiasm.log")/$(grep -c '^>' "$ASM_KEPT/reads.fa")" "no memory left/6" \
+   "and its log and reads are kept where the report says"
+rm -rf asm.py asm.gfa asm.json asm.gbz asm.gam asm.vcf asm.err asm_bin asm_tmp

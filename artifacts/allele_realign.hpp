@@ -57,7 +57,8 @@ struct RealignParams {
 struct Realigned {
     /// For each allele, in the order given, the alignment of each read to it, by read name.
     vector<map<string, Alignment>> by_allele;
-    /// Empty where every program ran, and otherwise what went wrong.
+    /// Empty where every program ran, and otherwise what went wrong and where the files of the
+    /// allele it went wrong with are kept (`keep_failed_run`).
     string error;
 };
 

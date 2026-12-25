@@ -661,6 +661,10 @@ on the phase chain or was removed from it as incoherent. A junction no read link
 reported as such: the phase across it is not from reads. A summary line counts the junctions, those
 linked by reads and those with no read linking them. The report changes nothing.
 
+Where hifiasm or giraffe fails, the snarls it was run for are called without its alleles. vg
+reports the end of the program's standard error and where it keeps the program's files, a directory
+`vg-failed-XXXXXX` beside its temporary files, writes its output, and then exits with an error.
+
 For debugging, `--assemble-keep DIR` keeps each unit's hifiasm directory as `DIR/UNIT`, named
 after the unit's first snarl (with `--assemble-per-strand`, each strand's under it as `strand0` and
 `strand1`), with each snarl's strands' guides, before, at and after it, and, for a unit of

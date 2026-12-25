@@ -3842,6 +3842,13 @@ int main_call(int argc, char** argv) {
     cout.flush();
     // The hard-coded limits that fired, if any did.
     report_limits(cerr);
+    if (multipass_caller != nullptr && multipass_caller->assembly_counts().programs_failed > 0) {
+        // The calls are complete but for the alleles these runs would have given.
+        logger.error() << "a program run for --assemble-alleles failed "
+                       << multipass_caller->assembly_counts().programs_failed
+                       << " times, as reported above; the sites it was run for are called without"
+                       << " its alleles" << endl;
+    }
     cerr.flush();
     exit(EXIT_SUCCESS);
 }

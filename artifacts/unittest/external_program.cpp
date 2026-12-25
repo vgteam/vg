@@ -125,6 +125,14 @@ TEST_CASE("A failing or missing program gives an error that names it", "[externa
         REQUIRE(!result.ok());
         REQUIRE(result.error.find("sh: exited with status 3") == 0);
     }
+    SECTION("The end of what a failing program wrote to its standard error") {
+        ExternalProgram program{.arguments = {"sh", "-c", "seq 1 30 >&2; echo out of memory >&2; exit 3"},
+                                .directory = directory};
+        const ExternalProgramResult result = run_program(program);
+        REQUIRE(result.error.find("\n    22\n") != string::npos);
+        REQUIRE(result.error.find("\n    21\n") == string::npos);
+        REQUIRE(result.error.ends_with("\n    30\n    out of memory"));
+    }
     SECTION("A program that is not on PATH") {
         ExternalProgram program{.arguments = {"vg-no-such-program-here"}, .directory = directory};
         const ExternalProgramResult result = run_program(program);

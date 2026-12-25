@@ -257,17 +257,22 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
             task.run(params.threads);
         }
     }
+    // The first allele something went wrong with.
+    const Target* failed = nullptr;
     for (const Target& target : targets) {
-        if (out.error.empty()) {
+        if (failed == nullptr && !target.error.empty()) {
             out.error = target.error;
+            failed = &target;
         }
     }
-    for (const string& error : errors) {
-        if (out.error.empty()) {
-            out.error = error;
+    for (size_t i = 0; i < errors.size(); ++i) {
+        if (failed == nullptr && !errors[i].empty()) {
+            out.error = errors[i];
+            failed = &targets[task_of[i].first];
         }
     }
-    if (!out.error.empty()) {
+    if (failed != nullptr) {
+        out.error += "\nIts files are " + keep_failed_run(failed->directory->path);
         return out;
     }
     out.by_allele.resize(alleles.size());
