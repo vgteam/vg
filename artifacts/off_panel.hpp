@@ -106,8 +106,6 @@ struct EditCandidate {
     /// Fragments with a third base.
     uint32_t other_fragments = 0;
     uint32_t discordant_fragments = 0;
-    /// The mean mapping quality of the reads carrying the ALT.
-    float mean_alt_mapq = 0.0f;
 
     /// The share of the fragments covering the base, discordant ones aside, that carry the ALT.
     double fraction() const;
