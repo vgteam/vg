@@ -70,7 +70,7 @@ TEST_CASE("Row normalisation puts every row's maximum at exactly 1", "[allele_li
     }
 }
 
-TEST_CASE("A read placing on no allele at all is dropped and counted", "[allele_likelihood]") {
+TEST_CASE("A read placing on no allele at all is dropped", "[allele_likelihood]") {
     // Reachable in practice: retrieval fetches by node ID range, so a read can
     // overlap the range yet place on no traversal. Normalising it would divide
     // by zero and quietly poison every genotype at the site with NaN.
@@ -81,7 +81,6 @@ TEST_CASE("A read placing on no allele at all is dropped and counted", "[allele_
     AlleleReadLikelihoods matrix = builder.build();
 
     REQUIRE(matrix.num_reads() == 2);
-    REQUIRE(matrix.num_unplaceable() == 1);
 
     // Nothing downstream sees a NaN.
     for (auto& scored : matrix.score_genotypes(2)) {

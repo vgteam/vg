@@ -129,7 +129,7 @@ Called call_site(CallerSite& site, const vector<Alignment>& reads,
     MatrixAlignmentScorer plain_scorer;
     GraphAlignedAlleleLikelihoodCalculator calculator(site.graph, source, qual_scorer,
                                                       plain_scorer);
-    ReadLikelihoodSnarlCaller caller(site.graph, calculator);
+    ReadLikelihoodSnarlCaller caller(calculator);
     if (configure) {
         configure(caller);
     }
@@ -215,7 +215,7 @@ Called call_matrix(const function<AlleleReadLikelihoods()>& make, int ploidy,
                    const vector<int>* group_of) {
     CallerSite site;
     GivenMatrix calculator(make);
-    ReadLikelihoodSnarlCaller caller(site.graph, calculator);
+    ReadLikelihoodSnarlCaller caller(calculator);
     const size_t alleles = make().num_alleles();
     auto [genotype, call_info] = caller.genotype_at(
         materialized_of(site.graph, site.snarl,
@@ -908,7 +908,7 @@ TEST_CASE("Recomputed GQ takes the explained share of the new best genotype",
     MatrixAlignmentScorer plain_scorer;
     GraphAlignedAlleleLikelihoodCalculator calculator(site.graph, source, qual_scorer,
                                                       plain_scorer);
-    ReadLikelihoodSnarlCaller caller(site.graph, calculator);
+    ReadLikelihoodSnarlCaller caller(calculator);
 
     SECTION("with the share discount") {
         caller.recompute_gq(info);
@@ -935,7 +935,7 @@ TEST_CASE("A record with an unscored allele still gets QUAL from the reference c
     MatrixAlignmentScorer plain_scorer;
     GraphAlignedAlleleLikelihoodCalculator calculator(site.graph, source, qual_scorer,
                                                       plain_scorer);
-    ReadLikelihoodSnarlCaller caller(site.graph, calculator);
+    ReadLikelihoodSnarlCaller caller(calculator);
     auto result = caller.genotype_at(
         materialized_of(site.graph, site.snarl,
             CandidateAlleles{walks_of(site.graph, site.traversals), 0}),

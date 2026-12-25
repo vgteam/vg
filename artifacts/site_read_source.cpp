@@ -870,9 +870,7 @@ void WindowedSiteReadSource::deliver_wide(const vector<pair<nid_t, nid_t>>& rang
     size_t dropped = 0;
     bool from_windows = false;
     if (few) {
-        // The windows are fetched for this site alone, so their read starts are left untallied and
-        // their candidates uncounted until another query uses them.
-        from_windows = for_each_window_read(merged, windows, false,
+        from_windows = for_each_window_read(merged, windows,
                                             [&](const Alignment& aln) {
                                                 ++n_scanned;
                                                 sieve.take(aln, nullptr);
@@ -1402,7 +1400,7 @@ bool WindowedSiteReadSource::few_windows(const vector<pair<nid_t, nid_t>>& merge
 }
 
 bool WindowedSiteReadSource::for_each_window_read(
-    const vector<pair<nid_t, nid_t>>& merged, const vector<size_t>& windows, bool counted,
+    const vector<pair<nid_t, nid_t>>& merged, const vector<size_t>& windows,
     const function<void(const Alignment&)>& iteratee, size_t& dropped) const {
 
     // Hold the windows until the reads are delivered, even if the cache drops them meanwhile.
@@ -1410,7 +1408,7 @@ bool WindowedSiteReadSource::for_each_window_read(
     entries.reserve(windows.size());
     for (size_t w : windows) {
         bool was_fetched = false;
-        entries.push_back(get_window(w, was_fetched, counted));
+        entries.push_back(get_window(w, was_fetched, false));
         if (entries.back()->dropped_repeats > 0) {
             // The window's fetch dropped a read for having the name and start of an earlier read.
             // If the earlier read touches the window but not the ranges, a fetch of the ranges

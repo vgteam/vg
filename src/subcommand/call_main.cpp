@@ -2552,7 +2552,7 @@ static void build_read_likelihood_genotyper(ReadLikelihoodGenotyper& built, Call
         graph_calculator->set_rate_reference(position_graph, rate_paths);
     }
 
-    auto rl_caller = new ReadLikelihoodSnarlCaller(*graph, *built.likelihood_calculator);
+    auto rl_caller = new ReadLikelihoodSnarlCaller(*built.likelihood_calculator);
 
     rl_caller->set_share_discount(!opts.no_share_quality);
     rl_caller->set_depth_quality(opts.depth_quality);

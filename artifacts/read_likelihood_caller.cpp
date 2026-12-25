@@ -27,9 +27,8 @@ static std::string fixed_decimal(double value, int digits) {
 
 using namespace std;
 
-ReadLikelihoodSnarlCaller::ReadLikelihoodSnarlCaller(const PathHandleGraph& graph,
-                                                     AlleleLikelihoodCalculator& likelihood_calculator)
-    : graph(graph), likelihood_calculator(likelihood_calculator) {
+ReadLikelihoodSnarlCaller::ReadLikelihoodSnarlCaller(AlleleLikelihoodCalculator& likelihood_calculator)
+    : likelihood_calculator(likelihood_calculator) {
 }
 
 ReadLikelihoodSnarlCaller::~ReadLikelihoodSnarlCaller() = default;

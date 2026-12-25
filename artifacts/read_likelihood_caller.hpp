@@ -53,10 +53,9 @@ struct Ploidies {
 class ReadLikelihoodSnarlCaller {
 public:
 
-    /// Make a genotyper of the sites of `graph`, from the likelihoods `likelihood_calculator`
-    /// computes. Neither is owned.
-    ReadLikelihoodSnarlCaller(const PathHandleGraph& graph,
-                              AlleleLikelihoodCalculator& likelihood_calculator);
+    /// Make a genotyper from the likelihoods `likelihood_calculator` computes. The calculator is
+    /// not owned.
+    explicit ReadLikelihoodSnarlCaller(AlleleLikelihoodCalculator& likelihood_calculator);
 
     ~ReadLikelihoodSnarlCaller();
 
@@ -330,9 +329,6 @@ private:
      */
     double depth_discount_of(const AlleleReadLikelihoods& matrix, const vector<int>& called,
                              int ref_trav_idx, double depth_ratio) const;
-
-    /// The graph the sites are in.
-    const PathHandleGraph& graph;
 
     /// Builds the matrix of each site.
     AlleleLikelihoodCalculator& likelihood_calculator;

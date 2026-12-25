@@ -90,7 +90,7 @@ static string call_vcf(const PathPositionHandleGraph& graph,
     QualAdjAlignmentScorer qual_scorer;
     MatrixAlignmentScorer plain_scorer;
     GraphAlignedAlleleLikelihoodCalculator calculator(graph, source, qual_scorer, plain_scorer);
-    ReadLikelihoodSnarlCaller genotyper(graph, calculator);
+    ReadLikelihoodSnarlCaller genotyper(calculator);
     PathTraversalFinder traversal_finder(graph);
     SortedVCFWriter output("sample");
     MultiPassCaller caller(graph, genotyper, decomposition, output, "sample", traversal_finder,

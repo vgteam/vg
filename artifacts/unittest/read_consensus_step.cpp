@@ -185,7 +185,7 @@ Called call_graph(const function<void(bdsg::HashGraph&)>& make,
     }
     GraphAlignedAlleleLikelihoodCalculator calculator(positioned, source, qual_scorer,
                                                       plain_scorer, scoring);
-    ReadLikelihoodSnarlCaller genotyper(positioned, calculator);
+    ReadLikelihoodSnarlCaller genotyper(calculator);
     PathTraversalFinder traversal_finder(positioned);
     SortedVCFWriter output("sample");
     MultiPassCaller caller(positioned, genotyper, pair.distance_index, output, "sample",

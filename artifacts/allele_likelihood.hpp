@@ -107,9 +107,6 @@ public:
      */
     double best_ln_likelihood(size_t r) const;
 
-    /// Get the number of reads dropped because they placed on no allele.
-    size_t num_unplaceable() const { return unplaceable; }
-
     /**
      * Weight the mixture by length in place of a flat 1/|G|, and set R.
      *
@@ -343,7 +340,7 @@ public:
 
     /// Fill the matrix, for `AlleleReadLikelihoodsBuilder`.
     void set_contents(size_t reads, size_t alleles, vector<double>&& rows,
-                      vector<double>&& mismap, vector<double>&& best_ln, size_t dropped);
+                      vector<double>&& mismap, vector<double>&& best_ln);
 
     /// Set the floor on e_r, which `achievable_gap` gives its ideal reads.
     void set_mismap_floor(double floor) { this->mismap_floor = floor; }
@@ -395,7 +392,6 @@ private:
     vector<double> read_best_ln;
     size_t n_reads = 0;
     size_t n_alleles = 0;
-    size_t unplaceable = 0;
 };
 
 /**
@@ -480,7 +476,6 @@ private:
     /// Where the alignment of each kept read begins, as node, offset and strand.
     vector<tuple<nid_t, int64_t, bool>> starts;
     vector<size_t> order;
-    size_t unplaceable = 0;
 };
 
 /**

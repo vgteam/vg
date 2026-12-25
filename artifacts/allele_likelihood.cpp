@@ -41,14 +41,12 @@ double DepthContext::ratio(const vector<int>& genotype) const {
 ////////////////////////////////////////////////////////////////////////////////
 
 void AlleleReadLikelihoods::set_contents(size_t reads, size_t alleles, vector<double>&& rows,
-                                         vector<double>&& mismap, vector<double>&& best_ln,
-                                         size_t dropped) {
+                                         vector<double>&& mismap, vector<double>&& best_ln) {
     this->n_reads = reads;
     this->n_alleles = alleles;
     this->matrix = std::move(rows);
     this->read_mismap_prob = std::move(mismap);
     this->read_best_ln = std::move(best_ln);
-    this->unplaceable = dropped;
     this->effective_read_total = 0.0;
     for (double e : this->read_mismap_prob) {
         this->effective_read_total += 1.0 - e;
@@ -343,9 +341,7 @@ bool AlleleReadLikelihoodsBuilder::add_read(const vector<double>& raw_ln_likelih
     }
 
     if (!(best > -numeric_limits<double>::infinity())) {
-        // The read placed on no allele, so there is no row maximum to divide by. Drop it and
-        // count it.
-        ++unplaceable;
+        // The read placed on no allele, so there is no row maximum to divide by. Drop it.
         return false;
     }
 
@@ -411,7 +407,7 @@ AlleleReadLikelihoods AlleleReadLikelihoodsBuilder::build() {
 
     AlleleReadLikelihoods result;
     result.set_contents(n_reads, n_alleles, std::move(matrix), std::move(sorted_mismap),
-                        std::move(sorted_best), unplaceable);
+                        std::move(sorted_best));
     result.set_mismap_floor(min_mismap);
     if (read_length_count > 0) {
         // Set R whichever mixture is in use, since the depth term's lambda = rate * (L + R - 1)
@@ -1598,7 +1594,7 @@ private:
 
     /// Fill `window` with the bases of each allele in the window.
     void cut_windows(const HandleGraph& graph, const vector<Traversal>& traversals,
-                     const AlleleSequences* sequences);
+                     const AlleleSequences& sequences);
 
     /// Find the mappings of a read whose visits follow consecutive steps of the walk, and where
     /// each of their steps starts in the walk spelling.
@@ -1669,7 +1665,7 @@ GraphAlignedAlleleLikelihoodCalculator::WalkChanges::WalkChanges(
     window_scored = window_scored || (resized && own_alleles > 1);
     if (window_scored) {
         const AlleleSequences sequences = site.alleles.all_step_sequences(graph);
-        cut_windows(graph, traversals, &sequences);
+        cut_windows(graph, traversals, sequences);
     }
 }
 
@@ -1727,11 +1723,11 @@ void GraphAlignedAlleleLikelihoodCalculator::WalkChanges::add_indel_allele(
 
 void GraphAlignedAlleleLikelihoodCalculator::WalkChanges::cut_windows(
     const HandleGraph& graph, const vector<Traversal>& traversals,
-    const AlleleSequences* sequences) {
+    const AlleleSequences& sequences) {
     indel_alleles.clear();
     changed_hi = std::min(changed_hi, (int64_t)walk_spelling.size() - 1);
     for (size_t a = 0; a < traversals.size(); ++a) {
-        const string spelled = allele_sequence(graph, traversals[a], own_sequences(sequences, a));
+        const string spelled = allele_sequence(graph, traversals[a], own_sequences(&sequences, a));
         // Every allele agrees with the walk outside the window.
         window.push_back(spelled.substr(
             changed_lo, spelled.size() - (walk_spelling.size() - changed_hi) - changed_lo));

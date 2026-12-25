@@ -663,15 +663,14 @@ private:
     /// Visit the reads touching the merged ranges from the windows holding their nodes, as a fetch
     /// of the ranges from the backend would deliver them.
     ///
-    /// The windows are fetched whole and cached like any other. Unless `counted` is false, each
-    /// window's read starts are tallied and its off-panel candidates counted, if that has not been
-    /// done. The reads come in file order, each once. A read with the name and start of an
+    /// The windows are fetched whole and cached like any other, but their read starts are left
+    /// untallied and their candidates uncounted until another query uses them. The reads come in file order, each once. A read with the name and start of an
     /// earlier one is dropped and counted in `dropped`.
     ///
     /// @return false, having visited nothing, if one of the windows' own fetches dropped a read.
     /// That window can then lack a read that the fetch by ranges delivers.
     bool for_each_window_read(const vector<pair<nid_t, nid_t>>& merged,
-                              const vector<size_t>& windows, bool counted,
+                              const vector<size_t>& windows,
                               const function<void(const Alignment&)>& iteratee,
                               size_t& dropped) const;
 
