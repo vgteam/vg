@@ -238,5 +238,29 @@ TEST_CASE("A change that a walk of the graph spells is not an off-panel candidat
     }
 }
 
+
+TEST_CASE("A substitution that an inverted sibling spells is not an off-panel candidate",
+          "[off_panel][off_panel_merge]") {
+    // If this failed, a variant the graph holds on a reversed node would be reported as novel.
+    bdsg::HashGraph graph;
+    const handle_t start = graph.create_handle("GATTC", 1);
+    const handle_t arm = graph.create_handle("ACA", 2);
+    const handle_t inverted = graph.create_handle("TCT", 3);
+    const handle_t end = graph.create_handle("CTTGG", 4);
+    graph.create_edge(start, arm);
+    graph.create_edge(arm, end);
+    graph.create_edge(start, graph.flip(inverted));
+    graph.create_edge(graph.flip(inverted), end);
+    // Eight reads along the forward arm with G in its middle spell AGA, which node 3 read in
+    // reverse also spells.
+    const vector<Alignment> reads = reads_along(graph, {1, 2, 4}, 8, 1, 1, 1, "G");
+    const auto edits = count_edits(graph,
+                                   [&](const function<void(const Alignment&)>& visit) {
+                                       std::ranges::for_each(reads, visit);
+                                   },
+                                   [](nid_t) { return true; }, EditCountParams());
+    CHECK(edits.empty());
+}
+
 }
 }

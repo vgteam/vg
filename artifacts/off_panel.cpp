@@ -122,9 +122,10 @@ bool spelled_by_sibling(const HandleGraph& graph, nid_t node, uint32_t offset, c
     for (bool go_left : {true, false}) {
         graph.follow_edges(handle, go_left, [&](const handle_t& neighbour) {
             graph.follow_edges(neighbour, !go_left, [&](const handle_t& sibling) {
+                // The sibling is read in the orientation the shared neighbour reaches it, which
+                // is the node's forward direction.
                 if (graph.get_id(sibling) != node && graph.get_length(sibling) == wanted.size()
-                    && graph.get_sequence(graph.get_is_reverse(sibling) ? graph.flip(sibling)
-                                                                        : sibling) == wanted) {
+                    && graph.get_sequence(sibling) == wanted) {
                     found = true;
                 }
                 return !found;
