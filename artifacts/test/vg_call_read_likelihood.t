@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 373
+plan tests 390
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -2090,6 +2090,17 @@ is "$(rlg_row rlg_gref.vcf chr1 | cut -f8 | grep -c 'RT=chr1_1_alt:')" "1" "the 
 is "$(grep -c '^##contig' rlg_gref.vcf)" "2" "only the fragment that carries a call is declared, not the whole cover"
 is "$(grep -c '^#reference' rlg.mosaic.tsv)" "1" "the mosaic header names the base reference once"
 is "$(grep -c '^#gref-fragments' rlg.mosaic.tsv)" "1" "and counts the cover's fragments instead of listing every one"
+
+# --anchors-out genotypes the chain inside the insertion for its anchors, and --no-off-ref-nesting
+# leaves the chain out. If it failed, the option would not stop the phasing moving with --anchors-out.
+rlg_anchor_sites() {
+    vg call rlg.gref.gbz --read-likelihood --mismap-max 0.7 --gam rlg.gam -t 1 -s samp --phased \
+        -p x#0#chr1 --anchors-out rlg.anchors.tsv "$@" >/dev/null 2>&1
+    awk -F'\t' '/^A/ {print $3}' rlg.anchors.tsv | LC_ALL=C sort -u | tr '\n' ' '
+}
+is "$(rlg_anchor_sites)" ">1>6 >2>5 " "--anchors-out writes anchors in a chain off the reference"
+is "$(rlg_anchor_sites --no-off-ref-nesting)" ">1>6 " "--no-off-ref-nesting leaves that chain without anchors"
+rm -f rlg.anchors.tsv
 rm -f rlg.gfa rlg.gbz rlg.pg rlg.gref.pg rlg.gref.gfa rlg.gref.gbz rlg_sim.gfa rlg_sim.gbz \
       rlg.gam rlg_base.vcf rlg_gref.vcf rlg_gref.err rlg.mosaic.tsv
 
@@ -2418,6 +2429,44 @@ is $(python3 -B ../artifacts/scripts/mosaic_to_path.py --mosaic fx.mosaic.tsv --
        --quiet >fx.expand.txt 2>&1; echo $?) "0" \
    "every fragment of the structural fixture expands to an exact path in the graph"
 
+# Rows start and end at the bounds of nested sites by default, and with --no-mosaic-nested only at the
+# bounds of the top-level sites, or a strand would still change haplotype inside a nested snarl.
+FX_CALL="vg call fx.gbz --read-likelihood --mismap-max 0.7 --gam fx.gam -t 1 -s samp --phased --linkage-scale 40"
+$FX_CALL --no-mosaic-nested --mosaic-out fx.top.tsv >/dev/null 2>&1
+fx_nested_bounds() {
+    awk -F'\t' '/^H\t/ {n++; for (i = 7; i <= 8; i++) if (int($i / 2) !~ /^(1|4|7|14|16|19)$/) bad++}
+        END {print (n > 0) "/" (bad > 0)}' "$1"
+}
+is "$(fx_nested_bounds fx.mosaic.tsv) $(fx_nested_bounds fx.top.tsv)" "1/1 1/0" \
+   "--no-mosaic-nested writes no row that starts or ends inside a top-level site"
+
+# The anchor options that choose sites and reads. Each file is compared with the default one, as lines
+# of an anchor's node, site, slot and number of reads, and a read's name, strand and offset.
+fx_anchors() {
+    $FX_CALL --anchors-out fx.anchors.tsv "$@" >/dev/null 2>&1
+    awk -F'\t' '/^#read\t/ {name[$2] = $3}
+        function flush(i) { for (i = 1; i <= n; i++) print key, n, row[i]; n = 0 }
+        /^A/ {flush(); key = $2 " " $3 " " $4} /^R/ {row[++n] = name[$2] " " $3 " " $4}
+        END {flush()}' fx.anchors.tsv | LC_ALL=C sort
+}
+fx_anchors > fx.all.txt
+# Sites 7-14 and 14-16 have child chains. A failure would leave a parent's anchors over its children's.
+fx_anchors --anchors-leaf-only > fx.leaf.txt
+is "$(cmp <(awk '$2 != ">7>14" && $2 != ">14>16"' fx.all.txt) fx.leaf.txt && awk '{print $2}' fx.leaf.txt | sort -u | wc -l | tr -d ' ')" "6" \
+   "--anchors-leaf-only leaves out the anchors of the two sites with child chains, and no others"
+# A failure would write anchors with too few reads to assemble from, or drop ones with enough.
+fx_anchors --anchors-reads 65 > fx.min.txt
+is "$(cmp <(awk '$4 >= 65' fx.all.txt) fx.min.txt && awk '$4 < 65 {n++} END {print (n > 0)}' fx.all.txt)" "1" \
+   "--anchors-reads 65 leaves out the anchors with fewer than 65 reads, and no others"
+# Every read fits a called allele best at a heterozygous site of two alleles. The homozygous site has
+# reads that fit the other allele, which only this option keeps; losing them would hide its errors.
+fx_anchors --anchors-keep-off-call > fx.keep.txt
+cut -d' ' -f1-3,5- fx.all.txt | LC_ALL=C sort > fx.all.rows
+cut -d' ' -f1-3,5- fx.keep.txt | LC_ALL=C sort > fx.keep.rows
+is "$(LC_ALL=C comm -23 fx.all.rows fx.keep.rows | wc -l | tr -d ' ')/$(LC_ALL=C comm -13 fx.all.rows fx.keep.rows | awk '{print $2}' | sort -u | tr '\n' ' ')" \
+   "0/>16>19 " "--anchors-keep-off-call only adds reads, at the homozygous site"
+rm -f fx.top.tsv fx.anchors.tsv fx.all.txt fx.leaf.txt fx.min.txt fx.keep.txt fx.all.rows fx.keep.rows
+
 rm -f fx.gfa fx_sim.gfa fx.gbz fx_sim.gbz fx.gam fx.snarls fx.err fx.mosaic.tsv \
       fx.paths.gaf fx.graph.gfa fx.expand.txt
 
@@ -2499,6 +2548,20 @@ awk -F'\t' -v OFS='\t' '{print} $7 == ">7>9>10" {print}' mx.exact.tsv > mx.bad.t
 is "$(mx_check 'FAIL *1  A rows that change the same visit')" "1/1" "two rows that change the same visit fail the check"
 sed 's/>7>9>10/>7>12>10/' mx.exact.tsv > mx.bad.tsv
 is "$(mx_check 'FAIL *2  step is not an edge in the graph')" "1/1" "a row with a step that is not an edge fails the check"
+
+# With the third site in a haploid region, strand 1 has no haplotype there. The mosaic leaves the site
+# out of strand 1, and --mosaic-break-unexplained writes a row naming none; if it did not, a reader
+# would take the site for one the flanking haplotype covers.
+printf 'chr1\t0\t100\t1\nchr1\t100\t164\t2\n' > mx.haploid.bed
+mx_unexplained() {
+    vg call mx.gbz --read-likelihood --mismap-max 0.7 --gam mx.gam -t 1 -s samp --phased \
+        --ploidy-bed mx.haploid.bed --mosaic-out mx.haploid.tsv "$@" >/dev/null 2>&1
+    awk -F'\t' '/^H\t/ {n++} /^H\t/ && $9 == "*" {print $3, $7, $8, $10} END {print (n > 0)}' mx.haploid.tsv | tr '\n' ' '
+}
+is "$(mx_unexplained)" "1 " "a stretch of a strand with no haplotype gets no row of its own"
+is "$(mx_unexplained --mosaic-break-unexplained)" "1 14 20 * 1 " \
+   "--mosaic-break-unexplained writes it as a row that names no haplotype"
+rm -f mx.haploid.bed mx.haploid.tsv
 
 rm -f mx.gfa mx_sim.gfa mx.gbz mx_sim.gbz mx.gam mx.paths.gaf mx.graph.gfa mx.vcf mx.mosaic.tsv \
       mx.exact.tsv mx.exact.err mx.exact.vcf mx.expand.txt mx.bad.tsv
@@ -2683,6 +2746,32 @@ python3 -B ../artifacts/scripts/mosaic_to_path.py --mosaic rcm.bad.tsv --gaf rcn
     --vcf rcm.flat.vcf --quiet >rcm.expand.txt 2>&1
 is "$RCM_BAD/$?/$(sed -n "$MX_CHECKED" rcm.expand.txt)" "1/5,4,1/1/5,4,1" \
    "with one base of the allele row's bases changed, both checks find the strand different"
+
+# --gaf-out tags each read with its strand and phase set, and leaves the rest of its record alone.
+# Reads x* have the reference allele at each site and z* the other, so a failure would put reads on
+# the wrong haplotype.
+vg convert -G rcm.gam rcn.gbz 2>/dev/null | grep -v '^@' > rcm.gaf
+RCM_OUT="vg call rcn.gbz --read-likelihood --gaf-reads rcm.gaf -t 1 -s samp --phased --read-phasing --regenotype --regeno-temper 1 --read-consensus --graph-out-uncompressed"
+$RCM_OUT --graph-out rcm.whole.gfa --gaf-out rcm.whole.gaf.gz --fasta-out rcm.whole.fa > rcm.whole.vcf 2>/dev/null
+RCM_X=$(awk -F'\t' '$3 == ">1>4_0" {print ($10 ~ /^0\|1:/) ? 1 : 2; exit}' rcm.whole.vcf)
+is "$(gzip -dc rcm.whole.gaf.gz | awk -F'\t' '{print substr($1, 1, 1), $(NF - 1), $NF}' | sort | uniq -c | awk '{print $1, $2, $3, $4}' | tr '\n' ',')" \
+   "12 x HP:i:$RCM_X PS:i:1,12 z HP:i:$((3 - RCM_X)) PS:i:1," \
+   "--gaf-out gives the reads of each haplotype that haplotype's strand, in the VCF's phase set"
+is "$(gzip -dc rcm.whole.gaf.gz | sed 's/\tHP:i:[12]\tPS:i:1$//' | cmp - rcm.gaf && echo same)" "same" \
+   "and changes nothing else in the records"
+# The insertion is inside node 7. --graph-out-split cuts the node there, in every path and read, and
+# keeps the called strands' bases; without it the node stays whole and a new one repeats its bases.
+$RCM_OUT --graph-out rcm.split.gfa --graph-out-split --gaf-out rcm.split.gaf.gz --fasta-out rcm.split.fa > /dev/null 2>&1
+is "$(cat rcm.split.gfa.translation)" "$(printf '7\t11,12')" "--graph-out-split writes the pieces of the cut node"
+is "$(awk -F'\t' '$1 == "S" && ($2 == 7 || $2 == 11 || $2 == 12 || $2 == 13) {printf "%s:%s ", $2, $3}' rcm.split.gfa)" \
+   "11:${RCN7:0:15} 12:${RCN7:15} 13:$RCNOVEL " \
+   "the pieces have the node's bases, and the new node only the inserted ones"
+is "$(gzip -dc rcm.split.gaf.gz | cut -f6 | sort -u | tr '\n' ' ')" ">1>2>4>5>11>12>8>10 >1>3>4>6>11>12>9>10 " \
+   "the reads' walks take the pieces"
+is "$(cmp rcm.whole.fa rcm.split.fa && grep -c '^>' rcm.split.fa)/$(grep -c '^S.7.' rcm.whole.gfa)" "2/1" \
+   "and the called strands spell the same bases as on the graph with the node whole"
+rm -f rcm.gaf rcm.whole.gfa rcm.whole.gaf.gz rcm.whole.fa rcm.whole.vcf rcm.split.gfa rcm.split.gfa.translation \
+      rcm.split.gaf.gz rcm.split.fa
 rm -f rcn.gfa rcn.gbz rcn.json rcn.gam rcn.off.vcf rcn.on.vcf rcn.on.err rcn.flat.vcf rcn.mos.tsv \
       rcn.mos.vcf rcn.paths.gaf rcn.graph.gfa rcn.expand.txt rcn.refuse.txt rcm.json rcm.gam \
       rcn.flat.err \
@@ -2753,3 +2842,71 @@ is "$(grep -c "uses no secondary alignments" asm.err)/$(grep -c "uses no seconda
    "assembly warns that reads in memory leave out secondary alignments, and an indexed GAM does not"
 rm -f asm.sorted.gam asm.sorted.gam.gai asm.indexed.err
 rm -rf asm.py asm.gfa asm.json asm.gbz asm.gam asm.vcf asm.err asm_bin asm_tmp
+
+# An insertion that two reads span, too few for a consensus of reads, so that only an assembly offers
+# it. The other reads end inside it, 20 from each side, and overlap there. asl.truth holds the sample's sequence and asl.novel the insertion.
+cat > asl.py <<'EOF'
+import base64, json, random
+random.seed(29)
+bases = lambda n: "".join(random.choice("ACGT") for _ in range(n))
+left, right, novel = bases(6000), bases(6000), bases(6000)
+with open("asl.gfa", "w") as gfa:
+    gfa.write(f"H\tVN:Z:1.1\nS\t1\t{left}\nS\t2\tA\nS\t3\tT\nS\t4\t{right}\n")
+    for a, b in ((1, 2), (1, 3), (2, 4), (3, 4)):
+        gfa.write(f"L\t{a}\t+\t{b}\t+\t0M\n")
+    gfa.write("P\tGRCh#0#chr1\t1+,2+,4+\t*\n")
+    for sample in ("p1", "p2"):
+        for hap, middle in ((0, 2), (1, 3)):
+            gfa.write(f"W\t{sample}\t{hap}\tchr1\t0\t12001\t>1>{middle}>4\n")
+open("asl.novel", "w").write(novel)
+open("asl.truth", "w").write(left + "T" + novel + right)
+match = lambda n: {"from_length": n, "to_length": n}
+def on(node, offset, *edits):
+    return {"position": {"node_id": str(node), "offset": str(offset)}, "edit": list(edits)}
+reads = [(f"s{i}", left[-1000:] + "T" + novel + right[:1000],
+          [on(1, 5000, match(1000)), on(3, 0, match(1), {"to_length": 6000, "sequence": novel}), on(4, 0, match(1000))]) for i in range(2)]
+for i in range(20):
+    n = 600 + 220 * i
+    end = 4999 - n
+    reads += [
+            (f"l{i}", left[-n:] + "T" + novel[:end],
+             [on(1, 6000 - n, match(n)), on(3, 0, match(1), {"to_length": end, "sequence": novel[:end]})]),
+            (f"r{i}", novel[n - 5000:] + right[:n],
+             [on(4, 0, {"to_length": 5000 - n, "sequence": novel[n - 5000:]}, match(n))])]
+for name, sequence, path in reads:
+    print(json.dumps({"name": name, "mapping_quality": 60, "sequence": sequence,
+                      "quality": base64.b64encode(bytes([30] * len(sequence))).decode(),
+                      "path": {"mapping": path}}))
+EOF
+python3 -B asl.py > asl.json
+vg gbwt -G asl.gfa --max-node 0 --gbz-format -g asl.gbz --set-reference GRCh 2>/dev/null
+vg view -JaG asl.json > asl.gam
+# A stand-in for hifiasm that gives the sample's sequence as both haplotypes' contigs.
+mkdir asl_bin asl_tmp
+cat > asl_bin/hifiasm <<'EOF'
+#!/bin/sh
+for hap in 1 2; do
+    printf 'S\th%stg000001l\t%s\n' $hap "$(cat "$ASL_TRUTH")" > asm.bp.hap$hap.p_ctg.gfa
+done
+EOF
+chmod +x asl_bin/hifiasm
+# Print whether the run succeeded, and the number of records marked INFO/AS that are called with an ALT
+# that is the insertion exactly. No panel haplotype has it, so --linkage-mutation is raised.
+asl_call() {
+    TMPDIR=$PWD/asl_tmp ASL_TRUTH=$PWD/asl.truth vg call asl.gbz --gam asl.gam -t 1 -s samp --phased \
+        --read-phasing --preset ont --linkage-mutation 0.1 "$@" 2>/dev/null > asl.vcf
+    echo "$?/$(awk -F'\t' -v novel="$(cat asl.novel)" '!/^#/ && $8 ~ /(^|;)AS(;|$)/ {
+        n = split($5, alt, ","); split($10, f, ":")
+        for (i = 1; i <= n; i++) if ($2 == 6001 && $4 == "A" && alt[i] == "T" novel && f[1] ~ i) found++
+    } END {print found + 0}' asl.vcf)"
+}
+# A failure means the assembled allele is lost, or its bases are wrong, between hifiasm and the record.
+is "$(asl_call)" "0/0" "without --assemble-alleles an insertion that too few reads span is not called"
+is "$(PATH=$PWD/asl_bin:$PATH; asl_call --assemble-alleles)" "0/1" \
+   "--assemble-alleles calls it from the contigs, base for base, and marks the record"
+if command -v hifiasm >/dev/null 2>&1; then
+    is "$(asl_call --assemble-alleles)" "0/1" "and with hifiasm's own contigs"
+else
+    is "0/1" "0/1" "and with hifiasm's own contigs (skipped: hifiasm not on PATH)"
+fi
+rm -rf asl.py asl.gfa asl.json asl.gbz asl.gam asl.truth asl.novel asl.vcf asl_bin asl_tmp
