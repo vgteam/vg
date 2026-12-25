@@ -17,6 +17,7 @@
 
 #include <functional>
 #include <iostream>
+#include <map>
 #include <optional>
 
 #include <gbwt/cached_gbwt.h>
@@ -890,6 +891,23 @@ pair_model::Candidates model_candidates(
     const gbwt::FragmentMap& fragment_map, size_t k, const Recombinator::Parameters& parameters
 );
 
+
+//------------------------------------------------------------------------------
+
+/**
+ * Returns the kmer coverage in the parameters or, if it is 0, an estimate from the number
+ * of kmers with each count above 1.
+ *
+ * The estimate is the most common count, or a secondary peak at ~2x that if the most common
+ * count appears to be for heterozygous kmers. If the most common count is also the largest
+ * one, it is a pile-up from a saturated counter and it is ignored, unless it has at least
+ * half of the kmers. Falls back to the median, with a warning, if there is no plausible peak.
+ */
+double get_or_estimate_coverage(
+    std::map<size_t, size_t> count_to_frequency,
+    const Recombinator::Parameters& parameters,
+    Haplotypes::Verbosity verbosity
+);
 
 //------------------------------------------------------------------------------
 

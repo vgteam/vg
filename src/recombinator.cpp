@@ -2258,11 +2258,6 @@ void check_tree_pieces(const gbwtgraph::GBZ& gbz, const Haplotypes& haplotypes, 
 }
 
 double get_or_estimate_coverage(
-    std::map<size_t, size_t> count_to_frequency,
-    const Recombinator::Parameters& parameters,
-    Haplotypes::Verbosity verbosity);
-
-double get_or_estimate_coverage(
     const hash_map<Haplotypes::Subchain::kmer_type, size_t>& counts,
     const Recombinator::Parameters& parameters,
     Haplotypes::Verbosity verbosity) {
@@ -2281,7 +2276,6 @@ double get_or_estimate_coverage(
     return get_or_estimate_coverage(std::move(count_to_frequency), parameters, verbosity);
 }
 
-// As above, given the number of kmers with each count above 1.
 double get_or_estimate_coverage(
     std::map<size_t, size_t> count_to_frequency,
     const Recombinator::Parameters& parameters,
@@ -2304,14 +2298,39 @@ double get_or_estimate_coverage(
             << ", mode " << statistics.mode;
     }
 
-    // First attempt: The most common kmer count is the true coverage.
+    // Kmer counters saturate, and all kmers with more copies share the largest count.
+    // A coverage peak has a tail above it, so if the largest count is the most common
+    // one, it is such a pile-up. If it has less than half of the kmers, the coverage is
+    // below it, and we estimate it from the other kmers. Otherwise the coverage itself
+    // may be beyond the range of the counter, and the largest count is a lower bound.
+    // If the pile-up is not the mode, it does no harm and we leave the counts as they are.
+    bool saturated = false;
+    if (statistics.number_of_values > 0 && statistics.mode == statistics.max_value) {
+        if (statistics.median < statistics.max_value) {
+            count_to_frequency.erase(std::prev(count_to_frequency.end()));
+            if (verbosity >= Haplotypes::verbosity_detailed) {
+                std::cerr << "; set aside " << statistics.count_of_max << " kmers with the largest count " << statistics.max_value;
+            }
+            statistics = summary_statistics(count_to_frequency);
+            if (verbosity >= Haplotypes::verbosity_detailed) {
+                std::cerr << ": median " << statistics.median << ", mode " << statistics.mode;
+            }
+        } else {
+            saturated = true;
+        }
+    }
+
+    // First attempt: The most common kmer count is the true coverage. The homozygous
+    // peak is at ~2x the median if most kmers are heterozygous. A mode much further
+    // above the median comes from repeats, and then we only trust the median.
+    constexpr double MAX_MODE_TO_MEDIAN = 4.0;
     double coverage = statistics.mode;
-    bool reliable = (statistics.mode >= statistics.median);
+    bool reliable = (!saturated && statistics.mode >= statistics.median && statistics.mode <= MAX_MODE_TO_MEDIAN * statistics.median);
 
     // Second attempt: If we do diploid scoring, the most common count may
     // be for heterozygous kmers. We therefore try to find a secondary peak
     // at ~2x mode and use it if it is good enough and above the median.
-    if (!reliable && !parameters.haploid_scoring) {
+    if (statistics.mode < statistics.median && !parameters.haploid_scoring) {
         size_t low = 1.7 * statistics.mode, high = 2.3 * statistics.mode;
         size_t peak = count_to_frequency[coverage];
         size_t best = low, secondary = count_to_frequency[low];

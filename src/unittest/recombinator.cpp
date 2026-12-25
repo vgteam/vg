@@ -2,7 +2,7 @@
  *
  * Unit tests for recombinator.cpp: clipping gref fragments to a sampled graph,
  * selecting haplotypes in a subchain and in a tree piece, the structural penalty,
- * checking tree pieces, and threading the generated haplotypes.
+ * checking tree pieces, threading the generated haplotypes, and estimating kmer coverage.
  */
 
 #include "../recombinator.hpp"
@@ -10,6 +10,10 @@
 #include "catch.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -654,6 +658,131 @@ TEST_CASE("Validating the sampling parameters", "[haplotypes][recombinator]") {
         REQUIRE_FALSE(model.diploid_sampling);
         REQUIRE_FALSE(model.haploid_scoring);
         REQUIRE_NOTHROW(validate_recombinator_parameters(model));
+    }
+}
+
+//------------------------------------------------------------------------------
+
+namespace {
+
+typedef std::map<size_t, size_t> histogram_t;
+
+// Adds a bell-shaped peak with the given height to the histogram.
+void add_peak(histogram_t& histogram, double center, double stdev, double height) {
+    for (size_t count = 2; count <= center + 5 * stdev; count++) {
+        double z = (count - center) / stdev;
+        size_t frequency = height * std::exp(-0.5 * z * z);
+        if (frequency > 0) {
+            histogram[count] += frequency;
+        }
+    }
+}
+
+// Estimates the coverage and checks whether there was a warning about it.
+double estimate_coverage(const histogram_t& histogram, bool expect_warning, const Recombinator::Parameters& parameters = Recombinator::Parameters()) {
+    std::ostringstream captured;
+    std::streambuf* original = std::cerr.rdbuf(captured.rdbuf());
+    double result = 0.0;
+    try {
+        result = get_or_estimate_coverage(histogram, parameters, Haplotypes::verbosity_silent);
+    } catch (...) {
+        std::cerr.rdbuf(original);
+        throw;
+    }
+    std::cerr.rdbuf(original);
+    REQUIRE((captured.str().find("unreliable") != std::string::npos) == expect_warning);
+    return result;
+}
+
+} // anonymous namespace
+
+TEST_CASE("Estimating kmer coverage", "[haplotypes][recombinator]") {
+    histogram_t histogram;
+
+    SECTION("a single peak") {
+        add_peak(histogram, 30, 5, 10000);
+        REQUIRE(estimate_coverage(histogram, false) == 30);
+    }
+
+    SECTION("a higher homozygous peak") {
+        add_peak(histogram, 20, 4, 5000);
+        add_peak(histogram, 40, 6, 10000);
+        REQUIRE(estimate_coverage(histogram, false) == 40);
+    }
+
+    SECTION("a higher heterozygous peak") {
+        add_peak(histogram, 20, 3, 10000);
+        add_peak(histogram, 40, 6, 9000);
+        REQUIRE(estimate_coverage(histogram, false) == 40);
+
+        // Without diploid scoring, we do not look for the homozygous peak.
+        Recombinator::Parameters haploid;
+        haploid.haploid_scoring = true;
+        double median = estimate_coverage(histogram, true, haploid);
+        REQUIRE(median > 20);
+        REQUIRE(median < 40);
+    }
+
+    SECTION("a saturated count that is not the mode does not matter") {
+        // The kmers with the largest count move the median above the mode.
+        histogram = { { 21, 40 }, { 22, 50 }, { 23, 45 }, { 24, 30 }, { 255, 49 } };
+        REQUIRE(estimate_coverage(histogram, true) == 23);
+    }
+
+    SECTION("a saturated count as the mode") {
+        add_peak(histogram, 39, 7, 10000);
+        for (size_t count = 60; count < 255; count++) {
+            histogram[count] += 20;
+        }
+        for (size_t cap : { 255, 1000 }) {
+            histogram_t saturated = histogram;
+            saturated[cap] = 30000;
+            REQUIRE(estimate_coverage(saturated, false) == 39);
+        }
+    }
+
+    SECTION("a saturated count as the mode with many other repeats") {
+        // The repeats move the median just above the peak, and we fall back to the median.
+        add_peak(histogram, 39, 7, 10000);
+        for (size_t count = 60; count < 255; count++) {
+            histogram[count] += 100;
+        }
+        histogram[255] = 30000;
+        REQUIRE(estimate_coverage(histogram, true) == 40);
+    }
+
+    SECTION("a saturated count and a higher heterozygous peak") {
+        add_peak(histogram, 20, 3, 10000);
+        add_peak(histogram, 40, 6, 9000);
+        histogram[255] = 30000;
+        REQUIRE(estimate_coverage(histogram, false) == 40);
+    }
+
+    SECTION("a repeat peak far above the median") {
+        add_peak(histogram, 39, 7, 10000);
+        histogram[200] = 20000;
+        histogram[210] = 1;
+        double coverage = estimate_coverage(histogram, true);
+        REQUIRE(coverage >= 39);
+        REQUIRE(coverage <= 42);
+    }
+
+    SECTION("most kmers are saturated") {
+        histogram[255] = 1000;
+        REQUIRE(estimate_coverage(histogram, true) == 255);
+        histogram[100] = 10;
+        REQUIRE(estimate_coverage(histogram, true) == 255);
+    }
+
+    SECTION("no kmers") {
+        REQUIRE(estimate_coverage(histogram, false) == 0);
+    }
+
+    SECTION("the coverage parameter overrides the estimate") {
+        histogram[255] = 1000;
+        Recombinator::Parameters parameters;
+        parameters.coverage = 39;
+        REQUIRE(estimate_coverage(histogram, false, parameters) == 39);
     }
 }
 
