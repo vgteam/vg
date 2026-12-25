@@ -37,15 +37,10 @@ static inline size_t position_gap(size_t prev, bool prev_unpositioned, bool prev
     return next > prev ? next - prev : 1;
 }
 
-/// Return the `position_gap` from site `prev` to the next site of its chain, once for each strand.
-///
-/// `transition_apply` takes a switch probability per strand, though the two gaps are always
-/// equal.
-static inline std::pair<size_t, size_t> site_gap(const LinkageModel::Site& prev,
-                                                const LinkageModel::Site& next) {
-    const size_t d = position_gap(prev.position, prev.unpositioned, prev.group_parent,
-                                  next.position, next.unpositioned);
-    return {d, d};
+/// Return the `position_gap` from site `prev` to the next site of its chain.
+static inline size_t site_gap(const LinkageModel::Site& prev, const LinkageModel::Site& next) {
+    return position_gap(prev.position, prev.unpositioned, prev.group_parent,
+                        next.position, next.unpositioned);
 }
 
 double LinkageModel::switch_probability(size_t gap) const {
@@ -281,13 +276,10 @@ static void unmark(const vector<uint32_t>& act, vector<int>& where) {
 /// would move to a haplotype `next` does not hold is dropped. `in` may be a forward message or,
 /// run backward, a backward message times the emission.
 static void kept_transition(const vector<double>& in, const vector<uint32_t>& prev,
-                            const vector<uint32_t>& next, size_t m, double rho_a, double rho_b,
+                            const vector<uint32_t>& next, size_t m, double rho,
                             vector<int>& where, vector<double>& out) {
-    // One switch probability per strand, since the strands switch independently.
-    const double stay_a = 1.0 - rho_a;
-    const double stay_b = 1.0 - rho_b;
-    const double jump_a = rho_a / (double)m;
-    const double jump_b = rho_b / (double)m;
+    const double stay = 1.0 - rho;
+    const double jump = rho / (double)m;
     const size_t p = prev.size();
     const size_t q = next.size();
     vector row(p, 0.0);
@@ -310,12 +302,10 @@ static void kept_transition(const vector<double>& in, const vector<uint32_t>& pr
             const int jb = where[next[j]];
             const double col_b = jb >= 0 ? col[(size_t)jb] : 0.0;
             const double kept = ia >= 0 && jb >= 0 ? in[(size_t)ia * p + (size_t)jb] : 0.0;
-            // When the two rhos differ, the row and column terms have different coefficients, so
-            // they are written separately.
-            out[i * q + j] = stay_a * stay_b * kept
-                             + stay_a * jump_b * row_a
-                             + jump_a * stay_b * col_b
-                             + jump_a * jump_b * total;
+            out[i * q + j] = stay * stay * kept
+                             + stay * jump * row_a
+                             + jump * stay * col_b
+                             + jump * jump * total;
         }
     }
     unmark(prev, where);
@@ -329,10 +319,10 @@ static vector<uint32_t> every_haplotype(size_t m) {
 }
 
 void transition_apply(const vector<double>& in, size_t m,
-                      double rho_a, double rho_b, vector<double>& out) {
+                      double rho, vector<double>& out) {
     const vector<uint32_t> all = every_haplotype(m);
     vector<int> where(m, -1);
-    kept_transition(in, all, all, m, rho_a, rho_b, where, out);
+    kept_transition(in, all, all, m, rho, where, out);
 }
 
 namespace {
@@ -767,7 +757,7 @@ static void choose_active(const LinkageModel& model, const vector<LinkageModel::
         for (size_t t = 0; t < n; ++t) {
             if (t > 0) {
                 const double rho = model.switch_probability(
-                    site_gap(sites[from + t - 1], sites[from + t]).first);
+                    site_gap(sites[from + t - 1], sites[from + t]));
                 double total = 0.0;
                 for (double x : a) {
                     total += x;
@@ -792,7 +782,7 @@ static void choose_active(const LinkageModel& model, const vector<LinkageModel::
                 break;
             }
             const double rho =
-                model.switch_probability(site_gap(sites[from + t - 1], sites[from + t]).first);
+                model.switch_probability(site_gap(sites[from + t - 1], sites[from + t]));
             double total = 0.0;
             for (size_t h = 0; h < m; ++h) {
                 beta[h] *= e[t][h];
@@ -1014,12 +1004,10 @@ static void pair_window_posteriors(const LinkageModel& model,
         alpha[0] = std::move(a);
     }
     for (size_t t = 1; t < n; ++t) {
-        const auto [gap_a, gap_b] = site_gap(sites[from + t - 1], sites[from + t]);
-        const double rho_a = model.switch_probability(gap_a);
-        const double rho_b = model.switch_probability(gap_b);
+        const double rho =
+            model.switch_probability(site_gap(sites[from + t - 1], sites[from + t]));
         vector<double> moved;
-        kept_transition(alpha[t - 1], w.active[t - 1], w.active[t], m, rho_a, rho_b, where,
-                        moved);
+        kept_transition(alpha[t - 1], w.active[t - 1], w.active[t], m, rho, where, moved);
         for (size_t s = 0; s < moved.size(); ++s) {
             moved[s] *= w.emission[t][s];
         }
@@ -1037,15 +1025,14 @@ static void pair_window_posteriors(const LinkageModel& model,
         if (t == 0) {
             break;
         }
-        const auto [gap_a, gap_b] = site_gap(sites[from + t - 1], sites[from + t]);
-        const double rho_a = model.switch_probability(gap_a);
-        const double rho_b = model.switch_probability(gap_b);
+        const double rho =
+            model.switch_probability(site_gap(sites[from + t - 1], sites[from + t]));
         vector<double> weighted(beta.size());
         for (size_t s = 0; s < beta.size(); ++s) {
             weighted[s] = beta[s] * w.emission[t][s];
         }
         vector<double> prev;
-        kept_transition(weighted, w.active[t], w.active[t - 1], m, rho_a, rho_b, where, prev);
+        kept_transition(weighted, w.active[t], w.active[t - 1], m, rho, where, prev);
         rescale(prev);
         beta = std::move(prev);
     }
@@ -1079,15 +1066,11 @@ static vector<LinkageModel::Phase> pair_viterbi(const LinkageModel& model,
         const vector<uint32_t>& next = w.active[t];
         const size_t p = prev.size();
         const size_t q = next.size();
-        const auto [gap_a, gap_b] = site_gap(sites[from + t - 1], sites[from + t]);
-        const double rho_a = model.switch_probability(gap_a);
-        const double rho_b = model.switch_probability(gap_b);
-        const double stay_a = 1.0 - rho_a + rho_a / (double)m;
-        const double stay_b = 1.0 - rho_b + rho_b / (double)m;
-        const double S_0 = stay_a > 0.0 ? log(stay_a) : NEG_INF;
-        const double S_1 = stay_b > 0.0 ? log(stay_b) : NEG_INF;
-        const double J_0 = rho_a > 0.0 ? log(rho_a / (double)m) : NEG_INF;
-        const double J_1 = rho_b > 0.0 ? log(rho_b / (double)m) : NEG_INF;
+        const double rho =
+            model.switch_probability(site_gap(sites[from + t - 1], sites[from + t]));
+        const double stay = 1.0 - rho + rho / (double)m;
+        const double ln_stay = stay > 0.0 ? log(stay) : NEG_INF;
+        const double ln_jump = rho > 0.0 ? log(rho / (double)m) : NEG_INF;
         vector<Top2> rows(p);
         vector<Top2> cols(p);
         for (size_t i = 0; i < p; ++i) {
@@ -1130,20 +1113,21 @@ static vector<LinkageModel::Phase> pair_viterbi(const LinkageModel& model,
                 };
                 const int ia = where[ap];
                 if (ia >= 0 && jb >= 0) {
-                    consider(delta[(size_t)ia * p + (size_t)jb], S_0, S_1, ap, bp);
+                    consider(delta[(size_t)ia * p + (size_t)jb], ln_stay, ln_stay, ap, bp);
                 }
                 if (ia >= 0) {
-                    consider(row_excl[(size_t)ia], S_0, J_1, ap, row_excl_arg[(size_t)ia]);
+                    consider(row_excl[(size_t)ia], ln_stay, ln_jump, ap,
+                             row_excl_arg[(size_t)ia]);
                 }
                 if (jb >= 0) {
                     const Top2& c = cols[(size_t)jb];
                     const bool col_hit = prev[c.arg] == ap;
-                    consider(col_hit ? c.second : c.best, J_0, S_1,
+                    consider(col_hit ? c.second : c.best, ln_jump, ln_stay,
                              prev[col_hit ? c.arg2 : c.arg], bp);
                 }
                 const bool both_hit = prev[both.arg] == ap;
                 const size_t moved = both_hit ? both.arg2 : both.arg;
-                consider(both_hit ? both.second : both.best, J_0, J_1, prev[moved],
+                consider(both_hit ? both.second : both.best, ln_jump, ln_jump, prev[moved],
                          row_excl_arg[moved]);
                 if (best > NEG_INF) {
                     next_delta[i * q + j] = best + log(e);
@@ -1487,9 +1471,8 @@ static vector<vector<double>> single_forward(const LinkageModel& model,
     rescale(a);
     alpha[0] = a;
     for (size_t t = 1; t < n; ++t) {
-        // One strand, so one distance.
         const double rho =
-            model.switch_probability(site_gap(sites[from + t - 1], sites[from + t]).first);
+            model.switch_probability(site_gap(sites[from + t - 1], sites[from + t]));
         const double stay = 1.0 - rho;
         const double jump = rho / (double)m;
         double total = 0.0;
@@ -1512,7 +1495,7 @@ static vector<double> single_backward_step(const LinkageModel& model,
                                            const vector<LinkageModel::Site>& sites, size_t site,
                                            const vector<double>& beta,
                                            const vector<double>& emission, size_t m) {
-    const double rho = model.switch_probability(site_gap(sites[site - 1], sites[site]).first);
+    const double rho = model.switch_probability(site_gap(sites[site - 1], sites[site]));
     const double stay = 1.0 - rho;
     const double jump = rho / (double)m;
     vector<double> weighted(m);
@@ -1711,7 +1694,7 @@ static vector<size_t> single_viterbi(const LinkageModel& model,
     vector<vector<uint32_t>> back(n);
     for (size_t t = 1; t < n; ++t) {
         const double rho =
-            model.switch_probability(site_gap(sites[from + t - 1], sites[from + t]).first);
+            model.switch_probability(site_gap(sites[from + t - 1], sites[from + t]));
         delta = single_max_product_step(delta, rho, emissions[t], back[t]);
     }
 

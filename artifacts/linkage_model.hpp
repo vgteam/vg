@@ -384,9 +384,8 @@ private:
 /// Apply one step of the forward or backward transition to `in`, over ordered pairs with `m`
 /// states per strand.
 ///
-/// The two strands switch independently, so each has its own switch probability, `rho_a` for
-/// strand 0 and `rho_b` for strand 1. Declared here so that the unit tests can call it.
-void transition_apply(const std::vector<double>& in, size_t m, double rho_a, double rho_b,
+/// The two strands switch independently, each with probability `rho`. Declared here so that the unit tests can call it.
+void transition_apply(const std::vector<double>& in, size_t m, double rho,
                       std::vector<double>& out);
 
 /**

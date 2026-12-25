@@ -1694,11 +1694,8 @@ TEST_CASE("A child of a haploid locus gets no strand, so it is not written as a 
     REQUIRE(kid->nested_strand < 0);
 }
 
-TEST_CASE("The per-strand transition reduces to the single-rho form when both strands agree",
-          "[linkage_model]") {
-    // With one value for both strands, the per-strand form must compute what the single-rho form
-    // does. Asserted to 1e-12 rather than bit-identity, since writing the row and column terms with
-    // separate coefficients changes the order of floating-point operations.
+TEST_CASE("The transition over kept haplotypes computes the pair transition", "[linkage_model]") {
+    // Asserted to 1e-12 rather than bit-identity, since the two add their terms in another order.
     const size_t m = 5;
     vector<double> in(m * m);
     // A fixed, uneven state vector. Deterministic rather than random: a failure has to be
@@ -1707,7 +1704,7 @@ TEST_CASE("The per-strand transition reduces to the single-rho form when both st
         in[i] = 0.001 + 0.37 * ((double)((i * 7919) % 101) / 101.0);
     }
 
-    // The single-rho form, written out here so that the comparison is not against the code's own
+    // The transition written out here, so that the comparison is not against the code's own
     // factorisation.
     auto reference = [&](double rho, vector<double>& out) {
         double stay = 1.0 - rho;
@@ -1735,7 +1732,7 @@ TEST_CASE("The per-strand transition reduces to the single-rho form when both st
     for (double rho : {0.0, 1e-4, 0.013, 0.5, 0.97, 1.0}) {
         vector<double> want, got;
         reference(rho, want);
-        transition_apply(in, m, rho, rho, got);
+        transition_apply(in, m, rho, got);
         REQUIRE(got.size() == want.size());
         for (size_t i = 0; i < want.size(); ++i) {
             REQUIRE(got[i] == Approx(want[i]).margin(1e-12));
@@ -1743,67 +1740,14 @@ TEST_CASE("The per-strand transition reduces to the single-rho form when both st
     }
 }
 
-TEST_CASE("The per-strand transition can move one strand and leave the other",
-          "[linkage_model]") {
-    // The point of the pair form, and the case the scalar version could not express at all: one
-    // strand certain to stay, the other certain to jump. The closed form is exact -- strand a keeps
-    // its index, strand b is uniform over m -- so this is checkable without a reference
-    // implementation, and it is what a per-haplotype distance will actually ask for.
-    const size_t m = 4;
-    vector<double> in(m * m, 0.0);
-    // All mass on (2, 1).
-    in[2 * m + 1] = 1.0;
-
-    vector<double> out;
-    transition_apply(in, m, /*rho_a*/ 0.0, /*rho_b*/ 1.0, out);
-    for (size_t a = 0; a < m; ++a) {
-        for (size_t b = 0; b < m; ++b) {
-            // Row 2 spreads uniformly across b; every other row is empty.
-            const double want = (a == 2) ? 1.0 / (double)m : 0.0;
-            REQUIRE(out[a * m + b] == Approx(want).margin(1e-12));
-        }
-    }
-
-    // And the mirror image, so neither axis is privileged by accident.
-    transition_apply(in, m, /*rho_a*/ 1.0, /*rho_b*/ 0.0, out);
-    for (size_t a = 0; a < m; ++a) {
-        for (size_t b = 0; b < m; ++b) {
-            const double want = (b == 1) ? 1.0 / (double)m : 0.0;
-            REQUIRE(out[a * m + b] == Approx(want).margin(1e-12));
-        }
-    }
-}
-
-TEST_CASE("Two strands with different deletion content get different switch probabilities",
-          "[linkage_model]") {
-    // The transition must support a different distance for each strand. switch_probability is
-    // monotone in the gap, and the transition treats its two strands independently.
+TEST_CASE("A larger gap gives a larger switch probability", "[linkage_model]") {
     LinkageModel::Params p;
     p.freq_prior = 0.0;
     p.weight = 1.0;
     p.scale = 10000.0;
     p.rho_min = 1e-3;
     LinkageModel model(p);
-
-    const size_t ref_gap = 5000;
-    // switch_probability is monotone in the gap, so the strand that travelled less must be stickier.
-    REQUIRE(model.switch_probability(ref_gap - 4000) < model.switch_probability(ref_gap));
-
-    // And the transition has to use the two differently rather than symmetrising them. All mass on
-    // one state, strand a pinned and strand b loosened: row 1 must keep everything while column 1
-    // must not.
-    const size_t m = 4;
-    vector<double> in(m * m, 0.0);
-    in[1 * m + 1] = 1.0;
-    vector<double> out;
-    transition_apply(in, m, /*rho_a*/ 0.0, /*rho_b*/ 0.8, out);
-    double row1 = 0.0, col1 = 0.0;
-    for (size_t k = 0; k < m; ++k) {
-        row1 += out[1 * m + k];
-        col1 += out[k * m + 1];
-    }
-    REQUIRE(row1 == Approx(1.0).margin(1e-12));
-    REQUIRE(col1 < 0.9);
+    REQUIRE(model.switch_probability(1000) < model.switch_probability(5000));
 }
 
 TEST_CASE("Every level is resolved, not only the first", "[linkage_model]") {
