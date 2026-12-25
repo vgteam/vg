@@ -358,7 +358,6 @@ static map<string, string> site_readings(const SnarlDecomposition& decomposition
         vector<net_handle_t> children;
         const SiteChildren held = site_children(decomposition, graph, site, start, end, &children);
         REQUIRE(held.known);
-        REQUIRE(!held.reversed);
         for (const ChildChain& child_chain : held.chains) {
             reading += " " + text(child_chain.start, child_chain.end);
         }

@@ -145,11 +145,6 @@ struct SiteChildren {
     /// For a site it does not know, the table is empty, so every walk through the site is written
     /// as its plain node list.
     bool known = false;
-    /// Whether the caller has the site turned round from the way `oriented_ends` reads it, with
-    /// its bounds swapped and flipped.
-    ///
-    /// The caller turns a site round to run forward along the reference path.
-    bool reversed = false;
     /// The child chains.
     vector<ChildChain> chains;
     /// The entries, sorted by node and orientation.

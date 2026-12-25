@@ -9,8 +9,6 @@
 #include "symbolic_allele.hpp"
 #include "vcf_record.hpp"
 
-//#define debug
-
 namespace vg::multipass {
 
 void TreeGenotyper::configure(const Parts& parts, const Options& options) {

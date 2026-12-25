@@ -5,8 +5,6 @@
 #include "../src/graph_caller.hpp"
 #include "vcf_record.hpp"
 
-//#define debug
-
 namespace vg {
 
 void CandidateFinder::set_max_snarl_edges(size_t edges) {

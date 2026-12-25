@@ -122,8 +122,6 @@ public:
     struct Placed {
         /// The child, as its net handle in the overlay of sites.
         net_handle_t site;
-        /// The chain the child belongs to.
-        ChildChain chain;
         /// The ploidy to genotype it at.
         ///
         /// It is the number of the parent's called alleles that cross it, or the parent's ploidy

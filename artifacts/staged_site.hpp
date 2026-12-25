@@ -255,9 +255,6 @@ public:
     /// are none.
     const vector<size_t>* children_of(size_t parent_key) const;
 
-    /// Return true if any gathered nested site has been indexed.
-    bool has_children() const { return !children.empty(); }
-
     /// Index every staged site by record key.
     ///
     /// Where a key is staged both in a render queue and in the nested list, take the site in the

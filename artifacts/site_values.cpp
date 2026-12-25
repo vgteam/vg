@@ -244,7 +244,6 @@ SiteChildren site_children(const SnarlDecomposition& decomposition, const Handle
         return out;
     }
     out.known = true;
-    out.reversed = reversed && !forward;
     // Take the chains by the node each starts at, since a decomposition lists them in an order
     // of its own. No two start at one node, because a node is in one chain.
     vector<pair<ChildChain, net_handle_t>> chains;

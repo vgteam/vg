@@ -108,7 +108,6 @@ void DescentPolicy::place(const Parent& parent, bool off_reference, bool keep_un
 
         Placed out;
         out.site = child;
-        out.chain = chain;
         // A chain no called allele crosses takes the parent's ploidy, the most copies it can have.
         out.ploidy = copies >= 1 ? copies : parent.ploidy;
         NestingPlacement& next = out.placement;
@@ -121,7 +120,7 @@ void DescentPolicy::place(const Parent& parent, bool off_reference, bool keep_un
             placement.parent_offset
             + entry_bases_along_genotype(*decomposition, *graph, travs, parent.genotype, child,
                                          offset_finders);
-        next.chain_key = chain_key_of(*graph, out.chain);
+        next.chain_key = chain_key_of(*graph, chain);
         next.parent_crossing = crossing_set(walks, child);
         next.level = placement.level + 1;
         visit(out);
