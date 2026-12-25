@@ -16,6 +16,8 @@
 ///
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -25,9 +27,18 @@
 
 #include <omp.h>
 
+#include <bdsg/hash_graph.hpp>
+#include <htslib/bgzf.h>
+#include <htslib/tbx.h>
+#include <vg/io/alignment_io.hpp>
+#include <vg/io/stream.hpp>
+
 #include "../../src/unittest/catch.hpp"
 #include "../site_read_source.hpp"
 #include "../../src/annotation.hpp"
+#include "../../src/path.hpp"
+#include "../../src/stream_sorter.hpp"
+#include "../../src/utility.hpp"
 
 namespace vg {
 namespace unittest {
@@ -641,6 +652,171 @@ TEST_CASE("An in-memory source leaves out records marked secondary by their GAF 
     set_annotation(marked, "tp", string("S"));
     source.add(marked);
     REQUIRE(names_for(source, {{10, 12}}) == vector<string>{"r"});
+}
+
+/// The reads of the backend comparison, as the lines of a GAF sorted by node ID, on nodes 1 to 6
+/// of 4 bp each. Nodes 2 and 3 are a site's.
+static const vector<string> BACKEND_GAF = {
+    // Reads across the site, one of them in reverse.
+    "a\t12\t0\t12\t+\t>1>2>4\t12\t0\t12\t12\t12\t60\tcs:Z::12",
+    "b\t12\t0\t12\t+\t<4<3<1\t12\t0\t12\t12\t12\t60\tcs:Z::12",
+    // A read whose node interval holds the site's nodes, though it steps over them.
+    "over\t8\t0\t8\t+\t>1>4\t8\t0\t8\t8\t8\t60\tcs:Z::8",
+    // A read marked as a primary record, which ends inside the site.
+    "c\t6\t0\t6\t+\t>1>3\t8\t0\t6\t6\t6\t30\ttp:A:P\tcs:Z::6",
+    // A read below the mapping quality floor of 5.
+    "low\t8\t0\t8\t+\t>2>4\t8\t0\t8\t8\t8\t4\tcs:Z::8",
+    // Secondary records of a read of the site and of one elsewhere, above and below the floor.
+    "a\t8\t0\t8\t+\t>3>4\t8\t0\t8\t8\t8\t60\ttp:A:S\tcs:Z::8",
+    "far\t8\t0\t8\t+\t>3>4\t8\t0\t8\t8\t8\t0\ttp:A:S\tcs:Z::8",
+    // A read beyond the site.
+    "far\t8\t0\t8\t+\t>5>6\t8\t0\t8\t8\t8\t60\tcs:Z::8"};
+
+/// One line for a read: its name, mapping quality, bases, and the nodes, orientations and lengths
+/// of its mappings.
+static string describe(const Alignment& aln) {
+    string text = aln.name() + " " + to_string(aln.mapping_quality()) + " " + aln.sequence();
+    for (const auto& mapping : aln.path().mapping()) {
+        text += (mapping.position().is_reverse() ? " <" : " >")
+                + to_string(mapping.position().node_id()) + ":" + to_string(mapping_from_length(mapping));
+    }
+    return text;
+}
+
+/// The reads of one kind that a source gives for nodes 2 and 3, described and sorted.
+struct SiteFetches {
+    vector<string> reads;
+    vector<string> uncounted;
+    vector<string> uncached;
+    vector<string> below_floor;
+    vector<string> secondaries;
+};
+
+static SiteFetches fetch_site(const SiteReadSource& source) {
+    const vector<pair<nid_t, nid_t>> site = {{2, 3}};
+    SiteFetches fetched;
+    const auto into = [](vector<string>& to) {
+        return [&to](const SiteRead& read) { to.push_back(describe(*read.aln)); };
+    };
+    source.for_each_read(site, into(fetched.reads));
+    source.for_each_read_uncounted(site, into(fetched.uncounted));
+    source.for_each_read_uncached(site, into(fetched.uncached));
+    source.for_each_read_below_floor(site, into(fetched.below_floor));
+    source.for_each_secondary(site, [&](const Alignment& aln) {
+        fetched.secondaries.push_back(describe(aln));
+    });
+    for (auto* reads : {&fetched.reads, &fetched.uncounted, &fetched.uncached, &fetched.below_floor,
+                        &fetched.secondaries}) {
+        std::ranges::sort(*reads);
+    }
+    return fetched;
+}
+
+// A failure means that the genotype of a site depends on which option names the reads.
+TEST_CASE("Every read source gives a site the same reads", "[site_read_source]") {
+    bdsg::HashGraph graph;
+    const vector<string> bases = {"ACGT", "CCAA", "GGTT", "TACG", "AAGC", "CTTA"};
+    for (size_t i = 0; i < bases.size(); ++i) {
+        graph.create_handle(bases[i], i + 1);
+    }
+    for (const auto& [from, to] : vector<pair<nid_t, nid_t>>{{1, 2}, {1, 3}, {2, 4}, {3, 4}, {1, 4}, {4, 5}, {5, 6}}) {
+        graph.create_edge(graph.get_handle(from), graph.get_handle(to));
+    }
+
+    // The same records as a plain GAF, a bgzipped GAF with its tabix index, and a sorted GAM with
+    // its index.
+    const string directory = temp_file::create_directory();
+    const string gaf = directory + "/reads.gaf";
+    const string zipped = directory + "/reads.gaf.gz";
+    const string gam = directory + "/reads.gam";
+    {
+        ofstream plain(gaf);
+        BGZF* zip = bgzf_open(zipped.c_str(), "w");
+        vector<Alignment> alignments;
+        for (const string& record : BACKEND_GAF) {
+            const string line = record + "\n";
+            plain << line;
+            REQUIRE(bgzf_write(zip, line.data(), line.size()) == (ssize_t) line.size());
+            gafkluge::GafRecord parsed;
+            gafkluge::parse_gaf_record(record, parsed);
+            // A GAM marks a secondary record with a field of its own.
+            const bool secondary = parsed.opt_fields.count("tp")
+                                   && parsed.opt_fields.at("tp").second == "S";
+            parsed.opt_fields.erase("tp");
+            alignments.emplace_back();
+            vg::io::gaf_to_alignment(graph, parsed, alignments.back());
+            alignments.back().set_is_secondary(secondary);
+        }
+        REQUIRE(bgzf_close(zip) == 0);
+        REQUIRE(tbx_index_build(zipped.c_str(), 0, &tbx_conf_gaf) == 0);
+        stringstream unsorted;
+        vg::io::write_buffered(unsorted, alignments, 0);
+        ofstream sorted(gam);
+        GAMIndex index;
+        GAMSorter().stream_sort(unsorted, sorted, &index);
+        ofstream index_out(gam + ".gai");
+        index.save(index_out);
+    }
+    // A stand-in for `gaf-base batch --ids`, which answers each range of node IDs with the records
+    // touching it, tagged with their places, and an empty line.
+    const string gaf_base = directory + "/gaf-base";
+    ofstream(gaf_base) << R"(#!/usr/bin/env bash
+db="${!#}"
+while IFS=$'\t' read -r first last && [ -n "$first" ]; do
+    awk -F'\t' -v first="$first" -v last="$last" '{
+        n = split($6, steps, /[<>]/)
+        for (i = 2; i <= n; i++) {
+            if (steps[i] + 0 >= first && steps[i] + 0 <= last) {
+                print $0 "\tri:i:" NR "\tro:i:0"
+                break
+            }
+        }
+    }' "$db"
+    echo
+done
+)";
+    filesystem::permissions(gaf_base, filesystem::perms::owner_all);
+
+    SiteReadFilter filter;
+    filter.min_mapq = 5;
+    const vector<string> site_reads = {"a 60 ACGTCCAATACG >1:4 >2:4 >4:4",
+                                       "b 60 CGTAAACCACGT <4:4 <3:4 <1:4",
+                                       "c 30 ACGTGG >1:4 >3:2"};
+    const auto check_reads = [&](const SiteFetches& fetched) {
+        REQUIRE(fetched.reads == site_reads);
+        REQUIRE(fetched.uncounted == site_reads);
+        REQUIRE(fetched.uncached == site_reads);
+    };
+
+    InMemorySiteReadSource from_gaf;
+    from_gaf.load_gaf(graph, gaf, filter);
+    InMemorySiteReadSource from_gam;
+    from_gam.load_gam(gam, filter);
+    for (const InMemorySiteReadSource* source : {&from_gaf, &from_gam}) {
+        const SiteFetches fetched = fetch_site(*source);
+        check_reads(fetched);
+        // Loading dropped the low read and the two secondary records, so there are none to give.
+        REQUIRE(source->get_filtered_count() == 3);
+        REQUIRE(fetched.below_floor.empty());
+        REQUIRE(fetched.secondaries.empty());
+    }
+
+    // One window over all the nodes, and windows that cut the site in two.
+    for (const size_t window : {256, 3}) {
+        const TabixGafSiteReadSource indexed_gaf(graph, zipped, zipped + ".tbi", filter, window);
+        const IndexedGamSiteReadSource indexed_gam(gam, gam + ".gai", filter, window);
+        const GafBaseSiteReadSource database(graph, gaf, filter, window, 2, gaf_base);
+        for (const SiteReadSource* source :
+             initializer_list<const SiteReadSource*>{&indexed_gaf, &indexed_gam, &database}) {
+            const SiteFetches fetched = fetch_site(*source);
+            check_reads(fetched);
+            REQUIRE(fetched.below_floor == vector<string>{"low 4 CCAATACG >2:4 >4:4"});
+            // Secondary records come whatever their mapping quality.
+            REQUIRE(fetched.secondaries == vector<string>{"a 60 GGTTTACG >3:4 >4:4",
+                                                          "far 0 GGTTTACG >3:4 >4:4"});
+        }
+    }
+    temp_file::remove(directory);
 }
 }
 }

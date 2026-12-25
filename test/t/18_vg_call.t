@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 261
+plan tests 264
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -252,6 +252,23 @@ is "$(diff <(grep -v "^##" rl_noflag_full.vcf) <(grep -v "^##" rl_autoz_full.vcf
 vg call x.gbz --read-likelihood --gam sim.gam -z -t 1 2>/dev/null | grep -v "^#" > rl_t1.vcf
 vg call x.gbz --read-likelihood --gam sim.gam -z -t 4 2>/dev/null | grep -v "^#" > rl_t4.vcf
 is $(diff rl_t1.vcf rl_t4.vcf | wc -l | tr -d ' ') "0" "--read-likelihood output does not depend on thread count"
+# Reads fetched through the tabix index of a sorted GAF give the calls of the same GAF in memory.
+# A difference means that a fetch loses, repeats or misreads a read.
+vg convert -G sim.gam x.gbz 2>/dev/null | grep -v "^@" > sim.unsorted.gaf
+vg gamsort -G sim.unsorted.gaf 2>/dev/null | bgzip > sim.gaf.gz
+tabix -p gaf sim.gaf.gz
+vg call x.gbz --read-likelihood --gaf-reads sim.gaf.gz -t 1 > rl_gaf_memory.vcf 2>/dev/null
+vg call x.gbz --read-likelihood --gaf-reads sim.gaf.gz --gaf-index sim.gaf.gz.tbi -t 1 --progress \
+    > rl_gaf_index.vcf 2> rl_gaf_index.err
+is "$(cmp -s rl_gaf_memory.vcf rl_gaf_index.vcf && grep -vc "^#" rl_gaf_index.vcf | awk '$1 > 0 {print "same"}')" "same" \
+   "--gaf-index gives the calls of the same GAF read into memory"
+is "$(tr -s ' \n' ' ' < rl_gaf_index.err | grep -c "Indexed GAF: .* index lookups")" "1" "and fetched the reads through the index"
+# Narrow windows make sites span windows, whose reads are merged by their place in the file.
+vg call x.gbz --read-likelihood --gaf-reads sim.gaf.gz --gaf-index sim.gaf.gz.tbi --read-window 8 -t 4 \
+    > rl_gaf_narrow.vcf 2>/dev/null
+is "$(cmp -s rl_gaf_memory.vcf rl_gaf_narrow.vcf && echo same)" "same" \
+   "whatever the read window and the thread count"
+rm -f sim.unsorted.gaf sim.gaf.gz sim.gaf.gz.tbi rl_gaf_memory.vcf rl_gaf_index.vcf rl_gaf_index.err rl_gaf_narrow.vcf
 # The linkage layer is on by default, and changes calls.
 vg call x.gbz --read-likelihood --gam sim.gam -z --linkage-weight 0 2>/dev/null | grep -v "^#" > rl_link_off.vcf
 grep -v "^#" callrl_nopack_z.vcf > rl_link_default.vcf
