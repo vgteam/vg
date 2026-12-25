@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 371
+plan tests 372
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -2742,4 +2742,11 @@ is "$(( $? != 0 ))/$(grep -c '^    no memory left$' asm.err)/$(grep -vc '^#' asm
 ASM_KEPT=$(sed -n 's/^Its files are kept in //p' asm.err)
 is "$(cat "$ASM_KEPT/hifiasm.log")/$(grep -c '^>' "$ASM_KEPT/reads.fa")" "no memory left/6" \
    "and its log and reads are kept where the report says"
+vg gamsort -i asm.sorted.gam.gai asm.gam > asm.sorted.gam 2>/dev/null
+TMPDIR=$PWD/asm_tmp PATH=$PWD/asm_bin:$PATH vg call asm.gbz --gam asm.sorted.gam \
+    --gam-index asm.sorted.gam.gai -t 1 -s samp --phased --read-phasing --preset ont \
+    --assemble-alleles > /dev/null 2> asm.indexed.err
+is "$(grep -c "uses no secondary alignments" asm.err)/$(grep -c "uses no secondary alignments" asm.indexed.err)" "1/0" \
+   "assembly warns that reads in memory leave out secondary alignments, and an indexed GAM does not"
+rm -f asm.sorted.gam asm.sorted.gam.gai asm.indexed.err
 rm -rf asm.py asm.gfa asm.json asm.gbz asm.gam asm.vcf asm.err asm_bin asm_tmp

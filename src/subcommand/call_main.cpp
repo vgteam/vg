@@ -2490,6 +2490,13 @@ static void build_read_likelihood_genotyper(ReadLikelihoodGenotyper& built, Call
         opts.reads.window_size = default_read_window(opts.reads);
     }
     built.read_source = open_site_read_source(*graph, opts.reads, read_filter, opts.show_progress, logger);
+    if (opts.assembly.enabled
+        && dynamic_cast<const WindowedSiteReadSource*>(built.read_source.get()) == nullptr) {
+        // `for_each_read_below_floor` and `for_each_secondary` give nothing from memory.
+        logger.warn() << "--assemble-alleles uses no secondary alignments, nor reads below "
+                      << "--read-min-mapq, when the reads are all loaded into memory; to use them, "
+                      << "give --gaf-index, --gam-index or --gaf-base" << endl;
+    }
 
     // Two scorers: quality-adjusted for reads that have base qualities, and plain for
     // reads that do not. We pick one per read, so we neither invent qualities for a read

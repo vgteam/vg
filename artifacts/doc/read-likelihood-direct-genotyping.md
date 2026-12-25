@@ -459,6 +459,8 @@ Reads with MAPQ below `--read-min-mapq`, secondary alignments, and alignments wi
 are discarded as they are read in. The reads come from one of four sources:
 
 - `--gam` or `--gaf-reads`: a GAM or [GAF](../../doc/static/GAF.md) file, loaded into memory.
+  `--assemble-alleles` then has no secondary alignments, nor reads below `--read-min-mapq`, to use,
+  and vg warns so. The other inputs give it both.
 - `--gam` with `--gam-index`: a GAM file sorted and indexed by `vg gamsort --index`. Reads are
   fetched from it as they are needed, one range of consecutive node IDs at a time; node IDs in a
   typical pangenome graph increase roughly along the genome.
