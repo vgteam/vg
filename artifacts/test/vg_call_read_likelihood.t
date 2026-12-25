@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 390
+plan tests 392
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -2090,6 +2090,35 @@ is "$(rlg_row rlg_gref.vcf chr1 | cut -f8 | grep -c 'RT=chr1_1_alt:')" "1" "the 
 is "$(grep -c '^##contig' rlg_gref.vcf)" "2" "only the fragment that carries a call is declared, not the whole cover"
 is "$(grep -c '^#reference' rlg.mosaic.tsv)" "1" "the mosaic header names the base reference once"
 is "$(grep -c '^#gref-fragments' rlg.mosaic.tsv)" "1" "and counts the cover's fragments instead of listing every one"
+
+# --check-output applies the records to the reference and compares each strand with the called walks.
+# If it failed, a parent and the record on its fragment would not spell the called strands together.
+vg call rlg.gref.gbz --read-likelihood --mismap-max 0.7 --gam rlg.gam -t 1 -s samp --phased \
+    -P x#0#chr1 -P 'gref_x#0#chr1_' --linkage-scale 40 --progress --check-output \
+    --graph-out rlg.out.gfa --fasta-out rlg.out.fa > rlg.check.vcf 2> rlg.check.err
+is "$?/$(tr -s ' \n' ' ' < rlg.check.err | grep -o 'nested check: .* lines, [0-9]* FAILED')" \
+   "0/nested check: 2 lines, 0 FAILED" \
+   "--check-output finds that a parent and the record on its gref fragment spell the called strands"
+
+# expand_routes.py puts the parent back as a literal record. If it failed, the records it writes
+# would give a strand other bases than --fasta-out does, as the unexpanded parent alone does here.
+printf '>chr1\n%s%s\n' $A20 $T20 > rlg.ref.fa
+# Print the two strands that the chr1 records of a VCF give, one to a line.
+rlg_strands() {
+    grep -E '^#|^chr1[[:space:]]' "$1" | bcftools view -Oz -o rlg.apply.vcf.gz 2>/dev/null
+    bcftools index -f rlg.apply.vcf.gz
+    for strand in 1 2; do
+        bcftools consensus -H $strand -f rlg.ref.fa rlg.apply.vcf.gz 2>/dev/null \
+            | grep -v '^>' | tr -d '\n'
+        echo
+    done
+}
+python3 -B ../artifacts/scripts/expand_routes.py rlg.check.vcf > rlg.expanded.vcf 2> rlg.expand.err
+is "$(cat rlg.expand.err)/$(rlg_strands rlg.expanded.vcf)" \
+   "expand_routes: 1 parents put back, 1 records on fragments applied/$(awk '/^>/ {if (NR > 1) print ""; next} {printf "%s", $0} END {print ""}' rlg.out.fa)" \
+   "expand_routes.py gives each strand the bases vg call --fasta-out gives it"
+rm -f rlg.out.gfa rlg.out.fa rlg.check.vcf rlg.check.err rlg.ref.fa rlg.apply.vcf.gz \
+      rlg.apply.vcf.gz.csi rlg.expanded.vcf rlg.expand.err
 
 # --anchors-out genotypes the chain inside the insertion for its anchors, and --no-off-ref-nesting
 # leaves the chain out. If it failed, the option would not stop the phasing moving with --anchors-out.
