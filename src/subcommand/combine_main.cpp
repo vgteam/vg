@@ -78,7 +78,7 @@ static SeamPolicy parse_seam_policy(const string& value, const Logger& logger) {
     throw std::logic_error("unreachable"); // logger.error() stream exits after logging
 }
 
-/// Read the anchors in one BED file, in file order, or exit if it cannot be read.
+/// Read the anchors of one BED file.
 static vector<GraphCombiner::Anchor> read_anchor_bed(const string& filename, const Logger& logger) {
     ifstream in(filename);
     if (!in) {
@@ -100,7 +100,7 @@ static vector<GraphCombiner::Anchor> read_anchor_bed(const string& filename, con
     return anchors;
 }
 
-/// Read the list of haplotypes and their anchor BED files, and each of those files.
+/// Read each haplotype's anchors from the bedfile, a list of haplotypes and their anchor BED files.
 static GraphCombiner::AnchorTable read_anchor_table(const string& filename, const Logger& logger) {
     ifstream in(filename);
     if (!in) {

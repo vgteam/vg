@@ -143,14 +143,18 @@ void GraphCombiner::combine_chunks(vector<Input>& inputs) {
     }
     sort_by_base_path_offset(chunks);
 
-    // Cutting at anchors needs to know which chunks start and end their base path, so it comes after the sort.
+    // Determine whether a chunk is its base path's first or last after sorting.
+    auto is_first_of_ref = [&](size_t i) {
+        return i == 0 || chunks[i - 1].ref.base_path_key != chunks[i].ref.base_path_key;
+    };
+    auto is_last_of_ref = [&](size_t i) {
+        return i + 1 == chunks.size() || chunks[i + 1].ref.base_path_key != chunks[i].ref.base_path_key;
+    };
+
     if (anchors) {
         for (size_t i = 0; i < chunks.size(); ++i) {
-            const BasePathKey& key = chunks[i].ref.base_path_key;
-            bool is_first = i == 0 || chunks[i - 1].ref.base_path_key != key;
-            bool is_last = i + 1 == chunks.size() || chunks[i + 1].ref.base_path_key != key;
-            clip_to_anchors(chunks[i], is_first, is_last);
-            // Cutting moves the reference path's ends, so describe it again.
+            clip_to_anchors(chunks[i], is_first_of_ref(i), is_last_of_ref(i));
+            // Clipping may move the reference path's start or end, so describe it again.
             chunks[i].ref = describe_reference(chunks[i]);
         }
     }
@@ -159,18 +163,12 @@ void GraphCombiner::combine_chunks(vector<Input>& inputs) {
     for (size_t i = 0; i < chunks.size(); ++i) {
         Chunk& chunk = chunks[i];
 
-        // Determine whether this is its base path's first or last chunk, for trimming and joining below.
-        auto found = last_pieces_by_base_path.find(chunk.ref.base_path_key);
-        bool is_first_of_ref = (found == last_pieces_by_base_path.end());
-        bool is_last_of_ref = (i + 1 == chunks.size())
-            || chunks[i + 1].ref.base_path_key != chunk.ref.base_path_key;
-
         // Path handles do not survive the copy into dest, so keep names.
         vector<string> crossing_path_names;
         bool fusing = false;
 
-        if (!is_first_of_ref) {
-            const map<GroupKey, path_handle_t>& left_pieces = found->second;
+        if (!is_first_of_ref(i)) {
+            const map<GroupKey, path_handle_t>& left_pieces = last_pieces_by_base_path.at(chunk.ref.base_path_key);
             // Find each path's overlap with the graph combined so far, and cut it off.
             map<path_handle_t, int64_t> overlaps = path_overlaps(chunk, left_pieces);
             if (!lenient) {
@@ -205,7 +203,7 @@ void GraphCombiner::combine_chunks(vector<Input>& inputs) {
 
         // Note the name of each path's last piece in this chunk, to find it in the graph combined so far after ingest.
         map<GroupKey, string> last_piece_names;
-        if (!is_last_of_ref) {
+        if (!is_last_of_ref(i)) {
             for (const auto& [key, piece] : last_pieces(chunk)) {
                 last_piece_names[key] = chunk.graph->get_path_name(piece);
             }
@@ -213,9 +211,9 @@ void GraphCombiner::combine_chunks(vector<Input>& inputs) {
 
         // Copy the chunk's nodes, edges and paths into the graph combined so far.
         ingest(chunk);
-        if (!is_first_of_ref) {
+        if (!is_first_of_ref(i)) {
             // Join the trimmed chunk onto its base path at the seam.
-            connect_seam(found->second, crossing_path_names, fusing);
+            connect_seam(last_pieces_by_base_path.at(chunk.ref.base_path_key), crossing_path_names, fusing);
         }
 
         // Update each path's last piece in the graph combined so far, for the next chunk to join onto.
@@ -528,13 +526,13 @@ void GraphCombiner::clip_to_anchors(Chunk& chunk, bool is_first, bool is_last) c
     if (is_first && is_last) {
         return;
     }
-    vector<PathClip> clips = plan_anchor_clips(chunk, is_first, is_last);
+    PathClips clips = plan_anchor_clips(chunk, is_first, is_last);
     divide_at_clips(chunk, clips);
     apply_clips(chunk, clips);
 }
 
-vector<GraphCombiner::PathClip> GraphCombiner::plan_anchor_clips(const Chunk& chunk, bool is_first,
-                                                                 bool is_last) const {
+GraphCombiner::PathClips GraphCombiner::plan_anchor_clips(const Chunk& chunk, bool is_first,
+                                                          bool is_last) const {
     const MutablePathDeletableHandleGraph& graph = *chunk.graph;
 
     // An anchor that falls in the chunk: its line among its haplotype's anchors, and the path it lies on.
@@ -578,16 +576,7 @@ vector<GraphCombiner::PathClip> GraphCombiner::plan_anchor_clips(const Chunk& ch
 
     // A chunk in the middle is cut at both ends; the first and last chunks at one.
     size_t expected = (is_first || is_last) ? 1 : 2;
-    vector<PathClip> clips;
-    auto clip_of = [&](const path_handle_t& p) -> PathClip& {
-        for (PathClip& clip : clips) {
-            if (clip.path == p) {
-                return clip;
-            }
-        }
-        clips.push_back(PathClip{p, 0, 0});
-        return clips.back();
-    };
+    PathClips clips;
     for (auto& [key, found_hits] : hits) {
         // A haplotype with no anchor in the chunk is left alone.
         if (found_hits.empty()) {
@@ -604,17 +593,17 @@ vector<GraphCombiner::PathClip> GraphCombiner::plan_anchor_clips(const Chunk& ch
         if (!is_first) {
             const Hit& hit = found_hits.front();
             offset_t start = piece_start_offset(graph.get_subrange(hit.path), graph.get_phase_block(hit.path));
-            clip_of(hit.path).front = hit.anchor.end - start;
+            clips[hit.path].first = hit.anchor.end - start;
         }
         if (!is_last) {
             const Hit& hit = found_hits.back();
-            clip_of(hit.path).back = piece_end_offset(graph, hit.path) - hit.anchor.end;
+            clips[hit.path].second = piece_end_offset(graph, hit.path) - hit.anchor.end;
         }
     }
     return clips;
 }
 
-void GraphCombiner::divide_at_clips(Chunk& chunk, const vector<PathClip>& clips) {
+void GraphCombiner::divide_at_clips(Chunk& chunk, const PathClips& clips) {
     MutablePathDeletableHandleGraph* graph = chunk.graph.get();
 
     // Where to cut each node, as offsets along its forward strand.
@@ -634,17 +623,18 @@ void GraphCombiner::divide_at_clips(Chunk& chunk, const vector<PathClip>& clips)
             }
         }
     };
-    for (const PathClip& clip : clips) {
-        size_t length = get_path_length(graph, clip.path);
+    for (const auto& [p, clip] : clips) {
+        const auto& [front, back] = clip;
+        size_t length = get_path_length(graph, p);
         // A path that loses everything is destroyed whole, so it needs no cuts.
-        if (clip.front + clip.back >= length) {
+        if (front + back >= length) {
             continue;
         }
-        if (clip.front > 0) {
-            cut_path_at(clip.path, clip.front);
+        if (front > 0) {
+            cut_path_at(p, front);
         }
-        if (clip.back > 0) {
-            cut_path_at(clip.path, length - clip.back);
+        if (back > 0) {
+            cut_path_at(p, length - back);
         }
     }
 
@@ -655,7 +645,7 @@ void GraphCombiner::divide_at_clips(Chunk& chunk, const vector<PathClip>& clips)
     }
 }
 
-void GraphCombiner::apply_clips(Chunk& chunk, const vector<PathClip>& clips) const {
+void GraphCombiner::apply_clips(Chunk& chunk, const PathClips& clips) const {
     MutablePathDeletableHandleGraph* graph = chunk.graph.get();
 
     // The paths to rebuild, with their metadata and the steps they keep.
@@ -671,11 +661,11 @@ void GraphCombiner::apply_clips(Chunk& chunk, const vector<PathClip>& clips) con
     };
     vector<ClippedPath> rebuilt;
     set<nid_t> dropped;
-    for (const PathClip& clip : clips) {
-        if (clip.front == 0 && clip.back == 0) {
+    for (const auto& [p, clip] : clips) {
+        const auto& [front, back] = clip;
+        if (front == 0 && back == 0) {
             continue;
         }
-        path_handle_t p = clip.path;
         vector<handle_t> steps;
         for (handle_t h : graph->scan_path(p)) {
             steps.push_back(h);
@@ -683,7 +673,7 @@ void GraphCombiner::apply_clips(Chunk& chunk, const vector<PathClip>& clips) con
         size_t length = get_path_length(graph, p);
 
         // A path that loses everything is destroyed.
-        if (clip.front + clip.back >= length) {
+        if (front + back >= length) {
             if (graph->get_sense(p) == PathSense::REFERENCE) {
                 stringstream message;
                 message << "Reference path \"" << graph->get_path_name(p) << "\" in \"" << chunk.name
@@ -699,16 +689,16 @@ void GraphCombiner::apply_clips(Chunk& chunk, const vector<PathClip>& clips) con
 
         // divide_at_clips put node boundaries where each clip ends, so whole steps add up to it.
         size_t first = 0;
-        for (size_t removed = 0; removed < clip.front; ++first) {
+        for (size_t removed = 0; removed < front; ++first) {
             removed += graph->get_length(steps[first]);
-            if (removed > clip.front) {
+            if (removed > front) {
                 throw std::logic_error("a path's anchor clip does not end on a node boundary");
             }
         }
         size_t past_last = steps.size();
-        for (size_t removed = 0; removed < clip.back; --past_last) {
+        for (size_t removed = 0; removed < back; --past_last) {
             removed += graph->get_length(steps[past_last - 1]);
-            if (removed > clip.back) {
+            if (removed > back) {
                 throw std::logic_error("a path's anchor clip does not end on a node boundary");
             }
         }
@@ -723,14 +713,14 @@ void GraphCombiner::apply_clips(Chunk& chunk, const vector<PathClip>& clips) con
                       graph->get_is_circular(p),
                       vector<handle_t>(steps.begin() + first, steps.begin() + past_last)};
         if (c.subrange != PathMetadata::NO_SUBRANGE) {
-            c.subrange.first += clip.front;
+            c.subrange.first += front;
             if (c.subrange.second != PathMetadata::NO_END_POSITION) {
-                c.subrange.second -= clip.back;
+                c.subrange.second -= back;
             }
         } else if (phase_block_is_offset && c.phase_block != PathMetadata::NO_PHASE_BLOCK) {
-            c.phase_block += clip.front;
-        } else if (clip.front > 0) {
-            c.subrange = subrange_t{(offset_t)clip.front, PathMetadata::NO_END_POSITION};
+            c.phase_block += front;
+        } else if (front > 0) {
+            c.subrange = subrange_t{(offset_t)front, PathMetadata::NO_END_POSITION};
         }
         rebuilt.push_back(std::move(c));
         graph->destroy_path(p);

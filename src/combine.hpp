@@ -12,6 +12,7 @@
  * Piece: one path stored in one graph, holding part or all of a path.
  * Base path: the whole contig a reference path is a piece of.
  * Chunk: an input graph, plus where its one reference path lies on the base path.
+ * Anchor: a DNA segment shared by all haplotypes in the graph, where neighbouring chunks are cut apart.
  * Seam: where two neighbouring chunks are joined, after their overlap is trimmed off.
  * Seam nodes: at a seam, the last node of each path's piece in the left chunk, and its first node in the right chunk after trimming.
  * Run: pieces of one path that follow each other with no gap between them; each run is merged into one path.
@@ -24,6 +25,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "handle.hpp"
@@ -98,7 +100,7 @@ public:
     GraphCombiner(SeamPolicy seam_policy, bool fuse, bool phase_block_is_offset,
                   const std::string& log_context);
 
-    /// A stretch of one haplotype's contig, in the haplotype's own coordinates, where neighbouring chunks are cut apart.
+    /// The position of an anchor in one haplotype, in the haplotype's own coordinates.
     struct Anchor {
         std::string contig;            ///< The contig, matched against a path's locus.
         handlegraph::offset_t start;   ///< 0-based start.
@@ -187,12 +189,8 @@ protected:
     /// Group each base path's chunks together and sort them by start position.
     void sort_by_base_path_offset(std::vector<Chunk>& chunks);
 
-    /// How much one path loses off each end when it is cut at its anchors.
-    struct PathClip {
-        path_handle_t path;  ///< The path.
-        size_t front = 0;    ///< bp off the front: the start anchor and everything before it.
-        size_t back = 0;     ///< bp off the back: everything after the end anchor.
-    };
+    /// How many bp each path loses off its front and its back when it is cut at its anchors.
+    using PathClips = std::map<path_handle_t, std::pair<size_t, size_t>>;
 
     /// Return the key a path's anchors are listed under in the AnchorTable.
     static std::string anchor_key(const PathHandleGraph& graph, const path_handle_t& path);
@@ -205,14 +203,14 @@ protected:
     /// the chunk, in file order, give the start anchor and then the end anchor.
     /// Throws AnchorError if a haplotype has no anchors listed, an anchor sticks out of its path,
     /// or a haplotype has a different number of anchors in the chunk than it is cut at.
-    std::vector<PathClip> plan_anchor_clips(const Chunk& chunk, bool is_first, bool is_last) const;
+    PathClips plan_anchor_clips(const Chunk& chunk, bool is_first, bool is_last) const;
 
     /// Divide nodes so that each clip ends on a node boundary.
-    static void divide_at_clips(Chunk& chunk, const std::vector<PathClip>& clips);
+    static void divide_at_clips(Chunk& chunk, const PathClips& clips);
 
     /// Remove each clip from its path and rename the path to its new coordinates. A path left with nothing
     /// is destroyed; throws AnchorError if it is the reference path.
-    void apply_clips(Chunk& chunk, const std::vector<PathClip>& clips) const;
+    void apply_clips(Chunk& chunk, const PathClips& clips) const;
 
     /// Calculate the overlap of each path that crosses the seam.
     std::map<path_handle_t, int64_t> path_overlaps(const Chunk& chunk, const std::map<GroupKey, path_handle_t>& left_pieces) const;
