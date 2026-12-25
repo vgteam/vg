@@ -9,7 +9,7 @@ PATH=../bin:$PATH # for vg
 # FORMAT field shifts every later one, which broke four assertions here that were not
 # testing field order at all -- one of them silently compared BL against a GQ threshold.
 
-plan tests 259
+plan tests 261
 
 # Toy example of hand-made pileup (and hand inspected truth) to make sure some
 # obvious (and only obvious) SNPs are detected by vg call
@@ -173,6 +173,14 @@ vg call x.xg -k x.xg.cx -r x.snarls -t 1 > x.xg.vcf
 vg call x.vg -k x.vg.cx -r x.snarls -t 1 > x.vg.vcf
 diff x.xg.vcf x.vg.vcf
 is "$?" 0 "call output same on vg as xg"
+
+# -N alone, on a graph that has no translation of its own, renames the nodes in the snarls' names.
+vg convert -f x.vg | awk -F'\t' '$1 == "S" { print "T\tseg" $2 "\t" $2 }' > x.trans
+vg call x.vg -k x.vg.cx -r x.snarls -t 1 -N x.trans > x.trans.vcf
+is "$?" 0 "-N works without -O"
+is "$(grep -v '^#' x.trans.vcf | cut -f3 | sed 's/seg//g')" "$(grep -v '^#' x.vg.vcf | cut -f3)" \
+   "and names each record's snarl by the translated nodes"
+rm -f x.trans x.trans.vcf
 
 vg call x.xg -k x.xg.cx -r x.snarls -t 1 -v tiny/tiny.vcf.gz > x.xg.gt.vcf
 vg call x.vg -k x.vg.cx -r x.snarls -t 1 -v tiny/tiny.vcf.gz > x.vg.gt.vcf

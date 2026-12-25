@@ -2063,7 +2063,7 @@ static void load_call_graph(CallGraph& loaded, const CallOptions& opts, int argc
         }
     }
     if (!opts.translation_file_name.empty()) {
-        if (!loaded.translation->empty()) {
+        if (loaded.translation) {
             logger.warn() << "Using translation from -N overrides that in input GBZ "
                           << "(you probably don't want to use -N)" << endl;
         }        
