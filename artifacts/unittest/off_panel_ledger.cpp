@@ -52,7 +52,8 @@ TEST_CASE("The off-panel ledger counts each candidate by where it was placed and
     const string report = captured_stderr([&]() { ledger.report(7); });
     // If these failed, the log would misstate how many off-panel sites were called.
     REQUIRE(report.find("3 candidates counted") != string::npos);
-    REQUIRE(report.find("2 top-level and 3 nested sites, 1 left unplaced; 3 staged") != string::npos);
+    REQUIRE(report.find("2 top-level and 3 nested sites, 1 left unplaced; 3 staged")
+            != string::npos);
     REQUIRE(report.find("7 nodes' top-level sites") != string::npos);
     REQUIRE(report.find("2 of the candidates are indels; 1 indels staged") != string::npos);
 }

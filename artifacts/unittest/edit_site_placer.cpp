@@ -99,7 +99,8 @@ TEST_CASE("The innermost site that holds a candidate's node holds its edit site"
     REQUIRE(inner.size() == 1);
     REQUIRE(inner[0].candidate.node == 4);
 
-    // Each allele spells the whole of node 4, CTGA. If these failed, the record would spell another change.
+    // Each allele spells the whole of node 4, CTGA. If these failed, the record would spell
+    // another change.
     REQUIRE(fixture.fixture.sites.is_edit(inner[0].net));
     REQUIRE(fixture.fixture.sites.get_site_start_offset(inner[0].net) == 1);
     REQUIRE(inner[0].alleles.sequence(fixture.fixture.graph, 0) == "CTGA");
