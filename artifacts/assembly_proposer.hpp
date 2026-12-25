@@ -845,7 +845,7 @@ private:
     /// Where none is returned and `why_none` is given, it is set to why, as `AssemblyCounts::unused`
     /// names it.
     vector<AlleleProposal> propose_strands(const Parts& parts, const string& unit_name,
-                                           const string& label, size_t record_key,
+                                           const string& label,
                                            const vector<const StagedSite*>& scored,
                                            const handle_t& start, const handle_t& end,
                                            const array<optional<Window>, 2>& both,

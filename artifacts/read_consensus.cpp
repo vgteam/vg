@@ -207,7 +207,7 @@ string plegma_flank_left(const string& before, size_t min_flank) {
     while (len < cap && before[before.size() - len - 1] == run_base) {
         ++len;
     }
-    if (len < cap && before[before.size() - len] == run_base) {
+    if (len < cap) {
         ++len;
     }
     return before.substr(before.size() - len);
@@ -226,7 +226,7 @@ string plegma_flank_right(const string& after, size_t min_flank) {
     while (len < cap && after[len] == run_base) {
         ++len;
     }
-    if (len < cap && after[len - 1] == run_base) {
+    if (len < cap) {
         ++len;
     }
     return after.substr(0, len);

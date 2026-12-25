@@ -28,8 +28,6 @@ using namespace std;
  * site, genotypes the site again and files it in place of the old one.
  */
 struct AlleleProposal {
-    /// The record key of the staged site the allele is for.
-    size_t record_key = 0;
     /// The strand the allele is for, 0 or 1.
     int strand = 0;
     /// The bases the allele has between the site's two bounds.

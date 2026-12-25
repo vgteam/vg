@@ -2501,7 +2501,7 @@ optional<SpanRefusal> AssemblyProposer::file_run(
                                           counts.fill_bases};
     const size_t alleles_before = unit.alleles.size();
     run.proposals = propose_strands(
-        parts, unit.name, span.label, first.record_key, span.sites,
+        parts, unit.name, span.label, span.sites,
         parts.sites->get_site_start(first.net),
         parts.sites->get_site_end(span.sites.back()->net), span.windows, built.alleles, counts,
         unit.alleles, report, run_tasks);
@@ -2511,7 +2511,7 @@ optional<SpanRefusal> AssemblyProposer::file_run(
         // the changes called at the edit sites between the sites.
         for (int strand = 0; strand < 2; ++strand) {
             if (const optional<Window>& window = span.windows[strand]) {
-                AlleleProposal called{.record_key = first.record_key, .strand = strand,
+                AlleleProposal called{.strand = strand,
                                       .allele = called_bases(window->steps),
                                       .walk = window->walk};
                 for (size_t i = 0; i < window->walk.size(); ++i) {
@@ -3024,7 +3024,7 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
         }
         string why_none;
         vector<AlleleProposal> proposals = propose_strands(
-            parts, unit.name, site.id, site.record_key, {&site},
+            parts, unit.name, site.id, {&site},
             parts.sites->get_site_start(site.net), parts.sites->get_site_end(site.net),
             unit.windows[k], done[k].result.alleles, counts, unit.alleles, report, run_tasks,
             &why_none);
@@ -3110,7 +3110,7 @@ void AssemblyProposer::finish(const Parts& parts, const vector<StagedSite*>& sit
 }
 
 vector<AlleleProposal> AssemblyProposer::propose_strands(
-        const Parts& parts, const string& unit_name, const string& label, size_t record_key,
+        const Parts& parts, const string& unit_name, const string& label,
         const vector<const StagedSite*>& scored, const handle_t& start, const handle_t& end,
         const array<optional<Window>, 2>& both,
         const array<optional<ScaffoldedAllele>, 2>& scaffolded, AssemblyCounts& counts,
@@ -3199,7 +3199,7 @@ vector<AlleleProposal> AssemblyProposer::propose_strands(
                 fill.stretches.emplace_back(stretch.from, stretch.to);
             }
         }
-        proposals.push_back(AlleleProposal{.record_key = record_key, .strand = strand,
+        proposals.push_back(AlleleProposal{.strand = strand,
                                            .allele = std::move(alleles[strand]),
                                            .assembled = true, .fill = std::move(fill),
                                            .walk = both[strand]->walk,

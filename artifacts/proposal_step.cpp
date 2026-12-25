@@ -201,7 +201,7 @@ void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
         // An assembled site of its own is a top-level site, and each strand is called as the
         // walk it takes across it, with the bases of its steps.
         for (int strand = 0; strand < 2; ++strand) {
-            AlleleProposal called{.record_key = first.record_key, .strand = strand};
+            AlleleProposal called{.strand = strand};
             StepSequences steps;
             called.walk.emplace();
             if (!splicer.strand_walk(first, strand, *called.walk, steps)
@@ -235,8 +235,7 @@ void ProposalStep::build_site(const Parts& parts, const AlleleSplicer& splicer,
     }
     for (int strand = 0; strand < 2 && !assembled; ++strand) {
         if (crosses[strand]) {
-            AlleleProposal called{.record_key = first.record_key, .strand = strand,
-                                  .allele = called_bases[strand]};
+            AlleleProposal called{.strand = strand, .allele = called_bases[strand]};
             place_on_walk(graph, join_walks(sites, run, [&](const StagedSite& member) {
                               return splicer.strand_traversal(member, strand);
                           }), aligner, called);

@@ -15,8 +15,6 @@ using namespace std;
 struct ReadConsensusStep::RunFinding {
     /// What the step found on one strand.
     struct Strand {
-        /// The strand's spanning reads.
-        size_t reads = 0;
         /// Whether the consensus of the strand's reads differs from what the strand is called
         /// as.
         bool candidate = false;
@@ -114,8 +112,7 @@ SiteProposals ReadConsensusStep::proposals_of(const Parts& parts, const AlleleSp
         if (!consensus) {
             continue;
         }
-        AlleleProposal proposal{.record_key = snarls[run.members.front()]->record_key,
-                                .strand = strand, .allele = *consensus};
+        AlleleProposal proposal{.strand = strand, .allele = *consensus};
         place_on_walk(*parts.graph, join_walks(snarls, run, [&](const StagedSite& member) {
                           return splicer.strand_traversal(member, strand);
                       }), options.consensus.aligner, proposal);
@@ -375,8 +372,7 @@ void ReadConsensusStep::test_strand(const Parts& parts,
         bases.push_back(reads[r].bases);
         is_reverse.push_back(reads[r].is_reverse);
     }
-    on.reads = bases.size();
-    if (clamp * (double)on.reads < options.min_gain) {
+    if (clamp * (double)bases.size() < options.min_gain) {
         return;
     }
     optional<string> consensus = read_consensus(bases, called, options.consensus, before, after,
@@ -692,8 +688,6 @@ ReadConsensusStep::Selection ReadConsensusStep::select(const Parts& parts,
                                                       const AlleleSplicer& splicer,
                                                       const vector<StagedSite*>& snarls) {
     set_limits(parts);
-    AlleleLikelihoodCalculator& calculator = parts.genotyper->calculator();
-    calculator.set_counted_fetches(false);
     Selection selected;
     // What each site's span summary says of it on its own.
     selected.alone.resize(snarls.size());
@@ -701,7 +695,6 @@ ReadConsensusStep::Selection ReadConsensusStep::select(const Parts& parts,
     for (size_t i = 0; i < snarls.size(); ++i) {
         selected.alone[i] = measure(parts, splicer, *snarls[i]);
     }
-    calculator.set_counted_fetches(true);
 
     // The runs of several sites that are tested. Each site is in at most one.
     selected.tested = find_runs(parts, snarls, selected.alone);
