@@ -410,22 +410,6 @@ static vector<StagedSite*> consensus_sites(const vector<StagedSite*>& phased,
     return sites;
 }
 
-ProposalStep::Selection ProposalStep::select(const Parts& parts, const AlleleSplicer& splicer,
-                                             ReadConsensusStep& consensus,
-                                             AssemblyProposer& assembly,
-                                             const vector<StagedSite*>* consensus_sites,
-                                             const Dispatched* dispatched) {
-    Selection selected;
-    if (consensus_sites != nullptr) {
-        selected.consensus = consensus.select(parts, splicer, *consensus_sites);
-    }
-    if (dispatched != nullptr) {
-        selected.assembly = assembly.select(parts, splicer, dispatched->top_level,
-                                            dispatched->candidates);
-    }
-    return selected;
-}
-
 size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembly,
                          const Parts& parts) {
     counted = CommitCounts();
@@ -468,13 +452,13 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
             build_site(parts, splicer, dispatched.top_level, aligner, one, !assembly.realigns());
             let_go(one);
         };
-        Selection selected = select(parts, splicer, consensus, assembly, nullptr, &dispatched);
+        AssemblyProposer::Selection selected = assembly.select(
+            parts, splicer, dispatched.top_level, dispatched.candidates);
         // The units are finished on several threads at once, each making its sites, so the
         // fetches count nothing for the whole of the proposer's work. The proposer fetches through
         // the calculator only to make its sites.
         calculator.set_counted_fetches(false);
-        assembled = assembly.propose(parts, dispatched.candidates, std::move(selected.assembly),
-                                     build);
+        assembled = assembly.propose(parts, dispatched.candidates, std::move(selected), build);
         calculator.set_counted_fetches(true);
         std::erase_if(assembled, [](const SiteProposals& one) { return !one.site; });
     }
@@ -485,8 +469,8 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
     vector<SiteProposals> proposed;
     if (consensus.enabled()) {
         const StringAlignerParams& aligner = consensus.get_options().consensus.aligner;
-        const Selection selected = select(parts, splicer, consensus, assembly, &sites, nullptr);
-        proposed = consensus.propose(parts, splicer, sites, *selected.consensus,
+        const ReadConsensusStep::Selection selected = consensus.select(parts, splicer, sites);
+        proposed = consensus.propose(parts, splicer, sites, selected,
                                      [&](SiteProposals& run) {
             build_site(parts, splicer, sites, aligner, run);
         });
