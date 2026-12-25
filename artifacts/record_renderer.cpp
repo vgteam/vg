@@ -19,7 +19,7 @@ RecordRenderer::RecordRenderer(const PhaseTable& phases, const ReadStrandTable& 
 
 double RecordRenderer::anchor_gqn(const StagedSite& rec, const vector<int>& chosen,
                                   const vector<int>& written, const LinkageCollector* model) {
-    const SiteScore* score = rec.score;
+    const SiteScore* score = rec.score.get();
     // The value of the direct pass, with -1, which means there was no gap to normalise, turned
     // into NaN, so that it stays apart from the signed range [-1, 1].
     const double direct_value = (score == nullptr || score->gq_fraction < 0.0)
@@ -108,13 +108,9 @@ void RecordRenderer::collect_anchors(const StagedSite& rec, const vector<int>& g
                                      const WrittenAlleles& written) const {
     // Mark first: a site with no evidence of its own still has called walks.
     mark_fill_points(rec, genotype);
-    if (rec.call_info == nullptr) {
-        return;
-    }
-    const SiteScore* score = rec.score;
+    const SiteScore* score = rec.score.get();
     if (score == nullptr || score->anchor_evidence == nullptr) {
-        // The genotype came from a parent, or the run uses another caller, so there are no
-        // per-read responsibilities to collect anchors from.
+        // There are no per-read responsibilities to collect anchors from.
         return;
     }
     // Each called traversal that the line spells from another traversal, with that traversal.

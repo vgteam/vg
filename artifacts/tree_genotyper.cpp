@@ -223,14 +223,13 @@ static void place_in_tree(StagedSite& staged, const NestingPlacement& placement,
 bool TreeGenotyper::genotype_nested_chain(SiteCall& call) {
     call.walks = call.site.walks;
     const vector<int> group_of = group_walks(call);
-    unique_ptr<SnarlCaller::CallInfo> trav_call_info;
-    SiteScore* trav_score = nullptr;
+    unique_ptr<SiteScore> score;
     // Score the other ploidy too, since the linkage pass can revise the ploidy of a nested chain.
-    std::tie(call.genotype, trav_call_info) = genotype_site(
+    std::tie(call.genotype, score) = genotype_site(
         call,
         Ploidies{.ploidy = call.ploidy, .region_ploidy = call.region_ploidy,
                  .also_score_other = true},
-        trav_score, group_of.empty() ? nullptr : &group_of);
+        group_of.empty() ? nullptr : &group_of);
     assert(call.genotype.empty() || call.genotype.size() == call.ploidy);
 
     const NestingPlacement& placement = call.placement;
@@ -248,7 +247,7 @@ bool TreeGenotyper::genotype_nested_chain(SiteCall& call) {
     call.staged = stage_render_record(
         call.net, call.id, call.genotype, std::move(call.walks),
         call.site.ref_trav_idx,
-        trav_call_info, trav_score,
+        std::move(score),
         ReferencePlacement{.path_name = call.site.ref_path_name,
                            .offset = ref_offset,
                            .no_reference = no_ref_position,
@@ -286,23 +285,20 @@ void TreeGenotyper::record_nested_chain(SiteCall& call) const {
 bool TreeGenotyper::genotype_top_level_site(SiteCall& call) {
     call.walks = call.site.walks;
     const vector<int> group_of = group_walks(call);
-    unique_ptr<SnarlCaller::CallInfo> trav_call_info;
-    SiteScore* trav_score = nullptr;
-    std::tie(call.genotype, trav_call_info) = genotype_site(
-        call, Ploidies{.ploidy = call.ploidy}, trav_score,
+    unique_ptr<SiteScore> score;
+    std::tie(call.genotype, score) = genotype_site(
+        call, Ploidies{.ploidy = call.ploidy},
         group_of.empty() ? nullptr : &group_of);
     assert(call.genotype.empty() || call.genotype.size() == call.ploidy);
-    record_and_stage(call, trav_call_info, trav_score);
+    record_and_stage(call, std::move(score));
     return call.genotype.size() == (size_t)call.ploidy;
 }
 
-void TreeGenotyper::record_and_stage(SiteCall& call,
-                                     unique_ptr<SnarlCaller::CallInfo>& trav_call_info,
-                                     SiteScore* trav_score) const {
+void TreeGenotyper::record_and_stage(SiteCall& call, unique_ptr<SiteScore> score) const {
     call.staged = stage_render_record(
         call.net, call.id, call.genotype, std::move(call.walks),
         call.site.ref_trav_idx,
-        trav_call_info, trav_score,
+        std::move(score),
         ReferencePlacement{.path_name = call.site.ref_path_name,
                            .offset = (int64_t)parts.ref_paths->offset_of(call.site.ref_path_name)},
         call.ploidy);
@@ -494,12 +490,9 @@ void TreeGenotyper::genotype_edit_site(const HeldEdit& edit,
         ploidies.region_ploidy = region_ploidy;
         ploidies.also_score_other = true;
     }
-    auto called = parts.genotyper->genotype_at(
+    auto [genotype, score] = parts.genotyper->genotype_at(
         materialize(*parts.sites, edit.net, edit.alleles), ploidies,
         fallback_nodes_of(*parts.sites, graph, edit.net));
-    vector<int>& genotype = called.first;
-    SiteScore* score = called.second.get();
-    unique_ptr<SnarlCaller::CallInfo> call_info(std::move(called.second));
     const bool carries_alt =
         std::any_of(genotype.begin(), genotype.end(), [](int a) { return a > 0; });
     const double max_dr = options.edit_bar.max_depth_ratio;
@@ -520,7 +513,7 @@ void TreeGenotyper::genotype_edit_site(const HeldEdit& edit,
                               + (int64_t)placement.parent_offset
                         : 0;
     unique_ptr<StagedSite> staged = stage_render_record(
-        edit.net, site_id, genotype, walks, 0, call_info, score,
+        edit.net, site_id, genotype, walks, 0, std::move(score),
         ReferencePlacement{.path_name = ref_path_name,
                            .offset = ref_offset,
                            .no_reference = no_ref_position,
@@ -545,18 +538,15 @@ void TreeGenotyper::genotype_edit_site(const HeldEdit& edit,
     parts.edit_outcomes->add(std::move(outcome));
 }
 
-pair<vector<int>, unique_ptr<SnarlCaller::CallInfo>> TreeGenotyper::genotype_site(
-    const SiteCall& call, const Ploidies& ploidies, SiteScore*& score,
+pair<vector<int>, unique_ptr<SiteScore>> TreeGenotyper::genotype_site(
+    const SiteCall& call, const Ploidies& ploidies,
     const vector<int>* group_of) const {
     const CandidateAlleles alleles{call.walks, call.site.ref_trav_idx, {}};
     // A snarl's bounds lie on the inward sides of its boundary nodes.
     const MaterializedSite site{call.site.start, parts.graph->get_length(call.site.start),
                                 call.site.end, 0, alleles};
-    auto [genotype, site_score] = parts.genotyper->genotype_at(
+    return parts.genotyper->genotype_at(
         site, ploidies, fallback_nodes_of(*parts.sites, *parts.graph, call.net), group_of);
-    score = site_score.get();
-    return make_pair(std::move(genotype),
-                     unique_ptr<SnarlCaller::CallInfo>(std::move(site_score)));
 }
 
 vector<int> TreeGenotyper::group_walks(const SiteCall& call) const {
@@ -598,7 +588,7 @@ bool TreeGenotyper::regenotype(StagedSite& site, size_t first_added) const {
         return false;
     }
     site.genotype = std::move(genotype);
-    site.set_score(std::move(score));
+    site.score = std::move(score);
     site.panel_cache.reset();
     return true;
 }
@@ -629,8 +619,8 @@ optional<StagedSite> TreeGenotyper::merged_site(const StagedSite& first, const S
 unique_ptr<StagedSite> TreeGenotyper::stage_render_record(
         const net_handle_t& net, const string& site_id,
         const vector<int>& trav_genotype,
-        vector<Traversal> travs, int ref_trav_idx, unique_ptr<SnarlCaller::CallInfo>& call_info,
-        SiteScore* score, const ReferencePlacement& reference, int ploidy) const {
+        vector<Traversal> travs, int ref_trav_idx, unique_ptr<SiteScore> score,
+        const ReferencePlacement& reference, int ploidy) const {
     auto rec = std::make_unique<StagedSite>();
     rec->net = net;
     rec->reference = reference;
@@ -640,9 +630,9 @@ unique_ptr<StagedSite> TreeGenotyper::stage_render_record(
     rec->ploidy = ploidy;
     rec->id = site_id;
     rec->record_key = record_key_of(site_id);
-    // Keep the call info, which the render reads to map the written alleles back to matrix
+    // Keep the score, which the render reads to map the written alleles back to matrix
     // columns, index GL and compute QUAL.
-    rec->set_call(std::move(call_info), score);
+    rec->score = std::move(score);
     return rec;
 }
 

@@ -749,7 +749,7 @@ StagedSite called_site(const net_handle_t& net, size_t reads) {
     site.ploidy = 2;
     auto score = make_unique<SiteScore>();
     score->n_reads = reads;
-    site.set_score(std::move(score));
+    site.score = std::move(score);
     return site;
 }
 

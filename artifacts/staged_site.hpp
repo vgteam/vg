@@ -133,24 +133,9 @@ struct StagedSite {
     /// For a nested chain, the number of the sample's haplotypes in the region around the site
     /// (`Ploidies::region_ploidy`), and 0 for any other site.
     int region_ploidy = 0;
-    /// The genotyper's call, which the record is written from.
-    unique_ptr<SnarlCaller::CallInfo> call_info;
-    /// The object `call_info` holds, typed as a read-likelihood score, or null if another genotyper
-    /// called the site.
-    ///
-    /// `call_info` owns it, so `set_call` and `set_score` set the two together.
-    SiteScore* score = nullptr;
-
-    /// Give the site the genotyper's call `new_call`.
-    ///
-    /// `typed` is null or `new_call` as a read-likelihood score.
-    void set_call(unique_ptr<SnarlCaller::CallInfo> new_call, SiteScore* typed);
-    /// Give the site a read-likelihood score as its call.
-    void set_score(unique_ptr<SiteScore> typed);
-    /// Take the site's read-likelihood score out, leaving it no call.
-    ///
-    /// @pre `score` is not null.
-    unique_ptr<SiteScore> take_score();
+    /// The genotyper's score, which the record is written from. It is null once a site that gets no
+    /// record of its own has been handed off to the render.
+    unique_ptr<SiteScore> score;
     /// Whether the chosen genotype of the parent, or of an ancestor, leaves this chain out.
     ///
     /// The chain and its descendants are then absent from the sample, and are not revised or
@@ -224,7 +209,7 @@ struct SiteReader {
     const PathPositionHandleGraph* graph = nullptr;
     /// The overlay of sites that the staged sites' net handles are in.
     const EditSnarlDecompositionOverlay* sites = nullptr;
-    /// The read-likelihood genotyper that called the sites, or null where another genotyper did.
+    /// The genotyper that called the sites.
     const ReadLikelihoodSnarlCaller* genotyper = nullptr;
 };
 

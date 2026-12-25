@@ -211,8 +211,7 @@ private:
     bool genotype_top_level_site(SiteCall& call);
 
     /// Stage a site to go to a render queue, and file it in the linkage model.
-    void record_and_stage(SiteCall& call, unique_ptr<SnarlCaller::CallInfo>& trav_call_info,
-                          SiteScore* trav_score) const;
+    void record_and_stage(SiteCall& call, unique_ptr<SiteScore> score) const;
 
     /// Genotype the child chains that the called alleles of a site cross, and its held edit
     /// sites.
@@ -242,25 +241,23 @@ private:
 
     /// Genotype the site of `call` at `ploidies`, choosing among `SiteCall::walks`.
     ///
-    /// @param score Set to the score inside the returned call info.
     /// @param group_of If not null, the group of each of the walks. The groups then choose the
     /// genotype, and the walks choose within the chosen groups.
-    pair<vector<int>, unique_ptr<SnarlCaller::CallInfo>> genotype_site(
-        const SiteCall& call, const Ploidies& ploidies, SiteScore*& score,
+    pair<vector<int>, unique_ptr<SiteScore>> genotype_site(
+        const SiteCall& call, const Ploidies& ploidies,
         const vector<int>* group_of = nullptr) const;
 
     /// Return the `candidate_groups` of the walks of `call` if `Options::group_candidates` is set,
     /// and nothing otherwise.
     vector<int> group_walks(const SiteCall& call) const;
 
-    /// Make the `StagedSite` of a site from its walks and genotype, moving `call_info` into it.
+    /// Make the `StagedSite` of a site from its walks and genotype, moving `score` into it.
     ///
     /// The staged site is at the top level of the nesting tree until it is given a placement.
     unique_ptr<StagedSite> stage_render_record(const net_handle_t& net, const string& site_id,
                                                const vector<int>& trav_genotype,
                                                vector<Traversal> travs, int ref_trav_idx,
-                                               unique_ptr<SnarlCaller::CallInfo>& call_info,
-                                               SiteScore* score,
+                                               unique_ptr<SiteScore> score,
                                                const ReferencePlacement& reference,
                                                int ploidy) const;
 

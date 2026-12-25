@@ -162,7 +162,7 @@ private:
 };
 
 void SiteCorrector::correct(StagedSite& rec) {
-    SiteScore* score = rec.score;
+    SiteScore* score = rec.score.get();
     if (score == nullptr) {
         return;
     }
@@ -275,28 +275,24 @@ bool GenotypeRescorer::rescore(
     const StrandCalibration calibration = choose_calibration(phase_sites, phase_flips, lambda);
     fit.keep(counters);
 
-    // Only the read-likelihood genotyper makes the scores corrected here.
-    const ReadLikelihoodSnarlCaller* genotyper = reader.genotyper;
     size_t moved = 0;
-    if (genotyper != nullptr) {
-        const StrandModel model {lambda, calibration, strands.run_correlations(),
-                                 regenotype_params};
-        const CorrectionRound round {model, site_phases, phase_flips, *genotyper,
-                                     max_passes >= 2};
-        // Stride the records across one worker per queue, and merge the workers in queue order.
-        const vector<StagedSite*> all_records = staged.in_order();
-        const size_t n_queues = max<size_t>(1, staged.queue_count());
-        vector<SiteCorrector> workers(n_queues, SiteCorrector(round));
+    const StrandModel model {lambda, calibration, strands.run_correlations(),
+                             regenotype_params};
+    const CorrectionRound round {model, site_phases, phase_flips, *reader.genotyper,
+                                 max_passes >= 2};
+    // Stride the records across one worker per queue, and merge the workers in queue order.
+    const vector<StagedSite*> all_records = staged.in_order();
+    const size_t n_queues = max<size_t>(1, staged.queue_count());
+    vector<SiteCorrector> workers(n_queues, SiteCorrector(round));
 #pragma omp parallel for schedule(dynamic, 1)
-        for (size_t qi = 0; qi < n_queues; ++qi) {
-            for (size_t ri = qi; ri < all_records.size(); ri += n_queues) {
-                workers[qi].correct(*all_records[ri]);
-            }
+    for (size_t qi = 0; qi < n_queues; ++qi) {
+        for (size_t ri = qi; ri < all_records.size(); ri += n_queues) {
+            workers[qi].correct(*all_records[ri]);
         }
-        for (SiteCorrector& worker : workers) {
-            merge_counters(worker.counters, counters);
-            moved += worker.moved;
-        }
+    }
+    for (SiteCorrector& worker : workers) {
+        merge_counters(worker.counters, counters);
+        moved += worker.moved;
     }
 
     report(calibration, show_calibration);

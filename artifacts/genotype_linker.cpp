@@ -38,11 +38,11 @@ vector<int> GenotypeLinker::chosen_genotype(const StagedSite& rec) const {
 /// it moves the genotype.
 ///
 /// `genotyper` gives the GQ factor, since the share and depth discounts are its settings.
-static LinkageCollector::DirectQuality direct_quality_of(const ReadLikelihoodSnarlCaller* genotyper,
+static LinkageCollector::DirectQuality direct_quality_of(const ReadLikelihoodSnarlCaller& genotyper,
                                                          const SiteScore& score) {
     return LinkageCollector::DirectQuality{
         .explained_share = score.explained_share,
-        .gq_factor = genotyper != nullptr ? genotyper->gq_factor(score) : score.explained_share,
+        .gq_factor = genotyper.gq_factor(score),
         .achievable_gap = score.achievable_gap,
     };
 }
@@ -68,7 +68,7 @@ bool GenotypeLinker::file(StagedSite& site, bool nested) const {
             .called_i = genotype[0],
             .called_j = site_ploidy > 1 ? genotype[1] : genotype[0],
             .ploidy = site_ploidy,
-            .quality = direct_quality_of(reader.genotyper, *site.score),
+            .quality = direct_quality_of(*reader.genotyper, *site.score),
         },
         site.record_key,
         LinkageCollector::SiteContext{
@@ -126,7 +126,7 @@ void GenotypeLinker::resync(StagedSiteTable& sites) const {
     size_t refused = 0;
     for (StagedSite* recp : records) {
         StagedSite& rec = *recp;
-        const SiteScore* score = rec.score;
+        const SiteScore* score = rec.score.get();
         if (score == nullptr || score->genotype_lls.empty()) {
             continue;
         }
@@ -360,7 +360,7 @@ bool GenotypeLinker::adopt_ploidy(StagedSite& pr, int copies, PassCounts& counts
     if (copies == pr.ploidy) {
         return true;
     }
-    SiteScore* rl = pr.score;
+    SiteScore* rl = pr.score.get();
     if (rl == nullptr || rl->alt_ploidy_info == nullptr || rl->alt_ploidy_info->ploidy != copies
         || (int)rl->alt_ploidy_best.size() != copies) {
         // The direct pass scored no answer at that ploidy, because the chain offers too few
@@ -379,7 +379,7 @@ bool GenotypeLinker::adopt_ploidy(StagedSite& pr, int copies, PassCounts& counts
     vector<int> promoted_genotype = rl->alt_ploidy_best;
     const vector<int> demoted_genotype = pr.genotype;
     // `demoted` now owns what `rl` points to.
-    unique_ptr<SiteScore> demoted = pr.take_score();
+    unique_ptr<SiteScore> demoted = std::move(pr.score);
     unique_ptr<SiteScore> promoted = std::move(rl->alt_ploidy_info);
     // The answer at the other ploidy does not copy the evidence, which does not depend on
     // ploidy, so the evidence moves to whichever answer is in front.
@@ -389,7 +389,7 @@ bool GenotypeLinker::adopt_ploidy(StagedSite& pr, int copies, PassCounts& counts
     promoted->alt_ploidy_info = std::move(demoted);
     pr.genotype = std::move(promoted_genotype);
     pr.ploidy = copies;
-    pr.set_score(std::move(promoted));
+    pr.score = std::move(promoted);
     return true;
 }
 

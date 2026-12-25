@@ -46,24 +46,6 @@ SiteLocus ReferencePlacement::locus(const PathPositionHandleGraph& graph,
     return locus_of(position);
 }
 
-void StagedSite::set_call(unique_ptr<SnarlCaller::CallInfo> new_call, SiteScore* typed) {
-    call_info = std::move(new_call);
-    score = typed;
-}
-
-void StagedSite::set_score(unique_ptr<SiteScore> typed) {
-    score = typed.get();
-    call_info = std::move(typed);
-}
-
-unique_ptr<SiteScore> StagedSite::take_score() {
-    unique_ptr<SiteScore> out(score);
-    // `out` owns it now.
-    call_info.release();
-    score = nullptr;
-    return out;
-}
-
 const vector<int>& StagedSite::panel_alleles(const PanelLookup& lookup) {
     if (!panel_cache) {
         panel_cache = lookup.alleles(alleles);
@@ -203,7 +185,7 @@ StagedSiteTable::HandOff StagedSiteTable::hand_off() {
             ++out.no_ref_unrendered;
             // Keep the site for its parent's record, which spells its chosen allele, and free its
             // scores and its kept panel alleles.
-            site.set_call(nullptr, nullptr);
+            site.score.reset();
             site.panel_cache.reset();
             held_back.push_back(std::move(site));
             continue;

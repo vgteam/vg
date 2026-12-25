@@ -108,7 +108,7 @@ struct DispatchSites {
         made.net = find_snarl(*overlay, graph, spec.start, spec.end);
         made.genotype = {0, 1};
         made.ploidy = 2;
-        made.set_score(make_unique<SiteScore>());
+        made.score = make_unique<SiteScore>();
         made.alleles.walks = {{graph.get_handle(spec.start), graph.get_handle(spec.end)}};
         made.placement.level = spec.nested ? 1 : 0;
         if (spec.nested) {

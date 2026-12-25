@@ -205,16 +205,14 @@ public:
     AlleleLikelihoodCalculator& calculator() const { return likelihood_calculator; }
 
     /**
-     * Write the record's fields from the scores in `call_info`: DP, BL, DR, AD, GL and the rest.
-     *
-     * Do nothing when `call_info` is not this genotyper's.
+     * Write the record's fields from the scores in `info`: DP, BL, DR, AD, GL and the rest.
      *
      * @param scored_allele For each written allele, the index of the scored allele it is, or -1
      * for one that was not scored.
      * @param genotype The genotype, in written alleles.
      */
     void write_vcf_fields(const vector<int>& scored_allele, const vector<int>& genotype,
-                          const SnarlCaller::CallInfo* call_info, const string& sample_name,
+                          const ReadLikelihoodCallInfo& info, const string& sample_name,
                           vcflib::Variant& variant) const;
 
     /// Declare in the header of `writer` the FORMAT and FILTER fields that this genotyper

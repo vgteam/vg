@@ -25,7 +25,7 @@ static bool pair_evidence(const StagedSite& rec, const LinkageCollector::PhaseCa
         || pc.trav_first == pc.trav_second) {
         return false;
     }
-    const SiteScore* score = rec.score;
+    const SiteScore* score = rec.score.get();
     if (score == nullptr) {
         return false;
     }

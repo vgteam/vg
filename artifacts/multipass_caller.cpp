@@ -992,8 +992,8 @@ RecordRenderer::WrittenAlleles MultiPassCaller::write_site(StagedSite& site,
         [&](const vector<int>& allele_traversals, const vector<int>& vcf_genotype,
             vcflib::Variant& record) {
             written = {allele_traversals, vcf_genotype};
-            snarl_caller.write_vcf_fields(allele_traversals, vcf_genotype, site.call_info.get(),
-                                          sample_name, record);
+            snarl_caller.write_vcf_fields(allele_traversals, vcf_genotype, *site.score, sample_name,
+                                          record);
             if (sites.is_edit(site.net)) {
                 record.infoFlags["OP"] = true;
             }
