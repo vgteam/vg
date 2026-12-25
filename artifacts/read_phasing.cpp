@@ -272,8 +272,7 @@ struct ChainObservation {
  * A phaser that decides which sites of one phase set to flip against the panel's order.
  *
  * It works through the stages described in read_phasing.hpp. Positions passed to its methods are
- * offsets of sites in the phase set, which is sorted by position. Each site's flip is in `flip`,
- * and holds only once `decided` is set for it.
+ * offsets of sites in the phase set, which is sorted by position. Each site's flip is in `flip`.
  */
 class PhaseSetPhaser {
 public:
@@ -300,8 +299,6 @@ private:
 
     /// For each site, 1 to flip it against the panel's order.
     vector<int> flip;
-    /// For each site, whether `flip` has been decided.
-    vector<char> decided;
 
     /// The phase chain: the reliable sites not removed for low coherence, in increasing order.
     vector<size_t> chain;
@@ -394,7 +391,7 @@ PhaseSetPhaser::PhaseSetPhaser(const PhaseSite* first_site, size_t site_count,
                                const ReadPhasingParams& phasing_params,
                                PhaseSetResult& phase_set_result)
     : first(first_site), n(site_count), params(phasing_params), result(phase_set_result),
-      per_side(phasing_params.hang / 2 + 1), flip(site_count, 0), decided(site_count, 0) {
+      per_side(phasing_params.hang / 2 + 1), flip(site_count, 0) {
     result.run.assign(site_count, NO_RUN);
     // A site the panel does not order may join the phase chain too. Its reads order it against the
     // rest of the chain, and `keep_panel_order` takes the panel's order only from sites the panel
@@ -462,7 +459,7 @@ void PhaseSetPhaser::phase(const PanelErrorModel& errors) {
     }
 
     for (size_t t = 0; t < n; ++t) {
-        if (decided[t] && flip[t]) {
+        if (flip[t]) {
             result.flipped.push_back(site(t).record_key);
             ++result.counters.flipped;
         }
@@ -513,10 +510,8 @@ void PhaseSetPhaser::link_pieces() {
         const size_t piece_start = bounds[b];
         const size_t piece_end = bounds[b + 1];
         flip[chain[piece_start]] = 0;
-        decided[chain[piece_start]] = 1;
         for (size_t m = piece_start; m + 1 < piece_end; ++m) {
             flip[chain[m + 1]] = flip[chain[m]] ^ (links[m] < 0.0 ? 1 : 0);
-            decided[chain[m + 1]] = 1;
         }
     }
 }
@@ -714,7 +709,6 @@ bool PhaseSetPhaser::remove_incoherent(bool final_round) {
     std::ranges::sort(unchained);
     chain.swap(keep);
     std::ranges::fill(flip, 0);
-    std::ranges::fill(decided, 0);
     return true;
 }
 
@@ -844,7 +838,6 @@ vector<size_t> PhaseSetPhaser::hang_unchained() {
             result.read_ordered.push_back(site(t).record_key);
         }
         flip[t] = vote.flip();
-        decided[t] = 1;
         ++result.counters.hung;
     }
     return unlinked;
@@ -882,7 +875,6 @@ void PhaseSetPhaser::order_unlinked(const vector<size_t>& unlinked) {
             continue;
         }
         flip[t] = vote.flip();
-        decided[t] = 1;
         ordered[t] = 1;
         result.run[t] = vote.deciding_run();
         done.push_back(t);
@@ -900,7 +892,6 @@ void PhaseSetPhaser::order_unlinked(const vector<size_t>& unlinked) {
             }
         }
         flip[t] = vote.flip();
-        decided[t] = 1;
         ordered[t] = ordered[t] || vote.links > 0;
         // Such sites are ordered only among themselves, so each set that reads join is a run, and
         // no panel order frames it.

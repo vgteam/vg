@@ -2093,7 +2093,6 @@ void LinkageCollector::record(const SiteLocus& locus,
     e.start_node = ctx.start_node;
     e.end_node = ctx.end_node;
     e.ploidy = (uint8_t)cs.site_ploidy;
-    e.nested = ctx.nested;
     e.emitted = ctx.emitted;
     e.parent_record_key = ctx.parent_record_key;
     e.unpositioned = ctx.unpositioned;
@@ -2493,7 +2492,6 @@ vector<LinkageModel::Site> LinkageCollector::model_sites(
         s.position = e.position;
         s.unpositioned = e.unpositioned;
         s.num_alleles = e.num_alleles;
-        s.ploidy = e.ploidy;
         s.freq_prior = e.freq_prior;
         const size_t n_gt = e.ploidy == 1
                                 ? (size_t)e.num_alleles

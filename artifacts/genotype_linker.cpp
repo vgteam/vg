@@ -47,7 +47,7 @@ static LinkageCollector::DirectQuality direct_quality_of(const ReadLikelihoodSna
     };
 }
 
-bool GenotypeLinker::file(StagedSite& site, bool nested) const {
+bool GenotypeLinker::file(StagedSite& site) const {
     if (model == nullptr || site.score == nullptr) {
         return false;
     }
@@ -74,7 +74,6 @@ bool GenotypeLinker::file(StagedSite& site, bool nested) const {
         LinkageCollector::SiteContext{
             .start_node = (int64_t)reader.graph->get_id(reader.sites->get_site_start(site.net)),
             .end_node = (int64_t)reader.graph->get_id(reader.sites->get_site_end(site.net)),
-            .nested = nested,
             .parent_record_key = placement.parent_record_key,
             .parent_crossing = placement.parent_crossing,
             .level = placement.level,
@@ -277,7 +276,7 @@ void GenotypeLinker::revise_chain(
         if (had_entry) {
             model->retract(pr.record_key);
         }
-        file(pr, pr.ploidy == 1);
+        file(pr);
         if (had_entry && !model->has_entry(pr.record_key)) {
             // `record` files nothing for a site whose compact allele space it cannot describe.
             // The old entry stays retracted, and the record keeps its own call.

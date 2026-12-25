@@ -267,7 +267,7 @@ void TreeGenotyper::record_nested_chain(SiteCall& call) const {
     if (call.site.use_parent_interval) {
         // The site has no reference position, so it is recorded but never written. This is
         // tested before retain_only, which would not record it.
-        parts.linker->file(*call.staged, placement.one_copy);
+        parts.linker->file(*call.staged);
         ++parts.descent_counters->no_ref_recorded;
         int copies = 0;
         for (int a : call.genotype) {
@@ -276,7 +276,7 @@ void TreeGenotyper::record_nested_chain(SiteCall& call) const {
         parts.descent_counters->no_ref_copies[copies < 3 ? copies : 2].fetch_add(1);
     } else if (!placement.retain_only) {
         // Record the site. Its line is written after the linkage pass, from the chosen genotype.
-        parts.linker->file(*call.staged, placement.one_copy);
+        parts.linker->file(*call.staged);
     }
     // A retain_only chain is crossed by no called parent allele, so it is not recorded yet. It is
     // kept, since the linkage model may still move the parent onto an allele that crosses it.
@@ -303,7 +303,7 @@ void TreeGenotyper::record_and_stage(SiteCall& call, unique_ptr<SiteScore> score
                            .offset = (int64_t)parts.ref_paths->offset_of(call.site.ref_path_name)},
         call.ploidy);
     call.staged_nested = false;
-    parts.linker->file(*call.staged, call.placement.one_copy);
+    parts.linker->file(*call.staged);
 }
 
 DescentPolicy::Nested TreeGenotyper::with_held_edits(const DescentPolicy::Nested& nested,
@@ -528,7 +528,7 @@ void TreeGenotyper::genotype_edit_site(const HeldEdit& edit,
     // A retain_only site is crossed by no called parent allele, so it is not filed yet. A site
     // with no reference position is filed anyway.
     if (top_level || no_ref_position || !placement.retain_only) {
-        parts.linker->file(*staged, placement.one_copy);
+        parts.linker->file(*staged);
     }
     if (top_level) {
         parts.staged_sites->add_top_level(std::move(*staged));

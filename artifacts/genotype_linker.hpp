@@ -52,21 +52,17 @@ public:
      * File a staged site in the linkage model, with its genotype as the called pair.
      *
      * The direct pass files each site when it is genotyped, because the linkage pass reads the
-     * model before any record is written. The linkage pass files a nested chain again when it revises the chain's
-     * ploidy.
+     * model before any record is written. The linkage pass files a nested chain again when it
+     * revises the chain's ploidy.
      *
      * Only a read-likelihood call (`score` not null) of one or two alleles, none of them
      * missing, is filed. Filing fills the site's `panel_cache`. This is safe to call from
      * several threads on different sites. It adds an entry even where the key has a live one,
      * so the linkage pass must retract the old entry first.
      *
-     * @param nested Whether the site's chain has one copy (see
-     * `LinkageCollector::SiteContext::nested`). The direct pass gives
-     * `NestingPlacement::one_copy`, and the linkage pass a ploidy of 1. These differ for a
-     * haploid site at the top level.
      * @return Whether the site was filed.
      */
-    bool file(StagedSite& site, bool nested) const;
+    bool file(StagedSite& site) const;
 
     /// Return the frequency exponent a site decodes with, or -1 for the model's own.
     ///

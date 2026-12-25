@@ -672,8 +672,7 @@ size_t ProposalStep::commit(const Parts& parts, const vector<StagedSite*>& sites
         model->retract(site.record_key);
         site = std::move(*treated.site);
         (assembled ? changed_assembled : changed).push_back(site.record_key);
-        parts.linker->file(site, site.placement.level > 0 ? site.ploidy == 1
-                                                          : site.placement.one_copy);
+        parts.linker->file(site);
     }
 
     // Remove what the merged sites take the place of, which can be a site that gained an allele

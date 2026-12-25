@@ -184,9 +184,6 @@ public:
         /// parent's allele from it, whether or not the child is positioned.
         bool group_parent = false;
 
-        /// The ploidy, 1 or 2. All sites of a linkage chain have the same ploidy.
-        size_t ploidy = 2;
-
         /// Allele carried by each panel haplotype, or -1 where the haplotype does not pass
         /// through this site and so carries no allele here.
         vector<int> haplotype_allele;
@@ -493,9 +490,6 @@ public:
         /// difference between a stand-in and another position is a distance only within one
         /// chain, or to the parent of the chain.
         bool unpositioned = false;
-        /// Whether the site's chain has one copy, so that exactly one of the parent's alleles
-        /// crosses it.
-        bool nested = false;
         /// For a nested site, the record key of its parent site.
         size_t parent_record_key = 0;
         /// The crossing set (`SiteContext::parent_crossing`), as `crossing_words` words of
@@ -737,10 +731,6 @@ public:
         int64_t start_node = 0;
         /// The ID of the end boundary node of the site.
         int64_t end_node = 0;
-        /// Whether the site's chain has one copy, so that exactly one of the parent's alleles
-        /// crosses it. Those are the called alleles when the direct pass records the site, and
-        /// the chosen ones when the linkage pass does.
-        bool nested = false;
         /// The record key of the site's parent, or 0 for none.
         size_t parent_record_key = 0;
         /// The crossing set: the parent's candidate traversals that cross this chain.
@@ -840,15 +830,6 @@ public:
         uint8_t level = 0;
     };
 
-    /// Resolve level 0 only, and return how many sites the model moved off their called genotype.
-    ///
-    /// This is for unit tests. `vg call` resolves each level with `resolve_level`. With
-    /// `phasing_out`, also return a phasing of the chosen genotypes, so that the phasing agrees
-    /// with the VCF.
-    size_t resolve(vector<PhaseCall>* phasing_out = nullptr) {
-        return resolve_level(0, true, phasing_out);
-    }
-
     /// Get the quality of each live site whose genotype the model changed when its level was last
     /// resolved, by record key.
     ///
@@ -862,8 +843,6 @@ public:
         return moved_quality_by_record;
     }
 
-    /// Resolve one level of sites, holding every earlier level fixed.
-    ///
     /// Resolve one level of sites, holding every earlier level fixed.
     ///
     /// A group holds its parent, of the level before, as its one earlier site, but only when
