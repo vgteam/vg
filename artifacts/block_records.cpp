@@ -39,8 +39,6 @@ struct ClusterSpelling {
     int ve = 0;
     /// The sequence of the reference over the cluster.
     string ref_str;
-    /// For each slot, the visits that spell its allele over the cluster.
-    vector<Traversal> slot_span;
     /// For each slot, the sequence of its allele over the cluster.
     vector<string> slot_str;
     /// For each slot, whether it holds an allele marker, which spells nothing.
@@ -82,7 +80,6 @@ public:
         spelling.vb = cut.begin();
         spelling.ve = (int)difference.ref_end;
         spelling.ref_str = spell_reference(spelling.vb, spelling.ve);
-        spelling.slot_span.resize(run.strands.size());
         spelling.slot_marker.assign(run.strands.size(), false);
         for (size_t s = 0; s < run.strands.size(); ++s) {
             const optional<FlatDifference>& own = cut.on_strand[s];
@@ -101,25 +98,10 @@ public:
         return run.reference.substr((size_t)vb, (size_t)(ve - vb));
     }
 
-    /// Return no visits, since no walk spells the reference between two offsets.
-    Traversal reference_visits(int, int) const { return Traversal(); }
-
 private:
     const FlatSite& flat;
     const FlatRun& run;
 };
-
-/// Return whether the alleles of a cluster need an anchor base, which VCF requires of an indel,
-/// since it has no empty allele.
-bool needs_anchor_base(const ClusterSpelling& spelling) {
-    bool needs_anchor = spelling.ref_str.empty();
-    for (size_t s = 0; s < spelling.slot_str.size(); ++s) {
-        if (!spelling.slot_marker[s] && spelling.slot_str[s].empty()) {
-            needs_anchor = true;
-        }
-    }
-    return needs_anchor;
-}
 
 /// The alleles of a block record, numbered as VCF numbers them, and its genotype.
 struct BlockAlleles {
@@ -302,31 +284,23 @@ class BlockCutter {
 public:
     /// Make a cutter for the site record `record`, aligned as `alignment`.
     ///
-    /// The block records are for `sample_name`, with nodes named by `translation` if it is not
-    /// null. `gl_layout` is the order of GL in the site record.
-    BlockCutter(const PathPositionHandleGraph& graph, const FlatAlignment& alignment,
-                const SiteRecord& record, const string& sample_name,
-                const NodeTranslation* translation, GLLayout gl_layout)
-        : graph(graph), alignment(alignment), record(record), sample_name(sample_name),
-          translation(translation), gl_layout(gl_layout) {}
+    /// The block records are for `sample_name`. `gl_layout` is the order of GL in the site record.
+    BlockCutter(const FlatAlignment& alignment, const SiteRecord& record,
+                const string& sample_name, GLLayout gl_layout)
+        : alignment(alignment), record(record), sample_name(sample_name), gl_layout(gl_layout) {}
 
     /// Cut each of `clusters`, from `difference_clusters()` of the alignment, into a record, and
-    /// add it to `built`. Return false if a cluster cannot be cut, because an indel needs the
-    /// reference base before it and has none.
+    /// add it to `built`. A cluster starts at the reference base before an indel, so no allele is
+    /// empty.
     ///
     /// A cluster every strand spells as the reference gets no record. For each record, add to
     /// `one_to_one` whether no two of its alleles stand for one site allele.
-    bool cut(const vector<FlatCut>& clusters, vector<vcflib::Variant>& built,
+    void cut(const vector<FlatCut>& clusters, vector<vcflib::Variant>& built,
              vector<bool>& one_to_one) const {
         for (const auto& cluster : clusters) {
             ClusterSpelling spelling = alignment.spell_cluster(cluster);
-            int64_t pos = record.unflattened_position + (int64_t)alignment.ref_offset(spelling.vb);
-            if (needs_anchor_base(spelling)) {
-                if (!add_anchor_base(spelling)) {
-                    return false;
-                }
-                pos -= 1;
-            }
+            const int64_t pos =
+                record.unflattened_position + (int64_t)alignment.ref_offset(spelling.vb);
             BlockAlleles block = number_block_alleles(spelling, alignment, record.trav_to_allele);
             if (block.alleles.size() < 2) {
                 continue;
@@ -334,30 +308,9 @@ public:
             built.push_back(block_record(spelling, block, pos, built.size()));
             one_to_one.push_back(block.one_to_one());
         }
-        return true;
     }
 
 private:
-    /// Put the reference base before the cluster at the start of the reference and of each
-    /// allele of `spelling`. Return false if there is no such base.
-    bool add_anchor_base(ClusterSpelling& spelling) const {
-        if (spelling.vb <= 0) {
-            return false;
-        }
-        string left = alignment.spell_reference(spelling.vb - 1, spelling.vb);
-        if (left.empty()) {
-            return false;
-        }
-        string base(1, left.back());
-        spelling.ref_str = base + spelling.ref_str;
-        for (size_t s = 0; s < spelling.slot_str.size(); ++s) {
-            if (!spelling.slot_marker[s] && spelling.slot_str[s] != "*") {
-                spelling.slot_str[s] = base + spelling.slot_str[s];
-            }
-        }
-        return true;
-    }
-
     /// Build block record number `index` of the site, at `pos`, and trim its alleles.
     vcflib::Variant block_record(const ClusterSpelling& spelling, const BlockAlleles& block,
                                  int64_t pos, size_t index) const {
@@ -367,12 +320,8 @@ private:
         b_var.ref = block.alleles[0];
         b_var.alt.assign(block.alleles.begin() + 1, block.alleles.end());
         b_var.alleles = block.alleles;
-        b_var.info["AT"].clear();
-        b_var.info["AT"].resize(block.alleles.size());
         // The second field, the number of records, is known once every cluster is cut.
         b_var.info["SB"] = {std::to_string(index), ""};
-
-        add_block_paths(b_var, spelling, block);
 
         const BlockGenotype genotype =
             strand_block_genotype(site_gt_text(record.variant, sample_name), block.block_gt);
@@ -393,34 +342,12 @@ private:
         return b_var;
     }
 
-    /// Write AT for each allele of a block record, as the visits that spell it over the cluster.
-    void add_block_paths(vcflib::Variant& b_var, const ClusterSpelling& spelling,
-                         const BlockAlleles& block) const {
-        add_allele_path_to_info(b_var, 0,
-                                visits_of(graph, alignment.reference_visits(spelling.vb, spelling.ve)),
-                                false, translation);
-        for (size_t a = 1; a < block.alleles.size(); ++a) {
-            // Spell the allele by the first slot that carries it.
-            Traversal span;
-            for (size_t s = 0; s < block.block_gt.size(); ++s) {
-                if (!spelling.slot_marker[s] && block.block_gt[s] == (int)a) {
-                    span = spelling.slot_span[s];
-                    break;
-                }
-            }
-            add_allele_path_to_info(b_var, (int)a, visits_of(graph, span), false, translation);
-        }
-    }
-
-    const PathPositionHandleGraph& graph;
     /// The alignment the clusters are cut from.
     const FlatAlignment& alignment;
     /// The finished site record.
     const SiteRecord& record;
     /// The sample the records are written for.
     const string& sample_name;
-    /// Names for node IDs, or null to write the IDs.
-    const NodeTranslation* translation;
     /// The order of GL in the site record.
     GLLayout gl_layout;
 };
@@ -1127,12 +1054,11 @@ void BlockRecordWriter::cut_flat(const PathPositionHandleGraph& graph, const Fla
     const FlatAlignment alignment(flat);
     vector<vcflib::Variant> lines;
     vector<bool> built_one_to_one;
-    const BlockCutter cutter(graph, alignment, bare, sample_name, translation, gl_layout);
-    if (!cutter.cut(alignment.difference_clusters(), lines, built_one_to_one)
-        || lines.size() != flat.cuts.size()) {
-        // Every record holds a difference, and the base before a difference that needs one, so
-        // the cutter has no anchor base to look for and leaves no record out.
-        throw std::logic_error("a flat record of " + run.id + " has an empty allele");
+    const BlockCutter cutter(alignment, bare, sample_name, gl_layout);
+    cutter.cut(alignment.difference_clusters(), lines, built_one_to_one);
+    if (lines.size() != flat.cuts.size()) {
+        // Every record holds a difference, so the cutter leaves no record out.
+        throw std::logic_error("a flat record of " + run.id + " has no ALT allele");
     }
     // The position of the run's first base.
     const int64_t first_position = bare.unflattened_position - (int64_t)flat.origin;

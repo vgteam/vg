@@ -1,7 +1,5 @@
 #include <algorithm>
 #include <atomic>
-#include <charconv>
-#include <chrono>
 #include <cstdio>
 #include <limits>
 #include <map>
@@ -20,10 +18,7 @@
 #include "../src/graph_caller.hpp"
 #include "symbolic_allele.hpp"
 #include "read_likelihood_caller.hpp"
-#include "../src/algorithms/expand_context.hpp"
-#include "../src/annotation.hpp"
 #include "../src/gref.hpp"
-#include "../src/traversal_clusters.hpp"
 #include "../src/utility.hpp"
 
 namespace vg::multipass {
