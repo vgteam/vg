@@ -636,7 +636,8 @@ void ProposalStep::report(ostream& out, const ReadConsensusCounts& proposed) con
         << " of them called with a consensus allele; consensus alleles: " << counted.threaded
         << " as a walk with changes, " << counted.unspelled
         << " as bases where a strand has no walk across the site; left alone: " << proposed.over_cap
-        << " snarls over a limit of the scorer" << endl;
+        << " snarls and " << proposed.runs_over_cap
+        << " runs of several over a limit of the scorer" << endl;
 }
 
 size_t ProposalStep::commit(const Parts& parts, const vector<StagedSite*>& sites,

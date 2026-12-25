@@ -372,7 +372,8 @@ on each snarl that has a phase, at any level, and on each of its strands:
    [plegma](https://github.com/kokyriakidis/plegma) is enabled by default on Linux `x86_64`
    (auto-fetching prebuilt `libplegma.a`; pass `make plegma=off` to disable, or
    `PLEGMA_DIR=/path/to/plegma` for local/non-`x86_64` builds). In a vg built with plegma,
-   `--consensus-method` defaults to `plegma` (otherwise `vote`). With
+   `--consensus-method` defaults to `plegma`, and otherwise to `vote`, so the default depends on
+   how vg was built; `--progress` names the method in use on standard error. With
    `--consensus-method plegma`, the
    consensus is instead that of plegma's partial order alignment of the same reads and the called
    sequence, which counts as one read. `--consensus-hp-model FILE` gives plegma a shasta2-format
@@ -512,7 +513,7 @@ snarls in no treated run it tested on their own and how many strands were candid
 treated as runs of several and how many of those became one site, how many sites were made of a
 run, of one snarl or of several, and how many of them are called with such an allele, how many
 consensus alleles of those sites are a walk with changes and how many are given as bases, and
-how many snarls were over a limit of the scorer.
+how many snarls, and how many runs of several, were over a limit of the scorer.
 
 ### Alleles assembled from the reads (`--assemble-alleles`)
 

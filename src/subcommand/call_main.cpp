@@ -3497,6 +3497,10 @@ int main_call(int argc, char** argv) {
                 opts.read_consensus.consensus.plegma_include_backbone = false;
             }
         }
+        if (opts.show_progress) {
+            const bool plegma = opts.read_consensus.consensus.method == ConsensusMethod::plegma;
+            logger.info() << "Read consensus method: " << (plegma ? "plegma" : "vote") << endl;
+        }
     }
     // Only a run with --read-likelihood has a MultiPassCaller.
     resolve_call_settings(opts, opts.read_likelihood ? &multipass_settings : nullptr);

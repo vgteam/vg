@@ -653,6 +653,7 @@ vector<SiteProposals> ReadConsensusStep::treat_all(const Parts& parts,
     vector<SiteProposals> proposed;
     for (size_t r = 0; r < tested.size(); ++r) {
         counted.long_reads += found_run[r].long_reads;
+        counted.runs_over_cap += found_run[r].over_cap ? 1 : 0;
         if (found_run[r].treats()) {
             proposed.push_back(std::move(*proposed_run[r]));
         }

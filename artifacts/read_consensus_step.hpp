@@ -91,6 +91,9 @@ struct ReadConsensusCounts {
     /// scorer aligns of a read, and tested snarls where a consensus has, or where the reads and
     /// alleles need more alignments than the scorer makes.
     size_t over_cap = 0;
+    /// Runs of several snarls that were tested and lost a consensus to one of the same limits.
+    /// Where neither strand keeps one, the run is not treated.
+    size_t runs_over_cap = 0;
     /// Spanning reads left out of a strand's consensus for having more bases between the bounds
     /// than the scorer aligns.
     LimitCount long_reads;
