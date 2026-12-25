@@ -99,8 +99,8 @@ protected:
     using BasePathKey = std::tuple<std::string, std::string, size_t>;
 
     /// A path's identity as a comparable tuple: sense, sample, locus, haplotype, phase block.
-    using GroupKey = std::tuple<handlegraph::PathSense, std::string, std::string,
-                                size_t, size_t>;
+    using PathKey = std::tuple<handlegraph::PathSense, std::string, std::string,
+                               size_t, size_t>;
 
     /// Metadata about a chunk's reference path.
     struct ReferenceDescription {
@@ -117,8 +117,8 @@ protected:
         ReferenceDescription ref;
     };
 
-    /// Build a path's GroupKey.
-    GroupKey group_key_of(const PathHandleGraph& graph, const path_handle_t& path) const;
+    /// Build a path's PathKey.
+    PathKey path_key(const PathHandleGraph& graph, const path_handle_t& path) const;
 
     /// Return where a piece starts on its path.
     handlegraph::offset_t piece_start_offset(const handlegraph::subrange_t& subrange,
@@ -145,12 +145,12 @@ protected:
                             const std::vector<path_handle_t>& pieces) const;
 
     /// Return every piece of each path.
-    std::map<GroupKey, std::vector<path_handle_t>> pieces_by_path(const PathHandleGraph& graph) const;
+    std::map<PathKey, std::vector<path_handle_t>> pieces_by_path(const PathHandleGraph& graph) const;
 
     /// Return each path's piece that ends last.
-    std::map<GroupKey, path_handle_t> last_pieces(const Chunk& chunk) const;
+    std::map<PathKey, path_handle_t> last_pieces(const Chunk& chunk) const;
     /// Return the handle of each named path in the graph combined so far, leaving out paths that are empty.
-    std::map<GroupKey, path_handle_t> find_paths_in_dest(const std::map<GroupKey, std::string>& names) const;
+    std::map<PathKey, path_handle_t> find_paths_in_dest(const std::map<PathKey, std::string>& names) const;
 
     /// For SeamPolicy::COORD_TRIM: join the chunks end to end along their base paths, cutting off each chunk's overlap with the one before it.
     void combine_chunks(std::vector<Input>& inputs);
@@ -161,7 +161,7 @@ protected:
     void sort_by_base_path_offset(std::vector<Chunk>& chunks);
 
     /// Calculate the overlap of each path that crosses the seam.
-    std::map<path_handle_t, int64_t> path_overlaps(const Chunk& chunk, const std::map<GroupKey, path_handle_t>& left_pieces) const;
+    std::map<path_handle_t, int64_t> path_overlaps(const Chunk& chunk, const std::map<PathKey, path_handle_t>& left_pieces) const;
 
     /// Cut each path's overlap off the front of the chunk.
     static void trim_overlap(Chunk& chunk, std::map<path_handle_t, int64_t>& overlaps);
@@ -177,7 +177,7 @@ protected:
     static void destroy_unvisited(Chunk& chunk, const std::set<handlegraph::nid_t>& nodes);
 
     /// Return whether the seam can be joined by fusing its two seam nodes without changing any path's sequence or dropping an edge.
-    bool decide_fusing(const Chunk& chunk, const std::map<GroupKey, path_handle_t>& left_pieces,
+    bool decide_fusing(const Chunk& chunk, const std::map<PathKey, path_handle_t>& left_pieces,
                        const std::vector<path_handle_t>& crossing_paths) const;
 
     /// Shift the start offset of each path, and return the paths' new handles.
@@ -198,17 +198,17 @@ protected:
     void copy_paths_checked(Input& input);
 
     /// Join the chunk onto its base path at the seam.
-    void connect_seam(const std::map<GroupKey, path_handle_t>& left_pieces,
+    void connect_seam(const std::map<PathKey, path_handle_t>& left_pieces,
                       const std::vector<std::string>& crossing_path_names, bool fusing);
 
     /// Merge each path's pieces into one path per run.
     void merge_pieces();
 
     /// Split one path's pieces into runs, each sorted by start.
-    std::vector<std::vector<path_handle_t>> split_into_runs(const GroupKey& key, std::vector<path_handle_t> pieces) const;
+    std::vector<std::vector<path_handle_t>> split_into_runs(const PathKey& key, std::vector<path_handle_t> pieces) const;
 
     /// Merge the run's pieces into one path.
-    void merge_run(const GroupKey& key, const std::vector<path_handle_t>& run);
+    void merge_run(const PathKey& key, const std::vector<path_handle_t>& run);
 
     /// Return the merged subrange of the run's pieces.
     handlegraph::subrange_t merged_subrange(const std::vector<path_handle_t>& run) const;
@@ -225,7 +225,7 @@ protected:
 
     std::unique_ptr<MutablePathDeletableHandleGraph> dest;  ///< The graph combined so far.
     int64_t max_node_id = 0;     ///< Largest node ID used in the graph combined so far.
-    std::map<BasePathKey, std::map<GroupKey, path_handle_t>> last_pieces_by_base_path;  ///< For each base path, the last piece of each path in the latest chunk joined onto it.
+    std::map<BasePathKey, std::map<PathKey, path_handle_t>> last_pieces_by_base_path;  ///< For each base path, the last piece of each path in the latest chunk joined onto it.
 };
 
 }

@@ -28,14 +28,14 @@ public:
         : GraphCombiner(SeamPolicy::COORD_TRIM, false, false, "test") {
     }
     using GraphCombiner::Chunk;
-    using GraphCombiner::GroupKey;
+    using GraphCombiner::PathKey;
     using GraphCombiner::describe_reference;
     using GraphCombiner::validate_chunks;
-    using GraphCombiner::group_key_of;
+    using GraphCombiner::path_key;
     using GraphCombiner::last_pieces;
     using GraphCombiner::dest;
     /// Trim `chunk`'s overlap with `left` and shift the paths' start offsets to match. Return the paths that cross the seam.
-    std::vector<path_handle_t> trim_then_shift(Chunk& chunk, const std::map<GroupKey, path_handle_t>& left) {
+    std::vector<path_handle_t> trim_then_shift(Chunk& chunk, const std::map<PathKey, path_handle_t>& left) {
         std::map<path_handle_t, int64_t> overlaps = path_overlaps(chunk, left);
         trim_overlap(chunk, overlaps);
         return shift_starts(chunk, overlaps);
@@ -111,14 +111,14 @@ vector<PerPathTrimCombiner::Chunk> pair_of(PerPathTrimCombiner::Chunk&& left,
 }
 
 /// The left side of a seam: for each named path of `chunk`, a piece of that path in dest that ends at the given offset.
-std::map<PerPathTrimCombiner::GroupKey, path_handle_t> left_ends(PerPathTrimCombiner& combiner,
+std::map<PerPathTrimCombiner::PathKey, path_handle_t> left_ends(PerPathTrimCombiner& combiner,
                                          const PerPathTrimCombiner::Chunk& chunk,
                                          const vector<pair<string, offset_t>>& ends) {
     if (!combiner.dest) {
         combiner.dest = make_unique<bdsg::HashGraph>();
     }
     MutablePathDeletableHandleGraph& dest = *combiner.dest;
-    std::map<PerPathTrimCombiner::GroupKey, path_handle_t> left;
+    std::map<PerPathTrimCombiner::PathKey, path_handle_t> left;
     for (const auto& [name, end] : ends) {
         // A one-base piece on [end - 1, end) with the path's identity, so it ends at `end`.
         path_handle_t p = chunk.graph->get_path_handle(name);
@@ -126,7 +126,7 @@ std::map<PerPathTrimCombiner::GroupKey, path_handle_t> left_ends(PerPathTrimComb
                                                chunk.graph->get_locus_name(p), chunk.graph->get_haplotype(p),
                                                chunk.graph->get_phase_block(p), subrange_t{end - 1, end}, false);
         dest.append_step(piece, dest.create_handle("A"));
-        left[combiner.group_key_of(dest, piece)] = piece;
+        left[combiner.path_key(dest, piece)] = piece;
     }
     return left;
 }
@@ -244,9 +244,9 @@ TEST_CASE("last_pieces keeps each path's piece that ends last", "[combine]") {
 
     auto last = combiner.last_pieces(chunk);
     REQUIRE(last.size() == 2);
-    REQUIRE(last.at(combiner.group_key_of(*chunk.graph, early))
+    REQUIRE(last.at(combiner.path_key(*chunk.graph, early))
             == chunk.graph->get_path_handle("HG002#1#chr1#0[4-10]"));
-    REQUIRE(last.at(combiner.group_key_of(*chunk.graph, ref)) == ref);
+    REQUIRE(last.at(combiner.path_key(*chunk.graph, ref)) == ref);
 }
 
 TEST_CASE("trim_overlap and shift_starts trim an overlap that spans several nodes", "[combine]") {

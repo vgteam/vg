@@ -46,12 +46,12 @@ int64_t GraphCombiner::shift_ids_above(MutableHandleGraph* graph, int64_t above)
     return delta + 1;
 }
 
-GraphCombiner::GroupKey GraphCombiner::group_key_of(const PathHandleGraph& graph,
-                                                    const path_handle_t& path) const {
+GraphCombiner::PathKey GraphCombiner::path_key(const PathHandleGraph& graph,
+                                               const path_handle_t& path) const {
     // If phase blocks are coordinates, the key leaves them out.
     size_t phase_block = graph.get_phase_block(path);
 
-    return GroupKey{graph.get_sense(path),
+    return PathKey{graph.get_sense(path),
                     graph.get_sample_name(path),
                     graph.get_locus_name(path),
                     graph.get_haplotype(path),
@@ -150,7 +150,7 @@ void GraphCombiner::combine_chunks(vector<Input>& inputs) {
         bool fusing = false;
 
         if (!is_first_of_ref) {
-            const map<GroupKey, path_handle_t>& left_pieces = found->second;
+            const map<PathKey, path_handle_t>& left_pieces = found->second;
             // Find each path's overlap with the graph combined so far, and cut it off.
             map<path_handle_t, int64_t> overlaps = path_overlaps(chunk, left_pieces);
             trim_overlap(chunk, overlaps);
@@ -181,7 +181,7 @@ void GraphCombiner::combine_chunks(vector<Input>& inputs) {
         }
 
         // Note the name of each path's last piece in this chunk, to find it in the graph combined so far after ingest.
-        map<GroupKey, string> last_piece_names;
+        map<PathKey, string> last_piece_names;
         if (!is_last_of_ref) {
             for (const auto& [key, piece] : last_pieces(chunk)) {
                 last_piece_names[key] = chunk.graph->get_path_name(piece);
@@ -200,9 +200,9 @@ void GraphCombiner::combine_chunks(vector<Input>& inputs) {
     }
 }
 
-map<GraphCombiner::GroupKey, path_handle_t>
-GraphCombiner::find_paths_in_dest(const map<GroupKey, string>& names) const {
-    map<GroupKey, path_handle_t> path_ends;
+map<GraphCombiner::PathKey, path_handle_t>
+GraphCombiner::find_paths_in_dest(const map<PathKey, string>& names) const {
+    map<PathKey, path_handle_t> path_ends;
     for (const auto& [key, name] : names) {
         path_handle_t path = dest->get_path_handle(name);
         if (dest->is_empty(path)) {
@@ -387,7 +387,7 @@ void GraphCombiner::check_overlap_between_chunks(const Chunk& left, const Chunk&
         if (rg.is_empty(p)) {
             return;
         }
-        auto found = left_pieces.find(group_key_of(rg, p));
+        auto found = left_pieces.find(path_key(rg, p));
         if (found != left_pieces.end()) {
             // This path's overlap must be able to be cut off the right chunk without changing its sequence.
             check_path_overlap(left, right, p, found->second);
@@ -464,18 +464,18 @@ void GraphCombiner::check_path_overlap(const Chunk& left, const Chunk& right, co
     }
 }
 
-map<GraphCombiner::GroupKey, vector<path_handle_t>>
+map<GraphCombiner::PathKey, vector<path_handle_t>>
 GraphCombiner::pieces_by_path(const PathHandleGraph& graph) const {
-    map<GroupKey, vector<path_handle_t>> pieces;
+    map<PathKey, vector<path_handle_t>> pieces;
     graph.for_each_path_handle([&](const path_handle_t& p) {
-        pieces[group_key_of(graph, p)].push_back(p);
+        pieces[path_key(graph, p)].push_back(p);
     });
     return pieces;
 }
 
-map<GraphCombiner::GroupKey, path_handle_t>
+map<GraphCombiner::PathKey, path_handle_t>
 GraphCombiner::last_pieces(const Chunk& chunk) const {
-    map<GroupKey, path_handle_t> last;
+    map<PathKey, path_handle_t> last;
     for (const auto& [key, pieces] : pieces_by_path(*chunk.graph)) {
         path_handle_t latest = pieces.front();
         offset_t latest_end = piece_end_offset(*chunk.graph, latest);
@@ -498,7 +498,7 @@ void GraphCombiner::trim_overlap(Chunk& chunk, map<path_handle_t, int64_t>& over
     destroy_unvisited(chunk, pop_overlap(chunk, overlaps));
 }
 
-map<path_handle_t, int64_t> GraphCombiner::path_overlaps(const Chunk& chunk, const map<GroupKey, path_handle_t>& left_pieces) const {
+map<path_handle_t, int64_t> GraphCombiner::path_overlaps(const Chunk& chunk, const map<PathKey, path_handle_t>& left_pieces) const {
     const MutablePathDeletableHandleGraph& graph = *chunk.graph;
     map<path_handle_t, int64_t> overlaps;
     graph.for_each_path_handle([&](const path_handle_t& p) {
@@ -506,7 +506,7 @@ map<path_handle_t, int64_t> GraphCombiner::path_overlaps(const Chunk& chunk, con
         if (graph.is_empty(p)) {
             return;
         }
-        if (auto found = left_pieces.find(group_key_of(graph, p)); found != left_pieces.end()) {
+        if (auto found = left_pieces.find(path_key(graph, p)); found != left_pieces.end()) {
             offset_t start = piece_start_offset(graph.get_subrange(p), graph.get_phase_block(p));
             int64_t overlap = (int64_t)piece_end_offset(*dest, found->second) - (int64_t)start;
             // A path with a gap before it does not cross the seam.
@@ -604,7 +604,7 @@ void GraphCombiner::destroy_unvisited(Chunk& chunk, const set<nid_t>& nodes) {
     }
 }
 
-bool GraphCombiner::decide_fusing(const Chunk& chunk, const map<GroupKey, path_handle_t>& left_pieces,
+bool GraphCombiner::decide_fusing(const Chunk& chunk, const map<PathKey, path_handle_t>& left_pieces,
                                   const vector<path_handle_t>& crossing_paths) const {
     if (!fuse || left_pieces.empty()) {
         return false;
@@ -716,9 +716,9 @@ offset_t GraphCombiner::piece_end_offset(const PathHandleGraph& graph,
 
 void GraphCombiner::check_one_piece_crosses(const Chunk& chunk, const map<path_handle_t, int64_t>& overlaps) const {
     const MutablePathDeletableHandleGraph& graph = *chunk.graph;
-    map<GroupKey, path_handle_t> crossing;
+    map<PathKey, path_handle_t> crossing;
     for (const auto& [p, overlap] : overlaps) {
-        if (auto [it, added] = crossing.try_emplace(group_key_of(graph, p), p); !added) {
+        if (auto [it, added] = crossing.try_emplace(path_key(graph, p), p); !added) {
             stringstream message;
             message << "\"" << chunk.name << "\" has two pieces of one path that cross the seam: \""
                     << graph.get_path_name(it->second) << "\" and \"" << graph.get_path_name(p)
@@ -794,14 +794,14 @@ void GraphCombiner::copy_paths_checked(Input& input) {
     });
 }
 
-void GraphCombiner::connect_seam(const map<GroupKey, path_handle_t>& left_pieces,
+void GraphCombiner::connect_seam(const map<PathKey, path_handle_t>& left_pieces,
                                  const vector<string>& crossing_path_names, bool fusing) {
 
     if (!fusing) {
         // For each path that crosses the seam, add an edge from its last node on the left to its first node on the right.
         for (const string& name : crossing_path_names) {
             path_handle_t path = dest->get_path_handle(name);
-            path_handle_t left_piece = left_pieces.at(group_key_of(*dest, path));
+            path_handle_t left_piece = left_pieces.at(path_key(*dest, path));
             handle_t left = dest->get_handle_of_step(dest->path_back(left_piece));
             handle_t right = dest->get_handle_of_step(dest->path_begin(path));
             if (!dest->has_edge(left, right)) {
@@ -812,7 +812,7 @@ void GraphCombiner::connect_seam(const map<GroupKey, path_handle_t>& left_pieces
     }
 
     path_handle_t first = dest->get_path_handle(crossing_path_names.front());
-    handle_t left = dest->get_handle_of_step(dest->path_back(left_pieces.at(group_key_of(*dest, first))));
+    handle_t left = dest->get_handle_of_step(dest->path_back(left_pieces.at(path_key(*dest, first))));
     handle_t chunk_start = dest->get_handle_of_step(dest->path_begin(first));
 
     // fuse_nodes throws if it cannot fuse, which means decide_fusing was wrong.
@@ -847,7 +847,7 @@ void GraphCombiner::merge_pieces() {
 }
 
 vector<vector<path_handle_t>>
-GraphCombiner::split_into_runs(const GroupKey& key, vector<path_handle_t> pieces) const {
+GraphCombiner::split_into_runs(const PathKey& key, vector<path_handle_t> pieces) const {
     PathSense sense = std::get<0>(key);
     // Sort the pieces by start offset.
     auto start_on_path = [&](path_handle_t p) {
@@ -878,7 +878,7 @@ GraphCombiner::split_into_runs(const GroupKey& key, vector<path_handle_t> pieces
     return runs;
 }
 
-void GraphCombiner::merge_run(const GroupKey& key, const vector<path_handle_t>& run) {
+void GraphCombiner::merge_run(const PathKey& key, const vector<path_handle_t>& run) {
     const auto& [sense, sample, locus, haplotype, group_phase_block] = key;
 
     // HAPLOTYPE requires a phase block. Keep the group's own; treating phase blocks
@@ -894,7 +894,7 @@ void GraphCombiner::merge_run(const GroupKey& key, const vector<path_handle_t>& 
     // leaves the old path unreachable by name, and VG just appends to it. So check here.
     if (dest->has_path(name)
         && std::ranges::none_of(run, [&](path_handle_t p) { return dest->get_path_name(p) == name; })) {
-        // A path with this name has the same GroupKey and range, so it is in this run.
+        // A path with this name has the same PathKey and range, so it is in this run.
         throw std::logic_error("merged path name collides with a path outside its run");
     }
 
