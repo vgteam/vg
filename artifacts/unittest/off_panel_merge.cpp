@@ -1,7 +1,8 @@
 /// \file off_panel_merge.cpp
 ///
 /// Unit tests for merging touching off-panel candidates on one node into one candidate, whose ALTs
-/// are what the reads spell over the bases the candidates change.
+/// are what the reads spell over the bases the candidates change, and for leaving out a change that
+/// a walk of the graph already spells.
 
 #include <algorithm>
 #include <map>
@@ -142,6 +143,98 @@ TEST_CASE("Touching off-panel changes on one node are one candidate, with the AL
         REQUIRE(found.size() == 2);
         REQUIRE(found[0].node == 1);
         REQUIRE(found[1].node == 2);
+    }
+}
+
+/// `count` reads along `nodes` of `graph`, each read forward, matching all their bases but for
+/// `edit`, which takes the place of the `from` bases at `offset` of the node at `at` in `nodes`.
+static vector<Alignment> reads_along(const HandleGraph& graph, const vector<nid_t>& nodes, size_t count,
+                                     size_t at, size_t offset, int from, const string& edit) {
+    Alignment aln;
+    aln.set_mapping_quality(60);
+    string sequence;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        const string bases = graph.get_sequence(graph.get_handle(nodes[i]));
+        Mapping* m = aln.mutable_path()->add_mapping();
+        m->mutable_position()->set_node_id(nodes[i]);
+        const auto match = [&](size_t begin, size_t end) {
+            if (begin < end) {
+                Edit* e = m->add_edit();
+                e->set_from_length(end - begin);
+                e->set_to_length(end - begin);
+                sequence += bases.substr(begin, end - begin);
+            }
+        };
+        if (i != at) {
+            match(0, bases.size());
+            continue;
+        }
+        match(0, offset);
+        Edit* e = m->add_edit();
+        e->set_from_length(from);
+        e->set_to_length(edit.size());
+        e->set_sequence(edit);
+        sequence += edit;
+        match(offset + from, bases.size());
+    }
+    aln.set_sequence(sequence);
+    vector<Alignment> reads(count, aln);
+    for (size_t i = 0; i < count; ++i) {
+        reads[i].set_name("read" + to_string(i));
+    }
+    return reads;
+}
+
+// A failure would call a panel allele twice, at its snarl and at an off-panel site inside a node, or
+// lose a change that no haplotype has.
+TEST_CASE("A change that a walk of the graph spells is not an off-panel candidate", "[off_panel]") {
+    // Between GATTC and CTTGG: ACA, AGA, or nothing.
+    bdsg::HashGraph graph;
+    const handle_t start = graph.create_handle("GATTC", 1);
+    const handle_t aca = graph.create_handle("ACA", 2);
+    const handle_t aga = graph.create_handle("AGA", 3);
+    const handle_t end = graph.create_handle("CTTGG", 4);
+    for (const handle_t& arm : {aca, aga}) {
+        graph.create_edge(start, arm);
+        graph.create_edge(arm, end);
+    }
+    graph.create_edge(start, end);
+    const auto count = [&](const vector<Alignment>& reads) {
+        return count_edits(graph,
+                           [&](const function<void(const Alignment&)>& visit) {
+                               std::ranges::for_each(reads, visit);
+                           },
+                           [](nid_t) { return true; }, EditCountParams());
+    };
+
+    SECTION("a substitution that makes one arm of a bubble the other") {
+        REQUIRE(count(reads_along(graph, {1, 2, 4}, 8, 1, 1, 1, "G")).empty());
+        const vector<EditCandidate> found = count(reads_along(graph, {1, 2, 4}, 8, 1, 1, 1, "T"));
+        REQUIRE(found.size() == 1);
+        REQUIRE(found.front().kind == 'S');
+        REQUIRE(found.front().node == 2);
+        REQUIRE(found.front().offset == 1);
+        REQUIRE(found.front().alt == 'T');
+        REQUIRE(found.front().alt_fragments == 8);
+        // The same change to a node with no other beside it that spells it.
+        REQUIRE(count(reads_along(graph, {1, 2, 4}, 8, 0, 1, 1, "G")).size() == 1);
+    }
+    SECTION("a deletion of a node that an edge skips") {
+        REQUIRE(count(reads_along(graph, {1, 2, 4}, 8, 1, 0, 3, "")).empty());
+        const vector<EditCandidate> found = count(reads_along(graph, {1, 2, 4}, 8, 1, 0, 2, ""));
+        REQUIRE(found.size() == 1);
+        REQUIRE(found.front().kind == 'D');
+        REQUIRE(found.front().sequence.size() == 2);
+        REQUIRE(found.front().alt_fragments == 8);
+    }
+    SECTION("an insertion of the bases of a node on another walk") {
+        REQUIRE(count(reads_along(graph, {1, 4}, 8, 1, 0, 0, "ACA")).empty());
+        REQUIRE(count(reads_along(graph, {1, 4}, 8, 1, 0, 0, "AGA")).empty());
+        const vector<EditCandidate> found = count(reads_along(graph, {1, 4}, 8, 1, 0, 0, "ATA"));
+        REQUIRE(found.size() == 1);
+        REQUIRE(found.front().kind == 'I');
+        REQUIRE(found.front().sequence == "ATA");
+        REQUIRE(found.front().alt_fragments == 8);
     }
 }
 
