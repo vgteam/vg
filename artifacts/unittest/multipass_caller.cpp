@@ -10,7 +10,7 @@
 #include "../../src/integrated_snarl_finder.hpp"
 #include "../multipass_caller.hpp"
 #include "../read_likelihood_caller.hpp"
-#include "../site_read_source.hpp"
+#include "../in_memory_read_source.hpp"
 #include "../../src/traversal_support.hpp"
 #include "../../src/sorted_vcf_writer.hpp"
 #include "support/decomposition_pair.hpp"

@@ -16,6 +16,7 @@
 
 #include "../fill_pins.hpp"
 #include "../edit_snarl_decomposition_overlay.hpp"
+#include "../in_memory_read_source.hpp"
 #include "../../src/integrated_snarl_finder.hpp"
 #include "../../src/unittest/catch.hpp"
 #include "../../src/utility.hpp"

@@ -39,7 +39,11 @@
 #include "../gref.hpp"
 #include "../traversal_clusters.hpp"
 #include "../../artifacts/read_likelihood_caller.hpp"
+#include "../../artifacts/gaf_base_read_source.hpp"
+#include "../../artifacts/open_read_source.hpp"
 #include "../../artifacts/site_read_source.hpp"
+#include "../../artifacts/tabix_gaf_read_source.hpp"
+#include "../../artifacts/windowed_read_source.hpp"
 #include "../../artifacts/panel_lookup.hpp"
 #include <vg/io/stream.hpp>
 #include <vg/io/vpkg.hpp>

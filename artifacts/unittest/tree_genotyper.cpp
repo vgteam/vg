@@ -13,6 +13,7 @@
 #include "../read_likelihood_caller.hpp"
 #include "../tree_genotyper.hpp"
 #include "../vcf_record.hpp"
+#include "../in_memory_read_source.hpp"
 #include "support/positioned_nested_graph.hpp"
 
 #include <limits>

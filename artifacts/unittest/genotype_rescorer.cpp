@@ -7,6 +7,7 @@
 #include "../allele_likelihood.hpp"
 #include "../genotype_rescorer.hpp"
 #include "../read_phaser.hpp"
+#include "../in_memory_read_source.hpp"
 #include "support/nested_graph.hpp"
 #include "support/phased_het_sites.hpp"
 

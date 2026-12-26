@@ -23,7 +23,7 @@
 #include "../../src/unittest/catch.hpp"
 #include "support/snarl_fixtures.hpp"
 #include "../read_likelihood_caller.hpp"
-#include "../site_read_source.hpp"
+#include "../in_memory_read_source.hpp"
 #include "../../src/snarls.hpp"
 #include "../../src/statistics.hpp"
 #include "../../src/traversal_support.hpp"

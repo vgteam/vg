@@ -17,6 +17,7 @@
 #include <iomanip>
 #include <iostream>
 #include <cctype>
+#include <cstdio>
 #include <map>
 #include <set>
 #include <sstream>

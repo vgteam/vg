@@ -12,7 +12,7 @@
 #include "../../src/alignment_scorer.hpp"
 #include "../../src/unittest/catch.hpp"
 #include "support/snarl_fixtures.hpp"
-#include "../site_read_source.hpp"
+#include "../in_memory_read_source.hpp"
 #include "../site_values.hpp"
 #include "../../src/snarls.hpp"
 #include "../../src/utility.hpp"

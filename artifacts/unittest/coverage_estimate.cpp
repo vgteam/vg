@@ -11,6 +11,7 @@
 
 #include "../../src/unittest/catch.hpp"
 #include "../coverage_estimate.hpp"
+#include "../in_memory_read_source.hpp"
 
 namespace vg {
 namespace unittest {

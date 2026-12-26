@@ -10,6 +10,7 @@
 #include "../src/alignment.hpp"
 #include "off_panel.hpp"
 #include "string_aligner.hpp"
+#include "windowed_read_source.hpp"
 #include "../src/path.hpp"
 #include "../src/statistics.hpp"
 

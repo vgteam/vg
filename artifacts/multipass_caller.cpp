@@ -9,6 +9,7 @@
 #include "multipass_caller.hpp"
 #include "symbolic_allele.hpp"
 #include "output_file.hpp"
+#include "windowed_read_source.hpp"
 #include "../src/utility.hpp"
 
 namespace vg::multipass {
