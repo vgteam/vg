@@ -34,7 +34,12 @@
 #include <vg/io/stream.hpp>
 
 #include "../../src/unittest/catch.hpp"
+#include "../gaf_base_read_source.hpp"
+#include "../in_memory_read_source.hpp"
+#include "../indexed_gam_read_source.hpp"
 #include "../site_read_source.hpp"
+#include "../tabix_gaf_read_source.hpp"
+#include "../windowed_read_source.hpp"
 #include "../../src/annotation.hpp"
 #include "../../src/path.hpp"
 #include "../../src/stream_sorter.hpp"
