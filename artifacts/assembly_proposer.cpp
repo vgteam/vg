@@ -11,6 +11,7 @@
 #include "region_marks.hpp"
 #include "site_read_source.hpp"
 #include "string_aligner.hpp"
+#include "walk_alignment.hpp"
 #include "../src/snarls.hpp"
 #include "../src/statistics.hpp"
 #include "../src/utility.hpp"

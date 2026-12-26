@@ -10,7 +10,7 @@
 #include "../read_assembler.hpp"
 #include "../strand_window.hpp"
 #include "../unit_pooling.hpp"
-#include "../off_panel.hpp"
+#include "../walk_alignment.hpp"
 #include "../phase_table.hpp"
 #include "../proposal_step.hpp"
 #include "../read_phaser.hpp"

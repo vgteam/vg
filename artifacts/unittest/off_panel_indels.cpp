@@ -17,6 +17,7 @@
 #include "../../src/alignment.hpp"
 #include "../limit_counts.hpp"
 #include "../off_panel.hpp"
+#include "../walk_alignment.hpp"
 #include "../site_values.hpp"
 
 namespace vg {

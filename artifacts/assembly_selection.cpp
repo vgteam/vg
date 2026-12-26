@@ -7,6 +7,7 @@
 #include "site_read_source.hpp"
 #include "site_values.hpp"
 #include "strand_window.hpp"
+#include "walk_alignment.hpp"
 
 #include <algorithm>
 #include <array>

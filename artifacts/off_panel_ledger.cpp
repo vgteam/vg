@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <iostream>
+#include <ostream>
 
 #include "off_panel_ledger.hpp"
 

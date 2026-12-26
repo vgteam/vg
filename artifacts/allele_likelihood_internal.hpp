@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "allele_likelihood.hpp"
-#include "off_panel.hpp"
+#include "walk_alignment.hpp"
 #include "string_aligner.hpp"
 
 namespace vg {
