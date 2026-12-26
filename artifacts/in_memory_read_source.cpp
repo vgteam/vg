@@ -1,4 +1,6 @@
 #include "in_memory_read_source.hpp"
+#include "../src/annotation.hpp"
+#include "../src/utility.hpp"
 
 #include <functional>
 #include <mutex>

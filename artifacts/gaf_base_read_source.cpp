@@ -1,6 +1,7 @@
 #include "gaf_base_read_source.hpp"
 #include "gaf_fetch.hpp"
 #include "windowed_read_source_internal.hpp"
+#include "../src/utility.hpp"
 
 #include <algorithm>
 #include <array>
@@ -25,6 +26,19 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+/// The environment to hand a spawned gaf-base.
+///
+/// It is declared rather than included because the header that provides it differs between
+/// platforms.
+extern char** environ;
 
 namespace vg {
 

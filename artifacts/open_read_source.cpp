@@ -4,6 +4,7 @@
 #include "in_memory_read_source.hpp"
 #include "indexed_gam_read_source.hpp"
 #include "tabix_gaf_read_source.hpp"
+#include "../src/utility.hpp"
 
 #include <algorithm>
 #include <exception>

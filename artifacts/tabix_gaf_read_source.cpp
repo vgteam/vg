@@ -18,6 +18,9 @@
 #include <utility>
 #include <vector>
 
+#include <htslib/bgzf.h>
+#include <htslib/kstring.h>
+
 namespace vg {
 
 using namespace std;

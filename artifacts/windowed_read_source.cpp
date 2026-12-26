@@ -1,6 +1,7 @@
 #include "windowed_read_source.hpp"
 #include "windowed_read_source_internal.hpp"
 #include "limit_counts.hpp"
+#include "../src/path.hpp"
 
 #include <algorithm>
 #include <cassert>

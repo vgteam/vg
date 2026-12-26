@@ -1,4 +1,5 @@
 #include "indexed_gam_read_source.hpp"
+#include "../src/utility.hpp"
 
 #include <fstream>
 #include <functional>
