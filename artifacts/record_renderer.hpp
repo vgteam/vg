@@ -4,7 +4,7 @@
 #include <functional>
 #include <vector>
 
-#include "anchor.hpp"
+#include "anchor_collector.hpp"
 #include "fill_pins.hpp"
 #include "genotype_linker.hpp"
 #include "phase_table.hpp"

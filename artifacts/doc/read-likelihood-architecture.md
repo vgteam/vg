@@ -209,7 +209,7 @@ grouped by the step they serve; the driver and its walk come first.
 | | `off_panel_ledger.hpp` | `OffPanelLedger`, which records what became of each off-panel candidate and writes the summary |
 | | `sorted_vcf_writer.hpp`, `site_emitter.hpp`, `vcf_record.hpp` | `SortedVCFWriter`, the record buffer and VCF writer that vg's callers hold; `SiteEmitter`, which builds one site's record from the caller's allele and field callbacks, and which a caller subclasses to change its decisions; and the helpers that build a record |
 | | `symbolic_allele.hpp`, `block_records.hpp` | symbolic alleles, which let a nested site's variation be reported once, and `BlockRecordWriter`, which writes the flat records |
-| | `anchor.hpp`, `fill_pins.hpp`, `mosaic_writer.hpp` | the anchor file (`AnchorCollector`, `AnchorWriter`), the fill anchors in it (`FillAnchors`), and the mosaic file (`MosaicWriter`) |
+| | `anchor_pins.hpp`, `site_anchors.hpp`, `anchor_writer.hpp`, `anchor_collector.hpp`, `fill_pins.hpp`, `mosaic_writer.hpp` | the anchor file (`AnchorCollector`, `AnchorWriter`), the fill anchors in it (`FillAnchors`), and the mosaic file (`MosaicWriter`) |
 | Command line | `subcommand/call_main.cpp` | the options, grouped by subsystem, the `--preset` table, and the construction of every object above |
 
 ## Words the headers use
@@ -282,12 +282,11 @@ that explains them.
    of the backends (`in_memory_read_source.hpp`, and the subclasses of the class in
    `windowed_read_source.hpp`) and their caches can be skimmed.
 3. **`allele_read_likelihoods.hpp`, then `allele_likelihood.hpp`.** The site likelihood. Read
-   `AlleleReadLikelihoods` first: one site's
-   matrix of relative likelihoods, the mismapping probabilities, the mixture weights and the depth
+   `AlleleReadLikelihoods` first: one site's matrix of relative likelihoods, the mismapping probabilities, the mixture weights and the depth
    term, from which it computes $\mathcal{L}(G)$ for a genotype. Then
    `GraphAlignedAlleleLikelihoodCalculator`, which builds the matrix by pairing each read's node
    visits with each allele's, and `AlleleLikelihoodParams`, its settings. The headers include
-   `anchor.hpp` and `read_phasing.hpp`, because the calculator also keeps each read's evidence for
+   `anchor_pins.hpp` and `read_phasing.hpp`, because the calculator also keeps each read's evidence for
    those two modules while the read is at hand; their types can be skipped until items 8 and 10.
 4. **`read_likelihood_caller.hpp`.** `ReadLikelihoodSnarlCaller` turns one site's matrix into a
    direct call at the ploidies it is given, and returns the `SiteScore` the later passes read.
@@ -304,11 +303,12 @@ that explains them.
 8. **`read_phasing.hpp`, then `read_phaser.hpp` and `read_strand_table.hpp`.** The evidence each
    read gives at a phaseable site, links between sites, and the four stages that decide each
    site's order. `read_phasing.hpp` also declares `allele_length_weights`, which `regenotype.cpp`
-   and `anchor.cpp` use too.
+   and `site_anchors.cpp` use too.
 9. **`regenotype.hpp`, then `genotype_rescorer.hpp` and `round_history.hpp`.** How a read's
    evidence at the other phaseable sites becomes per-read weights, and the correction to the
    likelihoods; then how the rounds apply it and decide when to stop.
-10. **`anchor.hpp`.** Pins, slots and anchors, and the file that records them.
+10. **`anchor_pins.hpp`, `site_anchors.hpp`, `anchor_writer.hpp` and `anchor_collector.hpp`.**
+    Pins, slots and anchors, and the file that records them.
 11. **`symbolic_allele.hpp`, `block_records.hpp` and `record_renderer.hpp`, then
     `site_emitter.hpp`, `sorted_vcf_writer.hpp` and `vcf_record.hpp`.** `symbolic_allele.hpp`
     compares a parent site's allele with the reference allele when its differences lie inside
@@ -333,7 +333,7 @@ candidate alleles need explaining. Unit tests are in `src/unittest/<module>.cpp`
   keeps only the anchor evidence, and the phase evidence is derived from it by
   `ReadLikelihoodCallInfo::read_phasing_evidence`, declared in `read_likelihood_caller.hpp`.
 - `allele_length_weights` is declared in `read_phasing.hpp` but is also used by `regenotype.cpp`
-  and `anchor.cpp`.
+  and `site_anchors.cpp`.
 - `call_main.cpp` constructs `GraphAlignedAlleleLikelihoodCalculator` and `LinkageCollector` itself.
 - `--anchors-out` changes more than the output. It turns on the genotyping of off-reference chains,
   which adds groups and sites to read phasing, so the written phase can change, and under

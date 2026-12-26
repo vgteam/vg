@@ -22,7 +22,9 @@
 
 #include <bdsg/hash_graph.hpp>
 
-#include "../anchor.hpp"
+#include "../anchor_pins.hpp"
+#include "../anchor_writer.hpp"
+#include "../site_anchors.hpp"
 #include "../../src/unittest/catch.hpp"
 #include "../../src/snarls.hpp"
 #include "../../src/utility.hpp"

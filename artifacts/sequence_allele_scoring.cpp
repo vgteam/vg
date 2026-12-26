@@ -93,7 +93,7 @@ size_t GraphAlignedAlleleLikelihoodCalculator::SnarlBounds::gap_beyond(
 /// The nats below a read's best score at which the read's entry for an allele is taken as 0.
 /// The entry, e^(score - best), is then below 2^-150, which is 0 as a float, as read phasing
 /// keeps it (`PhaseReadEvidence::rel` in read_phasing.hpp, and `AnchorSiteEvidence::rel` in
-/// anchor.hpp), and far below what the chance that the read is mismapped adds to it.
+/// anchor_pins.hpp), and far below what the chance that the read is mismapped adds to it.
 static constexpr double SEQUENCE_ALLELE_MARGIN = 104.0;
 static_assert(std::is_same_v<decltype(PhaseReadEvidence::rel)::value_type, float>
                   && std::is_same_v<decltype(AnchorSiteEvidence::rel)::value_type, float>,

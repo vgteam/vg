@@ -29,7 +29,7 @@
 #include "materialized_site.hpp"
 #include "site_read_source.hpp"
 #include "site_values.hpp"
-#include "anchor.hpp"
+#include "anchor_pins.hpp"
 #include "read_phasing.hpp"
 #include "../src/alignment_scorer.hpp"
 #include "../src/handle.hpp"

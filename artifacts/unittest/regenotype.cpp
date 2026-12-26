@@ -17,7 +17,6 @@
 #include <vector>
 
 #include "../../src/unittest/catch.hpp"
-#include "../anchor.hpp"
 #include "../read_strand_table.hpp"
 #include "../regenotype.hpp"
 #include "../limit_counts.hpp"

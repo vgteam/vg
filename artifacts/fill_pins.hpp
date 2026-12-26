@@ -28,7 +28,9 @@
 
 #include "../src/handle.hpp"
 #include "../src/traversal_finder.hpp"
-#include "anchor.hpp"
+#include "anchor_collector.hpp"
+#include "anchor_pins.hpp"
+#include "anchor_writer.hpp"
 #include "site_read_source.hpp"
 
 namespace vg {

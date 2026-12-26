@@ -16,7 +16,7 @@
 
 #include <vg/vg.pb.h>
 
-#include "anchor.hpp"
+#include "anchor_pins.hpp"
 #include "read_phasing.hpp"
 
 namespace vg {
