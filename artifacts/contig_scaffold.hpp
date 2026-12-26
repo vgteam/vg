@@ -1,13 +1,13 @@
 #ifndef VG_CONTIG_SCAFFOLD_HPP_INCLUDED
 #define VG_CONTIG_SCAFFOLD_HPP_INCLUDED
 
-/** \file
+/** \file contig_scaffold.hpp
+ *
  * The scaffolder that builds each strand's allele at a site from assembled contigs, laid along
  * the strand's bases around the site.
  */
 
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
