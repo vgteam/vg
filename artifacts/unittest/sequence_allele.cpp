@@ -15,7 +15,7 @@
 #include "../../src/alignment_scorer.hpp"
 #include "../child_crossing_finder.hpp"
 #include "../limit_counts.hpp"
-#include "../linkage_model.hpp"
+#include "../linkage_collector.hpp"
 #include "../../src/unittest/catch.hpp"
 #include "../in_memory_read_source.hpp"
 #include "../site_read_source.hpp"

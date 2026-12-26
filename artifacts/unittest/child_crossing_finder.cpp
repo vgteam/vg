@@ -6,7 +6,7 @@
 
 #include "../../src/unittest/catch.hpp"
 #include "../child_crossing_finder.hpp"
-#include "../linkage_model.hpp"
+#include "../linkage_collector.hpp"
 #include "support/decomposition_pair.hpp"
 #include "../edit_snarl_decomposition_overlay.hpp"
 #include "../../src/integrated_snarl_finder.hpp"

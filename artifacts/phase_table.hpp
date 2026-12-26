@@ -6,7 +6,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include "linkage_model.hpp"
+#include "linkage_collector.hpp"
 
 namespace vg::multipass {
 

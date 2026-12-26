@@ -193,7 +193,7 @@ grouped by the step they serve; the driver and its walk come first.
 | | `edit_site_placer.hpp` | `EditSitePlacer`, which places the off-panel edit sites among the sites and adds them to the overlay |
 | | `tree_genotyper.hpp`, `descent_policy.hpp` | `TreeGenotyper`, the direct pass for one top-level site and the sites below it, and `DescentPolicy`, which lists the child chains a site's called alleles cross, each with its `NestingPlacement` |
 | | `child_crossing_finder.hpp`, `crossing_set.hpp` | `ChildCrossingFinder`, which finds where one walk of a site crosses the site's children, given as net handles in the overlay; `CrossingSet`, the parent walks that cross one child |
-| | `linkage_model.hpp`, `genotype_linker.hpp` | `LinkageModel`, the hidden Markov model over the panel; `LinkageCollector`, which holds each site's entry, runs the model over linkage chains one level at a time, and keeps each site's chosen genotype; and `GenotypeLinker`, the linkage pass, which files the staged sites with the collector and revises each nested staged site from its parent's chosen genotype |
+| | `linkage_hmm.hpp`, `linkage_entries.hpp`, `linkage_collector.hpp`, `genotype_linker.hpp` | `LinkageModel`, the hidden Markov model over the panel; `LinkageCollector`, which holds each site's entry, runs the model over linkage chains one level at a time, and keeps each site's chosen genotype; and `GenotypeLinker`, the linkage pass, which files the staged sites with the collector and revises each nested staged site from its parent's chosen genotype |
 | | `panel_lookup.hpp`, `ploidy_regions.hpp` | `PanelLookup`, which finds the panel haplotypes that carry an allele, and `PloidyRegions`, the ploidy of each region |
 | Phasing | `phase_table.hpp` | `PhaseTable`, the chosen pair of every phased site, which the linkage pass fills and read phasing reorders |
 | | `read_phasing.hpp`, `read_phaser.hpp` | per-read evidence (`PhaseReadEvidence`, `PhaseSite`), links between sites, and the decision of each site's order (`read_phase_flips`); and `ReadPhaser`, which applies that decision to the `PhaseTable` |
@@ -296,8 +296,8 @@ that explains them.
    found, how its children are placed, and how each is genotyped and staged.
 6. **`staged_site.hpp`.** What the direct pass keeps for each site, and the orders in which the
    later passes visit the staged sites.
-7. **`linkage_model.hpp`, then `genotype_linker.hpp` and `phase_table.hpp`.** `LinkageModel`
-   first: sites, states, emissions and transitions, then `posteriors` and `phasing`. Then
+7. **`linkage_hmm.hpp`, then `linkage_collector.hpp`, `genotype_linker.hpp` and
+   `phase_table.hpp`.** `LinkageModel` first: sites, states, emissions and transitions, then `posteriors` and `phasing`. Then
    `LinkageCollector`, which holds an entry for each site and runs the model over top-level
    linkage chains and groups one level at a time. Then `GenotypeLinker`, the linkage pass, and the
    `PhaseTable` it fills.
@@ -334,8 +334,6 @@ candidate alleles need explaining. Unit tests are in `src/unittest/<module>.cpp`
   `ReadLikelihoodCallInfo::read_phasing_evidence`, declared in `read_likelihood_caller.hpp`.
 - `allele_length_weights` is declared in `read_phasing.hpp` but is also used by `regenotype.cpp`
   and `anchor.cpp`.
-- `linkage_model.hpp` holds two concepts, the model (`LinkageModel`) and the code that drives it
-  over the nesting tree (`LinkageCollector`).
 - `call_main.cpp` constructs `GraphAlignedAlleleLikelihoodCalculator` and `LinkageCollector` itself.
 - `--anchors-out` changes more than the output. It turns on the genotyping of off-reference chains,
   which adds groups and sites to read phasing, so the written phase can change, and under

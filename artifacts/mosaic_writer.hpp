@@ -10,7 +10,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include "linkage_model.hpp"
+#include "linkage_collector.hpp"
 #include "materialized_site.hpp"
 #include "panel_lookup.hpp"
 

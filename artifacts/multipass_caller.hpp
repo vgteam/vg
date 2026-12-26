@@ -30,7 +30,7 @@
 #include "genotype_linker.hpp"
 #include "genotype_rescorer.hpp"
 #include "../src/graph_caller.hpp"
-#include "linkage_model.hpp"
+#include "linkage_collector.hpp"
 #include "mosaic_writer.hpp"
 #include "graph_out.hpp"
 #include "nested_record_check.hpp"

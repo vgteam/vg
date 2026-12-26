@@ -12,7 +12,9 @@
 
 #include "../../src/unittest/catch.hpp"
 #include "../limit_counts.hpp"
-#include "../linkage_model.hpp"
+#include "../linkage_collector.hpp"
+#include "../linkage_entries.hpp"
+#include "../linkage_hmm.hpp"
 
 namespace vg {
 namespace unittest {

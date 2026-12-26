@@ -12,7 +12,6 @@
 #include <tuple>
 #include <gbwt/cached_gbwt.h>
 #include "handle.hpp"
-#include "../artifacts/linkage_model.hpp"
 #include "snarls.hpp"
 #include "traversal_finder.hpp"
 #include "../artifacts/regenotype.hpp"

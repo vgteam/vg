@@ -6,7 +6,7 @@
 #include <utility>
 #include <vector>
 
-#include "linkage_model.hpp"
+#include "linkage_collector.hpp"
 #include "staged_site.hpp"
 
 namespace vg::multipass {

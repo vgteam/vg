@@ -10,7 +10,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include "linkage_model.hpp"
+#include "linkage_collector.hpp"
 #include "read_phasing.hpp"
 #include "regenotype.hpp"
 

@@ -5,7 +5,7 @@
 #include <set>
 #include <unordered_set>
 
-#include "linkage_model.hpp"
+#include "linkage_hmm.hpp"
 #include "../src/gref.hpp"
 
 namespace vg {
