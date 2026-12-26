@@ -812,15 +812,19 @@ vg gamsort -G sim.unsorted.gaf > sim.gaf 2>/dev/null
 vg call x.vg -k x.pack --read-likelihood --gaf-reads sim.gaf -t 1 2>/dev/null > rl_gafmem.vcf
 
 # The files besides the VCF are written once the call ends. One that cannot be opened stops the run
-# before it calls. One that cannot be stored, here because no file may grow past 0 bytes, makes the
-# run fail.
+# before it calls. One that cannot be stored, here because no file may grow past 1024 bytes, makes
+# the run fail. A limit of 0 would leave the OpenMP runtime's file in /tmp empty, which kills a later
+# process of the same ID. Every output here is longer than 1024 bytes: the table of marks because the
+# graph lists 100 stretches without a panel haplotype.
+vg gbwt -Z x.gbz --set-tag "reference_only=$(seq 0 10 990 | awk '{ printf "%sx:%d-%d", sep, $1, $1 + 5; sep = "," }')" \
+    --gbz-format -g ow_marks.gbz 2>/dev/null
 OW_CALL="vg call x.gbz --read-likelihood --gaf-reads sim.gaf --phased -t 1"
 ow_refused() {
     $OW_CALL "$@" > ow.vcf 2> ow.err
     echo "$?/$(grep -c "cannot write $1 to no_such_dir/ow" ow.err)/$(wc -c < ow.vcf | tr -d ' ')"
 }
 ow_full() {
-    ( trap '' XFSZ; ulimit -f 0; $OW_CALL "$@" 2>&1 >/dev/null; echo "rc $?" ) \
+    ( trap '' XFSZ; ulimit -f 1; ${OW_CALL/x.gbz/ow_marks.gbz} "$@" 2>&1 >/dev/null; echo "rc $?" ) \
         | awk '/cannot write ow\.out/ { said = 1 } /^rc / { rc = $2 } END { print (rc != 0) "/" said + 0 }'
 }
 for OPTION in --anchors-out --mosaic-out --graph-out --gaf-out --fasta-out --marks-out; do
@@ -834,7 +838,7 @@ $OW_CALL --graph-out ow.split --graph-out-split > /dev/null 2> ow.err
 is "$?/$(grep -c "cannot write --graph-out to ow.split.translation" ow.err)" "1/1" \
    "a --graph-out-split translation that cannot be written stops the run"
 rmdir ow.split.translation
-rm -f ow.vcf ow.err ow.out ow.split
+rm -f ow.vcf ow.err ow.out ow.split ow_marks.gbz
 
 # --gaf-out copies the input GAF, so an input cut short makes the run fail. The first cut leaves off
 # only the empty block that ends a BGZF file, and the second cuts a block.
