@@ -23,7 +23,7 @@
 
 #include "../src/handle.hpp"
 #include "materialized_site.hpp"
-#include "mosaic_writer.hpp"
+#include "called_paths.hpp"
 #include "reference_path_table.hpp"
 
 namespace vg::multipass {

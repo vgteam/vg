@@ -6,7 +6,7 @@
 #include "../../src/unittest/catch.hpp"
 #include "../../src/integrated_snarl_finder.hpp"
 #include "../allele_splicer.hpp"
-#include "../mosaic_writer.hpp"
+#include "../called_paths.hpp"
 #include "support/decomposition_pair.hpp"
 #include "support/nested_graph.hpp"
 #include "support/staged_nested_sites.hpp"

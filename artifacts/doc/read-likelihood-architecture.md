@@ -209,7 +209,7 @@ grouped by the step they serve; the driver and its walk come first.
 | | `off_panel_ledger.hpp` | `OffPanelLedger`, which records what became of each off-panel candidate and writes the summary |
 | | `sorted_vcf_writer.hpp`, `site_emitter.hpp`, `vcf_record.hpp` | `SortedVCFWriter`, the record buffer and VCF writer that vg's callers hold; `SiteEmitter`, which builds one site's record from the caller's allele and field callbacks, and which a caller subclasses to change its decisions; and the helpers that build a record |
 | | `symbolic_allele.hpp`, `block_records.hpp` | symbolic alleles, which let a nested site's variation be reported once, and `BlockRecordWriter`, which writes the flat records |
-| | `anchor_pins.hpp`, `site_anchors.hpp`, `anchor_writer.hpp`, `anchor_collector.hpp`, `fill_pins.hpp`, `mosaic_writer.hpp` | the anchor file (`AnchorCollector`, `AnchorWriter`), the fill anchors in it (`FillAnchors`), and the mosaic file (`MosaicWriter`) |
+| | `anchor_pins.hpp`, `site_anchors.hpp`, `anchor_writer.hpp`, `anchor_collector.hpp`, `fill_pins.hpp`, `mosaic_writer.hpp`, `called_paths.hpp` | the anchor file (`AnchorCollector`, `AnchorWriter`), the fill anchors in it (`FillAnchors`), the mosaic file (`MosaicWriter`), and the called strands as paths, for the mosaic and the graph output (`CalledPath`, `StrandAlleles`) |
 | Command line | `subcommand/call_main.cpp` | the options, grouped by subsystem, the `--preset` table, and the construction of every object above |
 
 ## Words the headers use

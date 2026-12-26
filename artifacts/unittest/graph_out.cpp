@@ -15,7 +15,7 @@
 
 #include "../../src/unittest/catch.hpp"
 #include "../graph_out.hpp"
-#include "../mosaic_writer.hpp"
+#include "../called_paths.hpp"
 #include "../../src/utility.hpp"
 
 namespace vg {
