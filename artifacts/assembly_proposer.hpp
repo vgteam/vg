@@ -1,161 +1,41 @@
 #ifndef VG_ASSEMBLY_PROPOSER_HPP_INCLUDED
 #define VG_ASSEMBLY_PROPOSER_HPP_INCLUDED
 
-/** \file
+/** \file assembly_proposer.hpp
+ *
  * The proposer that assembles the reads of each strand of a top-level site that read consensus
  * cannot take and whose reads disagree with the call.
  */
 
 #include <array>
 #include <atomic>
-#include <cstddef>
+#include <cstdint>
 #include <functional>
-#include <iostream>
 #include <map>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
+#include "assembly_report.hpp"
 #include "allele_placement.hpp"
 #include "allele_proposal.hpp"
 #include "allele_realign.hpp"
 #include "allele_splicer.hpp"
 #include "assembly_job_dispatcher.hpp"
+#include "assembly_selection.hpp"
 #include "contig_scaffold.hpp"
-#include "external_program.hpp"
 #include "proposal_parts.hpp"
-#include "region_marks.hpp"
+#include "read_assembler.hpp"
+#include "staged_site.hpp"
 
 namespace vg::multipass {
 
 using namespace std;
-
-/**
- * An assembler of a unit's reads, for the assembly proposer.
- *
- * It is given a directory holding a file of reads, and assembles them there. It makes the same
- * contigs from the same reads on any number of threads, so the proposer may give a run any share
- * of the threads, and start a copy of a run on more.
- */
-class ReadAssembler {
-public:
-    virtual ~ReadAssembler() = default;
-
-    /// What an assembly gives: its contigs, each a name and its bases, in the order the assembler
-    /// gives them, or why it failed.
-    struct Contigs {
-        /// Of an assembly of all of a unit's reads, the contigs of each of its two haplotypes.
-        array<vector<pair<string, string>>, 2> haplotypes;
-        /// Of an assembly of one strand's reads, its primary contigs.
-        vector<pair<string, string>> primary;
-        /// Empty where the assembler ran, and otherwise what went wrong.
-        string error;
-        /// Whether the assembler was ended because its stop flag became true.
-        bool stopped = false;
-    };
-
-    /// Return what the assembler needs to run and cannot find, or nothing where it has all.
-    virtual optional<string> missing() const = 0;
-
-    /**
-     * Assemble the reads in the file `reads` in `directory`, working there, on `threads` threads.
-     * Give the contigs of the two haplotypes where `haplotypes`, and the primary contigs
-     * otherwise. It is called from several threads at once, each in a directory of its own.
-     * Where `genome_size` is not 0, it is the size of the genome the reads cover, which tells the
-     * assembler the reads' coverage. Where `stop` points to a flag, the assembler is ended as soon
-     * as the flag becomes true, and the contigs say it was stopped. Only the program the assembler
-     * starts is ended, so a program on PATH that starts the real assembler must replace itself
-     * with it.
-     */
-    virtual Contigs assemble(const string& directory, const string& reads, int threads,
-                             bool haplotypes, size_t genome_size,
-                             const std::atomic<bool>* stop) const = 0;
-
-    /**
-     * Return whether the assembler's run in `directory`, which may still be going, has done a
-     * quarter or more of its work. Such a run is left where it is, since a copy would start too far
-     * behind it. Return false where the assembler cannot tell. It is asked with the proposer's lock
-     * held, so it must answer quickly.
-     */
-    virtual bool well_under_way(const string& directory) const { return false; }
-
-    /// Return the assembler's datasheet, which the proposer plans its runs by.
-    virtual AssemblerDatasheet datasheet() const { return {}; }
-};
-
-/// The assembler hifiasm, found on PATH, run on ONT reads. Its haplotype contigs are those of
-/// `asm.bp.hap1.p_ctg.gfa` and `asm.bp.hap2.p_ctg.gfa`, and its primary contigs those of
-/// `asm.bp.p_ctg.gfa`.
-class HifiasmAssembler : public ReadAssembler {
-public:
-    static constexpr const char* program = "hifiasm";
-
-    optional<string> missing() const override;
-
-    Contigs assemble(const string& directory, const string& reads, int threads,
-                     bool haplotypes, size_t genome_size,
-                     const std::atomic<bool>* stop) const override;
-
-    /// Return whether the run's log, `hifiasm.log`, says that the first of its three rounds of read
-    /// correction has ended. In runs of an hour or more, that is a quarter to half of the way
-    /// through.
-    bool well_under_way(const string& directory) const override;
-
-    /// Return its datasheet, fitted to its runs on the read sets of a whole-genome call.
-    AssemblerDatasheet datasheet() const override;
-};
-
-/// Return the genome size to give the assembler for reads of `bases` bases that cover `copies`
-/// copies of their region, in a sample whose reads cover the two copies of a diploid region
-/// `coverage` times: the bases over the coverage of that many copies. Return 0, so that the
-/// assembler finds the coverage itself, where `coverage` is not a positive number, or where the
-/// reads cover one copy (a haploid region, or one strand's reads). hifiasm drops k-mers seen more
-/// than 5 times the coverage it is given. At one copy's coverage, that drops the k-mers of
-/// multi-copy sequence such as chrY's ampliconic arrays, whose reads then cannot find their
-/// overlaps. Left to itself on such reads, hifiasm takes a higher coverage, which keeps them.
-size_t assembly_genome_size(size_t bases, double coverage, int copies);
-
-/// The read depth of a sample: the median read count of a set of its sites.
-struct ReadDepth {
-    /// The median of the sites' read counts, or 0 where there is no site.
-    double median = 0.0;
-    /// How many sites it is the median of.
-    size_t sites = 0;
-};
-
-/**
- * Return the read depth of the sample at the sites of `staged` that are top-level, are not edit
- * sites of `sites`, and are called at two copies with a read-likelihood score that has reads. It
- * walks the table, so call it between passes, not while sites are being staged.
- *
- * A site's read count is the number of reads in its genotyping matrix, which the VCF writes as
- * DP. Most sites are far shorter than a read, so a site's read count is about the coverage there
- * of both its copies together. The median keeps long sites, whose reads include some that overlap
- * only part of them, from pulling it up. Edit sites are left out, because their depths are not a
- * fair sample of the genome's. An edit site is staged only where `EditCallBar` admits its change,
- * which takes enough reads carrying it, and where `EditCallBar::max_depth_ratio`, if set, caps its
- * call's depth ratio.
- */
-ReadDepth two_copy_read_depth(StagedSiteTable& staged, const EditSnarlDecompositionOverlay& sites);
-
-/// The coverage that the genome sizes of a call's assemblies are computed from.
-struct AssemblyCoverage {
-    /// The coverage. 0 gives no genome size.
-    double coverage = 0.0;
-    /// The read depth measured at the call's sites, where no coverage was given. It is set even
-    /// where too few sites were measured to take the coverage from it; `coverage` is then 0.
-    optional<ReadDepth> measured;
-};
-
-/// Return the coverage that the genome sizes of a call's assemblies are computed from. Return
-/// `given` where it is set, even to 0, without measuring. Otherwise measure the read depth with
-/// `measure`, and take its median as the coverage where it comes from `min_sites` sites or more,
-/// and 0 otherwise.
-AssemblyCoverage assembly_coverage(const optional<double>& given,
-                                   const function<ReadDepth()>& measure, size_t min_sites);
 
 /**
  * Return the nodes a unit's reads are taken on: `window`, which holds the nodes of its strands'
@@ -170,13 +50,6 @@ AssemblyCoverage assembly_coverage(const optional<double>& given,
 unordered_set<nid_t> unit_read_nodes(const HandleGraph& graph,
                                      const vector<pair<handle_t, handle_t>>& site_bounds,
                                      unordered_set<nid_t> window);
-
-/// Return the bases of `path` from its first step on any of `nodes` to its last, inclusive: the
-/// stretch of reference those nodes span, nodes the path visits between them included. Return no
-/// bases where the path visits none of `nodes`. Where the path visits a node more than once, one
-/// of its visits is taken.
-string reference_stretch(const PathPositionHandleGraph& graph, path_handle_t path,
-                         const unordered_set<nid_t>& nodes);
 
 /// The settings of the assembly proposer.
 struct AssemblyOptions {
@@ -235,184 +108,6 @@ struct AssemblyOptions {
     size_t min_depth_sites = 1000;
 };
 
-/// What the assembly proposer did, for its report.
-struct AssemblyCounts {
-    /// Top-level sites given to the proposer, and those its reads select.
-    size_t sites = 0;
-    size_t selected = 0;
-    /// Groups of selected sites whose read windows overlap, each assembled once.
-    size_t units = 0;
-    /// Assemblies run: one per unit with reads, or, where each strand's reads are assembled apart,
-    /// one per strand of a unit with reads.
-    size_t assemblies = 0;
-    /// Haplotype contigs the assemblies gave.
-    size_t contigs = 0;
-    /// Units with an assembly that ran.
-    size_t units_assembled = 0;
-    /// Over the strands' alleles scaffolded and offered for proposal (see `count_joins`): the
-    /// pieces joined whole (`abut`), and those after called bases (`fill`), with all the called
-    /// bases the alleles take.
-    size_t abut_joins = 0;
-    size_t fill_joins = 0;
-    size_t fill_bases = 0;
-    /// Contigs of a unit used in none of its alleles offered for proposal, and their bases in a
-    /// 31-mer in none of them (see `note_left_out`).
-    size_t contigs_left_out = 0;
-    /// Times a site was scaffolded again without the contigs another site of its unit was given
-    /// (`AssemblyOptions::partition`). A site can be scaffolded again in more than one round.
-    size_t partition_rescaffolds = 0;
-    size_t left_out_bases = 0;
-    /// For each unit, a line on its contigs and whether a read spans the unit.
-    vector<string> unit_lines;
-    /// Site strands with an allele scaffolded from their assembly and placed on the called walk,
-    /// and those of them kept, at a site where a strand's allele has a large indel, and dropped.
-    size_t alleles = 0;
-    size_t kept = 0;
-    size_t dropped = 0;
-    /// Site strands with no allele: the assembler failed, no contig gives the allele a base, or
-    /// the allele could not be placed.
-    size_t refused = 0;
-    /// Sites whose reads could not be aligned to their kept alleles, which keep none.
-    size_t realign_failed = 0;
-    /// Assemblies whose assembler failed, and sites or runs whose realignment did, whatever became
-    /// of their sites after.
-    size_t programs_failed = 0;
-    /// Units of two or more selected sites; those made one site across their run, the top-level
-    /// sites those runs hold, and the unselected top-level sites between the selected sites of
-    /// those runs (not those a growth adds beyond them).
-    size_t several = 0;
-    size_t merged = 0;
-    size_t run_sites = 0;
-    size_t between = 0;
-    /// Units of two or more selected sites left to their sites, by why (`SpanRefusal`).
-    array<size_t, 8> apart{};
-    /// Sites or runs whose bounds the scaffolder moved, made one site across the grown run, and
-    /// the top-level sites those runs hold.
-    size_t grown = 0;
-    size_t grown_sites = 0;
-    /// Bound moves that could not be made, by why (`SpanRefusal`): the site or run is scaffolded
-    /// again with its bounds where they were.
-    array<size_t, 8> growth_refused{};
-    /// Sides of a site or run whose candidate bound pairs stop at the bound of another site or run
-    /// the proposer assembles, and what the scaffolder counted: over the sites and runs whose
-    /// scaffold is used, each once, as first scaffolded (a unit's sites only where its run is not
-    /// made one site).
-    size_t candidates_stopped = 0;
-    ScaffoldCounters scaffolder;
-    /// Edit sites between the sites of the runs made one site that have a change called and no
-    /// phase. Each is removed with the run, and its change is in none of the strands' called
-    /// bases across the run, so it is written only where an assembled allele carries it.
-    size_t unphased_edits = 0;
-    /// Read records left out of a unit's reads for having too few bases on its window.
-    LimitCount short_reads;
-    /// Each selected site whose unit was assembled and which is not made again with an assembled
-    /// allele, as an `assembly_dropped` mark, with why: `refused` (no strand's allele placed),
-    /// `dropped` (no strand's allele kept), `realign_failed` (the reads could not be aligned to
-    /// those kept) or `not_made` (the site could not be made with them).
-    vector<RegionMark> unused;
-
-    /// Add `other`'s counts to these, and its unit lines after these'.
-    AssemblyCounts& operator+=(const AssemblyCounts& other);
-};
-
-/// Why the selected sites of a unit are not made one site across their run.
-enum class SpanRefusal {
-    /// They are not on one chain, in order, within the unit's window.
-    chain,
-    /// A top-level site with no phase or call lies between two of them.
-    uncalled,
-    /// Two sites of the run differ in their phase set, ploidy or placement.
-    phase,
-    /// A strand has a walk across some of the sites but not all, or none crosses the run.
-    walk,
-    /// The run keeps no allele.
-    none_kept,
-    /// The run's site could not be made.
-    not_made,
-    /// A strand's called bases across the run are not the guide's bases between the bounds its
-    /// allele was built for.
-    spelled,
-    /// A site of the run is already in a site made with an assembled allele.
-    claimed
-};
-
-/**
- * Return the run of top-level sites from the first of `selected` to the last, in the order of
- * their chain, with every site between them, or nothing, with `refusal` set, where there is
- * none. Sites are indices: each has an end bound in `ends` and is named by its start bound in
- * `starts`, as the chain reads them. From each selected site the walk goes from its end bound
- * to the next site's start bound through nodes that every walk of the chain takes
- * (`walk_to_next_site`, at most `max_bases` bases), and on across that site, until it comes to
- * a selected site. It stops at a start bound in `uncalled`, a site with no call, and where the
- * next start bound is not in `window`, the nodes of the unit's window.
- */
-optional<SiteRun> chain_run(const HandleGraph& graph, const vector<handle_t>& ends,
-                            const unordered_map<handle_t, size_t>& starts,
-                            const unordered_set<handle_t>& uncalled,
-                            const vector<size_t>& selected, const unordered_set<nid_t>& window,
-                            size_t max_bases, SpanRefusal& refusal);
-
-/**
- * Return the run that `chain_run` finds for `selected`, of `top_level`, where it can be one site:
- * none of its members is in `claimed`, each is placed as the first is (`placed_alike`) and each
- * two neighbours share a phase in `phases` (`same_phase`). Otherwise return nothing, with
- * `refusal` set.
- */
-optional<SiteRun> run_of(const HandleGraph& graph, const PhaseTable& phases,
-                         const vector<StagedSite*>& top_level, const vector<handle_t>& ends,
-                         const unordered_map<handle_t, size_t>& starts,
-                         const unordered_set<handle_t>& uncalled, const vector<size_t>& selected,
-                         const unordered_set<nid_t>& window, size_t max_bases,
-                         const unordered_set<size_t>& claimed, SpanRefusal& refusal);
-
-/// A place a bound of a run of top-level sites may move to: the site whose outer bound node it
-/// is, and the position of that node's end (before the run) or start (after it) on each strand's
-/// guide.
-struct BoundCandidate {
-    size_t site = 0;
-    ScaffoldBoundPair pair{};
-};
-
-/**
- * Return the places the start bound (first) and the end bound (second) of the run of top-level
- * sites from `head` to `tail` may move to, nearest first. Sites are indices, with start bounds
- * `starts_of` and end bounds `ends_of` as their chain reads them, and are named by their start
- * bound in `starts` and by their end bound read backwards in `flipped_ends`. From the run's end
- * bound the chain is followed as `chain_run` follows it (`walk_to_next_site`, at most `max_bases`
- * bases) to the next site, whose end bound node is the next place, and on; from its start bound,
- * backwards, each site's start bound node. `position` gives a place's pair from its side (0
- * before the run, 1 after it) and node, or nothing where a strand's guide does not reach the
- * node. A side's list stops there, where the chain cannot be followed, and at a node `stops`
- * holds, which adds one to `stopped`.
- */
-array<vector<BoundCandidate>, 2> bound_candidates(
-        const HandleGraph& graph, const vector<handle_t>& starts_of, const vector<handle_t>& ends_of,
-        const unordered_map<handle_t, size_t>& starts,
-        const unordered_map<handle_t, size_t>& flipped_ends, size_t head, size_t tail,
-        size_t max_bases, const function<bool(const handle_t&)>& stops,
-        const function<optional<ScaffoldBoundPair>(int, const handle_t&)>& position,
-        size_t& stopped);
-
-/// The visits of one read to the steps of a walk, by step index, and the steps at which it has
-/// a large indel.
-struct ReadMarks {
-    vector<size_t> visited;
-    vector<size_t> events;
-};
-
-/**
- * Return the share of the reads over one stretch of `window` bases of a walk whose steps have
- * `step_lengths` bases that have a large indel there: in the stretch where most of `reads` have
- * one, that number over the number of reads that visit a step of the stretch. Return 0 where no
- * read has one.
- */
-double local_share(const vector<size_t>& step_lengths, const vector<ReadMarks>& reads,
-                   size_t window);
-
-/// Return the steps of `aln`'s path, by mapping index, at which it has an insertion or a
-/// deletion of `LARGE_INDEL_MIN_LENGTH` bases or more, an unaligned end among them.
-vector<size_t> large_indel_mappings(const Alignment& aln);
-
 /// Return which strands of a site a read counts on when the site is selected: the strand the
 /// read strand table puts it on (`ReadStrandTable::read_strand_of`, `strand`), where that is in
 /// the site's phase set `phase_set`, and otherwise both. A strand the site has no window for
@@ -424,64 +119,6 @@ array<bool, 2> read_sets_of(const optional<pair<int, size_t>>& strand, size_t ph
 /// (`per_strand`): where the unit, with the phase set `phase_set` and the strands `has`, does
 /// not have both strands with no phase set, in which case its reads cannot be told apart.
 bool assembled_apart(bool per_strand, size_t phase_set, const array<bool, 2>& has);
-
-/// Count the junctions of `allele` that join a piece whole (`abut`) and after called bases
-/// (`fill`), and its called bases, in `counts`.
-void count_joins(const ScaffoldedAllele& allele, AssemblyCounts& counts);
-
-/**
- * Add to `counts.unit_lines` a line for each of `contigs` that none of `alleles`, the alleles of
- * the unit `unit` offered for proposal, uses: its name, its length, and its bases in a 31-mer in
- * none of them, in either orientation (see `bases_not_in`). Count each in `counts`.
- */
-void note_left_out(const string& unit, const vector<ScaffoldContig>& contigs,
-                   const vector<ScaffoldedAllele>& alleles, AssemblyCounts& counts);
-
-/// Return the line that sums up the joins and the contigs left out counted in `counts`.
-string join_summary(const AssemblyCounts& counts);
-
-/// A unit as `pool_units` sees it: its name, the reads it takes, and where its sites' bound
-/// nodes are on the reference path, if they are on one.
-struct PoolUnit {
-    string name;
-    size_t reads = 0;
-    string path;
-    int64_t start = 0;
-    int64_t end = 0;
-};
-
-/// What `pool_units` found for a pair of units with links: the reads with their primary in
-/// `b`'s reads and a secondary record on `a`'s nodes (`a_from_b`), the other way (`b_from_a`),
-/// each as a share of the smaller unit's reads, their distance where they are on one path, and
-/// whether they are linked, or else why not.
-struct PoolLink {
-    size_t a = 0;
-    size_t b = 0;
-    size_t a_from_b = 0;
-    size_t b_from_a = 0;
-    double a_share = 0;
-    double b_share = 0;
-    optional<int64_t> distance;
-    bool linked = false;
-    string why_not;
-};
-
-/// The distance between two units on one reference path: the bases between the nearer bound
-/// nodes of their sites, 0 where their stretches overlap, or nothing on different paths.
-optional<int64_t> pool_distance_of(const PoolUnit& a, const PoolUnit& b);
-
-/// Decide which of `units` to pool from `links`, keyed (a, b) with the reads whose primary is in
-/// b's reads and that have a secondary record on a's nodes. A pair is linked where each way's
-/// reads are at least `fraction` of the smaller unit's reads, and the units are on one path at
-/// most `distance` bases apart. Linked pairs are pooled as connected components: a unit is in
-/// one assembly only, so a unit linked to two others pools all three. Return each pair with
-/// links, in order, in `found`, and the pools of more than one unit, each in order.
-vector<vector<size_t>> pool_units(const vector<PoolUnit>& units,
-                                  const map<pair<size_t, size_t>, size_t>& links,
-                                  double fraction, int64_t distance, vector<PoolLink>& found);
-
-/// Return the audit line of `link` between `units`.
-string pool_link_line(const vector<PoolUnit>& units, const PoolLink& link);
 
 /// The bases a site's alleles take from a contig, and the stretches of the contig as given that
 /// they take.
@@ -512,20 +149,6 @@ bool has_large_change(const Placement& placed);
 /// allele, so the other strand needs its own.
 array<bool, 2> strands_to_propose(const array<optional<Placement>, 2>& placed,
                                   const array<bool, 2>& differs);
-
-/// Visit the steps that strand `strand` takes after `from`, reading on the way `from` faces:
-/// along the reference path `path`, with the strand's allele of each edit site of `edits_on`
-/// on it, and along the strand's walk across each top-level site of `entered` that it enters,
-/// other than `left`. Visit each step's node, read the way the walk reads it, and its bases,
-/// until `visit` returns false or the path ends. Each node's bases carry the strand's changes at
-/// the edit sites on it, however the node is reached and read. A site the strand has no walk
-/// across is followed along
-/// the path; where `off_walk` is given, it is set before the first such step.
-void walk_on(const PathPositionHandleGraph& graph, const AlleleSplicer& splicer,
-             const unordered_map<handle_t, pair<const StagedSite*, bool>>& entered,
-             const unordered_map<nid_t, vector<const StagedSite*>>& edits_on, path_handle_t path,
-             handle_t from, int strand, const StagedSite* left,
-             const function<bool(handle_t, const string&)>& visit, bool* off_walk = nullptr);
 
 /**
  * The proposer that builds a new allele for each strand of a top-level site by assembling the

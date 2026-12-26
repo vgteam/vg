@@ -13,6 +13,7 @@
 
 #include "allele_proposal.hpp"
 #include "assembly_proposer.hpp"
+#include "assembly_report.hpp"
 #include "read_consensus_step.hpp"
 
 namespace vg::multipass {
