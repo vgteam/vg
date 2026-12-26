@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "allele_likelihood.hpp"
+#include "allele_read_likelihoods.hpp"
 #include "linkage_model.hpp"
 #include "../src/snarl_caller.hpp"
 

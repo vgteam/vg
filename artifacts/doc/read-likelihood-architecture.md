@@ -187,7 +187,7 @@ grouped by the step they serve; the driver and its walk come first.
 | | `site_values.hpp` | the plain values copied out of the overlay (`SiteChildren`, `ChildSite`), the spelling of edit sites' alleles, and `add_sequence_allele`, which gives a snarl an allele that is a sequence between its bounds; no caller adds one yet |
 | | `staged_site.hpp` | `StagedSite`, one site's result from the direct pass, and `StagedSiteTable`, which holds every staged site from the direct pass to the render |
 | Site likelihood computation | `site_read_source.hpp`, `in_memory_read_source.hpp`, `windowed_read_source.hpp`, `indexed_gam_read_source.hpp`, `tabix_gaf_read_source.hpp`, `gaf_base_read_source.hpp`, `open_read_source.hpp` | `SiteRead`, a read as a site sees it, and `SiteReadSource`, which delivers the reads of a site from a GAM or GAF file in memory, an indexed GAM file, a bgzipped GAF file through its tabix index, or a GAF-base database |
-| | `allele_likelihood.hpp` | `GraphAlignedAlleleLikelihoodCalculator`, which scores each read against each candidate allele by pairing their node visits, and `AlleleReadLikelihoods`, the resulting matrix of relative likelihoods, which computes $\mathcal{L}(G)$ for each genotype; at a snarl with a sequence allele it scores each read that spans the snarl by aligning it to every allele with the string aligner |
+| | `allele_likelihood.hpp`, `allele_read_likelihoods.hpp` | `GraphAlignedAlleleLikelihoodCalculator`, which scores each read against each candidate allele by pairing their node visits, and `AlleleReadLikelihoods`, the resulting matrix of relative likelihoods, which computes $\mathcal{L}(G)$ for each genotype; at a snarl with a sequence allele it scores each read that spans the snarl by aligning it to every allele with the string aligner |
 | Genotyping | `candidate_finder.hpp` | `CandidateFinder`, which finds a site's reference path and candidate alleles; `FlowCaller` uses it too |
 | | `read_likelihood_caller.hpp` | `ReadLikelihoodSnarlCaller`, which makes one site's direct call from its likelihoods at explicit ploidies, returns it as a `SiteScore`, and computes its quality fields |
 | | `edit_site_placer.hpp` | `EditSitePlacer`, which places the off-panel edit sites among the sites and adds them to the overlay |
@@ -281,11 +281,12 @@ that explains them.
 2. **`site_read_source.hpp`.** Which reads a site gets, and the places they come from. The details
    of the backends (`in_memory_read_source.hpp`, and the subclasses of the class in
    `windowed_read_source.hpp`) and their caches can be skimmed.
-3. **`allele_likelihood.hpp`.** The site likelihood. Read `AlleleReadLikelihoods` first: one site's
+3. **`allele_read_likelihoods.hpp`, then `allele_likelihood.hpp`.** The site likelihood. Read
+   `AlleleReadLikelihoods` first: one site's
    matrix of relative likelihoods, the mismapping probabilities, the mixture weights and the depth
    term, from which it computes $\mathcal{L}(G)$ for a genotype. Then
    `GraphAlignedAlleleLikelihoodCalculator`, which builds the matrix by pairing each read's node
-   visits with each allele's, and `AlleleLikelihoodParams`, its settings. The header includes
+   visits with each allele's, and `AlleleLikelihoodParams`, its settings. The headers include
    `anchor.hpp` and `read_phasing.hpp`, because the calculator also keeps each read's evidence for
    those two modules while the read is at hand; their types can be skipped until items 8 and 10.
 4. **`read_likelihood_caller.hpp`.** `ReadLikelihoodSnarlCaller` turns one site's matrix into a

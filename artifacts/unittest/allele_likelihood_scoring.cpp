@@ -18,6 +18,7 @@
 #include <bdsg/overlays/path_position_overlays.hpp>
 
 #include "../allele_likelihood.hpp"
+#include "../allele_read_likelihoods.hpp"
 #include "../limit_counts.hpp"
 #include "../../src/alignment_scorer.hpp"
 #include "../../src/unittest/catch.hpp"

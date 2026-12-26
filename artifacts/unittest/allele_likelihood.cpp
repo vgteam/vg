@@ -12,7 +12,7 @@
 #include <limits>
 #include <vector>
 
-#include "../allele_likelihood.hpp"
+#include "../allele_read_likelihoods.hpp"
 #include "../../src/unittest/catch.hpp"
 
 namespace vg {

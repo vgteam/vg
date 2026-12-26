@@ -19,6 +19,7 @@
 #include <bdsg/hash_graph.hpp>
 
 #include "../allele_likelihood.hpp"
+#include "../allele_read_likelihoods.hpp"
 #include "../../src/alignment_scorer.hpp"
 #include "../../src/unittest/catch.hpp"
 #include "support/snarl_fixtures.hpp"

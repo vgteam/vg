@@ -11,6 +11,7 @@
 #include <bdsg/hash_graph.hpp>
 
 #include "../allele_likelihood.hpp"
+#include "../allele_read_likelihoods.hpp"
 #include "../../src/alignment_scorer.hpp"
 #include "../child_crossing_finder.hpp"
 #include "../limit_counts.hpp"
