@@ -16,6 +16,7 @@
 #include <sstream>
 
 #include "subcommand.hpp"
+#include "call_options.hpp"
 #include "../config/allocator_config.hpp"
 #include "../path.hpp"
 #include "../graph_caller.hpp"
@@ -53,8 +54,6 @@ using namespace std;
 using namespace vg;
 using namespace vg::subcommand;
 
-const string DEFAULT_SAMPLE_NAME = "SAMPLE";
-
 /// Sites longer than this many bases, and nodes with more than this much support, are scored by
 /// their average support rather than their least.
 const size_t avg_trav_threshold = 50;
@@ -67,665 +66,15 @@ const double depth_scale_fac = 1.5;
 const size_t max_chain_edges = 1000;
 const size_t max_chain_trivial_travs = 5;
 
-/// Join items into one list, separated by ", ".
-static string join_with_commas(const vector<string>& items) {
-    stringstream joined;
-    for (size_t i = 0; i < items.size(); ++i) {
-        joined << (i ? ", " : "") << items[i];
-    }
-    return joined.str();
-}
-
-/// The settings of vg call, one per option, each with its default. The options the command line
-/// gave are recorded too, since a setting the command line did not give may be changed where it
-/// cannot apply, while an explicit one is an error there.
-struct CallOptions {
-    string pack_filename;
-    string vcf_filename;
-    string sample_name = DEFAULT_SAMPLE_NAME;
-    string snarl_filename;
-    // --dist-name: the distance index that the read-likelihood path takes its snarls from, in
-    // place of finding them.
-    string dist_filename;
-    string gbwt_filename;
-    bool   gbz_paths = false;
-    bool   enumerate_support = false;
-    // Phasing comes from the linkage model. Where the model cannot run, an explicit --phased is
-    // an error, and the default is turned off.
-    bool   phased_output = true;
-    string mosaic_out;
-    string anchors_out;
-    // Where the table of marked stretches goes, or empty for nowhere.
-    string marks_out;
-    // Whether to genotype off-reference chains: nested chains that the reference paths do not
-    // pass through. Their variants have no position on the reference, so they only get VCF records
-    // when a gref fragment path (see gref.hpp) gives them a contig of their own. Selecting such a
-    // path as a reference turns this on, as do --anchors-out and --off-ref-nesting.
-    bool off_ref_nesting = false;
-    AnchorParams anchor_params;
-    // The spacing of the fill anchors in bp, from --anchors-fill.
-    int64_t anchors_fill = 1000;
-    // Mosaic settings. Where no haplotype can be followed, fill the gap with the reference.
-    bool mosaic_patch_gaps = true;
-    // Whether a strand can switch haplotypes inside nested snarls. If not, it follows its
-    // enclosing site's haplotype through them.
-    bool mosaic_keep_nested = true;
-    // Where no haplotype explains a stretch, continue the flanking haplotype through it.
-    bool mosaic_connect_unexplained = true;
-    // The output graph (as GFA) and GAF, and whether the graph's nodes are split at changes.
-    string graph_out;
-    string gaf_out;
-    // The called strands as FASTA.
-    string fasta_out;
-    bool graph_out_split = false;
-    bool graph_out_uncompressed = false;
-    bool check_output = false;
-    // The step that adds alleles built from the reads to snarls.
-    vg::multipass::ReadConsensusOptions read_consensus;
-    // The proposer that assembles the reads of each strand of a large site.
-    vg::multipass::AssemblyOptions assembly;
-    string translation_file_name;
-    bool   gbz_translation = false;
-    string ref_fasta_filename;
-    string ins_fasta_filename;
-    vector<string> ref_paths;
-    vector<string> ref_path_prefixes;
-    string ref_sample;
-    vector<size_t> ref_path_offsets;
-    vector<size_t> ref_path_lengths;
-    string min_support_string;
-    string baseline_error_string;
-    string bias_string;
-    // require at least some support for all breakpoint edges
-    // inceases sv precision, but at some recall cost.
-    // think this is worth leaving on by default and not adding an option (famouse last words)
-    bool expect_bp_edges = true;
-    bool ratio_caller = false;
-    bool legacy = false;
-    int ploidy = 2;
-    // copied over from vg sim
-    std::vector<std::pair<std::regex, size_t>> ploidy_rules;
-    string ploidy_bed_filename;
-    optional<string> ploidy_preset;
-
-    bool traversals_only = false;
-    bool gaf_output = false;
-    size_t trav_padding = 0;
-    bool genotype_snarls = false;
-    bool top_down = false;
-    bool bottom_up = false;
-    // Both on by default; check_call_options and resolve_call_settings turn them off where
-    // they cannot apply.
-    bool nested_calling = true;
-    bool group_candidates = true;
-    bool call_chains = false;
-    bool all_snarls = false;
-    size_t min_allele_len = 0;
-    size_t max_allele_len = numeric_limits<size_t>::max();
-    bool show_progress = false;
-
-    // Nested calling option (for use with --top-down)
-    bool star_allele = false;
-
-    // -L: after genotyping, merge called ALT alleles whose similarity is at least this.
-    double cluster_threshold = 1.0;
-    // --cluster-min-len: the shortest site at which -L merges alleles. The similarity counts
-    // sequence that all alleles share, so at a short site almost any two alleles look alike. The
-    // default is the usual size of a structural variant.
-    int64_t cluster_min_allele_len = 50;
-    bool cluster_min_len_set = false;
-
-    // Options for the read-likelihood genotyper (--read-likelihood).
-    bool read_likelihood = false;
-    ReadInputOptions reads;
-    bool no_mismap_term = false;
-    bool no_share_quality = false;
-    double depth_quality = 0.0;
-    // Gap penalties for scoring reads against alleles.
-    int gap_open = default_gap_open;
-    int gap_extend = default_gap_extension;
-    // Phase heterozygous sites with the reads, as well as with the haplotypes.
-    bool read_phasing = false;
-    bool regenotype = false;
-    RegenotypeParams regenotype_params;
-    // The number of linkage passes under --regenotype. The first pass chooses the genotypes. Each
-    // later pass applies a correction from the read phasing and chooses them again.
-    size_t regenotype_passes = 2;
-    // Off-panel detection.
-    bool off_panel = true;
-    EditCallBar off_panel_bar;
-    ReadPhasingParams read_phasing_params;
-    // The preset, which sets the options the command line does not give.
-    string preset;
-    double insertion_gap_nats = 0.0;
-    bool optimal_pairing = false;
-    double min_confidence = 0.0;
-    double linkage_weight = 2.0;
-    double linkage_scale = 10000.0;
-    double linkage_freq_prior = 5.0;
-    double linkage_mutation = LinkageModel::Params().mutation;
-    int linkage_haplotypes = (int)LinkageModel::Params().haplotypes;
-    double hp_prior = 0.0;
-    int hp_prior_run = 11;
-    double sv_prior = 0.0;
-    bool flat_mixture = false;
-    double depth_weight = 0.1;
-    bool depth_count_raw = false;
-    double max_mismap_prob = 0.95;
-    double min_mismap_prob = 0.02;
-    // 0 keeps reads from aligners that give every read MAPQ 0.
-    int read_min_mapq = 0;
-    // If not given, set after parsing, since the default depends on the traversal finder.
-    size_t max_snarl_edges_opt = 0;
-
-    /// The option number of each option given on the command line.
-    unordered_set<int> options_seen;
-    /// The long name of each option, by its option number.
-    unordered_map<int, string> option_name;
-    /// The subsystem each option configures, by its option number.
-    unordered_map<int, string> option_subsystem;
-    /// The option number of each option, by its long name.
-    unordered_map<string, int> option_number;
-
-    // Return whether the command line gave the option `name`, or its "no-" form, which sets the
-    // same thing. A setting the command line did not give has its default, or the preset's value.
-    bool is_explicit(const string& name) const {
-        auto given = [&](const string& option) {
-            auto number = option_number.find(option);
-            return number != option_number.end() && options_seen.contains(number->second);
-        };
-        return given(name) || given("no-" + name);
-    }
-};
-
-/// The long options that configure one subsystem of vg call, and the option that turns the
-/// subsystem on. Options of a subsystem that is off would have no effect, so we refuse them.
-struct OptionGroup {
-    /// The option that turns the subsystem on, or null for options that always apply.
-    const char* switch_option;
-    /// The name of the subsystem that contains this one, or null. A subsystem can only be on when
-    /// the one containing it is.
-    const char* within;
-    /// Whether the subsystem is on, given the options once they are parsed.
-    function<bool(const CallOptions&)> on;
-    vector<struct option> options;
-};
-
-/**
- * Refuse the options given for a subsystem that is off.
- *
- * An option is refused with the outermost subsystem that contains it and is off, since that is
- * the one to turn on first. Only the first such subsystem is reported, since logger.error() exits.
- *
- * @param groups The option group of each subsystem, by the subsystem's name.
- * @param opts The parsed options, which say which subsystems are on.
- * @param options The option numbers of the options given.
- * @param option_name The long name of each option, by its option number.
- * @param option_subsystem The subsystem each option configures, by its option number.
- */
-static void refuse_inactive_subsystem_options(const Logger& logger,
-                                              const map<string, OptionGroup>& groups,
-                                              const CallOptions& opts,
-                                              const unordered_set<int>& options,
-                                              const unordered_map<int, string>& option_name,
-                                              const unordered_map<int, string>& option_subsystem) {
-    // The options to refuse, by the subsystem they are refused with.
-    map<string, vector<string>> refused;
-    for (int number : options) {
-        const char* outermost_off = nullptr;
-        for (const char* subsystem = option_subsystem.at(number).c_str(); subsystem != nullptr;
-             subsystem = groups.at(subsystem).within) {
-            if (!groups.at(subsystem).on(opts)) {
-                outermost_off = subsystem;
-            }
-        }
-        if (outermost_off != nullptr) {
-            refused[outermost_off].push_back("--" + option_name.at(number));
-        }
-    }
-    for (auto& [subsystem, names] : refused) {
-        std::ranges::sort(names);
-        logger.error() << join_with_commas(names)
-                       << (names.size() == 1 ? " only applies to " : " only apply to ") << subsystem
-                       << ", which " << groups.at(subsystem).switch_option << " turns on" << endl;
-    }
-}
-
-
-/// One option that a --preset sets.
-struct PresetSetting {
-    /// The long name of the option, without "--".
-    const char* option;
-    /// The option's argument, or null for a switch.
-    const char* value;
-};
-
-/// The settings of each --preset, by preset name.
-///
-/// help_call lists these and main_call applies them, so the help lists exactly the settings
-/// applied. The values for `ont` were fitted to Oxford Nanopore reads, those for `hifi` to
-/// PacBio HiFi reads (HG002, Revio), and those for `illumina` to Illumina short reads.
-static const vector<pair<string, vector<PresetSetting>>> PRESETS = {
-    {"ont", {{"read-phasing", nullptr}, {"regenotype", nullptr}, {"gap-open", "1"},
-             {"gap-extend", "1"}, {"mismap-min", "0.05"}, {"read-min-mapq", "5"},
-             {"insertion-nats", "0.9"}, {"hp-prior", "20"},
-             {"off-panel-indels", "7,0.25,5"}}},
-    {"hifi", {{"read-phasing", nullptr}, {"regenotype", nullptr}, {"gap-open", "1"},
-              {"gap-extend", "1"}, {"mismap-min", "0.05"}, {"read-min-mapq", "5"},
-              {"insertion-nats", "-1.8"}, {"hp-prior", "0"}, {"linkage-weight", "1"},
-              {"off-panel-indels", "7,0.25,5"}}},
-    {"illumina", {{"read-phasing", nullptr}, {"regenotype", nullptr}, {"linkage-prior", "2"},
-                  {"sv-prior", "4"}}},
-};
-
-/// Return the settings of each preset for the --preset help, wrapped at the description column of
-/// the help.
-static string preset_help_lines() {
-    const string indent(28, ' ');
-    const size_t width = 80;
-    stringstream out;
-    for (const auto& [name, settings] : PRESETS) {
-        string line = indent + name + ":";
-        for (const PresetSetting& setting : settings) {
-            string item = string("--") + setting.option;
-            if (setting.value != nullptr) {
-                item += string(" ") + setting.value;
-            }
-            if (line.size() + 1 + item.size() > width) {
-                out << line << endl;
-                line = indent + item;
-            } else {
-                line += " " + item;
-            }
-        }
-        out << line << endl;
-    }
-    return out.str();
-}
-
 void help_call(char** argv) {
     cerr << "usage: " << argv[0] << " call [options] <graph> > output.vcf" << endl
          << "Call variants or genotype known variants" << endl
          << endl
          << "The path follows the inputs: reads (--gam, --gaf-reads or --gaf-base) take the" << endl
          << "read-likelihood path, and a pack (-k) alone the pack-based path." << endl
-         << endl
-         << "read-likelihood calling options (the path reads, or --read-likelihood, choose):" << endl
-         << "      --read-likelihood     genotype from the likelihood of the reads under" << endl
-         << "                            each genotype, instead of from pack support; the" << endl
-         << "                            default when reads are given" << endl
-         << "      --preset NAME         set options to values suited to a read type;" << endl
-         << "                            options given explicitly keep their values:" << endl
-         << preset_help_lines()
-         << "      --enumerate-support   take candidate alleles from read support, which" << endl
-         << "                            needs -k, rather than from the GBZ haplotypes" << endl
-         << "      --dist-name FILE      take the snarls from this distance index and find" << endl
-         << "                            none, which takes less memory. Make it from the" << endl
-         << "                            same graph with vg index -j, with the ends of the" << endl
-         << "                            reference paths weighted (-P naming their sample," << endl
-         << "                            or -w their nodes); the index made for mapping" << endl
-         << "                            has no such weights. Not with -r, -k, -v or" << endl
-         << "                            --legacy" << endl
-         << "  read input (give one of --gam, --gaf-reads or --gaf-base; for many reads," << endl
-         << "  such as a whole genome, --gaf-reads with --gaf-index is recommended):" << endl
-         << "      --gam FILE            read alignments in GAM format" << endl
-         << "      --gaf-reads FILE      read alignments in GAF format, all loaded into" << endl
-         << "                            memory unless --gaf-index is given" << endl
-         << "      --gam-index FILE      index of --gam (from vg gamsort -i), to fetch" << endl
-         << "                            reads as sites need them instead of loading them" << endl
-         << "                            all" << endl
-         << "      --gaf-index FILE      tabix index of --gaf-reads, to fetch reads from the" << endl
-         << "                            GAF file itself as sites need them, with no" << endl
-         << "                            GAF-Base database. --gaf-reads must be sorted" << endl
-         << "                            (vg gamsort -G), compressed with bgzip and" << endl
-         << "                            indexed with tabix -p gaf" << endl
-         << "      --gaf-base FILE       GAF-Base database of read alignments (gaf-base" << endl
-         << "                            construct, from a sorted GAF), queried as sites" << endl
-         << "                            need them through gaf-base batch, which must be" << endl
-         << "                            on the PATH" << endl
-         << "      --gaf-base-binary P   gaf-base executable to run [gaf-base]" << endl
-         << "      --read-min-mapq N     ignore reads with MAPQ below N [0]" << endl
-         << "  nested snarls:" << endl
-         << "      --nested              genotype nested snarls through their parents, and" << endl
-         << "                            write their variation in the flat records of the" << endl
-         << "                            top-level snarls; needs --phased and the linkage" << endl
-         << "                            model: -z or -g, reads, and 2 or more haplotypes" << endl
-         << "                            [on]" << endl
-         << "      --no-nested           report variation inside nested snarls as part of" << endl
-         << "                            the enclosing snarl's alleles" << endl
-         << "  read consensus:" << endl
-         << "      --read-consensus      add to a snarl, or to a run of neighbouring" << endl
-         << "                            snarls of a chain, the consensus of the reads of" << endl
-         << "                            a called haplotype that span it, where they gain" << endl
-         << "                            by it over what is called on it, and genotype" << endl
-         << "                            the snarls again; needs --phased" << endl
-         << "      --consensus-method=NAME" << endl
-         << "                            build a consensus as NAME does: vote, the vote of" << endl
-         << "                            the reads aligned to what is called, or plegma," << endl
-         << "                            plegma's partial order alignment of the reads," << endl
-         << "                            in a vg built with plegma" << endl
-         << "                            [plegma if built with plegma, else vote]" << endl
-         << "      --consensus-hp-model=FILE" << endl
-         << "                            shasta2 CSV homopolymer model for plegma consensus" << endl
-         << "                            (needs --consensus-method plegma)" << endl
-         << "  allele assembly:" << endl
-         << "      --assemble-alleles    at a top-level snarl read consensus cannot take," << endl
-         << "                            where a called haplotype's reads show a large" << endl
-         << "                            indel, assemble the reads around it with hifiasm" << endl
-         << "                            (found on PATH), build each haplotype's allele" << endl
-         << "                            from the contigs laid along it, and offer it;" << endl
-         << "                            needs --phased and --preset ont" << endl
-         << "      --base-coverage X     the sample's read coverage of a diploid region," << endl
-         << "                            both copies together (44 for 22x per haplotype," << endl
-         << "                            or about a human sample's read bases over" << endl
-         << "                            3.1 Gbp): hifiasm is given a genome size of each" << endl
-         << "                            assembly's read bases over X; an assembly of one" << endl
-         << "                            copy's reads (a haploid region, or one haplotype's" << endl
-         << "                            reads under --assemble-per-strand) gets none, as" << endl
-         << "                            hifiasm would then drop the k-mers of its repeats;" << endl
-         << "                            0 gives no genome size; give X where a call is" << endl
-         << "                            short or all in one repeat; X > 0 also lowers the" << endl
-         << "                            K of both off-panel bars to the larger of 3 (the" << endl
-         << "                            candidate floor) and F x X rounded up, where that" << endl
-         << "                            is below K [the median coverage of evenly spaced" << endl
-         << "                            diploid reference positions with reads; where" << endl
-         << "                            fewer than " << multipass::COVERAGE_MIN_SAMPLES
-         << ", or under half, of them have" << endl
-         << "                            reads, K is unchanged, and assembly takes the" << endl
-         << "                            median read depth (DP) of the top-level snarls" << endl
-         << "                            called at two copies, if at least "
-         << multipass::AssemblyOptions().min_depth_sites << " are]" << endl
-         << "  read scoring:" << endl
-         << "      --mismap-max P        cap on the mismapping probability derived from a" << endl
-         << "                            read's MAPQ [0.95]" << endl
-         << "      --mismap-min P        floor on any read's mismapping probability [0.02]" << endl
-         << "  linkage between sites:" << endl
-         << "      --linkage-weight W    weight of the linkage model, which favours runs of" << endl
-         << "                            genotypes that the -z/-g haplotypes carry; 0" << endl
-         << "                            disables it [2]" << endl
-         << "      --linkage-haps N      panel haplotypes the linkage model keeps at each" << endl
-         << "                            site by rank, plus a carrier of each plausible" << endl
-         << "                            allele and any pinned or window-edge haplotypes;" << endl
-         << "                            0 keeps all [" << LinkageModel::Params().haplotypes
-         << "]" << endl
-         << "      --no-phased           write unphased genotypes, without FORMAT/PS" << endl
-         << "      --phased              write phased genotypes, failing if the linkage" << endl
-         << "                            model cannot run [on when the linkage model runs]" << endl
-         << "  off-panel variants:" << endl
-         << "      --off-panel           also call SNVs and indels of 1-49 bp that no graph" << endl
-         << "                            walk spells, found as edits recurring in the reads" << endl
-         << "                            [on]" << endl
-         << "      --no-off-panel        do not call off-panel variants" << endl
-         << "  read-based phasing (reliable heterozygous sites are joined into a phase" << endl
-         << "  chain by the reads they share; other sites are phased from the chain):" << endl
-         << "      --read-phasing        phase heterozygous sites with the reads that span" << endl
-         << "                            them, not only with the haplotypes" << endl
-         << "      --no-read-phasing     phase with the haplotypes only (default)" << endl
-         << "  re-genotyping (a read's strand log-odds, in nats, say which haplotype its" << endl
-         << "  other heterozygous sites place it on):" << endl
-         << "      --regenotype          re-genotype sites after phasing, weighting each" << endl
-         << "                            read toward the haplotype its other sites put it" << endl
-         << "                            on (needs --read-phasing)" << endl
-         << "      --no-regenotype       do not re-genotype sites (default)" << endl
-         << "      --no-regeno-haploid   at a nested site that only one haplotype carries," << endl
-         << "                            do not down-weight reads whose strand log-odds" << endl
-         << "                            place them on the other haplotype" << endl
-         << "  anchors:" << endl
-         << "      --anchors-out FILE    write assembly anchors to FILE: the reads at each" << endl
-         << "                            genotyped snarl's boundaries, grouped by the" << endl
-         << "                            called allele they fit, and at points spaced" << endl
-         << "                            along unbranched node runs" << endl
-         << "      --anchors-het-only    write anchors only at heterozygous sites" << endl
-         << "      --anchors-min-gqn F   minimum site GQN for a site's anchors [0]" << endl
-         << "      --anchors-min-q F     minimum confidence (phred) of a read's placement" << endl
-         << "                            [0]" << endl
-         << "      --anchors-fill N      also pin points every N bp inside unbranched node" << endl
-         << "                            runs longer than N bp; 0 turns this off [1000]" << endl
-         << "      --anchors-hom-split   with --read-phasing, split the reads at a" << endl
-         << "                            homozygous site into two haplotypes by their" << endl
-         << "                            strand log-odds" << endl
-         << "      --no-anchors-phase-hets" << endl
-         << "                            place reads at a heterozygous site by allele" << endl
-         << "                            match alone, not also by strand log-odds" << endl
-         << "  mosaic:" << endl
-         << "      --mosaic-out FILE     write the genome as a mosaic of the -z/-g" << endl
-         << "                            haplotypes to FILE (implies --phased)" << endl
-         << "  output graph, GAF and FASTA:" << endl
-         << "      --graph-out FILE      write the input graph with the called strands as" << endl
-         << "                            paths of sample <sample>.vgcall to FILE, as GFA" << endl
-         << "                            compressed with BGZF (gzip -dc FILE > g.gfa first" << endl
-         << "                            if a tool needs plain GFA)" << endl
-         << "      --gaf-out FILE        write the --gaf-reads records to FILE (BGZF), with" << endl
-         << "                            each read's strand, and the reads of a rebuilt" << endl
-         << "                            allele aligned to it" << endl
-         << "      --fasta-out FILE      write the called strands to FILE as FASTA: the" << endl
-         << "                            bases of each --graph-out path of <sample>.vgcall," << endl
-         << "                            under the path's name (BGZF if FILE ends in .gz)" << endl
-         << "      --graph-out-split     split input nodes where a called change begins or" << endl
-         << "                            ends, writing FILE.translation" << endl
-         << "      --graph-out-uncompressed" << endl
-         << "                            write the --graph-out GFA as plain text" << endl
-         << "  marks:" << endl
-         << "      --marks-out FILE      write a TSV of marked reference stretches to FILE:" << endl
-         << "                            path, start (0-based), end, kind and detail;" << endl
-         << "                            kinds: nopanel (the graph's reference_only tag" << endl
-         << "                            lists it), fill (one row per haplotype whose" << endl
-         << "                            assembled allele keeps called bases where no" << endl
-         << "                            contig is placed), assembly-dropped (a site whose" << endl
-         << "                            assembly is not used, with why)" << endl
-         << "  quality reporting (does not change genotypes):" << endl
-         << "      --min-confidence X    set FILTER to lowconf on records with GQN below X;" << endl
-         << "                            0 disables it [0]" << endl
-         << "advanced options (the presets set some of these, and the defaults are fitted):" << endl
-         << "  read input:" << endl
-         << "      --read-window N       node-ID window for indexed read fetches" << endl
-         << "                            [16384 for --gaf-base and --gaf-index, 256 for" << endl
-         << "                            --gam-index]" << endl
-         << "      --gaf-base-args ARGS  extra arguments for each gaf-base batch process," << endl
-         << "                            separated by spaces, given as one quoted argument" << endl
-         << "      --gaf-base-locking    let SQLite lock the --gaf-base database file while" << endl
-         << "                            reading it, instead of opening it as immutable" << endl
-         << "  nested snarls:" << endl
-         << "      --group-candidates    choose a snarl's genotype over groups of its" << endl
-         << "                            alleles that differ only inside nested snarls," << endl
-         << "                            then the alleles within the chosen groups [on]" << endl
-         << "      --no-group-candidates" << endl
-         << "                            choose a snarl's genotype over its alleles alone" << endl
-         << "      --off-ref-nesting     genotype nested chains that the reference paths do" << endl
-         << "                            not pass through [on with --anchors-out or a gref" << endl
-         << "                            fragment as a reference path]" << endl
-         << "      --no-off-ref-nesting  do not genotype chains off the reference just to" << endl
-         << "                            write their anchors" << endl
-         << "  read consensus:" << endl
-         << "      --consensus-min-gain=N" << endl
-         << "                            add a consensus by which the reads of a" << endl
-         << "                            haplotype gain N nats or more over what is" << endl
-         << "                            called, each read counting at most the say" << endl
-         << "                            that --mismap-min leaves one read; test a snarl" << endl
-         << "                            where its spanning reads lose N nats in all under" << endl
-         << "                            the call, counted the same way" << endl
-         << "                            [9; 5 with plegma, 4 on hifi]" << endl
-         << "      --consensus-run-min-gain=N" << endl
-         << "                            minimum nats to seed a primary multi-snarl run," << endl
-         << "                            floored at --consensus-min-gain [9]" << endl
-         << "      --consensus-hp-min-run=N" << endl
-         << "                            keep the called length of homopolymer runs of at" << endl
-         << "                            least N bases; 0 disables the rule [9; 0 on hifi]" << endl
-         << "      --consensus-max-reads=N" << endl
-         << "                            at most N reads used per strand consensus" << endl
-         << "                            [12; 64 with plegma]" << endl
-         << "      --consensus-flank=N   minimum flanking bases passed to plegma [24]" << endl
-         << "      --consensus-no-backbone" << endl
-         << "                            do not include the called backbone in plegma" << endl
-         << "                            (default on --preset hifi)" << endl
-         << "  allele assembly:" << endl
-         << "      --assemble-keep DIR   debug: keep each assembly unit's hifiasm directory" << endl
-         << "                            in DIR/UNIT, with its site strands' bases, their" << endl
-         << "                            alleles and its reads' strands, instead of" << endl
-         << "                            removing it" << endl
-         << "      --assemble-chain-predecessors" << endl
-         << "                            N: pass --max-chain-predecessors N to the giraffe" << endl
-         << "                            runs that align reads to assembled alleles;" << endl
-         << "                            0 for no cap ["
-         << multipass::AssemblyOptions().chain_predecessors << "]" << endl
-         << "      --assemble-pool-link-fraction=F" << endl
-         << "                            assemble two units together where each has reads" << endl
-         << "                            with secondary alignments on the other, at least F" << endl
-         << "                            times as many as the smaller unit has reads [0.05]" << endl
-         << "      --assemble-pool-distance=N" << endl
-         << "                            assemble units together only within N bp of each" << endl
-         << "                            other on one reference path [5000000]" << endl
-         << "  read scoring:" << endl
-         << "      --gap-open N          gap-open penalty for scoring reads [6]" << endl
-         << "      --gap-extend N        gap-extension penalty for scoring reads [1]" << endl
-         << "      --insertion-nats X    add X nats to a read's log-likelihood for each gap" << endl
-         << "                            where the read has bases the allele lacks [0]" << endl
-         << "      --optimal-pairing     pair a read's node visits with an allele's" << endl
-         << "                            optimally, rather than greedily" << endl
-         << "      --depth-term W        weight of the term ln P(read count | genotype) in" << endl
-         << "                            the likelihood; 0 disables it [0.1]" << endl
-         << "  linkage between sites:" << endl
-         << "      --linkage-scale N     distance scale of linkage decay, in bp [10000]" << endl
-         << "      --linkage-prior F     exponent on the haplotypes' allele-frequency prior" << endl
-         << "                            [5]" << endl
-         << "      --linkage-mutation P  chance that a strand carries another allele than the" << endl
-         << "                            haplotype it copies, so that an allele no haplotype" << endl
-         << "                            carries is a mutation on one ["
-         << LinkageModel::Params().mutation << "]" << endl
-         << "      --hp-prior F          exponent used instead of --linkage-prior where an" << endl
-         << "                            allele differs from the reference only in the" << endl
-         << "                            length of a homopolymer run; 0 disables it [0]" << endl
-         << "      --hp-prior-run N      shortest homopolymer run for --hp-prior [11]" << endl
-         << "      --sv-prior F          exponent used instead of --linkage-prior, and of" << endl
-         << "                            --hp-prior, where the longest and shortest" << endl
-         << "                            candidate alleles differ in length by "
-         << LinkageModel::SV_PRIOR_MIN_SPREAD << " bp or" << endl
-         << "                            more; 0 disables it [0]" << endl
-         << "  off-panel variants:" << endl
-         << "      --off-panel-bar B     call a candidate whose ALT is on >= K fragments" << endl
-         << "                            and a fraction >= F of them, at GQ >= G and a" << endl
-         << "                            depth ratio (DR) <= D (D 0: no limit), with B" << endl
-         << "                            given as K,F,G[,D]; a base coverage can lower K" << endl
-         << "                            [7,0.25,0,3]" << endl
-         << "      --off-panel-indels B  call an indel candidate whose ALT is on >= K" << endl
-         << "                            fragments and a fraction >= F of them, unless its" << endl
-         << "                            tract starts with a run of >= H of one base (H 0:" << endl
-         << "                            no limit; 1: no indels), with B given as K,F,H;" << endl
-         << "                            a base coverage can lower K [7,0.25,0]" << endl
-         << "  read-based phasing:" << endl
-         << "      --phase-min-q N       minimum mean read confidence (phred) for a site to" << endl
-         << "                            join the phase chain" << endl
-         << "                            [9.5, or 8.5 under --optimal-pairing]" << endl
-         << "      --phase-break N       break the phase chain where the reads linking two" << endl
-         << "                            neighbouring sites give under N log10 units of" << endl
-         << "                            evidence [20]" << endl
-         << "      --phase-relink N      sites of the chain used on each side of a break to" << endl
-         << "                            decide how to rejoin it [10]" << endl
-         << "      --phase-hang N        sites of the chain used to phase a site outside" << endl
-         << "                            it: the nearest N/2+1 on each side [4]" << endl
-         << "      --phase-prior N       weight, in log10 units, of the haplotypes' phase" << endl
-         << "                            when phasing a site that is not in the chain, where" << endl
-         << "                            too few sites measure how often it is wrong [3]" << endl
-         << "      --phase-coherence F   minimum fraction of a site's reads that agree with" << endl
-         << "                            their phase at other sites, for the site to stay" << endl
-         << "                            in the phase chain; 0 disables the check [0.70]" << endl
-         << "      --phase-coh-rounds N  maximum rounds of removing incoherent sites from" << endl
-         << "                            the phase chain [2]" << endl
-         << "  re-genotyping:" << endl
-         << "      --regeno-temper N     scale on each read's strand log-odds; 0 leaves the" << endl
-         << "                            genotypes unchanged [fitted to the data]" << endl
-         << "      --regeno-passes N     rounds to run, each with one linkage pass," << endl
-         << "                            counting the first, which comes before any" << endl
-         << "                            re-genotyping; stops early if genotypes stop" << endl
-         << "                            changing. 1 only reports what re-genotyping" << endl
-         << "                            would change [2]" << endl
-         << "      --regeno-ceiling N    scale on how far a read's haplotype probability" << endl
-         << "                            may move from 1/2; 1 means no limit [1]" << endl
-         << "  anchors:" << endl
-         << "      --anchors-leaf-only   write anchors only at leaf snarls" << endl
-         << "      --anchors-reads N     minimum reads per anchor [2]" << endl
-         << "      --anchors-keep-off-call" << endl
-         << "                            keep reads whose best-fitting allele was not" << endl
-         << "                            called" << endl
-         << "      --anchors-end-new N   write a snarl's end anchor only if it has at least" << endl
-         << "                            N reads that its start anchor lacks [0]" << endl
-         << "      --split-min-q N       minimum |strand log-odds|, tempered, for a read" << endl
-         << "                            to count as confidently placed when splitting [0.5]" << endl
-         << "      --split-min-side N    confidently placed reads needed on each haplotype" << endl
-         << "                            to split a homozygous site [10]" << endl
-         << "  mosaic:" << endl
-         << "      --mosaic-break-unexplained" << endl
-         << "                            end a mosaic segment where no haplotype explains" << endl
-         << "                            a stretch, instead of continuing the flanking one" << endl
-         << "      --no-mosaic-patch-gaps" << endl
-         << "                            leave a gap where no haplotype can be followed," << endl
-         << "                            instead of filling it with the reference" << endl
-         << "  quality reporting (does not change genotypes):" << endl
-         << "      --no-share-quality    do not scale GQ by the fraction of reads the" << endl
-         << "                            called genotype explains (GQI is never scaled)" << endl
-         << "debug and test options (for measurement and testing; not needed for calling):" << endl
-         << "  read input:" << endl
-         << "      --gaf-base-progress-dir=DIR" << endl
-         << "                            keep each gaf-base process's stderr, with its" << endl
-         << "                            progress lines, in DIR, which must exist" << endl
-         << "      --gaf-base-query-log=FILE" << endl
-         << "                            write a TSV of the queries sent to gaf-base, with" << endl
-         << "                            the size and time of each answer, to FILE" << endl
-         << "  nested snarls: --atomize-blocks is an alias of --nested, and" << endl
-         << "  the option --no-atomize-blocks an alias of --no-nested" << endl
-         << "  allele assembly:" << endl
-         << "      --assemble-per-strand" << endl
-         << "                            assemble each called haplotype's reads apart, the" << endl
-         << "                            reads the read strand table puts on it, instead" << endl
-         << "                            of all of a unit's reads together; reads with no" << endl
-         << "                            strand, which include all reads below the mapping" << endl
-         << "                            quality floor, go to both; a unit whose sites are" << endl
-         << "                            not all in one phase set is assembled together" << endl
-         << "      --assemble-no-realign" << endl
-         << "                            do not align reads to assembled alleles (no" << endl
-         << "                            giraffe runs): each strand of an assembled site" << endl
-         << "                            is called as its assembled allele, or as before" << endl
-         << "                            where it keeps none, and AD, GQ, GQI, GQN, GP" << endl
-         << "                            and GL are left missing there; not with" << endl
-         << "                            --gaf-out" << endl
-         << "      --assemble-walk-reads" << endl
-         << "                            give an assembly unit only the reads on the called" << endl
-         << "                            walks of its strands, and on the reference path" << endl
-         << "                            between and beside its sites, not the reads on" << endl
-         << "                            every node of its sites" << endl
-         << "      --assemble-no-partition" << endl
-         << "                            let a contig be placed at a site without landing in" << endl
-         << "                            the site's flanks, and at more than one site of its" << endl
-         << "                            unit" << endl
-         << "      --assemble-pool=U1,U2.." << endl
-         << "                            assemble the reads of these units together, each" << endl
-         << "                            unit named as its directory under --assemble-keep" << endl
-         << "                            is (may repeat)" << endl
-         << "      --assemble-no-auto-pool" << endl
-         << "                            do not assemble units together where the reads'" << endl
-         << "                            secondary alignments link them" << endl
-         << "  read scoring:" << endl
-         << "      --no-mismap-term      do not model the chance that a read is mismapped" << endl
-         << "      --flat-mixture        weight a genotype's haplotypes equally, instead of" << endl
-         << "                            by the reads each is expected to produce" << endl
-         << "      --depth-count-raw     count each read as one in the read-count term," << endl
-         << "                            instead of as its chance of being correctly mapped" << endl
-         << "  read-based phasing:" << endl
-         << "      --phase-cap N         maximum evidence, in log10 units, from the reads" << endl
-         << "                            linking two sites, or phasing a site outside the" << endl
-         << "                            chain against one read-linked stretch of it; 0 for" << endl
-         << "                            no maximum [0]" << endl
-         << "  mosaic:" << endl
-         << "      --no-mosaic-nested    ignore nested sites, following each enclosing" << endl
-         << "                            site's haplotype through its nested snarls" << endl
-         << "  output:" << endl
-         << "      --check-output        debug: check the records against the called" << endl
-         << "                            strands, and the --graph-out graph and --gaf-out" << endl
-         << "                            GAF, and report on stderr" << endl
-         << "  quality reporting (does not change genotypes):" << endl
-         << "      --depth-quality A     scale GQ by exp(-A * |ln DR|) at records whose" << endl
-         << "                            alleles differ in length by 50 bp or more [0]" << endl
-         << "pack-based calling options (the path a pack alone chooses):" << endl
+         << endl;
+    print_read_likelihood_help(cerr);
+    cerr << "pack-based calling options (the path a pack alone chooses):" << endl
          << "  -k, --pack FILE           supports created from vg pack for given input graph" << endl
          << "  -m, --min-support M,N     min allele (M) and site (N) support to call [2,4]" << endl
          << "  -e, --baseline-error X,Y  baseline error rates for Poisson model for small (X)" << endl
@@ -813,322 +162,9 @@ constexpr int OPT_CLUSTER_POST = 1003;
 constexpr int OPT_LEGACY = 1004;
 constexpr int OPT_BOTTOM_UP = 1005;
 constexpr int OPT_TOP_DOWN = 1006;
-constexpr int OPT_READ_LIKELIHOOD = 1007;
-constexpr int OPT_GAM = 1008;
-constexpr int OPT_GAF = 1009;
-constexpr int OPT_NO_MISMAP_TERM = 1011;
-constexpr int OPT_READ_MIN_MAPQ = 1012;
-constexpr int OPT_GAM_INDEX = 1013;
-constexpr int OPT_READ_WINDOW = 1014;
-constexpr int OPT_GAF_BASE = 1015;
-constexpr int OPT_GAF_BASE_BINARY = 1017;
-constexpr int OPT_GAF_BASE_ARGS = 1162;
-constexpr int OPT_GAF_BASE_LOCKING = 1163;
-constexpr int OPT_GAF_BASE_PROGRESS_DIR = 1164;
-constexpr int OPT_GAF_BASE_QUERY_LOG = 1165;
-constexpr int OPT_GAF_INDEX = 1112;
-constexpr int OPT_MISMAP_MAX = 1019;
-constexpr int OPT_MISMAP_MIN = 1020;
-constexpr int OPT_INSERTION_GAP_NATS = 1091;
-constexpr int OPT_OPTIMAL_PAIRING = 1092;
-constexpr int OPT_ANCHORS_HOM_SPLIT = 1094;
-constexpr int OPT_NO_ANCHORS_PHASE_HETS = 1103;
-constexpr int OPT_ANCHORS_PHASE_MIN = 1095;
-constexpr int OPT_ANCHORS_PHASE_MIN_SIDE = 1096;
-constexpr int OPT_NO_SHARE_QUALITY = 1021;
-constexpr int OPT_FLAT_MIXTURE = 1023;
 constexpr int OPT_MAX_SNARL_EDGES = 1109;
-constexpr int OPT_HP_PRIOR = 1110;
-constexpr int OPT_HP_PRIOR_RUN = 1111;
-constexpr int OPT_SV_PRIOR = 1160;
-constexpr int OPT_LINKAGE_MUTATION = 1113;
-constexpr int OPT_OFF_PANEL = 1114;
-constexpr int OPT_OFF_PANEL_BAR = 1116;
-constexpr int OPT_OFF_PANEL_INDELS = 1117;
-constexpr int OPT_NO_OFF_PANEL = 1119;
-constexpr int OPT_GROUP_CANDIDATES = 1121;
-constexpr int OPT_NO_GROUP_CANDIDATES = 1122;
-constexpr int OPT_DEPTH_TERM = 1025;
-constexpr int OPT_DEPTH_COUNT_RAW = 1026;
-constexpr int OPT_DEPTH_QUALITY = 1027;
-constexpr int OPT_PRESET = 1072;
-constexpr int OPT_GAP_OPEN = 1070;
-constexpr int OPT_GAP_EXTEND = 1071;
-constexpr int OPT_READ_PHASING = 1074;
-constexpr int OPT_NO_READ_PHASING = 1081;
-constexpr int OPT_PHASE_MIN_Q = 1075;
-constexpr int OPT_PHASE_BREAK = 1076;
-constexpr int OPT_PHASE_RELINK = 1077;
-constexpr int OPT_PHASE_HANG = 1078;
-constexpr int OPT_PHASE_PRIOR = 1079;
-constexpr int OPT_PHASE_CAP = 1080;
-constexpr int OPT_PHASE_COHERENCE = 1107;
-constexpr int OPT_PHASE_COH_ROUNDS = 1108;
-constexpr int OPT_REGENOTYPE = 1082;
-constexpr int OPT_NO_REGENOTYPE = 1087;
-constexpr int OPT_REGENO_CEILING = 1088;
-constexpr int OPT_NO_REGENO_HAPLOID = 1090;
-constexpr int OPT_REGENO_TEMPER = 1083;
-constexpr int OPT_REGENO_PASSES = 1084;
-constexpr int OPT_MIN_CONFIDENCE = 1042;
 constexpr int OPT_PLOIDY_BED = 1043;
 constexpr int OPT_PLOIDY_PRESET = 1120;
-constexpr int OPT_NESTED = 1044;
-constexpr int OPT_NO_NESTED = 1045;
-constexpr int OPT_OFF_REF_NESTING = 1166;
-constexpr int OPT_NO_OFF_REF_NESTING = 1101;
-constexpr int OPT_NO_PHASED = 1046;
-constexpr int OPT_LINKAGE_WEIGHT = 1028;
-constexpr int OPT_LINKAGE_SCALE = 1030;
-constexpr int OPT_LINKAGE_FREQ_PRIOR = 1031;
-constexpr int OPT_ENUMERATE_SUPPORT = 1032;
-constexpr int OPT_PHASED = 1033;
-constexpr int OPT_MOSAIC_OUT = 1034;
-constexpr int OPT_ANCHORS_OUT = 1060;
-constexpr int OPT_ANCHORS_HET_ONLY = 1061;
-constexpr int OPT_ANCHORS_LEAF_ONLY = 1062;
-constexpr int OPT_ANCHORS_MIN_READS = 1063;
-constexpr int OPT_ANCHORS_MIN_GQN = 1064;
-constexpr int OPT_ANCHORS_MIN_SCORE = 1065;
-constexpr int OPT_ANCHORS_KEEP_OFF_CALL = 1066;
-constexpr int OPT_ANCHORS_END_PIN_MIN_NEW = 1067;
-constexpr int OPT_ANCHORS_FILL = 1123;
-constexpr int OPT_NO_MOSAIC_PATCH = 1053;
-constexpr int OPT_NO_MOSAIC_NESTED = 1055;
-constexpr int OPT_MOSAIC_BREAK_UNEXPL = 1056;
-constexpr int OPT_READ_CONSENSUS = 1126;
-constexpr int OPT_CONSENSUS_MIN_GAIN = 1127;
-constexpr int OPT_ASSEMBLE_ALLELES = 1133;
-constexpr int OPT_ASSEMBLE_KEEP = 1139;
-constexpr int OPT_ASSEMBLE_PER_STRAND = 1140;
-constexpr int OPT_MARKS_OUT = 1141;
-constexpr int OPT_BASE_COVERAGE = 1142;
-constexpr int OPT_ASSEMBLE_CHAIN_PREDECESSORS = 1143;
-constexpr int OPT_ASSEMBLE_NO_REALIGN = 1144;
-// For comparing read selection only.
-constexpr int OPT_ASSEMBLE_WALK_READS = 1145;
-// For comparing the scaffolder's rules only.
-constexpr int OPT_ASSEMBLE_NO_PARTITION = 1146;
-// Test scaffolding for pooling units.
-constexpr int OPT_ASSEMBLE_POOL = 1147;
-// The automatic pooling of units the reads' secondary records link.
-constexpr int OPT_ASSEMBLE_NO_AUTO_POOL = 1148;
-constexpr int OPT_ASSEMBLE_POOL_LINK_FRACTION = 1149;
-constexpr int OPT_ASSEMBLE_POOL_DISTANCE = 1150;
-constexpr int OPT_GRAPH_OUT = 1134;
-constexpr int OPT_GAF_OUT = 1135;
-constexpr int OPT_GRAPH_OUT_SPLIT = 1136;
-constexpr int OPT_GRAPH_OUT_UNCOMPRESSED = 1137;
-constexpr int OPT_FASTA_OUT = 1161;
-constexpr int OPT_CHECK_OUTPUT = 1138;
-constexpr int OPT_DIST_NAME = 1151;
-constexpr int OPT_LINKAGE_HAPLOTYPES = 1152;
-constexpr int OPT_CONSENSUS_METHOD = 1153;
-constexpr int OPT_CONSENSUS_HP_MODEL = 1154;
-constexpr int OPT_CONSENSUS_HP_MIN_RUN = 1155;
-constexpr int OPT_CONSENSUS_MAX_READS = 1156;
-constexpr int OPT_CONSENSUS_FLANK = 1157;
-constexpr int OPT_CONSENSUS_NO_BACKBONE = 1158;
-constexpr int OPT_CONSENSUS_RUN_MIN_GAIN = 1159;
-
-/// Return the long options of vg call, grouped by the subsystem they configure, by its name.
-/// Every subsystem with a switch is part of the read-likelihood genotyper.
-static map<string, OptionGroup> call_option_groups() {
-    map<string, OptionGroup> long_option_groups = {
-        {"vg call", {nullptr, nullptr,
-         [](const CallOptions&) { return true; }, {
-            {"pack", required_argument, nullptr, 'k'},
-            {"bias-mode", no_argument, nullptr, 'B'},
-            {"baseline-error", required_argument, nullptr, 'e'},
-            {"het-bias", required_argument, nullptr, 'b'},
-            {"min-support", required_argument, nullptr, 'm'},
-            {"vcf", required_argument, nullptr, 'v'},
-            {"genotype-snarls", no_argument, nullptr, 'a'},
-            {"all-snarls", no_argument, nullptr, 'A'},
-            {"min-length", required_argument, nullptr, 'c'},
-            {"max-length", required_argument, nullptr, 'C'},
-            {"ref-fasta", required_argument, nullptr, 'f'},
-            {"ins-fasta", required_argument, nullptr, 'i'},
-            {"sample", required_argument, nullptr, 's'},
-            {"snarls", required_argument, nullptr, 'r'},
-            {"gbwt", required_argument, nullptr, 'g'},
-            {"gbz", no_argument, nullptr, 'z'},
-            {"translation", required_argument, nullptr, 'N'},
-            {"gbz-translation", no_argument, nullptr, 'O'},
-            {"ref-path", required_argument, nullptr, 'p'},
-            {"path-prefix", required_argument, nullptr, 'P'},
-            {"ref-sample", required_argument, nullptr, 'S'},
-            {"ref-offset", required_argument, nullptr, 'o'},
-            {"ref-length", required_argument, nullptr, 'l'},
-            {"ploidy", required_argument, nullptr, 'd'},
-            {"ploidy-regex", required_argument, nullptr, 'R'},
-            {"ploidy-bed", required_argument, nullptr, OPT_PLOIDY_BED},
-            {"ploidy-preset", required_argument, nullptr, OPT_PLOIDY_PRESET},
-            {"gaf", no_argument, nullptr, 'G'},
-            {"traversals", no_argument, nullptr, 'T'},
-            {"trav-padding", required_argument, nullptr, 'M'},
-            {"legacy", no_argument, nullptr, OPT_LEGACY},
-            {"top-down", no_argument, nullptr, OPT_TOP_DOWN},
-            {"bottom-up", no_argument, nullptr, OPT_BOTTOM_UP},
-            {"read-likelihood", no_argument, nullptr, OPT_READ_LIKELIHOOD},
-            {"max-snarl-edges", required_argument, nullptr, OPT_MAX_SNARL_EDGES},
-            {"chains", no_argument, nullptr, 'I'},
-            {"cluster", required_argument, nullptr, 'L'},
-            {"cluster-min-len", required_argument, nullptr, OPT_CLUSTER_MIN_LEN},
-            // Accepted and ignored, and left out of the help, so that command lines that still
-            // pass it keep working.
-            {"cluster-post", no_argument, nullptr, OPT_CLUSTER_POST},
-            {"star-allele", no_argument, nullptr, 'Y'},
-            {"threads", required_argument, nullptr, 't'},
-            {"progress", no_argument, nullptr, OPT_PROGRESS},
-            {"help", no_argument, nullptr, 'h'},
-        }}},
-        {"the read-likelihood genotyper", {"--read-likelihood", nullptr,
-         [](const CallOptions& opts) { return opts.read_likelihood; }, {
-            {"read-consensus", no_argument, nullptr, OPT_READ_CONSENSUS},
-            {"check-output", no_argument, nullptr, OPT_CHECK_OUTPUT},
-            {"no-phased", no_argument, nullptr, OPT_NO_PHASED},
-            {"gam", required_argument, nullptr, OPT_GAM},
-            {"gaf-reads", required_argument, nullptr, OPT_GAF},
-            {"no-mismap-term", no_argument, nullptr, OPT_NO_MISMAP_TERM},
-            {"mismap-max", required_argument, nullptr, OPT_MISMAP_MAX},
-            {"mismap-min", required_argument, nullptr, OPT_MISMAP_MIN},
-            {"insertion-nats", required_argument, nullptr, OPT_INSERTION_GAP_NATS},
-            {"optimal-pairing", no_argument, nullptr, OPT_OPTIMAL_PAIRING},
-            {"no-share-quality", no_argument, nullptr, OPT_NO_SHARE_QUALITY},
-            {"flat-mixture", no_argument, nullptr, OPT_FLAT_MIXTURE},
-            {"depth-term", required_argument, nullptr, OPT_DEPTH_TERM},
-            {"depth-count-raw", no_argument, nullptr, OPT_DEPTH_COUNT_RAW},
-            {"depth-quality", required_argument, nullptr, OPT_DEPTH_QUALITY},
-            {"preset", required_argument, nullptr, OPT_PRESET},
-            {"gap-open", required_argument, nullptr, OPT_GAP_OPEN},
-            {"gap-extend", required_argument, nullptr, OPT_GAP_EXTEND},
-            {"read-phasing", no_argument, nullptr, OPT_READ_PHASING},
-            {"no-read-phasing", no_argument, nullptr, OPT_NO_READ_PHASING},
-            {"phase-min-q", required_argument, nullptr, OPT_PHASE_MIN_Q},
-            {"phase-break", required_argument, nullptr, OPT_PHASE_BREAK},
-            {"phase-relink", required_argument, nullptr, OPT_PHASE_RELINK},
-            {"phase-hang", required_argument, nullptr, OPT_PHASE_HANG},
-            {"phase-prior", required_argument, nullptr, OPT_PHASE_PRIOR},
-            {"phase-cap", required_argument, nullptr, OPT_PHASE_CAP},
-            {"phase-coherence", required_argument, nullptr, OPT_PHASE_COHERENCE},
-            {"phase-coh-rounds", required_argument, nullptr, OPT_PHASE_COH_ROUNDS},
-            {"regenotype", no_argument, nullptr, OPT_REGENOTYPE},
-            {"no-regenotype", no_argument, nullptr, OPT_NO_REGENOTYPE},
-            {"min-confidence", required_argument, nullptr, OPT_MIN_CONFIDENCE},
-            {"linkage-weight", required_argument, nullptr, OPT_LINKAGE_WEIGHT},
-            {"linkage-scale", required_argument, nullptr, OPT_LINKAGE_SCALE},
-            {"linkage-prior", required_argument, nullptr, OPT_LINKAGE_FREQ_PRIOR},
-            {"linkage-mutation", required_argument, nullptr, OPT_LINKAGE_MUTATION},
-            {"linkage-haps", required_argument, nullptr, OPT_LINKAGE_HAPLOTYPES},
-            {"off-panel", no_argument, nullptr, OPT_OFF_PANEL},
-            {"no-off-panel", no_argument, nullptr, OPT_NO_OFF_PANEL},
-            {"hp-prior", required_argument, nullptr, OPT_HP_PRIOR},
-            {"hp-prior-run", required_argument, nullptr, OPT_HP_PRIOR_RUN},
-            {"sv-prior", required_argument, nullptr, OPT_SV_PRIOR},
-            {"enumerate-support", no_argument, nullptr, OPT_ENUMERATE_SUPPORT},
-            {"dist-name", required_argument, nullptr, OPT_DIST_NAME},
-            {"nested", no_argument, nullptr, OPT_NESTED},
-            {"no-nested", no_argument, nullptr, OPT_NO_NESTED},
-            {"group-candidates", no_argument, nullptr, OPT_GROUP_CANDIDATES},
-            {"no-group-candidates", no_argument, nullptr, OPT_NO_GROUP_CANDIDATES},
-            {"atomize-blocks", no_argument, nullptr, OPT_NESTED},
-            {"no-atomize-blocks", no_argument, nullptr, OPT_NO_NESTED},
-            {"off-ref-nesting", no_argument, nullptr, OPT_OFF_REF_NESTING},
-            {"phased", no_argument, nullptr, OPT_PHASED},
-            {"mosaic-out", required_argument, nullptr, OPT_MOSAIC_OUT},
-            {"graph-out", required_argument, nullptr, OPT_GRAPH_OUT},
-            {"gaf-out", required_argument, nullptr, OPT_GAF_OUT},
-            {"fasta-out", required_argument, nullptr, OPT_FASTA_OUT},
-            {"anchors-out", required_argument, nullptr, OPT_ANCHORS_OUT},
-            {"marks-out", required_argument, nullptr, OPT_MARKS_OUT},
-            {"read-min-mapq", required_argument, nullptr, OPT_READ_MIN_MAPQ},
-            {"gam-index", required_argument, nullptr, OPT_GAM_INDEX},
-            {"gaf-index", required_argument, nullptr, OPT_GAF_INDEX},
-            {"gaf-base", required_argument, nullptr, OPT_GAF_BASE},
-            {"gaf-base-binary", required_argument, nullptr, OPT_GAF_BASE_BINARY},
-            {"read-window", required_argument, nullptr, OPT_READ_WINDOW},
-            {"base-coverage", required_argument, nullptr, OPT_BASE_COVERAGE},
-        }}},
-        {"the GAF-Base read source", {"--gaf-base", "the read-likelihood genotyper",
-         [](const CallOptions& opts) { return !opts.reads.gaf_base.empty(); }, {
-            {"gaf-base-args", required_argument, nullptr, OPT_GAF_BASE_ARGS},
-            {"gaf-base-locking", no_argument, nullptr, OPT_GAF_BASE_LOCKING},
-            {"gaf-base-progress-dir", required_argument, nullptr, OPT_GAF_BASE_PROGRESS_DIR},
-            {"gaf-base-query-log", required_argument, nullptr, OPT_GAF_BASE_QUERY_LOG},
-        }}},
-        {"off-panel variant calling", {"--off-panel", "the read-likelihood genotyper",
-         [](const CallOptions& opts) { return opts.off_panel; }, {
-            {"off-panel-bar", required_argument, nullptr, OPT_OFF_PANEL_BAR},
-            {"off-panel-indels", required_argument, nullptr, OPT_OFF_PANEL_INDELS},
-        }}},
-        {"the anchor file", {"--anchors-out", "the read-likelihood genotyper",
-         [](const CallOptions& opts) { return !opts.anchors_out.empty(); }, {
-            {"no-off-ref-nesting", no_argument, nullptr, OPT_NO_OFF_REF_NESTING},
-            {"anchors-hom-split", no_argument, nullptr, OPT_ANCHORS_HOM_SPLIT},
-            {"no-anchors-phase-hets", no_argument, nullptr, OPT_NO_ANCHORS_PHASE_HETS},
-            {"split-min-q", required_argument, nullptr, OPT_ANCHORS_PHASE_MIN},
-            {"split-min-side", required_argument, nullptr, OPT_ANCHORS_PHASE_MIN_SIDE},
-            {"anchors-het-only", no_argument, nullptr, OPT_ANCHORS_HET_ONLY},
-            {"anchors-leaf-only", no_argument, nullptr, OPT_ANCHORS_LEAF_ONLY},
-            {"anchors-reads", required_argument, nullptr, OPT_ANCHORS_MIN_READS},
-            {"anchors-min-gqn", required_argument, nullptr, OPT_ANCHORS_MIN_GQN},
-            {"anchors-min-q", required_argument, nullptr, OPT_ANCHORS_MIN_SCORE},
-            {"anchors-keep-off-call", no_argument, nullptr, OPT_ANCHORS_KEEP_OFF_CALL},
-            {"anchors-end-new", required_argument, nullptr, OPT_ANCHORS_END_PIN_MIN_NEW},
-            {"anchors-fill", required_argument, nullptr, OPT_ANCHORS_FILL},
-        }}},
-        {"the mosaic", {"--mosaic-out", "the read-likelihood genotyper",
-         [](const CallOptions& opts) { return !opts.mosaic_out.empty(); }, {
-            {"no-mosaic-patch-gaps", no_argument, nullptr, OPT_NO_MOSAIC_PATCH},
-            {"no-mosaic-nested", no_argument, nullptr, OPT_NO_MOSAIC_NESTED},
-            {"mosaic-break-unexplained", no_argument, nullptr, OPT_MOSAIC_BREAK_UNEXPL},
-        }}},
-        {"the output graph and GAF", {"--graph-out or --gaf-out", "the read-likelihood genotyper",
-         [](const CallOptions& opts) { return !opts.graph_out.empty() || !opts.gaf_out.empty(); }, {
-            {"graph-out-split", no_argument, nullptr, OPT_GRAPH_OUT_SPLIT},
-            {"graph-out-uncompressed", no_argument, nullptr, OPT_GRAPH_OUT_UNCOMPRESSED},
-        }}},
-        {"read consensus", {"--read-consensus", "the read-likelihood genotyper",
-         [](const CallOptions& opts) { return opts.read_consensus.enabled; }, {
-            {"consensus-min-gain", required_argument, nullptr, OPT_CONSENSUS_MIN_GAIN},
-            {"consensus-run-min-gain", required_argument, nullptr, OPT_CONSENSUS_RUN_MIN_GAIN},
-            {"consensus-method", required_argument, nullptr, OPT_CONSENSUS_METHOD},
-            {"consensus-hp-model", required_argument, nullptr, OPT_CONSENSUS_HP_MODEL},
-            {"consensus-hp-min-run", required_argument, nullptr, OPT_CONSENSUS_HP_MIN_RUN},
-            {"consensus-max-reads", required_argument, nullptr, OPT_CONSENSUS_MAX_READS},
-            {"consensus-flank", required_argument, nullptr, OPT_CONSENSUS_FLANK},
-            {"consensus-no-backbone", no_argument, nullptr, OPT_CONSENSUS_NO_BACKBONE},
-        }}},
-        {"the ONT preset", {"--preset ont", "the read-likelihood genotyper",
-         [](const CallOptions& opts) { return opts.preset == "ont"; }, {
-            {"assemble-alleles", no_argument, nullptr, OPT_ASSEMBLE_ALLELES},
-        }}},
-        {"allele assembly", {"--assemble-alleles", "the ONT preset",
-         [](const CallOptions& opts) { return opts.assembly.enabled; }, {
-            {"assemble-keep", required_argument, nullptr, OPT_ASSEMBLE_KEEP},
-            {"assemble-per-strand", no_argument, nullptr, OPT_ASSEMBLE_PER_STRAND},
-            {"assemble-chain-predecessors", required_argument, nullptr, OPT_ASSEMBLE_CHAIN_PREDECESSORS},
-            {"assemble-no-realign", no_argument, nullptr, OPT_ASSEMBLE_NO_REALIGN},
-            {"assemble-walk-reads", no_argument, nullptr, OPT_ASSEMBLE_WALK_READS},
-            {"assemble-no-partition", no_argument, nullptr, OPT_ASSEMBLE_NO_PARTITION},
-            {"assemble-pool", required_argument, nullptr, OPT_ASSEMBLE_POOL},
-            {"assemble-no-auto-pool", no_argument, nullptr, OPT_ASSEMBLE_NO_AUTO_POOL},
-            {"assemble-pool-link-fraction", required_argument, nullptr, OPT_ASSEMBLE_POOL_LINK_FRACTION},
-            {"assemble-pool-distance", required_argument, nullptr, OPT_ASSEMBLE_POOL_DISTANCE},
-        }}},
-        // Re-genotyping needs read phasing, so it is off without it, even where a preset turned it
-        // on.
-        {"re-genotyping", {"--regenotype", "the read-likelihood genotyper",
-         [](const CallOptions& opts) { return opts.regenotype && opts.read_phasing; }, {
-            {"regeno-ceiling", required_argument, nullptr, OPT_REGENO_CEILING},
-            {"no-regeno-haploid", no_argument, nullptr, OPT_NO_REGENO_HAPLOID},
-            {"regeno-temper", required_argument, nullptr, OPT_REGENO_TEMPER},
-            {"regeno-passes", required_argument, nullptr, OPT_REGENO_PASSES},
-        }}},
-    };
-    return long_option_groups;
-}
 
 // Set the option with option number `c`, with its argument `optarg`, or null for a switch. The
 // argument has the name of getopt's, so that the cases read as in other subcommands.
@@ -1175,9 +211,6 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
     case 's':
         opts.sample_name = optarg;
         break;
-    case OPT_DIST_NAME:
-        opts.dist_filename = require_exists(logger, optarg);
-        break;
     case 'r':
         opts.snarl_filename = require_exists(logger, optarg);
         break;
@@ -1186,76 +219,6 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         break;
     case 'z':
         opts.gbz_paths = true;
-        break;
-    case OPT_ENUMERATE_SUPPORT:
-        opts.enumerate_support = true;
-        break;
-    case OPT_PHASED:
-        opts.phased_output = true;
-        break;
-    case OPT_MOSAIC_BREAK_UNEXPL:
-        opts.mosaic_connect_unexplained = false;
-        break;
-    case OPT_NO_MOSAIC_NESTED:
-        opts.mosaic_keep_nested = false;
-        break;
-    case OPT_GRAPH_OUT:
-        opts.graph_out = optarg;
-        break;
-    case OPT_GAF_OUT:
-        opts.gaf_out = optarg;
-        break;
-    case OPT_FASTA_OUT:
-        opts.fasta_out = optarg;
-        break;
-    case OPT_CHECK_OUTPUT:
-        opts.check_output = true;
-        break;
-    case OPT_GRAPH_OUT_UNCOMPRESSED:
-        opts.graph_out_uncompressed = true;
-        break;
-    case OPT_GRAPH_OUT_SPLIT:
-        opts.graph_out_split = true;
-        break;
-    case OPT_NO_MOSAIC_PATCH:
-        opts.mosaic_patch_gaps = false;
-        break;
-    case OPT_ANCHORS_OUT:
-        opts.anchors_out = optarg;
-        opts.anchor_params.enabled = true;
-        break;
-    case OPT_ANCHORS_HET_ONLY:
-        opts.anchor_params.het_only = true;
-        break;
-    case OPT_ANCHORS_LEAF_ONLY:
-        opts.anchor_params.leaf_only = true;
-        break;
-    case OPT_ANCHORS_MIN_READS:
-        opts.anchor_params.min_reads = parse<size_t>(optarg);
-        break;
-    case OPT_ANCHORS_MIN_GQN:
-        opts.anchor_params.min_gqn = parse<double>(optarg);
-        break;
-    case OPT_ANCHORS_MIN_SCORE:
-        opts.anchor_params.min_read_score = parse<double>(optarg);
-        break;
-    case OPT_ANCHORS_END_PIN_MIN_NEW:
-        opts.anchor_params.end_pin_min_new = parse<size_t>(optarg);
-        break;
-    case OPT_ANCHORS_KEEP_OFF_CALL:
-        opts.anchor_params.keep_off_call = true;
-        break;
-    case OPT_ANCHORS_FILL:
-        opts.anchors_fill = parse<int64_t>(optarg);
-        if (opts.anchors_fill < 0) {
-            logger.error() << "--anchors-fill must be at least 0" << endl;
-        }
-        break;
-    case OPT_MOSAIC_OUT:
-        opts.mosaic_out = optarg;
-        break;
-    case OPT_MARKS_OUT:
-        opts.marks_out = optarg;
         break;
     case 'N':
         opts.translation_file_name = require_exists(logger, optarg);
@@ -1319,363 +282,17 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
     case OPT_TOP_DOWN:
         opts.top_down = true;
         break;
-    case OPT_READ_CONSENSUS:
-        opts.read_consensus.enabled = true;
-        break;
-    case OPT_CONSENSUS_MIN_GAIN:
-        opts.read_consensus.min_gain = parse<double>(optarg);
-        break;
-    case OPT_CONSENSUS_RUN_MIN_GAIN:
-        opts.read_consensus.run_min_gain = parse<double>(optarg);
-        break;
-    case OPT_CONSENSUS_METHOD:
-        if (string(optarg) == "vote") {
-            opts.read_consensus.consensus.method = ConsensusMethod::vote;
-        } else if (string(optarg) == "plegma") {
-            opts.read_consensus.consensus.method = ConsensusMethod::plegma;
-        } else {
-            logger.error() << "--consensus-method must be vote or plegma" << endl;
-        }
-        break;
-    case OPT_CONSENSUS_HP_MODEL:
-        opts.read_consensus.consensus.hp_model_path = optarg;
-        break;
-    case OPT_CONSENSUS_HP_MIN_RUN: {
-        const int64_t min_run = parse<int64_t>(optarg);
-        if (min_run < 0) {
-            logger.error() << "--consensus-hp-min-run must be 0 or more" << endl;
-        }
-        opts.read_consensus.consensus.homopolymer_min_run = (size_t)min_run;
-        opts.read_consensus.consensus.keep_homopolymer_lengths = min_run > 0;
-        break;
-    }
-    case OPT_CONSENSUS_MAX_READS: {
-        const int64_t max_reads = parse<int64_t>(optarg);
-        if (max_reads < 1) {
-            logger.error() << "--consensus-max-reads must be 1 or more" << endl;
-        }
-        opts.read_consensus.consensus.max_reads = (size_t)max_reads;
-        break;
-    }
-    case OPT_CONSENSUS_FLANK: {
-        const int64_t flank = parse<int64_t>(optarg);
-        if (flank < 0) {
-            logger.error() << "--consensus-flank must be 0 or more" << endl;
-        }
-        opts.read_consensus.consensus.plegma_flank = (size_t)flank;
-        break;
-    }
-    case OPT_CONSENSUS_NO_BACKBONE:
-        opts.read_consensus.consensus.plegma_include_backbone = false;
-        break;
-    case OPT_ASSEMBLE_ALLELES:
-        opts.assembly.enabled = true;
-        break;
-    case OPT_ASSEMBLE_KEEP:
-        opts.assembly.keep_directory = optarg;
-        break;
-    case OPT_ASSEMBLE_PER_STRAND:
-        opts.assembly.per_strand = true;
-        break;
-    case OPT_BASE_COVERAGE: {
-        const double coverage = parse<double>(optarg);
-        if (!std::isfinite(coverage) || coverage < 0) {
-            logger.error() << "--base-coverage must be a number >= 0 (0 gives no genome size)"
-                           << endl;
-        }
-        opts.assembly.coverage = coverage;
-        break;
-    }
-    case OPT_ASSEMBLE_CHAIN_PREDECESSORS:
-        opts.assembly.chain_predecessors = std::stoul(optarg);
-        break;
-    case OPT_ASSEMBLE_NO_REALIGN:
-        opts.assembly.no_realign = true;
-        break;
-    case OPT_ASSEMBLE_WALK_READS:
-        opts.assembly.walk_reads = true;
-        break;
-    case OPT_ASSEMBLE_NO_PARTITION:
-        opts.assembly.partition = false;
-        break;
-    case OPT_ASSEMBLE_POOL: {
-        // Units named as their first site's id made safe for a file name, as in the kept
-        // directory, separated by commas.
-        vector<string> named;
-        std::stringstream listed(optarg);
-        for (string name; std::getline(listed, name, ',');) {
-            if (!name.empty()) {
-                named.push_back(name);
-            }
-        }
-        opts.assembly.pools.push_back(std::move(named));
-        break;
-    }
-    case OPT_ASSEMBLE_NO_AUTO_POOL:
-        opts.assembly.auto_pool = false;
-        break;
-    case OPT_ASSEMBLE_POOL_LINK_FRACTION:
-        opts.assembly.pool_link_fraction = parse<double>(optarg);
-        break;
-    case OPT_ASSEMBLE_POOL_DISTANCE:
-        opts.assembly.pool_distance = parse<int64_t>(optarg);
-        break;
     case OPT_BOTTOM_UP:
         opts.bottom_up = true;
         break;
-    case OPT_READ_LIKELIHOOD:
-        opts.read_likelihood = true;
-        break;
-    case OPT_GAM:
-        opts.reads.gam = require_exists(logger, optarg);
-        break;
-    case OPT_GAF:
-        opts.reads.gaf = require_exists(logger, optarg);
-        break;
-    case OPT_NO_MISMAP_TERM:
-        opts.no_mismap_term = true;
-        break;
-    case OPT_FLAT_MIXTURE:
-        opts.flat_mixture = true;
-        break;
     case OPT_MAX_SNARL_EDGES:
         opts.max_snarl_edges_opt = parse<size_t>(optarg);
-        break;
-    case OPT_DEPTH_TERM:
-        opts.depth_weight = parse<double>(optarg);
-        break;
-    case OPT_DEPTH_COUNT_RAW:
-        opts.depth_count_raw = true;
-        break;
-    case OPT_PRESET:
-        opts.preset = optarg;
-        break;
-    case OPT_GAP_OPEN:
-        opts.gap_open = parse<int>(optarg);
-        if (opts.gap_open < 1 || opts.gap_open > 127) {
-            logger.error() << "--gap-open must be between 1 and 127" << endl;
-        }
-        break;
-    case OPT_READ_PHASING:
-        opts.read_phasing = true;
-        break;
-    case OPT_NO_READ_PHASING:
-        opts.read_phasing = false;
-        break;
-    case OPT_PHASE_MIN_Q:
-        opts.read_phasing_params.reliability = parse<double>(optarg);
-        break;
-    case OPT_PHASE_BREAK:
-        opts.read_phasing_params.break_threshold = parse<double>(optarg);
-        break;
-    case OPT_PHASE_RELINK:
-        opts.read_phasing_params.relink = parse<size_t>(optarg);
-        break;
-    case OPT_PHASE_HANG:
-        opts.read_phasing_params.hang = parse<size_t>(optarg);
-        break;
-    case OPT_PHASE_PRIOR:
-        opts.read_phasing_params.panel_weight = parse<double>(optarg);
-        break;
-    case OPT_PHASE_CAP:
-        opts.read_phasing_params.cap = parse<double>(optarg);
-        break;
-    case OPT_PHASE_COHERENCE:
-        opts.read_phasing_params.coherence_min = parse<double>(optarg);
-        if (opts.read_phasing_params.coherence_min < 0.0
-            || opts.read_phasing_params.coherence_min > 1.0) {
-            logger.error() << "--phase-coherence is a fraction in [0,1]" << endl;
-        }
-        break;
-    case OPT_PHASE_COH_ROUNDS:
-        opts.read_phasing_params.coherence_rounds = parse<size_t>(optarg);
-        if (opts.read_phasing_params.coherence_rounds < 1) {
-            logger.error() << "--phase-coh-rounds must be >= 1" << endl;
-        }
-        break;
-    case OPT_REGENOTYPE:
-        opts.regenotype = true;
-        break;
-    case OPT_NO_REGENOTYPE:
-        opts.regenotype = false;
-        break;
-    case OPT_REGENO_TEMPER:
-        opts.regenotype_params.temper = parse<double>(optarg);
-        if (opts.regenotype_params.temper < 0) {
-            logger.error() << "--regeno-temper must be >= 0 (0 leaves the genotypes unchanged)"
-                           << endl;
-        }
-        break;
-    case OPT_REGENO_PASSES:
-        opts.regenotype_passes = parse<size_t>(optarg);
-        if (opts.regenotype_passes < 1 || opts.regenotype_passes > 20) {
-            logger.error() << "--regeno-passes must be between 1 and 20" << endl;
-        }
-        break;
-    case OPT_REGENO_CEILING:
-        opts.regenotype_params.ceiling = parse<double>(optarg);
-        if (opts.regenotype_params.ceiling <= 0.0 || opts.regenotype_params.ceiling > 1.0) {
-            logger.error() << "--regeno-ceiling must be in (0, 1]; 1 means no limit" << endl;
-        }
-        break;
-    case OPT_NO_REGENO_HAPLOID:
-        opts.regenotype_params.haploid_include = false;
-        break;
-    case OPT_OFF_PANEL:
-        opts.off_panel = true;
-        break;
-    case OPT_NO_OFF_PANEL:
-        opts.off_panel = false;
-        break;
-    case OPT_OFF_PANEL_BAR: {
-        vector<string> parts = split_delims(optarg, ",");
-        if (parts.size() != 3 && parts.size() != 4) {
-            logger.error() << "--off-panel-bar takes K,F,G[,D]" << endl;
-        }
-        opts.off_panel_bar.min_alt_fragments = parse<size_t>(parts[0]);
-        opts.off_panel_bar.min_fraction = parse<double>(parts[1]);
-        opts.off_panel_bar.min_gq = parse<double>(parts[2]);
-        if (parts.size() == 4) {
-            opts.off_panel_bar.max_depth_ratio = parse<double>(parts[3]);
-        }
-        break;
-    }
-    case OPT_OFF_PANEL_INDELS: {
-        vector<string> parts = split_delims(optarg, ",");
-        if (parts.size() != 3) {
-            logger.error() << "--off-panel-indels takes K,F,H" << endl;
-        }
-        opts.off_panel_bar.indel_min_alt_fragments = parse<size_t>(parts[0]);
-        opts.off_panel_bar.indel_min_fraction = parse<double>(parts[1]);
-        opts.off_panel_bar.indel_max_homopolymer = parse<uint32_t>(parts[2]);
-        break;
-    }
-    case OPT_GAP_EXTEND:
-        opts.gap_extend = parse<int>(optarg);
-        if (opts.gap_extend < 1 || opts.gap_extend > 127) {
-            logger.error() << "--gap-extend must be between 1 and 127" << endl;
-        }
-        break;
-    case OPT_DEPTH_QUALITY:
-        opts.depth_quality = parse<double>(optarg);
-        break;
-    case OPT_MIN_CONFIDENCE:
-        opts.min_confidence = parse<double>(optarg);
         break;
     case OPT_PLOIDY_BED:
         opts.ploidy_bed_filename = require_exists(logger, optarg);
         break;
     case OPT_PLOIDY_PRESET:
         opts.ploidy_preset = optarg;
-        break;
-    case OPT_NESTED:
-        opts.nested_calling = true;
-        break;
-    case OPT_OFF_REF_NESTING:
-        opts.off_ref_nesting = true;
-        break;
-    case OPT_NO_OFF_REF_NESTING:
-        opts.off_ref_nesting = false;
-        break;
-    case OPT_NO_NESTED:
-        opts.nested_calling = false;
-
-        break;
-    case OPT_GROUP_CANDIDATES:
-        opts.group_candidates = true;
-        break;
-    case OPT_NO_GROUP_CANDIDATES:
-        opts.group_candidates = false;
-        break;
-    case OPT_NO_PHASED:
-        opts.phased_output = false;
-        break;
-    case OPT_LINKAGE_WEIGHT:
-        opts.linkage_weight = parse<double>(optarg);
-        break;
-    case OPT_LINKAGE_SCALE:
-        opts.linkage_scale = parse<double>(optarg);
-        break;
-    case OPT_LINKAGE_FREQ_PRIOR:
-        opts.linkage_freq_prior = parse<double>(optarg);
-        break;
-    case OPT_LINKAGE_MUTATION:
-        opts.linkage_mutation = parse<double>(optarg);
-        break;
-    case OPT_LINKAGE_HAPLOTYPES:
-        opts.linkage_haplotypes = parse<int>(optarg);
-        break;
-    case OPT_HP_PRIOR:
-        opts.hp_prior = parse<double>(optarg);
-        break;
-    case OPT_HP_PRIOR_RUN:
-        opts.hp_prior_run = parse<int>(optarg);
-        break;
-    case OPT_SV_PRIOR:
-        opts.sv_prior = parse<double>(optarg);
-        break;
-    case OPT_NO_SHARE_QUALITY:
-        opts.no_share_quality = true;
-        break;
-    case OPT_MISMAP_MAX:
-        opts.max_mismap_prob = parse<double>(optarg);
-        break;
-    case OPT_MISMAP_MIN:
-        opts.min_mismap_prob = parse<double>(optarg);
-        break;
-    case OPT_INSERTION_GAP_NATS:
-        opts.insertion_gap_nats = parse<double>(optarg);
-        break;
-    case OPT_OPTIMAL_PAIRING:
-        opts.optimal_pairing = true;
-        break;
-    case OPT_ANCHORS_HOM_SPLIT:
-        opts.anchor_params.hom_split = true;
-        break;
-    case OPT_NO_ANCHORS_PHASE_HETS:
-        opts.anchor_params.phase_hets = false;
-        break;
-    case OPT_ANCHORS_PHASE_MIN:
-        opts.anchor_params.phase_min = parse<double>(optarg);
-        if (opts.anchor_params.phase_min < 0) {
-            logger.error() << "--split-min-q must be at least 0" << endl;
-        }
-        break;
-    case OPT_ANCHORS_PHASE_MIN_SIDE:
-        opts.anchor_params.phase_min_side = parse<size_t>(optarg);
-        if (opts.anchor_params.phase_min_side < 1) {
-            logger.error() << "--split-min-side must be at least 1" << endl;
-        }
-        break;
-    case OPT_READ_MIN_MAPQ:
-        opts.read_min_mapq = parse<int>(optarg);
-        break;
-    case OPT_GAM_INDEX:
-        opts.reads.gam_index = require_exists(logger, optarg);
-        break;
-    case OPT_GAF_INDEX:
-        opts.reads.gaf_index = require_exists(logger, optarg);
-        break;
-    case OPT_GAF_BASE:
-        opts.reads.gaf_base = require_exists(logger, optarg);
-        break;
-    case OPT_GAF_BASE_BINARY:
-        opts.reads.gaf_base_binary = optarg;
-        break;
-    case OPT_GAF_BASE_ARGS:
-        opts.reads.gaf_base_args = optarg;
-        break;
-    case OPT_GAF_BASE_LOCKING:
-        opts.reads.gaf_base_locking = true;
-        break;
-    case OPT_GAF_BASE_PROGRESS_DIR:
-        opts.reads.gaf_base_progress_dir = require_exists(logger, optarg);
-        break;
-    case OPT_GAF_BASE_QUERY_LOG:
-        opts.reads.gaf_base_query_log = optarg;
-        break;
-    case OPT_READ_WINDOW:
-        opts.reads.window_size = parse<size_t>(optarg);
         break;
     case 'I':
         opts.call_chains = true;
@@ -1723,66 +340,77 @@ static CallOptions parse_call_options(int argc, char** argv, const Logger& logge
     CallOptions opts;
     optind = 2; // force optind past command positional argument
 
-    // getopt_long takes a single array ending in an all-zero entry. Each option has a unique
-    // option number, its `val`, which getopt_long returns for it. We record each option's name and
-    // subsystem by its number, and its number by its name.
-    vector<struct option> long_options;
-    for (const auto& [subsystem, group] : call_option_groups()) {
-        for (const struct option& o : group.options) {
-            long_options.emplace_back(o);
-            // An alias shares its option's number; the option's own name, listed first, names it.
-            opts.option_name.try_emplace(o.val, o.name);
-            opts.option_subsystem.try_emplace(o.val, subsystem);
-            opts.option_number[o.name] = o.val;
-        }
-    }
-    long_options.push_back({nullptr, 0, nullptr, 0});
+    // The options but for those of the read-likelihood path, which call_options.cpp has.
+    static const struct option long_options[] = {
+        {"pack", required_argument, nullptr, 'k'},
+        {"bias-mode", no_argument, nullptr, 'B'},
+        {"baseline-error", required_argument, nullptr, 'e'},
+        {"het-bias", required_argument, nullptr, 'b'},
+        {"min-support", required_argument, nullptr, 'm'},
+        {"vcf", required_argument, nullptr, 'v'},
+        {"genotype-snarls", no_argument, nullptr, 'a'},
+        {"all-snarls", no_argument, nullptr, 'A'},
+        {"min-length", required_argument, nullptr, 'c'},
+        {"max-length", required_argument, nullptr, 'C'},
+        {"ref-fasta", required_argument, nullptr, 'f'},
+        {"ins-fasta", required_argument, nullptr, 'i'},
+        {"sample", required_argument, nullptr, 's'},
+        {"snarls", required_argument, nullptr, 'r'},
+        {"gbwt", required_argument, nullptr, 'g'},
+        {"gbz", no_argument, nullptr, 'z'},
+        {"translation", required_argument, nullptr, 'N'},
+        {"gbz-translation", no_argument, nullptr, 'O'},
+        {"ref-path", required_argument, nullptr, 'p'},
+        {"path-prefix", required_argument, nullptr, 'P'},
+        {"ref-sample", required_argument, nullptr, 'S'},
+        {"ref-offset", required_argument, nullptr, 'o'},
+        {"ref-length", required_argument, nullptr, 'l'},
+        {"ploidy", required_argument, nullptr, 'd'},
+        {"ploidy-regex", required_argument, nullptr, 'R'},
+        {"ploidy-bed", required_argument, nullptr, OPT_PLOIDY_BED},
+        {"ploidy-preset", required_argument, nullptr, OPT_PLOIDY_PRESET},
+        {"gaf", no_argument, nullptr, 'G'},
+        {"traversals", no_argument, nullptr, 'T'},
+        {"trav-padding", required_argument, nullptr, 'M'},
+        {"legacy", no_argument, nullptr, OPT_LEGACY},
+        {"top-down", no_argument, nullptr, OPT_TOP_DOWN},
+        {"bottom-up", no_argument, nullptr, OPT_BOTTOM_UP},
+        {"max-snarl-edges", required_argument, nullptr, OPT_MAX_SNARL_EDGES},
+        {"chains", no_argument, nullptr, 'I'},
+        {"cluster", required_argument, nullptr, 'L'},
+        {"cluster-min-len", required_argument, nullptr, OPT_CLUSTER_MIN_LEN},
+        // Accepted and ignored, and left out of the help, so that command lines that still
+        // pass it keep working.
+        {"cluster-post", no_argument, nullptr, OPT_CLUSTER_POST},
+        {"star-allele", no_argument, nullptr, 'Y'},
+        {"threads", required_argument, nullptr, 't'},
+        {"progress", no_argument, nullptr, OPT_PROGRESS},
+        {"help", no_argument, nullptr, 'h'},
+    };
+    // getopt_long takes a single array ending in an all-zero entry.
+    vector<struct option> all_options(std::begin(long_options), std::end(long_options));
+    add_read_likelihood_options(all_options);
+    all_options.push_back({nullptr, 0, nullptr, 0});
 
     const char* short_options = "k:Be:b:m:v:aAc:C:f:i:s:r:g:zN:Op:P:S:o:l:d:R:GTM:IL:Yt:h?";
 
     while (true) {
         int option_index = 0;
-        int c = getopt_long(argc, argv, short_options, long_options.data(), &option_index);
+        int c = getopt_long(argc, argv, short_options, all_options.data(), &option_index);
         if (c == -1) {
             break;
         }
-        opts.options_seen.insert(c);
+        if (apply_read_likelihood_option(opts, c, optarg, logger)) {
+            continue;
+        }
+        auto option = std::ranges::find(long_options, c, &option::val);
+        if (option != std::end(long_options)) {
+            opts.given.insert(option->name);
+        }
         apply_call_option(opts, c, optarg, logger, argv);
     }
-    // Reads choose the read-likelihood path, as --read-likelihood does; a pack alone chooses the
-    // pack-based path.
-    if (!opts.reads.gam.empty() || !opts.reads.gaf.empty() || !opts.reads.gaf_base.empty()) {
-        opts.read_likelihood = true;
-    }
-
-    // Apply the preset to the settings the command line did not give.
-    if (!opts.preset.empty()) {
-        auto chosen = std::ranges::find_if(PRESETS, [&](const pair<string, vector<PresetSetting>>& p) {
-            return p.first == opts.preset;
-        });
-        if (chosen == PRESETS.end()) {
-            vector<string> names;
-            for (const auto& known : PRESETS) {
-                names.push_back(known.first);
-            }
-            logger.error() << "unknown --preset '" << opts.preset << "'; known presets: "
-                           << join_with_commas(names) << endl;
-        }
-        for (const PresetSetting& setting : chosen->second) {
-            if (!opts.is_explicit(setting.option)) {
-                apply_call_option(opts, opts.option_number.at(setting.option), setting.value,
-                                  logger, argv);
-            }
-        }
-    }
+    settle_read_likelihood_options(opts, logger);
     return opts;
-}
-
-/// Refuse a combination of options, with `message`, and exit. These refusals keep the wording
-/// "error [vg call]: " that they had before vg call used a Logger.
-[[noreturn]] static void refuse(const string& message) {
-    cerr << "error [vg call]: " << message << endl;
-    exit(EXIT_FAILURE);
 }
 
 /// The thresholds of the support-based callers, from -m, -b and -e. A threshold of -1 leaves the
@@ -1851,68 +479,6 @@ static SupportThresholds parse_support_thresholds(const CallOptions& opts, const
         .baseline_error_large = baseline_error_large,
         .baseline_error_small = baseline_error_small,
     };
-}
-
-/// Return the option that chose the read-likelihood path, for messages: --read-likelihood where it
-/// was given, and otherwise the read input.
-static string read_path(const CallOptions& opts) {
-    return opts.is_explicit("read-likelihood") ? "--read-likelihood"
-           : !opts.reads.gam.empty()           ? "--gam"
-           : !opts.reads.gaf.empty()           ? "--gaf-reads"
-                                               : "--gaf-base";
-}
-
-/// Check the options that need nothing but each other. A conflict is a user error, which exits.
-static void check_call_options(CallOptions& opts, const Logger& logger) {
-    if (!opts.read_likelihood && opts.pack_filename.empty()) {
-        logger.error() << "nothing to call from: give reads (--gaf-reads, --gam or --gaf-base) "
-                       << "for the read-likelihood path, or a pack (-k) for the pack-based path"
-                       << endl;
-    }
-    if (opts.trav_padding > 0 && opts.traversals_only == false) {
-        logger.error() << "-M option can only be used in conjunction with -T" << endl;
-    }
-    if (!(opts.linkage_mutation > 0.0 && opts.linkage_mutation <= 0.5)) {
-        refuse("--linkage-mutation takes a probability above 0 and at most 0.5");
-    }
-    if (opts.linkage_haplotypes < 0) {
-        refuse("--linkage-haps takes a count >= 0");
-    }
-    if (opts.hp_prior < 0.0 || opts.hp_prior_run < 1) {
-        refuse("--hp-prior takes a value >= 0, and --hp-prior-run a run of at least 1");
-    }
-    if (opts.sv_prior < 0.0) {
-        refuse("--sv-prior takes a value >= 0");
-    }
-
-    if (!opts.vcf_filename.empty() && opts.genotype_snarls) {
-        logger.error() << "-v and -a options cannot be used together" << endl;
-    }
-
-    if ((opts.min_allele_len > 0 || opts.max_allele_len < numeric_limits<size_t>::max())
-        && (opts.legacy || !opts.vcf_filename.empty() || opts.bottom_up)) {
-        logger.error() << "-c/-C not supported with -v, --legacy, or --bottom-up" << endl;
-    }
-    if (!opts.ref_paths.empty() && !opts.ref_sample.empty()) {
-        logger.error() << "-S cannot be used with -p" << endl;
-    }
-    if (!opts.ref_path_prefixes.empty() && !opts.ref_sample.empty()) {
-        logger.error() << "-S cannot be used with -P" << endl;
-    }
-    if (!opts.ref_path_prefixes.empty() && !opts.ref_paths.empty()) {
-        logger.error() << "-P cannot be used with -p" << endl;
-    }
-    if (!opts.ploidy_bed_filename.empty() && opts.ploidy_preset.has_value()) {
-        logger.error() << "--ploidy-bed cannot be used with --ploidy-preset" << endl;
-    }
-    // Only the read-likelihood caller reads its sites through the interface a distance index
-    // has. The pack support finders, the VCF genotyper and the legacy caller need the snarls
-    // themselves.
-    if (!opts.dist_filename.empty()
-        && (!opts.snarl_filename.empty() || !opts.pack_filename.empty()
-            || !opts.vcf_filename.empty() || opts.legacy)) {
-        logger.error() << "--dist-name cannot be used with -r, -k, -v or --legacy" << endl;
-    }
 }
 
 /// Check -L/--cluster and --cluster-min-len against the other options. A conflict is a user
@@ -3264,8 +1830,7 @@ int main_call(int argc, char** argv) {
     }
 
     // Refuse options for a subsystem that is off.
-    refuse_inactive_subsystem_options(logger, call_option_groups(), opts, opts.options_seen,
-                                      opts.option_name, opts.option_subsystem);
+    refuse_inactive_options(opts, logger);
 
     // Refuse or turn off the options that start from the phase the linkage model gives each site:
     // read phasing, re-genotyping and hom splitting. An option given explicitly is an error, and
@@ -3398,7 +1963,7 @@ int main_call(int argc, char** argv) {
     // --optimal-pairing also finds good pairings for the alleles a read did not come from, which
     // lowers reads' confidence at heterozygous sites, so --phase-min-q has a lower default with it.
     if (opts.optimal_pairing && !opts.is_explicit("phase-min-q")) {
-        opts.read_phasing_params.reliability = 8.5;
+        opts.read_phasing_params.reliability = OPTIMAL_PAIRING_PHASE_MIN_Q;
     }
     // Under read phasing, refuse a --phase-min-q above the heterozygous score ceiling. The ceiling
     // is the confidence of a read that fits one of two equal-length alleles perfectly and the other
@@ -3472,29 +2037,9 @@ int main_call(int argc, char** argv) {
         opts.max_snarl_edges_opt = (opts.read_likelihood && gbwt_enumeration) ? 0 : 10000;
     }
     multipass_settings.max_snarl_edges = opts.max_snarl_edges_opt;
-    if (opts.read_consensus.enabled) {
-        if (opts.preset == "hifi" && !opts.is_explicit("consensus-hp-min-run")) {
-            opts.read_consensus.consensus.homopolymer_min_run = 0;
-            opts.read_consensus.consensus.keep_homopolymer_lengths = false;
-        }
-        if (!opts.is_explicit("consensus-method") && have_plegma()) {
-            opts.read_consensus.consensus.method = ConsensusMethod::plegma;
-        }
-        if (opts.read_consensus.consensus.method == ConsensusMethod::plegma) {
-            if (!opts.is_explicit("consensus-max-reads")) {
-                opts.read_consensus.consensus.max_reads = 64;
-            }
-            if (!opts.is_explicit("consensus-min-gain")) {
-                opts.read_consensus.min_gain = (opts.preset == "hifi") ? 4.0 : 5.0;
-            }
-            if (opts.preset == "hifi" && !opts.is_explicit("consensus-no-backbone")) {
-                opts.read_consensus.consensus.plegma_include_backbone = false;
-            }
-        }
-        if (opts.show_progress) {
-            const bool plegma = opts.read_consensus.consensus.method == ConsensusMethod::plegma;
-            logger.info() << "Read consensus method: " << (plegma ? "plegma" : "vote") << endl;
-        }
+    if (opts.read_consensus.enabled && opts.show_progress) {
+        const bool plegma = opts.read_consensus.consensus.method == ConsensusMethod::plegma;
+        logger.info() << "Read consensus method: " << (plegma ? "plegma" : "vote") << endl;
     }
     // Only a run with --read-likelihood has a MultiPassCaller.
     resolve_call_settings(opts, opts.read_likelihood ? &multipass_settings : nullptr);
