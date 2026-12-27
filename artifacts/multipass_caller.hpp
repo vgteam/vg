@@ -1,14 +1,10 @@
 #ifndef VG_MULTIPASS_CALLER_HPP_INCLUDED
 #define VG_MULTIPASS_CALLER_HPP_INCLUDED
 
-#include <atomic>
 #include <functional>
-#include <limits>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -59,7 +55,13 @@ namespace vg::multipass {
 
 using namespace std;
 
-
+/**
+ * Return the stretches of `path` whose nodes `examined` rejects, as a limit's count: the
+ * stretches, their bases, and the longest stretch's bases. A stretch is a maximal run of steps,
+ * the path's ends included.
+ */
+LimitCount unexamined_stretches(const PathHandleGraph& graph, const path_handle_t& path,
+                                const function<bool(nid_t)>& examined);
 
 /**
  * The caller for every run that genotypes from read likelihoods.
@@ -87,14 +89,6 @@ using namespace std;
  * writes its records through a `SortedVCFWriter`, to which it adds its own header lines and
  * record steps.
  */
-/**
- * Return the stretches of `path` whose nodes `examined` rejects, as a limit's count: the
- * stretches, their bases, and the longest stretch's bases. A stretch is a maximal run of steps,
- * the path's ends included.
- */
-LimitCount unexamined_stretches(const PathHandleGraph& graph, const path_handle_t& path,
-                                const function<bool(nid_t)>& examined);
-
 class MultiPassCaller {
 public:
     /**
@@ -351,7 +345,6 @@ private:
     /// Before the render, keep each strand as the records spell it at every top-level site, for the
     /// mosaic and the output graph, if they are on.
     void keep_strands_for_mosaic();
-
 
     const PathPositionHandleGraph& graph;
 

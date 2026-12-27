@@ -1,14 +1,9 @@
-#include <atomic>
-#include <cstdlib>
-#include <fstream>
-#include <limits>
-#include <numeric>
+#include <algorithm>
+#include <stdexcept>
 
 #include <omp.h>
 
 #include "multipass_caller.hpp"
-#include "symbolic_allele.hpp"
-#include "output_file.hpp"
 #include "../src/utility.hpp"
 
 namespace vg::multipass {
