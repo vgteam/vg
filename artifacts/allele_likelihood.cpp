@@ -405,13 +405,7 @@ void FirstFetchHold::visit(const vector<pair<nid_t, nid_t>>& ranges, const Fetch
         held_ranges = merged;
         dropped = fetch(ranges, [&](const SiteRead& read) { reads.push_back(*read.aln); });
     }
-    // Whether every range of `merged` lies in one of the held ranges.
-    const bool within = std::ranges::all_of(merged, [&](const pair<nid_t, nid_t>& range) {
-        auto holder = std::ranges::upper_bound(held_ranges, range.first, {},
-                                               &pair<nid_t, nid_t>::first);
-        return holder != held_ranges.begin() && std::prev(holder)->second >= range.second;
-    });
-    if (!within || dropped) {
+    if (dropped || !WindowedSiteReadSource::ranges_within(merged, held_ranges)) {
         fetch(ranges, iteratee);
         return;
     }

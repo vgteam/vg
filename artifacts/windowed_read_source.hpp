@@ -8,6 +8,7 @@
  * Each backend is a subclass that supplies the fetch.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <compare>
 #include <condition_variable>
@@ -27,6 +28,56 @@
 namespace vg {
 
 using namespace std;
+
+/// Reads in the order they were fetched, with an index of their mappings.
+///
+/// A site asks for a few of thousands of reads, and finds them, and which of their mappings it
+/// wants, by binary search, so that its work grows with its own size.
+struct IndexedReads {
+    /// One mapping of one read, given by its node, the index of the read in `reads` and the index
+    /// of the mapping in the read's path.
+    struct Entry {
+        nid_t node = 0;
+        uint32_t read = 0;
+        uint32_t mapping = 0;
+        /// Order by node, then read, then mapping.
+        auto operator<=>(const Entry& other) const = default;
+    };
+
+    vector<Alignment> reads;
+    /// Every mapping of the reads, sorted once `sort_index` is called.
+    vector<Entry> node_index;
+    /// The read offset before each mapping, for every read end to end.
+    ///
+    /// Read r has one entry more than its path, from `offset_start[r]`, so the end of the last
+    /// mapping is readable too.
+    vector<uint32_t> offsets;
+    /// Where each read's run of `offsets` starts.
+    vector<uint32_t> offset_start;
+
+    /// Take a read and add its mappings to the index.
+    void add(Alignment&& aln);
+
+    /// Sort the index, once every read is added.
+    void sort_index() { std::ranges::sort(node_index); }
+
+    /// Hand the caller each read that touches the merged ranges, in the order they were fetched,
+    /// with the index of its mappings there. `iteratee` may move this object, but not free it.
+    ///
+    /// @return The number of mappings found and the number of reads handed over.
+    pair<size_t, size_t> deliver(const vector<pair<nid_t, nid_t>>& merged,
+                                 const function<void(const SiteRead&)>& iteratee) const;
+};
+
+/// The reads beginning on one node with one mapping quality.
+struct ReadStarts {
+    nid_t node = 0;
+    int32_t mapq = 0;
+    /// How many reads.
+    size_t reads = 0;
+    /// Their total sequence length.
+    size_t bases = 0;
+};
 
 /**
  * Base for on-demand sources, which fetch reads in fixed windows of consecutive node IDs and keep
@@ -185,6 +236,11 @@ public:
     /// @pre `ranges` comes from merge_ranges.
     static bool touches(const Alignment& aln, const vector<pair<nid_t, nid_t>>& ranges);
 
+    /// Return whether all the nodes of `inner` are in `outer`.
+    ///
+    /// @pre Both come from merge_ranges.
+    static bool ranges_within(const vector<pair<nid_t, nid_t>>& inner,
+                              const vector<pair<nid_t, nid_t>>& outer);
 
 protected:
 
@@ -235,42 +291,16 @@ protected:
 
 private:
 
-    /// One mapping of one read in a window, given by its node, the index of the read in the
-    /// window's `reads` and the index of the mapping in the read's path.
-    struct IndexEntry {
-        nid_t node = 0;
-        uint32_t read = 0;
-        uint32_t mapping = 0;
-        /// Order by node, then read, then mapping.
-        auto operator<=>(const IndexEntry& other) const = default;
-    };
-
-    /// The reads of one fetched window, with an index of their mappings.
+    /// The reads touching the nodes of one fetched window, in the order the backend returned them.
     ///
     /// It is not changed once fetched, so threads read it without a lock.
-    struct CacheEntry {
+    struct CacheEntry : IndexedReads {
         size_t window = 0;
-        /// The reads touching the window's nodes, in the order the backend returned them.
-        vector<Alignment> reads;
         /// Each read's key (see `fetch_span_keyed`), in step with `reads`.
         vector<uint64_t> keys;
         /// How many reads the window's fetch dropped for having the name and start of an earlier
         /// read.
         size_t dropped_repeats = 0;
-
-        /// Every mapping in the window, sorted by node ID.
-        ///
-        /// A site finds the reads it wants, and which of their mappings, by binary search. Built
-        /// once per fetch and used by every site in the window.
-        vector<IndexEntry> node_index;
-
-        /// The read offset before each mapping, for every read in the window end to end.
-        ///
-        /// Read r occupies `[offset_start[r], offset_start[r + 1])`. That is one entry longer than
-        /// its path, so the end of the last mapping is readable too.
-        vector<uint32_t> offsets;
-        /// Where each read's run of `offsets` starts, and one more entry for the end of the last.
-        vector<uint32_t> offset_start;
     };
 
     /**
@@ -361,9 +391,6 @@ private:
     void deliver_wide(const vector<pair<nid_t, nid_t>>& ranges, nid_t min_id, nid_t max_id,
                       const function<void(const SiteRead&)>& iteratee) const;
 
-    /// Append this read's mappings to a window's index and its read-offset table.
-    static void index_read(const Alignment& aln, uint32_t read_index, CacheEntry& entry);
-
     /// Return which window a node ID falls in.
     size_t window_of(nid_t id) const;
 
@@ -390,26 +417,16 @@ private:
                               const function<void(const Alignment&)>& iteratee,
                               size_t& dropped) const;
 
-    /// The reads beginning on one node with one mapping quality.
-    struct StartTally {
-        nid_t node = 0;
-        int32_t mapq = 0;
-        /// How many reads.
-        size_t reads = 0;
-        /// Their total sequence length.
-        size_t bases = 0;
-    };
-
     /// Tally the read starts of a fetched window, sorted by node, then mapping quality.
     ///
     /// A read is tallied under the window holding its first node. A window's fetch also returns
     /// reads that begin in other windows, and those are left for their own windows.
-    vector<StartTally> tally_starts(const CacheEntry& entry) const;
+    vector<ReadStarts> tally_starts(const CacheEntry& entry) const;
 
     /// Return the window's read-start tallies, fetching the window if it was never tallied.
     ///
     /// The tallies are kept for the whole run and never changed, so the reference stays valid.
-    const vector<StartTally>& window_starts(size_t window) const;
+    const vector<ReadStarts>& window_starts(size_t window) const;
 
     /// Count the off-panel candidates on the window's own nodes, in its reads.
     ///
@@ -456,7 +473,7 @@ private:
 
     /// Read-start tallies by window, added when a window is first tallied and kept for the whole
     /// run.
-    mutable unordered_map<size_t, vector<StartTally>> starts;
+    mutable unordered_map<size_t, vector<ReadStarts>> starts;
 
     /// The graph the reads are counted on, or null when off-panel detection is off.
     const HandleGraph* edit_graph = nullptr;

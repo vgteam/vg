@@ -33,26 +33,6 @@ namespace {
  * when the hold kept every read on the queried nodes.
  */
 struct ReadHold {
-    /// The reads beginning on one node with one mapping quality.
-    struct Start {
-        nid_t node = 0;
-        int32_t mapq = 0;
-        /// How many reads.
-        size_t reads = 0;
-        /// Their total sequence length.
-        size_t bases = 0;
-    };
-
-    /// One mapping of one held read, given by its node, the index of the read in `alignments` and
-    /// the index of the mapping in the read's path.
-    struct Visit {
-        nid_t node = 0;
-        uint32_t read = 0;
-        uint32_t mapping = 0;
-        /// Order by node, then read, then mapping.
-        auto operator<=>(const Visit& other) const = default;
-    };
-
     /// The source whose reads are held.
     const void* source = nullptr;
     /// The bar that decides which off-panel candidates become edit sites.
@@ -80,56 +60,29 @@ struct ReadHold {
     /// hold is exact.
     vector<pair<nid_t, nid_t>> fetched;
     /// The read starts on the fetched nodes, sorted by node, then mapping quality.
-    vector<Start> starts;
-
-    /// The held reads, in fetch order.
-    vector<Alignment> alignments;
-    /// Every mapping of the held reads, sorted.
-    ///
-    /// A site below asks for a few of thousands of held reads, and finds them by binary search, so
-    /// that its work grows with its own size rather than with the hold's.
-    vector<Visit> visits;
-    /// The read offset before each mapping, and after the last, for every held read end to end.
-    vector<uint32_t> offsets;
-    /// Where each read's run of `offsets` starts, and one more entry for the end of the last.
-    vector<uint32_t> offset_start;
-
-    /// Add read starts of one read each, summing those that share a node and a mapping quality.
-    void add_starts(vector<Start> new_starts) {
-        std::ranges::sort(new_starts, [](const Start& a, const Start& b) {
-            return a.node != b.node ? a.node < b.node : a.mapq < b.mapq;
-        });
-        for (const Start& start : new_starts) {
-            if (!starts.empty() && starts.back().node == start.node
-                && starts.back().mapq == start.mapq) {
-                starts.back().reads += start.reads;
-                starts.back().bases += start.bases;
-            } else {
-                starts.push_back(start);
-            }
-        }
-    }
-
-    /// Take and index the reads, which come in fetch order, each with its place in the fetch.
-    void hold(vector<pair<size_t, Alignment>>& reads) {
-        alignments.reserve(reads.size());
-        for (auto& [place, aln] : reads) {
-            const auto r = (uint32_t)alignments.size();
-            offset_start.push_back((uint32_t)offsets.size());
-            uint32_t offset = 0;
-            const Path& path = aln.path();
-            for (int64_t i = 0; i < path.mapping_size(); ++i) {
-                visits.push_back(Visit{path.mapping(i).position().node_id(), r, (uint32_t)i});
-                offsets.push_back(offset);
-                offset += (uint32_t)mapping_to_length(path.mapping(i));
-            }
-            offsets.push_back(offset);
-            alignments.push_back(std::move(aln));
-        }
-        offset_start.push_back((uint32_t)offsets.size());
-        std::ranges::sort(visits);
-    }
+    vector<ReadStarts> starts;
+    /// The held reads.
+    IndexedReads held;
 };
+
+/// Sort read starts by node, then mapping quality, and sum those that share both.
+vector<ReadStarts> sum_starts(vector<ReadStarts> starts) {
+    std::ranges::sort(starts, [](const ReadStarts& a, const ReadStarts& b) {
+        return a.node != b.node ? a.node < b.node : a.mapq < b.mapq;
+    });
+    // Compact in place.
+    size_t kept = 0;
+    for (const ReadStarts& start : starts) {
+        if (kept > 0 && starts[kept - 1].node == start.node && starts[kept - 1].mapq == start.mapq) {
+            starts[kept - 1].reads += start.reads;
+            starts[kept - 1].bases += start.bases;
+        } else {
+            starts[kept++] = start;
+        }
+    }
+    starts.resize(kept);
+    return starts;
+}
 
 /// This thread's holds, innermost last.
 thread_local vector<ReadHold> read_holds;
@@ -236,8 +189,11 @@ public:
         } else if (exact) {
             filling->fetched = merged;
         }
-        filling->add_starts(std::move(starts));
-        filling->hold(held);
+        filling->starts = sum_starts(std::move(starts));
+        for (auto& [place, aln] : held) {
+            filling->held.add(std::move(aln));
+        }
+        filling->held.sort_index();
     }
 
 private:
@@ -291,17 +247,8 @@ private:
     /// The reads kept for the hold alone, each with its place.
     vector<pair<size_t, Alignment>> held;
     /// The read starts on the site's nodes, one per read.
-    vector<ReadHold::Start> starts;
+    vector<ReadStarts> starts;
 };
-
-/// Return whether all the nodes of the first merged ranges are among those of the second.
-bool ranges_within(const vector<pair<nid_t, nid_t>>& inner, const vector<pair<nid_t, nid_t>>& outer) {
-    return std::ranges::all_of(inner, [&](const pair<nid_t, nid_t>& r) {
-        auto it = std::ranges::upper_bound(outer, make_pair(r.first, numeric_limits<nid_t>::max()));
-        return it != outer.begin() && std::prev(it)->first <= r.first
-               && r.second <= std::prev(it)->second;
-    });
-}
 
 /// Add the nodes of the candidate that lie in the merged ranges to `found`, if `bar` admits it.
 void add_admitted_nodes(const EditCandidate& c, const EditCallBar& bar,
@@ -320,14 +267,41 @@ void add_admitted_nodes(const EditCandidate& c, const EditCallBar& bar,
     }
 }
 
-/// Hand the caller each read among the hits, with the index of its hit mappings, and return how
-/// many reads were handed over.
-///
-/// `hits` holds a read's index and a mapping's index for each hit mapping, sorted. A read's
-/// alignment is in `alignments`, and its read offsets start at `offsets[offset_start[read]]`.
-size_t deliver_hits(const vector<pair<uint32_t, uint32_t>>& hits, const Alignment* alignments,
-                    const uint32_t* offsets, const uint32_t* offset_start,
-                    const function<void(const SiteRead&)>& iteratee) {
+} // namespace
+
+void IndexedReads::add(Alignment&& aln) {
+    const auto read = (uint32_t)reads.size();
+    offset_start.push_back((uint32_t)offsets.size());
+    uint32_t offset = 0;
+    const Path& path = aln.path();
+    for (int64_t i = 0; i < path.mapping_size(); ++i) {
+        node_index.push_back(Entry{path.mapping(i).position().node_id(), read, (uint32_t)i});
+        offsets.push_back(offset);
+        offset += (uint32_t)mapping_to_length(path.mapping(i));
+    }
+    // Add the end of the last mapping too.
+    offsets.push_back(offset);
+    reads.push_back(std::move(aln));
+}
+
+pair<size_t, size_t> IndexedReads::deliver(const vector<pair<nid_t, nid_t>>& merged,
+                                           const function<void(const SiteRead&)>& iteratee) const {
+    // Use local buffers, since the iteratee is caller code that might query the source again, and
+    // take this object's before handing out reads, since it might move the object.
+    const Alignment* const alignments = reads.data();
+    const uint32_t* const read_offsets = offsets.data();
+    const uint32_t* const starts = offset_start.data();
+    // The read and the mapping of each mapping on the ranges.
+    vector<pair<uint32_t, uint32_t>> hits;
+    for (const auto& [first, last] : merged) {
+        auto it = std::ranges::lower_bound(node_index, Entry{first, 0, 0});
+        for (; it != node_index.end() && it->node <= last; ++it) {
+            hits.emplace_back(it->read, it->mapping);
+        }
+    }
+    // Sort by read, then by mapping, so reads are delivered in fetch order and each read's
+    // mappings form an ascending run. There is one index entry per mapping.
+    std::ranges::sort(hits);
     vector<uint32_t> mappings;
     mappings.reserve(hits.size());
     for (const auto& hit : hits) {
@@ -344,15 +318,13 @@ size_t deliver_hits(const vector<pair<uint32_t, uint32_t>>& hits, const Alignmen
         read.aln = &alignments[hits[i].first];
         read.mappings = &mappings[i];
         read.mapping_count = j - i;
-        read.read_offsets = &offsets[offset_start[hits[i].first]];
+        read.read_offsets = &read_offsets[starts[hits[i].first]];
         iteratee(read);
         ++n_delivered;
         i = j;
     }
-    return n_delivered;
+    return {hits.size(), n_delivered};
 }
-
-} // namespace
 
 string name_and_start(const Alignment& aln) {
     string key = aln.name();
@@ -509,6 +481,15 @@ vector<pair<nid_t, nid_t>> WindowedSiteReadSource::merge_ranges(vector<pair<nid_
     }
     ranges.resize(kept);
     return ranges;
+}
+
+bool WindowedSiteReadSource::ranges_within(const vector<pair<nid_t, nid_t>>& inner,
+                                           const vector<pair<nid_t, nid_t>>& outer) {
+    return std::ranges::all_of(inner, [&](const pair<nid_t, nid_t>& r) {
+        auto it = std::ranges::upper_bound(outer, make_pair(r.first, numeric_limits<nid_t>::max()));
+        return it != outer.begin() && std::prev(it)->first <= r.first
+               && r.second <= std::prev(it)->second;
+    });
 }
 
 bool WindowedSiteReadSource::in_ranges(nid_t node_id, const vector<pair<nid_t, nid_t>>& ranges) {
@@ -752,7 +733,7 @@ WindowedSiteReadSource::get_window(size_t window, bool& was_fetched, bool counte
     // Only this thread can be fetching the window now. Other threads finding it cached may
     // summarize it at the same time, and find the same tallies and candidates.
     const CacheEntry& reads = found_entry ? *found_entry : *entry;
-    vector<StartTally> tallies;
+    vector<ReadStarts> tallies;
     const bool tally = counted && !tallied;
     if (tally) {
         tallies = tally_starts(reads);
@@ -830,21 +811,18 @@ WindowedSiteReadSource::CacheEntry WindowedSiteReadSource::load_window(size_t wi
     entry.dropped_repeats = fetch_span_keyed({{lo, hi}}, [&](Alignment& aln, uint64_t key) {
         // Take the alignment rather than copy it. The backends reuse one Alignment per record and
         // clear it before the next.
-        index_read(aln, (uint32_t)entry.reads.size(), entry);
-        entry.reads.push_back(std::move(aln));
+        entry.add(std::move(aln));
         entry.keys.push_back(key);
     });
-    entry.offset_start.push_back((uint32_t)entry.offsets.size());
     // Sort once per fetch rather than per site query.
-    std::ranges::sort(entry.node_index);
+    entry.sort_index();
     ++counters.whole_fetches;
     counters.whole_fetch_reads += entry.reads.size();
     return entry;
 }
 
-vector<WindowedSiteReadSource::StartTally>
-WindowedSiteReadSource::tally_starts(const CacheEntry& entry) const {
-    vector<StartTally> tallies;
+vector<ReadStarts> WindowedSiteReadSource::tally_starts(const CacheEntry& entry) const {
+    vector<ReadStarts> tallies;
     for (const Alignment& aln : entry.reads) {
         // The fetch filtered the reads, and the filter drops reads with no mappings.
         nid_t node = aln.path().mapping(0).position().node_id();
@@ -852,33 +830,12 @@ WindowedSiteReadSource::tally_starts(const CacheEntry& entry) const {
             // Tallied under its own window instead.
             continue;
         }
-        StartTally tally;
-        tally.node = node;
-        tally.mapq = aln.mapping_quality();
-        tally.reads = 1;
-        tally.bases = aln.sequence().size();
-        tallies.push_back(tally);
+        tallies.push_back(ReadStarts{node, aln.mapping_quality(), 1, aln.sequence().size()});
     }
-    std::ranges::sort(tallies, [](const StartTally& a, const StartTally& b) {
-        return a.node != b.node ? a.node < b.node : a.mapq < b.mapq;
-    });
-    // Sum the reads sharing a node and a mapping quality, compacting in place.
-    size_t kept = 0;
-    for (const StartTally& tally : tallies) {
-        if (kept > 0 && tallies[kept - 1].node == tally.node
-            && tallies[kept - 1].mapq == tally.mapq) {
-            tallies[kept - 1].reads += tally.reads;
-            tallies[kept - 1].bases += tally.bases;
-        } else {
-            tallies[kept++] = tally;
-        }
-    }
-    tallies.resize(kept);
-    return tallies;
+    return sum_starts(std::move(tallies));
 }
 
-const vector<WindowedSiteReadSource::StartTally>&
-WindowedSiteReadSource::window_starts(size_t window) const {
+const vector<ReadStarts>& WindowedSiteReadSource::window_starts(size_t window) const {
     {
         std::scoped_lock guard(cache_mutex);
         if (auto found = starts.find(window); found != starts.end()) {
@@ -971,25 +928,10 @@ bool WindowedSiteReadSource::deliver_held(const vector<pair<nid_t, nid_t>>& rang
             && !(wide && hold->all_reads && hold->exact && ranges_within(merged, hold->fetched))) {
             continue;
         }
-        // Collect the held mappings on the queried nodes, and sort them by read, then by mapping,
-        // so that reads are delivered in fetch order and each read's mappings form an ascending
-        // run.
-        vector<pair<uint32_t, uint32_t>> hits;
-        for (const auto& [first, last] : merged) {
-            ReadHold::Visit probe;
-            probe.node = first;
-            auto it = std::ranges::lower_bound(hold->visits, probe);
-            for (; it != hold->visits.end() && it->node <= last; ++it) {
-                hits.emplace_back(it->read, it->mapping);
-            }
-        }
-        std::ranges::sort(hits);
-        // Take the hold's buffers before handing out reads. The caller's code can start a hold of
-        // its own, which can move the ReadHold but not its buffers.
-        const size_t n_delivered = deliver_hits(hits, hold->alignments.data(), hold->offsets.data(),
-                                                hold->offset_start.data(), iteratee);
+        // The caller's code can start a hold of its own, which can move this one.
+        const auto [scanned, n_delivered] = hold->held.deliver(merged, iteratee);
         ++counters.held_queries;
-        counters.scanned += hits.size();
+        counters.scanned += scanned;
         counters.delivered += n_delivered;
         return true;
     }
@@ -1112,7 +1054,7 @@ void WindowedSiteReadSource::for_each_read_start(
             continue;
         }
         for (nid_t node : nodes) {
-            auto it = std::ranges::lower_bound(hold->starts, node, std::less<>(), &ReadHold::Start::node);
+            auto it = std::ranges::lower_bound(hold->starts, node, std::less<>(), &ReadStarts::node);
             for (; it != hold->starts.end() && it->node == node; ++it) {
                 iteratee(it->mapq, it->reads, it->bases);
             }
@@ -1125,9 +1067,9 @@ void WindowedSiteReadSource::for_each_read_start(
     while (i < nodes.size()) {
         // The nodes are sorted, so each window's nodes are consecutive.
         size_t window = window_of(nodes[i]);
-        const vector<StartTally>& tallies = window_starts(window);
+        const vector<ReadStarts>& tallies = window_starts(window);
         for (; i < nodes.size() && window_of(nodes[i]) == window; ++i) {
-            auto it = std::ranges::lower_bound(tallies, nodes[i], std::less<>(), &StartTally::node);
+            auto it = std::ranges::lower_bound(tallies, nodes[i], std::less<>(), &ReadStarts::node);
             for (; it != tallies.end() && it->node == nodes[i]; ++it) {
                 iteratee(it->mapq, it->reads, it->bases);
             }
@@ -1154,22 +1096,6 @@ size_t WindowedSiteReadSource::drop_cached_windows() {
         entries[i].reset();
     }
     return reads;
-}
-
-void WindowedSiteReadSource::index_read(const Alignment& aln, uint32_t read_index,
-                                       CacheEntry& entry) {
-    entry.offset_start.push_back((uint32_t)entry.offsets.size());
-    uint32_t offset = 0;
-    const Path& path = aln.path();
-    for (int64_t i = 0; i < path.mapping_size(); ++i) {
-        const Mapping& mapping = path.mapping(i);
-        entry.node_index.push_back(IndexEntry{mapping.position().node_id(), read_index,
-                                              (uint32_t)i});
-        entry.offsets.push_back(offset);
-        offset += (uint32_t)mapping_to_length(mapping);
-    }
-    // Add the end of the last mapping too.
-    entry.offsets.push_back(offset);
 }
 
 bool WindowedSiteReadSource::few_windows(const vector<pair<nid_t, nid_t>>& merged,
@@ -1234,7 +1160,7 @@ bool WindowedSiteReadSource::for_each_window_read(
             if (last < lo || first > hi) {
                 continue;
             }
-            IndexEntry probe{first, 0, 0};
+            IndexedReads::Entry probe{first, 0, 0};
             auto it = std::ranges::lower_bound(entry.node_index, probe);
             for (; it != entry.node_index.end() && it->node <= last; ++it) {
                 found.push_back(it->read);
@@ -1272,26 +1198,11 @@ bool WindowedSiteReadSource::for_each_window_read(
 void WindowedSiteReadSource::deliver(const CacheEntry& entry,
                                      const vector<pair<nid_t, nid_t>>& ranges,
                                      const function<void(const SiteRead&)>& iteratee) const {
-    // Use local buffers, since the iteratee is caller code that might query the source again.
-    vector<pair<uint32_t, uint32_t>> hits;
     // Merge the ranges, so that ranges that overlap find each index entry once.
-    for (const auto& [first, last] : merge_ranges(ranges)) {
-        IndexEntry probe{first, 0, 0};
-        auto it = std::ranges::lower_bound(entry.node_index, probe);
-        for (; it != entry.node_index.end() && it->node <= last; ++it) {
-            hits.emplace_back(it->read, it->mapping);
-        }
-    }
-
-    // Sort by read, then by mapping, so reads are delivered in fetch order and each read's
-    // mappings form an ascending run. There is one index entry per mapping.
-    std::ranges::sort(hits);
-
-    const size_t n_delivered = deliver_hits(hits, entry.reads.data(), entry.offsets.data(),
-                                            entry.offset_start.data(), iteratee);
+    const auto [scanned, n_delivered] = entry.deliver(merge_ranges(ranges), iteratee);
 
     // Add once per site query, to keep atomic increments off the per-entry path.
-    counters.scanned += hits.size();
+    counters.scanned += scanned;
     counters.delivered += n_delivered;
 }
 
