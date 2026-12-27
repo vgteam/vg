@@ -78,187 +78,83 @@ static_assert(g_flat_refuse_name.size() == (size_t)FlatRefusal::Count,
 
 namespace {
 
-/// What the reference and each strand spell over one flat record.
-struct ClusterSpelling {
-    /// The first visit of the reference traversal in the cluster.
-    int vb = 0;
-    /// The visit of the reference traversal after the cluster.
-    int ve = 0;
-    /// The sequence of the reference over the cluster.
-    string ref_str;
-    /// For each slot, the sequence of its allele over the cluster.
-    vector<string> slot_str;
-    /// For each slot, whether it holds an allele marker, which spells nothing.
-    vector<bool> slot_marker;
-    /// Whether the alleles keep their common first and last bases, as those of a parent do, so
-    /// that its route still places the fragment's bases in its ALT.
-    bool keep_ends = false;
-};
-
-/// The strands of the part of a flat run that one site writes, aligned to the run's reference.
-class FlatAlignment {
-public:
-    /// Make the alignment of `flat`, which must outlive it.
-    explicit FlatAlignment(const FlatSite& flat) : flat(flat), run(*flat.run) {}
-
-    /// Get the number of strands.
-    size_t slot_count() const { return run.strands.size(); }
-
-    /// Get the traversal of the site that strand `s` carries.
-    int traversal_of(size_t s) const { return flat.travs[s]; }
-
-    /// Get the offset of reference offset `v` from the first base of the site.
-    size_t ref_offset(int v) const { return (size_t)v - flat.origin; }
-
-    /// Return the records the site writes.
-    vector<FlatCut> difference_clusters() const {
-        vector<FlatCut> cuts;
-        for (const size_t cut : flat.cuts) {
-            cuts.push_back(run.cuts[cut]);
-        }
-        return cuts;
-    }
-
-    /// Return what the reference and each strand spell for the record `cut`: its difference on
-    /// the strands that have it, and the reference on the others.
-    ClusterSpelling spell_cluster(const FlatCut& cut) const {
-        const FlatDifference& difference = cut.difference;
-        ClusterSpelling spelling;
-        spelling.vb = cut.begin();
-        spelling.ve = (int)difference.ref_end;
-        spelling.ref_str = spell_reference(spelling.vb, spelling.ve);
-        spelling.slot_marker.assign(run.strands.size(), false);
-        for (size_t s = 0; s < run.strands.size(); ++s) {
-            const optional<FlatDifference>& own = cut.on_strand[s];
-            spelling.slot_str.push_back(
-                own ? spell_reference(spelling.vb, (int)own->ref_begin) + own->alt
-                    : (cut.star[s] ? "*" : spelling.ref_str));
-            // A strand not on the fragment a run is cut against has no allele there.
-            spelling.slot_marker[s] = s < run.absent.size() && run.absent[s];
-            spelling.keep_ends = spelling.keep_ends || (own && !own->route.empty());
-        }
-        return spelling;
-    }
-
-    /// Return the reference bases at offsets [vb, ve).
-    string spell_reference(int vb, int ve) const {
-        return run.reference.substr((size_t)vb, (size_t)(ve - vb));
-    }
-
-private:
-    const FlatSite& flat;
-    const FlatRun& run;
-};
-
-/// The alleles of a block record, numbered as VCF numbers them, and its genotype.
-struct BlockAlleles {
+/// The alleles of a flat record, numbered as VCF numbers them, and its genotype.
+struct FlatAlleles {
     /// The sequence of each allele, the reference first.
     vector<string> alleles;
     /// For each allele, the site allele it takes its evidence from: the one the same strand
     /// carries at the site.
-    vector<int> site_of_block;
-    /// For each slot of the genotype, its allele, or MISSING_ALLELE_MARKER.
-    vector<int> block_gt;
+    vector<int> site_of;
+    /// The allele of each strand, or MISSING_ALLELE_MARKER.
+    vector<int> genotype;
 
     /// Return whether no two alleles stand for one site allele.
     bool one_to_one() const {
-        return set<int>(site_of_block.begin(), site_of_block.end()).size() == site_of_block.size();
+        return set<int>(site_of.begin(), site_of.end()).size() == site_of.size();
     }
-};
 
-/// Number the alleles of a block record, giving slots that spell the same sequence one allele,
-/// as the site record does.
-///
-/// Two strands that take different routes to the same sequence are then homozygous.
-/// `trav_to_allele` gives the site allele of each traversal.
-BlockAlleles number_block_alleles(const ClusterSpelling& spelling, const FlatAlignment& alignment,
-                                  const map<int, int>& trav_to_allele) {
-    BlockAlleles block;
-    map<string, int> allele_to_gt;
-    allele_to_gt[spelling.ref_str] = 0;
-    block.alleles.push_back(spelling.ref_str);
-    block.site_of_block.push_back(0);
-    block.block_gt.assign(alignment.slot_count(), MISSING_ALLELE_MARKER);
-    for (size_t s = 0; s < alignment.slot_count(); ++s) {
-        if (spelling.slot_marker[s] || spelling.slot_str[s] == "*") {
-            continue;
-        }
-        if (auto found = allele_to_gt.find(spelling.slot_str[s]); found != allele_to_gt.end()) {
-            block.block_gt[s] = found->second;
-            continue;
-        }
-        auto a = (int)block.alleles.size();
-        allele_to_gt[spelling.slot_str[s]] = a;
-        block.alleles.push_back(spelling.slot_str[s]);
-        auto sa = trav_to_allele.find(alignment.traversal_of(s));
-        block.site_of_block.push_back(sa != trav_to_allele.end() ? sa->second : 0);
-        block.block_gt[s] = a;
-    }
-    // A strand that another record changes here is "*", the last allele.
-    for (size_t s = 0; s < alignment.slot_count(); ++s) {
-        if (!spelling.slot_marker[s] && spelling.slot_str[s] == "*") {
-            if (block.alleles.back() != "*") {
-                auto sa = trav_to_allele.find(alignment.traversal_of(s));
-                block.alleles.emplace_back("*");
-                block.site_of_block.push_back(sa != trav_to_allele.end() ? sa->second : 0);
+    /// Return the GT text, with `separator` between the strands.
+    string gt_text(char separator) const {
+        string gt;
+        for (const int a : genotype) {
+            if (!gt.empty()) {
+                gt += separator;
             }
-            block.block_gt[s] = (int)block.alleles.size() - 1;
+            gt += a == MISSING_ALLELE_MARKER ? string(".") : std::to_string(a);
         }
+        return gt;
     }
-    return block;
-}
-
-/// Return the first GT entry of `sample_name` in `site`, or null if it has none.
-const string* site_gt_text(const vcflib::Variant& site, const string& sample_name) {
-    auto site_gt = site.samples.find(sample_name);
-    if (site_gt == site.samples.end()) {
-        return nullptr;
-    }
-    auto gt_field = site_gt->second.find("GT");
-    if (gt_field == site_gt->second.end() || gt_field->second.empty()) {
-        return nullptr;
-    }
-    return &gt_field->second[0];
-}
-
-/// The GT of a block record, and whether the record keeps the phase set of the site.
-struct BlockGenotype {
-    /// The GT text.
-    string gt;
-    /// Whether the GT is phased, so that PS still applies.
-    bool keep_phase_set = false;
 };
 
-/// Return the GT of a block record whose slots are the strands of the site's phase, in order.
+/// Return the alleles of `cut`, a record that `flat` writes. A strand with a difference there has
+/// its bases, and the others the reference's, or "*".
 ///
-/// The GT is phased, and the record keeps the phase set of the site, unless the site GT
-/// `site_gt` is missing or unphased.
-BlockGenotype strand_block_genotype(const string* site_gt, const vector<int>& block_gt) {
-    BlockGenotype result;
-    result.keep_phase_set = site_gt != nullptr && site_gt->find('/') == string::npos;
-    for (size_t s = 0; s < block_gt.size(); ++s) {
-        result.gt += block_gt[s] == MISSING_ALLELE_MARKER ? string(".")
-                                                          : std::to_string(block_gt[s]);
-        if (s + 1 != block_gt.size()) {
-            result.gt += result.keep_phase_set ? '|' : '/';
+/// Strands that spell the same sequence share an allele, as in the site record, so two that take
+/// different routes to it are homozygous. `trav_to_allele` gives the site allele of each traversal.
+FlatAlleles alleles_of(const FlatSite& flat, const FlatCut& cut, const map<int, int>& trav_to_allele) {
+    const FlatRun& run = *flat.run;
+    const auto begin = (size_t)cut.begin();
+    FlatAlleles result;
+    result.alleles.push_back(run.reference.substr(begin, cut.difference.ref_end - begin));
+    result.site_of.push_back(0);
+    result.genotype.assign(run.strands.size(), MISSING_ALLELE_MARKER);
+    auto give = [&](size_t s, const string& bases) {
+        const auto found = std::ranges::find(result.alleles, bases);
+        result.genotype[s] = (int)(found - result.alleles.begin());
+        if (found == result.alleles.end()) {
+            const auto site_allele = trav_to_allele.find(flat.travs[s]);
+            result.alleles.push_back(bases);
+            result.site_of.push_back(site_allele != trav_to_allele.end() ? site_allele->second : 0);
+        }
+    };
+    // "*" is the last allele, so the strands that have it come after the others.
+    for (const bool star : {false, true}) {
+        for (size_t s = 0; s < run.strands.size(); ++s) {
+            // A strand not on the fragment a run is cut against has no allele there.
+            if (cut.star[s] != star || (s < run.absent.size() && run.absent[s])) {
+                continue;
+            }
+            const optional<FlatDifference>& own = cut.on_strand[s];
+            give(s, star ? "*" : own ? run.reference.substr(begin, own->ref_begin - begin) + own->alt
+                                     : result.alleles.front());
         }
     }
     return result;
 }
 
-/// Return the GL of a block record, taken from the GL of the site, or nothing if an entry it
+/// Return the GL of a flat record with the alleles `record`, taken from the GL of the site, or nothing if an entry it
 /// needs is missing.
 ///
 /// `site_allele_count` is the number of alleles of the site, and `gl_layout` the order of both
 /// GLs. Only a haploid or diploid genotype has a GL.
-optional<vector<string>> block_likelihoods(const vector<string>& site_gl, size_t site_allele_count,
-                                           const BlockAlleles& block, GLLayout gl_layout) {
-    const size_t k = block.alleles.size();
+optional<vector<string>> flat_likelihoods(const vector<string>& site_gl, size_t site_allele_count,
+                                          const FlatAlleles& record, GLLayout gl_layout) {
+    const size_t k = record.alleles.size();
     vector<string> gl;
-    if (block.block_gt.size() == 1) {
+    if (record.genotype.size() == 1) {
         gl.resize(k);
         for (size_t a = 0; a < k; ++a) {
-            auto si = (size_t)block.site_of_block[a];
+            auto si = (size_t)record.site_of[a];
             if (si >= site_gl.size()) {
                 return std::nullopt;
             }
@@ -266,14 +162,14 @@ optional<vector<string>> block_likelihoods(const vector<string>& site_gl, size_t
         }
         return gl;
     }
-    if (block.block_gt.size() != 2) {
+    if (record.genotype.size() != 2) {
         return std::nullopt;
     }
     gl.resize(k * (k + 1) / 2);
     for (size_t j = 0; j < k; ++j) {
         for (size_t i = 0; i <= j; ++i) {
-            auto si = (size_t)block.site_of_block[i];
-            auto sj = (size_t)block.site_of_block[j];
+            auto si = (size_t)record.site_of[i];
+            auto sj = (size_t)record.site_of[j];
             size_t src = gl_genotype_index(std::min(si, sj), std::max(si, sj), site_allele_count,
                                            gl_layout);
             size_t dst = gl_genotype_index(i, j, k, gl_layout);
@@ -286,118 +182,76 @@ optional<vector<string>> block_likelihoods(const vector<string>& site_gl, size_t
     return gl;
 }
 
-/// Copy AD and GL from the site onto a block record, through the site allele of each block
-/// allele.
+/// Replace the AD and GL of the site in `line`, a flat record of it with the alleles `record`, by
+/// those of the site allele of each allele.
 ///
-/// Every block of a site so reports the same evidence. INFO/SB lets a consumer count it once.
-void copy_site_evidence(vcflib::Variant& b_var, const vcflib::Variant& site,
-                        const string& sample_name, const BlockAlleles& block,
-                        GLLayout gl_layout) {
-    auto& fmt = b_var.samples[sample_name];
-    auto site_fmt = site.samples.find(sample_name);
-    if (site_fmt == site.samples.end()) {
-        return;
-    }
-    if (auto site_ad = site_fmt->second.find("AD"); site_ad != site_fmt->second.end()) {
-        vector<string> ad;
-        for (size_t a = 0; a < block.alleles.size(); ++a) {
-            auto si = (size_t)block.site_of_block[a];
-            ad.push_back(si < site_ad->second.size() ? site_ad->second[si] : "0");
+/// Every flat record of a site so reports the same evidence. INFO/SB lets a consumer count it once.
+/// `site_allele_count` is the number of alleles of the site.
+void take_site_evidence(vcflib::Variant& line, const string& sample_name, size_t site_allele_count,
+                        const FlatAlleles& record, GLLayout gl_layout) {
+    auto& fields = line.samples[sample_name];
+    const auto ad = fields.find("AD");
+    if (ad != fields.end()) {
+        vector<string> depths;
+        for (const int a : record.site_of) {
+            depths.push_back((size_t)a < ad->second.size() ? ad->second[a] : "0");
         }
-        fmt["AD"] = ad;
+        ad->second = std::move(depths);
     }
-    auto site_gl = site_fmt->second.find("GL");
-    if (site_gl == site_fmt->second.end()
-        || std::ranges::any_of(block.block_gt, [](int a) { return a < 0; })) {
-        return;
+    const auto gl = fields.find("GL");
+    if (gl != fields.end() && std::ranges::none_of(record.genotype, [](int a) { return a < 0; })) {
+        if (optional<vector<string>> taken =
+                flat_likelihoods(gl->second, site_allele_count, record, gl_layout)) {
+            gl->second = std::move(*taken);
+        } else {
+            fields.erase(gl);
+            std::erase(line.format, "GL");
+        }
     }
-    optional<vector<string>> gl =
-        block_likelihoods(site_gl->second, site.alleles.size(), block, gl_layout);
-    if (gl) {
-        fmt["GL"] = *gl;
-    } else {
-        fmt.erase("GL");
-        std::erase(b_var.format, "GL");
+    if (!record.one_to_one()) {
+        // Two of the record's alleles stand for one site allele, whose evidence cannot tell them
+        // apart.
+        for (const string key : {"AD", "GL"}) {
+            if (fields.contains(key)) {
+                fields[key] = {"."};
+            }
+        }
     }
 }
 
-/**
- * A cutter that cuts the record of a site into flat records, one for each of the site's records
- * of its run (`FlatAlignment`), which aligns the strands to the resolved reference base by base.
- *
- * Each record copies every field of the site record that it does not redefine.
- */
-class BlockCutter {
-public:
-    /// Make a cutter for the site record `record`, aligned as `alignment`.
-    ///
-    /// The block records are for `sample_name`. `gl_layout` is the order of GL in the site record.
-    BlockCutter(const FlatAlignment& alignment, const SiteRecord& record,
-                const string& sample_name, GLLayout gl_layout)
-        : alignment(alignment), record(record), sample_name(sample_name), gl_layout(gl_layout) {}
-
-    /// Cut each of `clusters`, from `difference_clusters()` of the alignment, into a record, and
-    /// add it to `built`. A cluster starts at the reference base before an indel, so no allele is
-    /// empty.
-    ///
-    /// A cluster every strand spells as the reference gets no record. For each record, add to
-    /// `one_to_one` whether no two of its alleles stand for one site allele.
-    void cut(const vector<FlatCut>& clusters, vector<vcflib::Variant>& built,
-             vector<bool>& one_to_one) const {
-        for (const auto& cluster : clusters) {
-            ClusterSpelling spelling = alignment.spell_cluster(cluster);
-            const int64_t pos =
-                record.unflattened_position + (int64_t)alignment.ref_offset(spelling.vb);
-            BlockAlleles block = number_block_alleles(spelling, alignment, record.trav_to_allele);
-            if (block.alleles.size() < 2) {
-                continue;
-            }
-            built.push_back(block_record(spelling, block, pos, built.size()));
-            one_to_one.push_back(block.one_to_one());
-        }
+/// Return the flat record of `cut`, which `flat` writes, with the alleles `record` and the position,
+/// genotype and evidence that go with them. Every other field is that of the site record `bare`.
+vcflib::Variant flat_record(const FlatSite& flat, const FlatCut& cut, const SiteRecord& bare,
+                            const FlatAlleles& record, const string& sample_name,
+                            GLLayout gl_layout) {
+    vcflib::Variant line = bare.variant;
+    line.position = bare.unflattened_position + (int64_t)cut.begin() - (int64_t)flat.origin;
+    line.ref = record.alleles.front();
+    line.alt.assign(record.alleles.begin() + 1, record.alleles.end());
+    line.alleles = record.alleles;
+    line.infoFlags["FL"] = true;
+    take_site_evidence(line, sample_name, bare.variant.alleles.size(), record, gl_layout);
+    // The strands are those of the run, so the run says whether they are ordered.
+    const bool phased = flat.run->phase_set >= 0;
+    auto& fields = line.samples[sample_name];
+    fields["GT"] = {record.gt_text(phased ? '|' : '/')};
+    fields.erase("PS");
+    std::erase(line.format, "PS");
+    if (phased) {
+        line.format.emplace_back("PS");
+        fields["PS"] = {std::to_string(flat.run->phase_set)};
     }
-
-private:
-    /// Build block record number `index` of the site, at `pos`, and trim its alleles.
-    vcflib::Variant block_record(const ClusterSpelling& spelling, const BlockAlleles& block,
-                                 int64_t pos, size_t index) const {
-        // Inherit INFO, FORMAT and every field of the site record.
-        vcflib::Variant b_var = record.variant;
-        b_var.position = pos;
-        b_var.ref = block.alleles[0];
-        b_var.alt.assign(block.alleles.begin() + 1, block.alleles.end());
-        b_var.alleles = block.alleles;
-        // The second field, the number of records, is known once every cluster is cut.
-        b_var.info["SB"] = {std::to_string(index), ""};
-
-        const BlockGenotype genotype =
-            strand_block_genotype(site_gt_text(record.variant, sample_name), block.block_gt);
-        b_var.samples[sample_name]["GT"] = {genotype.gt};
-        if (!genotype.keep_phase_set) {
-            // PS labels a phase block, so it means nothing on an unphased genotype.
-            b_var.samples[sample_name].erase("PS");
-            std::erase(b_var.format, "PS");
-        }
-
-        copy_site_evidence(b_var, record.variant, sample_name, block, gl_layout);
-
-        b_var.updateAlleleIndexes();
-        if (!spelling.keep_ends) {
-            vg::flatten_common_allele_ends(b_var, true, 0);
-            vg::flatten_common_allele_ends(b_var, false, 0);
-        }
-        return b_var;
+    line.updateAlleleIndexes();
+    // The alleles of a parent keep their common first and last bases, so that its route still
+    // places the fragment's bases in its ALT.
+    if (std::ranges::none_of(cut.on_strand, [](const optional<FlatDifference>& own) {
+            return own && !own->route.empty();
+        })) {
+        vg::flatten_common_allele_ends(line, true, 0);
+        vg::flatten_common_allele_ends(line, false, 0);
     }
-
-    /// The alignment the clusters are cut from.
-    const FlatAlignment& alignment;
-    /// The finished site record.
-    const SiteRecord& record;
-    /// The sample the records are written for.
-    const string& sample_name;
-    /// The order of GL in the site record.
-    GLLayout gl_layout;
-};
+    return line;
+}
 
 }
 
@@ -497,6 +351,17 @@ Traversal SpelledWalk::steps_spelling(size_t begin, size_t end) const {
         return Traversal();
     }
     return Traversal(steps.begin() + (first - starts.begin()), steps.begin() + (last - starts.begin()));
+}
+
+int64_t FlatStrand::shift_before(size_t offset) const {
+    int64_t shift = 0;
+    for (const FlatDifference& difference : differences) {
+        if (difference.ref_begin >= offset) {
+            break;
+        }
+        shift += (int64_t)difference.own_size() - (int64_t)(difference.ref_end - difference.ref_begin);
+    }
+    return shift;
 }
 
 void FlatRun::cut_differences() {
@@ -851,14 +716,7 @@ vector<string> flat_fill_values(const FlatRun& run, const FlatCut& cut, size_t b
             }
             // The strand's bases before the record match the reference's but for its earlier
             // differences, which move them by what each adds or takes away.
-            int64_t moved = 0;
-            for (const FlatDifference& before : run.strands[s].differences) {
-                if (before.ref_begin >= own->ref_begin) {
-                    break;
-                }
-                moved += (int64_t)before.own_size() - (int64_t)(before.ref_end - before.ref_begin);
-            }
-            const auto at = (size_t)((int64_t)begin + moved);
+            const size_t at = begin + run.strands[s].shift_before(own->ref_begin);
             most = std::max(most, fill_bases_in(*(*fill)[s], at, at + length));
         }
         values.push_back(placed ? std::to_string(most) : ".");
@@ -1098,46 +956,22 @@ void BlockRecordWriter::cut_flat(const PathPositionHandleGraph& graph, const Fla
                                  vector<vcflib::Variant>& built, vector<size_t>& cut_of,
                                  const StrandFill* fill) const {
     const FlatRun& run = *flat.run;
-    const FlatAlignment alignment(flat);
-    vector<vcflib::Variant> lines;
-    vector<bool> built_one_to_one;
-    const BlockCutter cutter(alignment, bare, sample_name, gl_layout);
-    cutter.cut(alignment.difference_clusters(), lines, built_one_to_one);
-    if (lines.size() != flat.cuts.size()) {
-        // Every record holds a difference, so the cutter leaves no record out.
-        throw std::logic_error("a flat record of " + run.id + " has no ALT allele");
-    }
     // The position of the run's first base.
     const int64_t first_position = bare.unflattened_position - (int64_t)flat.origin;
-    for (size_t i = 0; i < lines.size(); ++i) {
-        vcflib::Variant& line = lines[i];
-        line.infoFlags["FL"] = true;
-        // The strands are those of the run, so the run says whether they are ordered.
-        auto& fields = line.samples[sample_name];
-        if (!built_one_to_one[i]) {
-            // Two of the record's alleles stand for one allele of its owner, whose evidence
-            // cannot tell them apart.
-            for (const string key : {"AD", "GL"}) {
-                if (fields.contains(key)) {
-                    fields[key] = {"."};
-                }
-            }
+    for (const size_t index : flat.cuts) {
+        const FlatCut& cut = run.cuts[index];
+        const FlatAlleles record = alleles_of(flat, cut, bare.trav_to_allele);
+        if (record.alleles.size() < 2) {
+            // Every record holds a difference.
+            throw std::logic_error("a flat record of " + run.id + " has no ALT allele");
         }
-        string& gt = fields["GT"].front();
-        std::ranges::replace(gt, run.phase_set >= 0 ? '/' : '|', run.phase_set >= 0 ? '|' : '/');
-        fields.erase("PS");
-        std::erase(line.format, "PS");
-        if (run.phase_set >= 0) {
-            line.format.emplace_back("PS");
-            fields["PS"] = {std::to_string(run.phase_set)};
-        }
+        vcflib::Variant line = flat_record(flat, cut, bare, record, sample_name, gl_layout);
         // The walk that spells each allele, where whole steps do.
-        const FlatCut& cut = run.cuts[flat.cuts[i]];
         const auto begin = (size_t)(line.position - first_position);
         line.info["AT"].assign(line.alleles.size(), "");
         add_allele_path_to_info(line, 0, visits_of(graph, run.reference_walk.steps_spelling(begin, begin + line.ref.size())),
                                 false, translation);
-        const vector<int> alleles = gt_alleles(gt);
+        const vector<int>& alleles = record.genotype;
         // The route of each ALT, where some ALT has one.
         vector<string> routes(line.alt.size(), ".");
         for (int a = 1; a < (int)line.alleles.size(); ++a) {
@@ -1158,14 +992,7 @@ void BlockRecordWriter::cut_flat(const PathPositionHandleGraph& graph, const Fla
                              + std::to_string(line.alleles[a].size() - own->alt.size() + piece.alt_offset);
                 }
             } else if (own && begin <= own->ref_begin) {
-                int64_t moved = 0;
-                for (const FlatDifference& before : run.strands[s].differences) {
-                    if (before.ref_begin >= own->ref_begin) {
-                        break;
-                    }
-                    moved += (int64_t)before.own_size() - (int64_t)(before.ref_end - before.ref_begin);
-                }
-                const auto at = (size_t)((int64_t)begin + moved);
+                const size_t at = begin + run.strands[s].shift_before(own->ref_begin);
                 spelling = run.strands[s].walk.steps_spelling(at, at + line.alleles[a].size());
             }
             add_allele_path_to_info(line, a, visits_of(graph, spelling), false, translation);
@@ -1177,7 +1004,7 @@ void BlockRecordWriter::cut_flat(const PathPositionHandleGraph& graph, const Fla
             line.info[FILL_BASES_INFO] = flat_fill_values(run, cut, begin, line, alleles, fill);
         }
         built.push_back(std::move(line));
-        cut_of.push_back(run.fragment ? std::numeric_limits<size_t>::max() : flat.cuts[i]);
+        cut_of.push_back(run.fragment ? std::numeric_limits<size_t>::max() : index);
         // The records of the parent's routes, on their fragments.
         for (const size_t r : cut.routes) {
             const FlatRun& route = *run.routes[r];
@@ -1202,7 +1029,7 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
     const FlatRun& run = *flat.run;
     // Each record replaces the site's alleles, their walks in AT and vcflib's map from each ALT to
     // its index. At a large site these hold millions of bases, so the copy starts without them.
-    // `BlockCutter::block_record` rebuilds the map from the record's alleles.
+    // `flat_record` rebuilds the map from the record's alleles.
     SiteRecord bare = record;
     bare.variant.ref.clear();
     std::ranges::fill(bare.variant.alt, string());

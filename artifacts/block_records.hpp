@@ -133,6 +133,10 @@ struct FlatStrand {
     vector<FlatDifference> differences;
     /// The strand's walk along the run, if it is known.
     SpelledWalk walk;
+
+    /// Return how far the differences before offset `offset` of the reference move the bases there
+    /// along the strand.
+    int64_t shift_before(size_t offset) const;
 };
 
 /**
