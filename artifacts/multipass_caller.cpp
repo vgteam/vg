@@ -568,8 +568,7 @@ void MultiPassCaller::finalise_linkage_outputs() {
     if (!linker.enabled()) {
         return;
     }
-    // Read from the collector, since each PhaseCall's `emitted` was copied before any line was
-    // written.
+    // The records with a line, which the linkage model was told of as the lines were written.
     const std::unordered_set<size_t> emitted_records = linker.emitted_records();
     linker.report();
     if (settings.emit_phasing) {

@@ -145,7 +145,7 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
     int64_t at = (int64_t)step_length(window.walk.size() - 1);
     walk_on(graph, splicer, walks.entered, walks.edits_on, path, window.walk.back(), strand,
             &site, [&](handle_t node, const string& bases) {
-                if (window.after.size() < flank_max) {
+                if (window.after.size() < realign_flank) {
                     window.after += bases;
                 }
                 const bool guiding = !off_walk && window.guide_after.size() < flank_bases;
@@ -156,7 +156,7 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
                     window.guide_after += bases;
                 }
                 if (at >= flank) {
-                    return window.after.size() < flank_max
+                    return window.after.size() < realign_flank
                            || (!off_walk && window.guide_after.size() < flank_bases);
                 }
                 window.nodes.push_back(graph.get_id(node));
@@ -176,7 +176,7 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
     vector<pair<handle_t, size_t>> start_ends;
     walk_on(graph, splicer, walks.entered, walks.edits_on, path, graph.flip(window.walk.front()),
             strand, &site, [&](handle_t node, const string& bases) {
-                if (leftwards.size() + window.start_bound < flank_max) {
+                if (leftwards.size() + window.start_bound < realign_flank) {
                     leftwards += bases;
                 }
                 const bool guiding =
@@ -189,7 +189,7 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
                     guide_leftwards += bases;
                 }
                 if (at - (int64_t)bases.size() < -flank) {
-                    return leftwards.size() + window.start_bound < flank_max
+                    return leftwards.size() + window.start_bound < realign_flank
                            || (!off_walk
                                && guide_leftwards.size() + window.start_bound < flank_bases);
                 }
@@ -201,10 +201,10 @@ optional<AssemblyProposer::Window> AssemblyProposer::window_of(const Parts& part
                 return true;
             }, &off_walk);
     window.before = reverse_complement(leftwards) + window.before;
-    if (window.before.size() > flank_max) {
-        window.before.erase(0, window.before.size() - flank_max);
+    if (window.before.size() > realign_flank) {
+        window.before.erase(0, window.before.size() - realign_flank);
     }
-    window.after.resize(std::min(window.after.size(), flank_max));
+    window.after.resize(std::min(window.after.size(), realign_flank));
     window.guide_before = reverse_complement(guide_leftwards) + window.guide_before;
     if (window.guide_before.size() > flank_bases) {
         window.guide_before.erase(0, window.guide_before.size() - flank_bases);

@@ -198,12 +198,6 @@ static OptionValue consensus_hp_min_run_value() {
     });
 }
 
-static OptionValue chain_predecessors_value() {
-    return custom([](CallOptions& o, const char* argument, const string&, const Logger&) {
-        o.assembly.chain_predecessors = std::stoul(argument);
-    }, [](CallOptions& o) { return printed(o.assembly.chain_predecessors); });
-}
-
 static OptionValue assemble_pool_value() {
     return custom([](CallOptions& o, const char* argument, const string&, const Logger&) {
         // Units named as their first site's id made safe for a file name, as in the kept
@@ -625,7 +619,7 @@ static const vector<ReadLikelihoodOption>& read_likelihood_options() {
          "alleles and its reads' strands, instead of\n"
          "removing it"},
         {"assemble-chain-predecessors", Tier::advanced, ALLELE_ASSEMBLY, &ASSEMBLY,
-         chain_predecessors_value(),
+         number(FIELD(assembly.chain_predecessors)),
          "N: pass --max-chain-predecessors N to the giraffe\n"
          "runs that align reads to assembled alleles;\n"
          "0 for no cap [{}]"},

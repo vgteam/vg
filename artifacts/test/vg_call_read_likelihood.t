@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 392
+plan tests 393
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -2943,3 +2943,8 @@ else
     is "0/1" "0/1" "and with hifiasm's own contigs (skipped: hifiasm not on PATH)"
 fi
 rm -rf asl.py asl.gfa asl.json asl.gbz asl.gam asl.truth asl.novel asl.vcf asl_bin asl_tmp
+# The options are read before the graph is, so the graph need not exist.
+vg call acp.gbz --read-likelihood --assemble-chain-predecessors many > /dev/null 2> acp.err
+is "$?/$(grep -c 'could not parse .* from argument "many"' acp.err)" "1/1" \
+   "--assemble-chain-predecessors with a value that is not a number is an error, not a crash"
+rm -f acp.err

@@ -45,7 +45,6 @@ static constexpr size_t min_window_bases = 1000;
 /// many bases of the site, are aligned to each new allele with this many bases of its strand on
 /// either side.
 static constexpr size_t realign_flank = 100000;
-static constexpr size_t flank_max = realign_flank;
 /// The fewest threads the assembler runs on.
 static constexpr int assembler_threads = 4;
 /// The most units whose reads are written at once: each holds its reads in memory.
@@ -77,7 +76,7 @@ struct AssemblyProposer::Window {
     /// The nodes of the window within `realign_flank` bases of the site.
     vector<nid_t> near;
     /// The strand's bases up to the end of the start bound node, and from the start of the end
-    /// bound node, `flank_max` of each where the walk has them.
+    /// bound node, `realign_flank` of each where the walk has them.
     string before;
     string after;
     /// The strand's bases up to the end of the start bound node, and from the start of the end
