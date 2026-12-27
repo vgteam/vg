@@ -1078,15 +1078,7 @@ static void build_read_likelihood_genotyper(ReadLikelihoodGenotyper& built, Call
                                                 (int8_t)opts.gap_open,
                                                 (int8_t)opts.gap_extend));
 
-    AlleleLikelihoodParams likelihood_params;
-    likelihood_params.use_mismap_term = !opts.no_mismap_term;
-    likelihood_params.length_weighted_mixture = !opts.flat_mixture;
-    likelihood_params.depth_weight = opts.depth_weight;
-    likelihood_params.depth_effective_reads = !opts.depth_count_raw;
-    likelihood_params.max_mismap_prob = opts.max_mismap_prob;
-    likelihood_params.min_mismap_prob = opts.min_mismap_prob;
-    likelihood_params.insertion_gap_nats = opts.insertion_gap_nats;
-    likelihood_params.optimal_pairing = opts.optimal_pairing;
+    AlleleLikelihoodParams likelihood_params = opts.likelihood;
     likelihood_params.collect_anchors = opts.anchor_params.enabled;
     // The likelihood calculator and the anchor writer count into the same counters.
     likelihood_params.anchor_counters = &anchor_run_counters;
@@ -1098,7 +1090,7 @@ static void build_read_likelihood_genotyper(ReadLikelihoodGenotyper& built, Call
         // enough under the call. The direct pass sums what each spanning read loses, up to
         // one read's say, and keeps the gaps around the bounds of as many reads as can gain
         // the step's run-seeding gain.
-        const double clamp = -std::log(opts.min_mismap_prob);
+        const double clamp = -std::log(opts.likelihood.min_mismap_prob);
         likelihood_params.span_rank = opts.read_consensus.reads_needed(clamp);
         likelihood_params.run_span_rank = opts.read_consensus.run_reads_needed(clamp);
         likelihood_params.span_loss_cap = clamp;
@@ -1229,29 +1221,29 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
     // read-likelihood genotyper's likelihoods. If either is missing, the default weight is set
     // to 0, and an explicit weight is an error. This is decided first because phasing, the mosaic
     // and nested calling depend on it.
-    if (opts.linkage_weight > 0.0 && !(gbwt_index != nullptr && opts.read_likelihood)) {
+    if (opts.linkage.weight > 0.0 && !(gbwt_index != nullptr && opts.read_likelihood)) {
         if (opts.is_explicit("linkage-weight")) {
             refuse("--linkage-weight needs haplotype enumeration (-z or -g) "
                    "and reads (--gam, --gaf-reads or --gaf-base)");
         }
-        opts.linkage_weight = 0.0;
+        opts.linkage.weight = 0.0;
     }
-    if (!opts.mosaic_out.empty() && opts.linkage_weight <= 0.0) {
+    if (!opts.mosaic.path.empty() && opts.linkage.weight <= 0.0) {
         // The mosaic is built from the linkage model's phasing.
         logger.error() << "--mosaic-out needs the linkage model, which needs haplotype "
                        << "enumeration (-z or -g) and reads (--gam, --gaf-reads or --gaf-base)" << endl;
     }
-    if ((!opts.graph_out.empty() || !opts.gaf_out.empty() || !opts.fasta_out.empty())
-        && (opts.linkage_weight <= 0.0 || !opts.phased_output)) {
+    if (opts.graph_out.enabled()
+        && (opts.linkage.weight <= 0.0 || !opts.phased_output)) {
         // The called paths are the strands of the phase, as the mosaic rebuilds them.
         logger.error() << "--graph-out, --gaf-out and --fasta-out need the phase the linkage model "
                        << "gives each site (--phased), which needs haplotype enumeration (-z or -g)"
                        << endl;
     }
-    if (!opts.gaf_out.empty() && opts.reads.gaf.empty()) {
+    if (!opts.graph_out.gaf_path.empty() && opts.reads.gaf.empty()) {
         logger.error() << "--gaf-out needs --gaf-reads, whose records it writes" << endl;
     }
-    if (!opts.mosaic_out.empty() && opts.is_explicit("phased") && !opts.phased_output) {
+    if (!opts.mosaic.path.empty() && opts.is_explicit("phased") && !opts.phased_output) {
         // The mosaic is written from the phasing, so it cannot be written without it.
         logger.error() << "--mosaic-out cannot be combined with --no-phased, because the mosaic "
                        << "is written from the phasing" << endl;
@@ -1260,19 +1252,19 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
     // run before it starts.
     const vector<pair<const char*, string>> output_files{
         {"--anchors-out", opts.anchors_out},
-        {"--mosaic-out", opts.mosaic_out},
-        {"--graph-out", opts.graph_out},
-        {"--graph-out", opts.graph_out_split && !opts.graph_out.empty()
-                            ? opts.graph_out + ".translation" : string()},
-        {"--gaf-out", opts.gaf_out},
-        {"--fasta-out", opts.fasta_out},
+        {"--mosaic-out", opts.mosaic.path},
+        {"--graph-out", opts.graph_out.graph_path},
+        {"--graph-out", opts.graph_out.split && !opts.graph_out.graph_path.empty()
+                            ? opts.graph_out.graph_path + ".translation" : string()},
+        {"--gaf-out", opts.graph_out.gaf_path},
+        {"--fasta-out", opts.graph_out.fasta_path},
         {"--marks-out", opts.marks_out}};
     for (const auto& [option, path] : output_files) {
         if (!path.empty() && !can_write_file(path)) {
             logger.error() << "cannot write " << option << " to " << path << endl;
         }
     }
-    if (opts.phased_output && opts.linkage_weight <= 0.0) {
+    if (opts.phased_output && opts.linkage.weight <= 0.0) {
         // Phasing comes from the linkage model. Without it, an explicit --phased is an error,
         // and the default is turned off.
         if (opts.is_explicit("phased")) {
@@ -1324,7 +1316,7 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
         logger.error() << "--assemble-alleles needs --read-phasing, which gives each read its strand"
                        << endl;
     }
-    if (opts.assembly.no_realign && !opts.gaf_out.empty()) {
+    if (opts.assembly.no_realign && !opts.graph_out.gaf_path.empty()) {
         // The GAF moves each read of a rebuilt allele onto it by its alignment to the allele.
         logger.error() << "--assemble-no-realign cannot be used with --gaf-out, which writes the "
                        << "reads aligned to the assembled alleles" << endl;
@@ -1334,7 +1326,7 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
             logger.error() << "--assemble-alleles cannot find " << *missing << endl;
         }
     }
-    if (opts.nested_calling && opts.linkage_weight <= 0.0) {
+    if (opts.nested_calling && opts.linkage.weight <= 0.0) {
         turn_off_nested_calling(opts, "the linkage model, which needs haplotype enumeration "
                                 "(-z or -g) and reads", logger);
     } else if (opts.nested_calling && !opts.phased_output) {
@@ -1644,14 +1636,14 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
                            vector<size_t>& sequence_to_haplotype,
                            const function<void(const string&)>& refuse_phase_dependents,
                            const Logger& logger) {
-    if (opts.linkage_weight > 0.0) {
+    if (opts.linkage.weight > 0.0) {
         const map<PanelHaplotype, size_t> hap_index =
             number_panel_haplotypes(*loaded.gbwt_index, sequence_to_haplotype);
         // The model's states are pairs of haplotypes, so it needs at least two.
         if (hap_index.size() < 2) {
             cerr << "warning [vg call]: linkage disabled -- the GBWT carries "
                  << hap_index.size() << " haplotype(s) and the model needs at least 2" << endl;
-            opts.linkage_weight = 0.0;
+            opts.linkage.weight = 0.0;
             refuse_phase_dependents("and the linkage model needs at least 2 haplotypes");
             if (opts.nested_calling) {
                 turn_off_nested_calling(opts, "the linkage model, which needs at least 2 "
@@ -1666,16 +1658,7 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
                      << " haplotypes and does little on small ones (consider --linkage-weight 0)"
                      << endl;
             }
-            LinkageModel::Params linkage_params;
-            linkage_params.weight = opts.linkage_weight;
-            linkage_params.scale = opts.linkage_scale;
-            linkage_params.freq_prior = opts.linkage_freq_prior;
-            linkage_params.mutation = opts.linkage_mutation;
-            linkage_params.haplotypes = (size_t)opts.linkage_haplotypes;
-            linkage_params.hp_prior = opts.hp_prior;
-            linkage_params.hp_prior_run = (size_t)opts.hp_prior_run;
-            linkage_params.sv_prior = opts.sv_prior;
-            collector.reset(new LinkageCollector(linkage_params, hap_index.size()));
+            collector.reset(new LinkageCollector(opts.linkage, hap_index.size()));
             settings.linkage = collector.get();
             settings.gbwt = loaded.gbwt_index;
             settings.sequence_to_haplotype = &sequence_to_haplotype;
@@ -1683,25 +1666,13 @@ static void set_up_linkage(CallOptions& opts, const CallGraph& loaded,
             vector<string> hap_names = panel_haplotype_names(loaded.gbwt_index->metadata, hap_index);
             // The mosaic's rows name only the contig, so it also records the full names of
             // the reference paths.
-            settings.mosaic = multipass::MosaicParams{
-                .path = opts.mosaic_out,
-                .graph_name = loaded.graph_filename,
-                .haplotype_names = hap_names,
-                .reference_paths = opts.ref_paths,
-                .patch_gaps = opts.mosaic_patch_gaps,
-                .keep_nested = opts.mosaic_keep_nested,
-                .connect_unexplained = opts.mosaic_connect_unexplained,
-                .called_paths = !opts.graph_out.empty() || !opts.gaf_out.empty()
-                                || !opts.fasta_out.empty(),
-            };
-            settings.graph_out = multipass::GraphOutParams{
-                .graph_path = opts.graph_out,
-                .gaf_path = opts.gaf_out,
-                .fasta_path = opts.fasta_out,
-                .split = opts.graph_out_split,
-                .compress = !opts.graph_out_uncompressed,
-                .reads_gaf = opts.reads.gaf,
-            };
+            settings.mosaic = opts.mosaic;
+            settings.mosaic.graph_name = loaded.graph_filename;
+            settings.mosaic.haplotype_names = hap_names;
+            settings.mosaic.reference_paths = opts.ref_paths;
+            settings.mosaic.called_paths = opts.graph_out.enabled();
+            settings.graph_out = opts.graph_out;
+            settings.graph_out.reads_gaf = opts.reads.gaf;
         }
         if (opts.show_progress) {
             logger.info() << "Linkage: " << hap_index.size() << " panel haplotypes over "
@@ -1948,21 +1919,21 @@ int main_call(int argc, char** argv) {
     // so that the calculator does not collect read-phasing evidence that nothing will use. A GBWT
     // with too few haplotypes is found only once it is loaded, before the callers are built.
     if (const bool haplotypes_given = loaded.gbwt_index != nullptr || !opts.gbwt_filename.empty();
-        !(opts.read_likelihood && haplotypes_given && opts.linkage_weight > 0.0)) {
+        !(opts.read_likelihood && haplotypes_given && opts.linkage.weight > 0.0)) {
         refuse_phase_dependents("and the linkage model needs reads (--gam, --gaf-reads or "
                                 "--gaf-base), haplotype enumeration (-z or -g) and a "
                                 "--linkage-weight above 0");
     }
 
-    if (opts.max_mismap_prob <= 0.0 || opts.max_mismap_prob >= 1.0) {
+    if (opts.likelihood.max_mismap_prob <= 0.0 || opts.likelihood.max_mismap_prob >= 1.0) {
         logger.error() << "--mismap-max must be in (0, 1)" << endl;
     }
-    if (opts.min_mismap_prob <= 0.0 || opts.min_mismap_prob > opts.max_mismap_prob) {
+    if (opts.likelihood.min_mismap_prob <= 0.0 || opts.likelihood.min_mismap_prob > opts.likelihood.max_mismap_prob) {
         logger.error() << "--mismap-min must be in (0, --mismap-max]" << endl;
     }
     // --optimal-pairing also finds good pairings for the alleles a read did not come from, which
     // lowers reads' confidence at heterozygous sites, so --phase-min-q has a lower default with it.
-    if (opts.optimal_pairing && !opts.is_explicit("phase-min-q")) {
+    if (opts.likelihood.optimal_pairing && !opts.is_explicit("phase-min-q")) {
         opts.read_phasing_params.reliability = OPTIMAL_PAIRING_PHASE_MIN_Q;
     }
     // Under read phasing, refuse a --phase-min-q above the heterozygous score ceiling. The ceiling
@@ -1971,11 +1942,11 @@ int main_call(int argc, char** argv) {
     // similar length cannot reach it, so read phasing would do almost nothing.
     if (opts.read_phasing) {
         const double het_ceiling =
-            -10.0 * log10(opts.min_mismap_prob / (opts.min_mismap_prob + (1.0 - opts.min_mismap_prob) / 2.0));
+            -10.0 * log10(opts.likelihood.min_mismap_prob / (opts.likelihood.min_mismap_prob + (1.0 - opts.likelihood.min_mismap_prob) / 2.0));
         if (opts.read_phasing_params.reliability > het_ceiling) {
             logger.error() << "--phase-min-q " << opts.read_phasing_params.reliability
                            << " is above the heterozygous score ceiling of " << het_ceiling
-                           << " implied by --mismap-min " << opts.min_mismap_prob
+                           << " implied by --mismap-min " << opts.likelihood.min_mismap_prob
                            << "; no site could be reliable" << endl;
         }
     }
@@ -1994,7 +1965,7 @@ int main_call(int argc, char** argv) {
     ReferenceSelection refs = select_reference_paths(opts, loaded, logger);
 
     // The output graph is the input GBZ with a new sample, which it must not have already.
-    if (!opts.graph_out.empty() || !opts.gaf_out.empty()) {
+    if (!opts.graph_out.graph_path.empty() || !opts.graph_out.gaf_path.empty()) {
         if (!loaded.gbz_graph || loaded.gbwt_index != &loaded.gbz_graph->gbz.index) {
             logger.error() << "--graph-out and --gaf-out need a GBZ whose haplotypes are the panel" << endl;
         }
@@ -2201,15 +2172,14 @@ int main_call(int argc, char** argv) {
 
         if (!opts.anchors_out.empty()) {
             // The anchor file names the read file, since its read offsets refer to those reads.
-            opts.anchor_params.fill_spacing = (size_t)opts.anchors_fill;
             multipass_settings.anchors_path = opts.anchors_out;
             multipass_settings.anchor_params = opts.anchor_params;
             multipass_settings.anchors_graph_name = loaded.graph_filename;
             multipass_settings.anchors_reads_source = opts.reads.reads_file();
-            multipass_settings.anchors_mismap_min = opts.min_mismap_prob;
-            multipass_settings.fill_scores = FillScoreParams{.use_mapping_quality = !opts.no_mismap_term,
-                                                     .min_mismap = opts.min_mismap_prob,
-                                                     .max_mismap = opts.max_mismap_prob};
+            multipass_settings.anchors_mismap_min = opts.likelihood.min_mismap_prob;
+            multipass_settings.fill_scores = FillScoreParams{.use_mapping_quality = opts.likelihood.use_mismap_term,
+                                                     .min_mismap = opts.likelihood.min_mismap_prob,
+                                                     .max_mismap = opts.likelihood.max_mismap_prob};
         }
         if (multipass_caller != nullptr) {
             multipass_settings.read_phasing = opts.read_phasing;

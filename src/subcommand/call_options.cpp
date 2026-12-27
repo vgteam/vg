@@ -332,10 +332,10 @@ static const Subsystem ANCHOR_FILE{
     [](const CallOptions& opts) { return !opts.anchors_out.empty(); }};
 static const Subsystem MOSAIC_FILE{
     "the mosaic", "--mosaic-out", &READ_LIKELIHOOD,
-    [](const CallOptions& opts) { return !opts.mosaic_out.empty(); }};
+    [](const CallOptions& opts) { return !opts.mosaic.path.empty(); }};
 static const Subsystem GRAPH_AND_GAF{
     "the output graph and GAF", "--graph-out or --gaf-out", &READ_LIKELIHOOD,
-    [](const CallOptions& opts) { return !opts.graph_out.empty() || !opts.gaf_out.empty(); }};
+    [](const CallOptions& opts) { return !opts.graph_out.graph_path.empty() || !opts.graph_out.gaf_path.empty(); }};
 static const Subsystem READ_CONSENSUS{
     "read consensus", "--read-consensus", &READ_LIKELIHOOD,
     [](const CallOptions& opts) { return opts.read_consensus.enabled; }};
@@ -676,11 +676,11 @@ static const vector<ReadLikelihoodOption>& read_likelihood_options() {
          "secondary alignments link them"},
         // Read scoring.
         {"mismap-max P", Tier::calling, READ_SCORING, &READ_LIKELIHOOD,
-         number(FIELD(max_mismap_prob)),
+         number(FIELD(likelihood.max_mismap_prob)),
          "cap on the mismapping probability derived from a\n"
          "read's MAPQ [{}]"},
         {"mismap-min P", Tier::calling, READ_SCORING, &READ_LIKELIHOOD,
-         number(FIELD(min_mismap_prob)),
+         number(FIELD(likelihood.min_mismap_prob)),
          "floor on any read's mismapping probability [{}]",
          {{"ont", "0.05", 5}, {"hifi", "0.05", 5}}},
         {"gap-open N", Tier::advanced, READ_SCORING, &READ_LIKELIHOOD,
@@ -692,75 +692,75 @@ static const vector<ReadLikelihoodOption>& read_likelihood_options() {
          "gap-extension penalty for scoring reads [{}]",
          {{"ont", "1", 4}, {"hifi", "1", 4}}},
         {"insertion-nats X", Tier::advanced, READ_SCORING, &READ_LIKELIHOOD,
-         number(FIELD(insertion_gap_nats)),
+         number(FIELD(likelihood.insertion_gap_nats)),
          "add X nats to a read's log-likelihood for each gap\n"
          "where the read has bases the allele lacks [{}]",
          {{"ont", "0.9", 7}, {"hifi", "-1.8", 7}}},
         {"optimal-pairing", Tier::advanced, READ_SCORING, &READ_LIKELIHOOD,
-         flag(FIELD(optimal_pairing)),
+         flag(FIELD(likelihood.optimal_pairing)),
          "pair a read's node visits with an allele's\n"
          "optimally, rather than greedily"},
         {"depth-term W", Tier::advanced, READ_SCORING, &READ_LIKELIHOOD,
-         number(FIELD(depth_weight)),
+         number(FIELD(likelihood.depth_weight)),
          "weight of the term ln P(read count | genotype) in\n"
          "the likelihood; 0 disables it [{}]"},
         {"no-mismap-term", Tier::debug, READ_SCORING, &READ_LIKELIHOOD,
-         flag(FIELD(no_mismap_term)),
+         flag(FIELD(likelihood.use_mismap_term), false),
          "do not model the chance that a read is mismapped"},
         {"flat-mixture", Tier::debug, READ_SCORING, &READ_LIKELIHOOD,
-         flag(FIELD(flat_mixture)),
+         flag(FIELD(likelihood.length_weighted_mixture), false),
          "weight a genotype's haplotypes equally, instead of\n"
          "by the reads each is expected to produce"},
         {"depth-count-raw", Tier::debug, READ_SCORING, &READ_LIKELIHOOD,
-         flag(FIELD(depth_count_raw)),
+         flag(FIELD(likelihood.depth_effective_reads), false),
          "count each read as one in the read-count term,\n"
          "instead of as its chance of being correctly mapped"},
         // Linkage.
         {"linkage-weight W", Tier::calling, LINKAGE, &READ_LIKELIHOOD,
-         number(FIELD(linkage_weight)),
+         number(FIELD(linkage.weight)),
          "weight of the linkage model, which favours runs of\n"
          "genotypes that the -z/-g haplotypes carry; 0\n"
          "disables it [{}]",
          {{"hifi", "1", 9}}},
         {"linkage-scale N", Tier::advanced, LINKAGE, &READ_LIKELIHOOD,
-         number(FIELD(linkage_scale)),
+         number(FIELD(linkage.scale)),
          "distance scale of linkage decay, in bp [{}]"},
         {"linkage-prior F", Tier::advanced, LINKAGE, &READ_LIKELIHOOD,
-         number(FIELD(linkage_freq_prior)),
+         number(FIELD(linkage.freq_prior)),
          "exponent on the haplotypes' allele-frequency prior\n"
          "[{}]",
          {{"illumina", "2", 10}}},
         {"linkage-mutation P", Tier::advanced, LINKAGE, &READ_LIKELIHOOD,
-         number(FIELD(linkage_mutation)),
+         number(FIELD(linkage.mutation)),
          "chance that a strand carries another allele than the\n"
          "haplotype it copies, so that an allele no haplotype\n"
          "carries is a mutation on one [{}]",
          {}, nullptr,
-         {[](const CallOptions& o) { return !(o.linkage_mutation > 0.0 && o.linkage_mutation <= 0.5); },
+         {[](const CallOptions& o) { return !(o.linkage.mutation > 0.0 && o.linkage.mutation <= 0.5); },
           "--linkage-mutation takes a probability above 0 and at most 0.5"}},
         {"linkage-haps N", Tier::calling, LINKAGE, &READ_LIKELIHOOD,
-         number(FIELD(linkage_haplotypes)),
+         number<int>(FIELD(linkage.haplotypes)),
          "panel haplotypes the linkage model keeps at each\n"
          "site by rank, plus a carrier of each plausible\n"
          "allele and any pinned or window-edge haplotypes;\n"
          "0 keeps all [{}]",
          {}, nullptr,
-         {[](const CallOptions& o) { return o.linkage_haplotypes < 0; },
+         {[](const CallOptions& o) { return (int)o.linkage.haplotypes < 0; },
           "--linkage-haps takes a count >= 0"}},
         {"hp-prior F", Tier::advanced, LINKAGE, &READ_LIKELIHOOD,
-         number(FIELD(hp_prior)),
+         number(FIELD(linkage.hp_prior)),
          "exponent used instead of --linkage-prior where an\n"
          "allele differs from the reference only in the\n"
          "length of a homopolymer run; 0 disables it [{}]",
          {{"ont", "20", 8}, {"hifi", "0", 8}}},
         {"hp-prior-run N", Tier::advanced, LINKAGE, &READ_LIKELIHOOD,
-         number(FIELD(hp_prior_run)),
+         number<int>(FIELD(linkage.hp_prior_run)),
          "shortest homopolymer run for --hp-prior [{}]",
          {}, nullptr,
-         {[](const CallOptions& o) { return o.hp_prior < 0.0 || o.hp_prior_run < 1; },
+         {[](const CallOptions& o) { return o.linkage.hp_prior < 0.0 || (int)o.linkage.hp_prior_run < 1; },
           "--hp-prior takes a value >= 0, and --hp-prior-run a run of at least 1"}},
         {"sv-prior F", Tier::advanced, LINKAGE, &READ_LIKELIHOOD,
-         number(FIELD(sv_prior)),
+         number(FIELD(linkage.sv_prior)),
          string()
          + "exponent used instead of --linkage-prior, and of\n"
          "--hp-prior, where the longest and shortest\n"
@@ -768,7 +768,7 @@ static const vector<ReadLikelihoodOption>& read_likelihood_options() {
          + printed(LinkageModel::SV_PRIOR_MIN_SPREAD) + " bp or\n"
          "more; 0 disables it [{}]",
          {{"illumina", "4", 11}}, nullptr,
-         {[](const CallOptions& o) { return o.sv_prior < 0.0; },
+         {[](const CallOptions& o) { return o.linkage.sv_prior < 0.0; },
           "--sv-prior takes a value >= 0"}},
         {"no-phased", Tier::calling, LINKAGE, &READ_LIKELIHOOD,
          flag(FIELD(phased_output), false),
@@ -901,7 +901,7 @@ static const vector<ReadLikelihoodOption>& read_likelihood_options() {
          "minimum confidence (phred) of a read's placement\n"
          "[{}]"},
         {"anchors-fill N", Tier::calling, ANCHORS, &ANCHOR_FILE,
-         number(FIELD(anchors_fill), below(0), "must be at least 0"),
+         number<int64_t>(FIELD(anchor_params.fill_spacing), below(0), "must be at least 0"),
          "also pin points every N bp inside unbranched node\n"
          "runs longer than N bp; 0 turns this off [{}]"},
         {"anchors-hom-split", Tier::calling, ANCHORS, &ANCHOR_FILE,
@@ -937,44 +937,44 @@ static const vector<ReadLikelihoodOption>& read_likelihood_options() {
          "to split a homozygous site [{}]"},
         // Mosaic.
         {"mosaic-out FILE", Tier::calling, MOSAIC, &READ_LIKELIHOOD,
-         text(FIELD(mosaic_out)),
+         text(FIELD(mosaic.path)),
          "write the genome as a mosaic of the -z/-g\n"
          "haplotypes to FILE (implies --phased)"},
         {"mosaic-break-unexplained", Tier::advanced, MOSAIC, &MOSAIC_FILE,
-         flag(FIELD(mosaic_connect_unexplained), false),
+         flag(FIELD(mosaic.connect_unexplained), false),
          "end a mosaic segment where no haplotype explains\n"
          "a stretch, instead of continuing the flanking one"},
         {"no-mosaic-patch-gaps", Tier::advanced, MOSAIC, &MOSAIC_FILE,
-         flag(FIELD(mosaic_patch_gaps), false),
+         flag(FIELD(mosaic.patch_gaps), false),
          "leave a gap where no haplotype can be followed,\n"
          "instead of filling it with the reference"},
         {"no-mosaic-nested", Tier::debug, MOSAIC, &MOSAIC_FILE,
-         flag(FIELD(mosaic_keep_nested), false),
+         flag(FIELD(mosaic.keep_nested), false),
          "ignore nested sites, following each enclosing\n"
          "site's haplotype through its nested snarls"},
         // Output.
         {"graph-out FILE", Tier::calling, OUTPUT, &READ_LIKELIHOOD,
-         text(FIELD(graph_out)),
+         text(FIELD(graph_out.graph_path)),
          "write the input graph with the called strands as\n"
          "paths of sample <sample>.vgcall to FILE, as GFA\n"
          "compressed with BGZF (gzip -dc FILE > g.gfa first\n"
          "if a tool needs plain GFA)"},
         {"gaf-out FILE", Tier::calling, OUTPUT, &READ_LIKELIHOOD,
-         text(FIELD(gaf_out)),
+         text(FIELD(graph_out.gaf_path)),
          "write the --gaf-reads records to FILE (BGZF), with\n"
          "each read's strand, and the reads of a rebuilt\n"
          "allele aligned to it"},
         {"fasta-out FILE", Tier::calling, OUTPUT, &READ_LIKELIHOOD,
-         text(FIELD(fasta_out)),
+         text(FIELD(graph_out.fasta_path)),
          "write the called strands to FILE as FASTA: the\n"
          "bases of each --graph-out path of <sample>.vgcall,\n"
          "under the path's name (BGZF if FILE ends in .gz)"},
         {"graph-out-split", Tier::calling, OUTPUT, &GRAPH_AND_GAF,
-         flag(FIELD(graph_out_split)),
+         flag(FIELD(graph_out.split)),
          "split input nodes where a called change begins or\n"
          "ends, writing FILE.translation"},
         {"graph-out-uncompressed", Tier::calling, OUTPUT, &GRAPH_AND_GAF,
-         flag(FIELD(graph_out_uncompressed)),
+         flag(FIELD(graph_out.compress), false),
          "write the --graph-out GFA as plain text"},
         {"check-output", Tier::debug, OUTPUT, &READ_LIKELIHOOD,
          flag(FIELD(check_output)),

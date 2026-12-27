@@ -50,7 +50,6 @@ struct CallOptions {
     // Phasing comes from the linkage model. Where the model cannot run, an explicit --phased is
     // an error, and the default is turned off.
     bool   phased_output = true;
-    string mosaic_out;
     string anchors_out;
     // Where the table of marked stretches goes, or empty for nowhere.
     string marks_out;
@@ -59,23 +58,12 @@ struct CallOptions {
     // when a gref fragment path (see gref.hpp) gives them a contig of their own. Selecting such a
     // path as a reference turns this on, as do --anchors-out and --off-ref-nesting.
     bool off_ref_nesting = false;
-    AnchorParams anchor_params;
-    // The spacing of the fill anchors in bp, from --anchors-fill.
-    int64_t anchors_fill = 1000;
-    // Mosaic settings. Where no haplotype can be followed, fill the gap with the reference.
-    bool mosaic_patch_gaps = true;
-    // Whether a strand can switch haplotypes inside nested snarls. If not, it follows its
-    // enclosing site's haplotype through them.
-    bool mosaic_keep_nested = true;
-    // Where no haplotype explains a stretch, continue the flanking haplotype through it.
-    bool mosaic_connect_unexplained = true;
-    // The output graph (as GFA) and GAF, and whether the graph's nodes are split at changes.
-    string graph_out;
-    string gaf_out;
-    // The called strands as FASTA.
-    string fasta_out;
-    bool graph_out_split = false;
-    bool graph_out_uncompressed = false;
+    // The anchors, by default with fill anchors every 1000 bp.
+    AnchorParams anchor_params{.fill_spacing = 1000};
+    // The mosaic, and the output graph, GAF and FASTA. The options set their files and what is
+    // written; set_up_linkage fills in the rest.
+    vg::multipass::MosaicParams mosaic;
+    vg::multipass::GraphOutParams graph_out;
     bool check_output = false;
     // The step that adds alleles built from the reads to snarls.
     vg::multipass::ReadConsensusOptions read_consensus;
@@ -135,7 +123,10 @@ struct CallOptions {
     // Options for the read-likelihood genotyper (--read-likelihood).
     bool read_likelihood = false;
     ReadInputOptions reads;
-    bool no_mismap_term = false;
+    // How the likelihood of a read given an allele, and of the reads given a genotype, is
+    // computed. build_read_likelihood_genotyper fills in what other options decide.
+    AlleleLikelihoodParams likelihood;
+    LinkageModel::Params linkage;
     bool no_share_quality = false;
     double depth_quality = 0.0;
     // Gap penalties for scoring reads against alleles.
@@ -154,22 +145,7 @@ struct CallOptions {
     ReadPhasingParams read_phasing_params;
     // The preset, which sets the options the command line does not give.
     string preset;
-    double insertion_gap_nats = 0.0;
-    bool optimal_pairing = false;
     double min_confidence = 0.0;
-    double linkage_weight = 2.0;
-    double linkage_scale = 10000.0;
-    double linkage_freq_prior = 5.0;
-    double linkage_mutation = LinkageModel::Params().mutation;
-    int linkage_haplotypes = (int)LinkageModel::Params().haplotypes;
-    double hp_prior = 0.0;
-    int hp_prior_run = 11;
-    double sv_prior = 0.0;
-    bool flat_mixture = false;
-    double depth_weight = 0.1;
-    bool depth_count_raw = false;
-    double max_mismap_prob = 0.95;
-    double min_mismap_prob = 0.02;
     // 0 keeps reads from aligners that give every read MAPQ 0.
     int read_min_mapq = 0;
     // If not given, set after parsing, since the default depends on the traversal finder.
