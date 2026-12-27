@@ -9,6 +9,17 @@ extern "C" {
 
 namespace vg {
 
+void add_run(vector<AlignmentRun>& runs, AlignmentOp op, size_t length) {
+    if (length == 0) {
+        return;
+    }
+    if (!runs.empty() && runs.back().op == op) {
+        runs.back().length += length;
+    } else {
+        runs.push_back(AlignmentRun{op, length});
+    }
+}
+
 namespace {
 
 /// A cost no alignment has.
@@ -29,18 +40,6 @@ constexpr uint8_t g_insertion_extended = 8;
 constexpr uint8_t g_long_insertion_extended = 16;
 constexpr uint8_t g_deletion_extended = 32;
 constexpr uint8_t g_long_deletion_extended = 64;
-
-/// Add `length` bases of `op` to the end of `runs`, joining them to a last run of the same kind.
-void add_run(vector<AlignmentRun>& runs, AlignmentOp op, size_t length) {
-    if (length == 0) {
-        return;
-    }
-    if (!runs.empty() && runs.back().op == op) {
-        runs.back().length += length;
-    } else {
-        runs.push_back(AlignmentRun{op, length});
-    }
-}
 
 /// The cost of a gap state reached by opening a gap from `from_match` or extending one from
 /// `from_gap`, and whether extending is the cheaper.

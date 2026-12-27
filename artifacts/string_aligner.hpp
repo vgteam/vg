@@ -55,6 +55,17 @@ struct StringAlignerParams {
     int64_t gap_cost(size_t length) const;
 };
 
+/// The costs of aligning a strand or an assembled allele to what it is called against. A mismatch
+/// costs 40, and a gap of L bases the lesser of 78 + 7L and 162 + 3L. Those are the scores minimap2
+/// aligns two assemblies of one species with (asm5: match 1, mismatch -19, gaps -39 - 3L and
+/// -81 - L), as the costs of an alignment from end to end in which a match costs nothing, doubled
+/// so that they are whole numbers.
+inline constexpr StringAlignerParams ASSEMBLY_COSTS{.mismatch = 40,
+                                                    .gap_open = 78,
+                                                    .gap_extend = 7,
+                                                    .long_gap_open = 162,
+                                                    .long_gap_extend = 3};
+
 /// What an alignment does with a run of bases.
 enum class AlignmentOp : uint8_t {
     /// The bases of the two strings are the same.
@@ -75,6 +86,9 @@ struct AlignmentRun {
 
     bool operator==(const AlignmentRun& other) const = default;
 };
+
+/// Add `length` bases of `op` to the end of `runs`, joining them to a last run of the same kind.
+void add_run(vector<AlignmentRun>& runs, AlignmentOp op, size_t length);
 
 /// A global alignment of two strings.
 struct StringAlignment {

@@ -448,13 +448,6 @@ vector<AlignmentRun> BlockRecordWriter::align_anchored(const string& reference,
                                                        const string& sequence,
                                                        const vector<FlatAnchor>& anchors) const {
     vector<AlignmentRun> runs;
-    auto add = [&](AlignmentOp op, size_t length) {
-        if (length > 0 && !runs.empty() && runs.back().op == op) {
-            runs.back().length += length;
-        } else if (length > 0) {
-            runs.push_back(AlignmentRun{op, length});
-        }
-    };
     // Where the bases of the reference and of the strand not yet aligned start.
     size_t from = 0;
     size_t strand_from = 0;
@@ -465,14 +458,14 @@ vector<AlignmentRun> BlockRecordWriter::align_anchored(const string& reference,
             first.empty() || second.empty() ? std::nullopt : align_global(first, second, flat_aligner);
         for (const AlignmentRun& run : aligned ? aligned->runs : vector<AlignmentRun>{
                  {AlignmentOp::Deletion, first.size()}, {AlignmentOp::Insertion, second.size()}}) {
-            add(run.op, run.length);
+            add_run(runs, run.op, run.length);
         }
         from = to;
         strand_from = strand_to;
     };
     for (const FlatAnchor& anchor : anchors) {
         align_to(anchor.reference, anchor.strand);
-        add(AlignmentOp::Match, anchor.length);
+        add_run(runs, AlignmentOp::Match, anchor.length);
         from += anchor.length;
         strand_from += anchor.length;
     }

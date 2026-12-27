@@ -14,15 +14,15 @@ using namespace std;
 /// The k-mers that anchor an allele's alignment to a walk, and those that anchor it where the ones
 /// before find no anchor.
 static const vector<AnchorPass> placement_passes{{31, 1}, {15, 1}, {15, 4}};
-/// The aligner of the bases between two anchors. The costs, and the most cells of a band, are
-/// those the flat-record writer aligns with (see `BlockRecordWriter::flat_aligner` and
-/// `BlockRecordWriter::flat_wide_cells`).
-static const StringAlignerParams placement_aligner{.mismatch = 40,
-                                                   .gap_open = 78,
-                                                   .gap_extend = 7,
-                                                   .long_gap_open = 162,
-                                                   .long_gap_extend = 3,
-                                                   .max_cells = (size_t)1 << 29};
+/// The most cells of a band of the alignment of the bases between two anchors. This is half of the
+/// flat-record writer's `BlockRecordWriter::flat_wide_cells`, as twice as many are made at once.
+static constexpr size_t placement_cells = (size_t)1 << 29;
+/// The aligner of the bases between two anchors, with the costs of the flat records.
+static const StringAlignerParams placement_aligner = [] {
+    StringAlignerParams aligner = ASSEMBLY_COSTS;
+    aligner.max_cells = placement_cells;
+    return aligner;
+}();
 /// The most threads that align the stretches between the anchors of one alignment at once. Each
 /// can hold `max_cells` bytes of one band.
 static constexpr int placement_threads = 16;
@@ -146,19 +146,6 @@ vector<pair<uint32_t, uint32_t>> chained_matches(const string& first, const stri
     return chain;
 }
 
-/// Add a run of `length` bases of `op` to `runs`, joining it to the last run if that has the
-/// same operation.
-static void append_run(vector<AlignmentRun>& runs, AlignmentOp op, size_t length) {
-    if (length == 0) {
-        return;
-    }
-    if (!runs.empty() && runs.back().op == op) {
-        runs.back().length += length;
-    } else {
-        runs.push_back(AlignmentRun{op, length});
-    }
-}
-
 /// The anchors of an alignment, as their starts in the two strings and their lengths. Each starts
 /// past the end of the one before in both strings.
 struct Anchor {
@@ -209,7 +196,7 @@ static bool add_aligned(const string& first, const string& second,
         return false;
     }
     for (const AlignmentRun& run : aligned->runs) {
-        append_run(runs, run.op, run.length);
+        add_run(runs, run.op, run.length);
     }
     return true;
 }
@@ -244,13 +231,13 @@ static bool add_at_one_end(const string& first, const string& second,
     }
     const bool start = at_start && (!at_end || at_start->cost <= at_end->cost);
     if (!start) {
-        append_run(runs, gap, longer.size() - window);
+        add_run(runs, gap, longer.size() - window);
     }
     for (const AlignmentRun& run : (start ? at_start : at_end)->runs) {
-        append_run(runs, run.op, run.length);
+        add_run(runs, run.op, run.length);
     }
     if (start) {
-        append_run(runs, gap, longer.size() - window);
+        add_run(runs, gap, longer.size() - window);
     }
     return true;
 }
@@ -287,8 +274,8 @@ static void add_anchored(const string& first, const string& second, size_t pass,
             add_anchored(first, second, next, true, runs);
             return;
         }
-        append_run(runs, AlignmentOp::Deletion, first.size());
-        append_run(runs, AlignmentOp::Insertion, second.size());
+        add_run(runs, AlignmentOp::Deletion, first.size());
+        add_run(runs, AlignmentOp::Insertion, second.size());
         return;
     }
     // The stretches before each anchor and after the last, which are aligned apart from one
@@ -326,10 +313,10 @@ static void add_anchored(const string& first, const string& second, size_t pass,
     }
     for (size_t s = 0; s < stretches.size(); ++s) {
         for (const AlignmentRun& run : aligned[s]) {
-            append_run(runs, run.op, run.length);
+            add_run(runs, run.op, run.length);
         }
         if (s < anchors.size()) {
-            append_run(runs, AlignmentOp::Match, anchors[s].length);
+            add_run(runs, AlignmentOp::Match, anchors[s].length);
         }
     }
 }
@@ -362,18 +349,14 @@ optional<Placement> place_on_called_walk(const HandleGraph& graph, const Travers
         || graph.get_id(start) == graph.get_id(end)) {
         return std::nullopt;
     }
-    // The first base of each step in the bases the walk spells.
     vector<size_t> starts;
-    string spelled;
-    for (const handle_t& step : walk) {
-        starts.push_back(spelled.size());
-        spelled += graph.get_sequence(step);
-    }
-    const size_t before = starts[1];
-    const string called = spelled.substr(before, starts.back() - before);
+    const string called = spell_interior(graph, walk, starts);
     Placement placed;
     placed.runs = align_anchored(called, allele);
     placed.edits = walk_edits(starts, allele, placed.runs);
+    if (placed.edits.empty()) {
+        return called == allele ? optional<Placement>(std::move(placed)) : std::nullopt;
+    }
     // Spell the walk with the changes, as the commit will.
     CandidateAlleles check;
     check.walks.push_back(walk);
@@ -382,9 +365,7 @@ optional<Placement> place_on_called_walk(const HandleGraph& graph, const Travers
     for (const string& step : check.step_sequences(graph, 0)) {
         with_changes += step;
     }
-    if (placed.edits.empty()) {
-        with_changes = std::move(spelled);
-    }
+    const size_t before = starts[1];
     const size_t after = graph.get_length(end);
     if (with_changes.size() != before + allele.size() + after
         || with_changes.compare(before, allele.size(), allele) != 0) {
