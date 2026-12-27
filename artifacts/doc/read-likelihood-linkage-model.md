@@ -1,11 +1,10 @@
 # Linkage model
 
-The **linkage model** is the second stage of `vg call --read-likelihood`'s genotyping. It chooses
-the genotypes of neighbouring sites together, using the panel haplotypes. Alleles at nearby sites
-are inherited together, so the sample's alleles at neighbouring sites tend to form combinations
-that panel haplotypes also carry. The model uses this by treating each of the sample's strands as
-a mosaic of panel haplotypes, as the
-[Li–Stephens model](https://doi.org/10.1093/genetics/165.4.2213) does.
+The **linkage model** is the part of `vg call --read-likelihood` that chooses the genotypes of
+neighbouring sites together, using the panel haplotypes. Alleles at nearby sites are inherited
+together, so the sample's alleles at neighbouring sites tend to form combinations that panel
+haplotypes also carry. The model uses this by treating each of the sample's strands as a mosaic of
+panel haplotypes, as the [Li–Stephens model](https://doi.org/10.1093/genetics/165.4.2213) does.
 
 At each site the model uses the site likelihood $\mathcal{L}(G)$ of every genotype $G$, which
 measures how well $G$ explains the site's reads; the allele that each panel haplotype carries there;
@@ -13,10 +12,11 @@ and the site's position. Direct genotyping computes the site likelihoods from ea
 alone, and the genotype with the highest is the site's **direct call**. The model runs along
 **linkage chains**: sequences of sites in order of position, each holding the top-level sites of a
 contig between changes of ploidy, or the sites of one child chain at one ploidy (and, at ploidy 1,
-on one strand of the parent). Each time it runs, in a
-[linkage pass](read-likelihood-genotyping.md#passes-and-rounds), it gives each site of a linkage
-chain a **chosen genotype**, and it phases the chosen genotypes. The genotype it chooses in the last
-pass is the site's **settled genotype**, the genotype that vg reports.
+on one strand of the parent). Each time it runs, in a [linkage
+pass](read-likelihood-genotyping.md#passes-and-rounds), it gives each site of a linkage chain a
+**chosen genotype**, and it phases the chosen genotypes. The genotype it chooses in the last pass is
+the site's **settled genotype**, the genotype that vg reports. The code is in `linkage_hmm.hpp` (the
+model), `linkage_collector.hpp` (the chains) and `genotype_linker.hpp` (the pass).
 
 The caller as a whole is described in
 [read-likelihood-genotyping.md](read-likelihood-genotyping.md), whose
@@ -108,11 +108,9 @@ then takes it to carry the one that comes last in the site's list of candidate a
 
 At each site, the model works over the site's **compact allele set** $A_{\mathrm{c}}$, a subset of
 its candidate alleles: the alleles of the site's direct call, and every allele that some panel
-haplotype carries there. The model can choose for a site only a genotype made of these alleles. A
-site whose compact allele set is larger than a fixed limit (see
-[Fixed constants](read-likelihood-genotyping.md#fixed-constants)) is left out of the model. It
-keeps its direct call, written unphased, and the model links the sites on either side of it
-directly.
+haplotype carries there. The model can choose for a site only a genotype made of these alleles. The
+set can have any size that the packed store of sites can index (`linkage_entries.hpp`); a site past
+that stops the run with an error.
 
 Each strand carries an allele of the compact allele set, drawn independently of the other strand's
 with probability $P(b \mid h)$, given the haplotype $h$ it copies (see
@@ -139,15 +137,15 @@ P(b \mid h) =
 \end{cases}
 $$
 
-$\mu$ is `--linkage-mutation`, $3 \times 10^{-3}$ by default. So an allele that no panel haplotype
-carries is a mutation on the haplotype that the strand copies, and the strand keeps copying that
-haplotype through it. A mutation can also explain an allele that other panel haplotypes carry,
-where it costs less than switching to one of them and back. At a site with one allele there is
-nothing to mutate to, and $P(a(h) \mid h) = 1$.
+$\mu$ is `--linkage-mutation`. So an allele that no panel haplotype carries is a mutation on the
+haplotype that the strand copies, and the strand keeps copying that haplotype through it. A mutation
+can also explain an allele that other panel haplotypes carry, where it costs less than switching to
+one of them and back. At a site with one allele there is nothing to mutate to, and
+$P(a(h) \mid h) = 1$.
 
 A strand has an **unknown allele** at a site when it copies a panel haplotype that does not pass
 through the site. It carries each allele of the compact allele set with the same probability,
-reduced by a fixed **escape** penalty $\epsilon_{\mathrm{esc}}$:
+reduced by a fixed **escape** penalty $\epsilon_{\mathrm{esc}}$ (`LinkageModel::Params::escape`):
 
 $$
 P(b \mid h) = \frac{\epsilon_{\mathrm{esc}}}{\lvert A_{\mathrm{c}} \rvert}
@@ -171,13 +169,13 @@ $$
 $$
 
 $d$ is the difference between two sites' positions (see
-[Vocabulary](read-likelihood-genotyping.md#graph)), so a site's own length counts in its distance
-to the next. $D$ is `--linkage-scale`. $\omega$ is `--linkage-weight`, an exponent on the switch
-probability: a larger $\omega$ makes switches rarer and linkage stronger. `--linkage-weight 0`
-turns the model off: every site keeps its direct call and is not phased from the panel. (The
-formula at $\omega = 0$ would instead give $\rho = 1$.) $\rho_{\min}$ is a small fixed floor on the
-bracketed term, so that $\rho(d) \geq \rho_{\min}^{\omega} > 0$ and every switch has a positive
-probability.
+[Vocabulary](read-likelihood-genotyping.md#graph)), so a site's own length counts in its distance to
+the next. $D$ is `--linkage-scale`. $\omega$ is `--linkage-weight`, an exponent on the switch
+probability: a larger $\omega$ makes switches rarer and linkage stronger. `--linkage-weight 0` turns
+the model off: every site keeps its direct call and is not phased from the panel. (The formula at
+$\omega = 0$ would instead give $\rho = 1$.) $\rho_{\min}$ (`LinkageModel::Params::rho_min`) is a
+small fixed floor on the bracketed term, so that $\rho(d) \geq \rho_{\min}^{\omega} > 0$ and every
+switch has a positive probability.
 
 The sites of an
 [off-reference chain](read-likelihood-genotyping.md#which-child-chains-are-genotyped) have no
@@ -229,48 +227,50 @@ this gives the panel's allele frequencies more weight against these reads.
 
 `--hp-prior`, when not 0, replaces $F$ at **homopolymer sites**. At a homopolymer site, the
 reference allele and some other candidate allele differ only in the length of one homopolymer run,
-by at most a fixed number of copies of its base (see
-[Fixed constants](read-likelihood-genotyping.md#fixed-constants)). The run must also be long: in
-the longer of the two alleles it has at least `--hp-prior-run` bases, or it reaches an end of the
-allele's sequence between its boundary nodes. A run that reaches an end can continue into a
-boundary node, so its full length is unknown, and it counts as long.
+by at least one copy of its base and at most a fixed number of them
+(`LinkageModel::run_length_site`). The run must also be long: in the longer of the two alleles it
+has at least `--hp-prior-run` bases, or it reaches an end of the allele's sequence between its
+boundary nodes. A run that reaches an end can continue into a boundary node, so its full length is
+unknown, and it counts as long.
 
 ## SV sites
 
-`--sv-prior`, when not 0, replaces $F$ at **SV sites**. At an SV site, the longest and the
-shortest of the site's candidate alleles differ in length by 50 bp or more (see
-[Fixed constants](read-likelihood-genotyping.md#fixed-constants)). The candidate alleles are all
-the alleles proposed for the site, not only those the model decodes. At a site that is both an SV
-site and a homopolymer site, `--sv-prior` replaces $F$. `--preset illumina` sets `--sv-prior` to 4.
+`--sv-prior`, when not 0, replaces $F$ at **SV sites**. At an SV site, the longest and the shortest
+of the site's candidate alleles differ in length by at least the usual smallest size of a structural
+variant (`LinkageModel::SV_PRIOR_MIN_SPREAD`). The candidate alleles are all the alleles proposed
+for the site, not only those the model decodes. At a site that is both an SV site and a homopolymer
+site, `--sv-prior` replaces $F$.
 
 ## Forward–backward windows
 
 vg runs the forward–backward algorithm over overlapping windows of a linkage chain. Each window
-**keeps** a fixed number of consecutive sites, and the kept sites of successive windows cover the
-chain without overlapping. A window also decodes a fixed margin of sites on each side of its kept
-sites, fewer at the ends of the chain, and discards their posteriors. The windows are decoded
-independently of one another. Every kept posterior therefore has the margin's number of sites on
-each side, except near the ends of the linkage chain, and approximates the posterior from decoding
-the whole chain at once. The first window of a chain below the top level starts from the state
-that the parent's Viterbi path chose at the parent site, or from a uniform distribution where the
-parent was not phased (see [Linkage chains](#linkage-chains)). Every later window starts from a
-uniform distribution. A linkage chain at ploidy 2 that starts from its parent's panel haplotypes
-is decoded as one window, whatever its length.
+**keeps** a fixed number of consecutive sites (`LinkageModel::Params::window`), and the kept sites
+of successive windows cover the chain without overlapping. A window also decodes a fixed margin of
+sites (`Params::margin`) on each side of its kept sites, fewer at the ends of the chain, and
+discards their posteriors. The windows are decoded independently of one another. Every kept
+posterior therefore has the margin's number of sites on each side, except near the ends of the
+linkage chain, and approximates the posterior from decoding the whole chain at once. The first
+window of a chain below the top level starts from the state that the parent's Viterbi path chose at
+the parent site, or from a uniform distribution where the parent was not phased (see [Linkage
+chains](#linkage-chains)). Every later window starts from a uniform distribution. A linkage chain at
+ploidy 2 that starts from its parent's panel haplotypes is decoded as one window, whatever its
+length.
 
 ## Kept haplotypes
 
-At ploidy 2, with $k$ = `--linkage-haps` (40 by default) below the panel's $K$ haplotypes, each
-site keeps a subset of the panel, and its states are the ordered pairs of its kept haplotypes, so
-a site costs $O(K + k^2)$ rather than $O(K^2)$. With $k = 0$ or $k \geq K$ every haplotype is
-kept and the model is as described above. A site keeps the union of:
+At ploidy 2, with $k$ = `--linkage-haps` below the panel's $K$ haplotypes, each site keeps a subset
+of the panel, and its states are the ordered pairs of its kept haplotypes, so a site costs
+$O(K + k^2)$ rather than $O(K^2)$. With $k = 0$ or $k \geq K$ every haplotype is kept and the model
+is as described above. A site keeps the union of:
 
 - the $k$ haplotypes ranked highest, taken from the two strands in turn, by three single-strand
   forward–backward passes over the window: each strand alone against the panel's allele
   frequencies, then the second strand given that the first copies the first pass's most likely
   haplotype, then the first strand given the second's posterior alleles;
-- the haplotype ranked highest among the carriers of each allele of a genotype whose
-  log-likelihood is within 6.9 of the site's best, at most 8 alleles, taken from the most likely
-  genotype down;
+- the haplotype ranked highest among the carriers of each **plausible** allele: an allele of a
+  genotype whose log-likelihood is close to the site's best. A fixed number of alleles at most is
+  taken, from the most likely genotype down (`PLAUSIBLE_LN_MARGIN` and `PLAUSIBLE_ALLELE_CAP` in
+  `linkage_hmm.cpp`). At a site held to a genotype, these are that genotype's alleles;
 - the haplotypes of the states a window starts or ends from, and of any pin.
 
 A site can therefore keep more than $k$ haplotypes.
