@@ -332,7 +332,7 @@ private:
     ///
     /// @return The number of rows added.
     size_t add_allele_rows(const vector<RowVisits::Crossing>& found,
-                           std::span<const gbwt::node_type> walk,
+                           std::span<const gbwt::node_type> row_walk,
                            std::span<const StrandAlleles::StepBases> changed,
                            vector<AlleleRow>& rows);
 

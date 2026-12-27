@@ -110,7 +110,7 @@ Alignment turned(const HandleGraph& graph, const Alignment& read) {
 /// Score `reads` at the snarl of `site` with `alleles`. Row r of the result is `reads[r]`.
 AlleleReadLikelihoods score(const TwoBranchSite& site, const CandidateAlleles& alleles,
                             const vector<Alignment>& reads,
-                            AlleleLikelihoodParams params = AlleleLikelihoodParams()) {
+                            const AlleleLikelihoodParams& params = AlleleLikelihoodParams()) {
     InMemorySiteReadSource source;
     for (size_t i = 0; i < reads.size(); ++i) {
         Alignment named = reads[i];

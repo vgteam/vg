@@ -73,7 +73,7 @@ struct Placer {
     }
 
     /// List the edits the site bounded by the ends of `walk` holds, `walk` being its one walk.
-    vector<HeldEdit> held_by(const Traversal& walk) {
+    vector<HeldEdit> held_by(const Traversal& walk) const {
         const nid_t start = fixture.graph.get_id(walk.front());
         const nid_t end = fixture.graph.get_id(walk.back());
         const net_handle_t site =

@@ -252,7 +252,7 @@ Realigned realign_reads(const vector<string>& alleles, const vector<Alignment>& 
     if (params.run_tasks) {
         params.run_tasks(tasks);
     } else {
-        for (RealignTask& task : tasks) {
+        for (const RealignTask& task : tasks) {
             task.run(params.threads);
         }
     }

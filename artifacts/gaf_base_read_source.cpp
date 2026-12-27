@@ -105,7 +105,7 @@ bool line_may_touch(const char* line, size_t length, const vector<pair<nid_t, ni
 /// GafBaseSiteReadSource::ThreadState).
 struct FetchDepth {
     size_t& depth;
-    explicit FetchDepth(size_t& depth) : depth(depth) { ++depth; }
+    explicit FetchDepth(size_t& fetches) : depth(fetches) { ++depth; }
     ~FetchDepth() { --depth; }
 };
 
@@ -180,7 +180,7 @@ string GafBaseSiteReadSource::immutable_uri(const string& path) {
 
 void GafBaseSiteReadSource::stop_processes() {
     threads.for_each([&](ThreadState& state) {
-        for (unique_ptr<GafBaseProcess>& process : state.processes) {
+        for (const unique_ptr<GafBaseProcess>& process : state.processes) {
             GafBaseProcess::Usage usage;
             string problem = process->stop(usage);
             {
@@ -361,7 +361,7 @@ void GafBaseSiteReadSource::check_setup() const {
         query(process, probe, probe, waited, [](const char*, size_t) {
             // Only whether the query runs matters.
         });
-    } catch (const std::exception& e) {
+    } catch (const std::exception&) {
         const string errors = process.errors();
         if (errors.find("unrecognized subcommand") != string::npos
             || errors.find("--ids") != string::npos) {

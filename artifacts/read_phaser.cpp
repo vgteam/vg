@@ -184,7 +184,7 @@ AssembledJunctions report_assembled_junctions(StagedSiteTable& staged, const Pha
     AssembledJunctions counts;
     vector<const StagedSite*> assembled;
     unordered_map<size_t, size_t> parent_of;
-    staged.for_each([&](StagedSite& site) {
+    staged.for_each([&](const StagedSite& site) {
         parent_of[site.record_key] = site.placement.parent_record_key;
         if (!site.dropped && site.has_assembled_alleles()) {
             assembled.push_back(&site);

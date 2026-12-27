@@ -145,7 +145,7 @@ std::pair<std::unordered_map<nid_t, nid_t>, std::vector<handle_t>> dagify_from_s
                     component_nodes.push_back(popped.front());
                 } else {
                     std::unordered_set<nid_t> component;
-                    for (auto& id : popped) {
+                    for (const auto& id : popped) {
                         component.insert(id);
                     }
                     already_used[node_index(*component.begin())] = true;
@@ -439,7 +439,7 @@ std::pair<std::unordered_map<nid_t, nid_t>, std::vector<handle_t>> dagify_from_s
         return reached_sparse.count(into->forward(h)) || reached_sparse.count(into->flip(into->forward(h)));
     };
     std::vector<handle_t> to_visit;
-    for (auto& h : into_start_handles) {
+    for (const auto& h : into_start_handles) {
         if (mark(h)) {
             to_visit.push_back(h);
         }
@@ -461,7 +461,7 @@ std::pair<std::unordered_map<nid_t, nid_t>, std::vector<handle_t>> dagify_from_s
             translator.erase(into->get_id(h));
         }
     });
-    for (auto& h : to_remove) {
+    for (const auto& h : to_remove) {
         into->destroy_handle(h);
     }
 

@@ -172,14 +172,14 @@ vector<Anchor> best_run(const vector<Anchor>& anchors, ScaffoldCounters* count) 
     const vector<pair<size_t, size_t>> kept = segments(anchors, count);
     size_t best = 0, best_from = 0, best_to = 0;
     for (size_t i = 0; i < kept.size(); ++i) {
-        size_t count = 0;
+        size_t held = 0;
         for (size_t j = i; j < kept.size(); ++j) {
-            count += kept[j].second - kept[j].first;
+            held += kept[j].second - kept[j].first;
             const Anchor& first = anchors[kept[i].first];
             const Anchor& last = anchors[kept[j].second - 1];
             if (!collapsed(int64_t(last.first) - first.first, int64_t(last.second) - first.second)
-                && count > best) {
-                best = count;
+                && held > best) {
+                best = held;
                 best_from = i;
                 best_to = j + 1;
             }

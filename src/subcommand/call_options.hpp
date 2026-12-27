@@ -178,7 +178,7 @@ void settle_read_likelihood_options(CallOptions& opts, const Logger& logger);
 void print_read_likelihood_help(ostream& out);
 
 /// Check the options that need nothing but each other. A conflict is a user error, which exits.
-void check_call_options(CallOptions& opts, const Logger& logger);
+void check_call_options(const CallOptions& opts, const Logger& logger);
 
 /// Refuse or turn off the options that start from the phase the linkage model gives each site: read
 /// phasing, re-genotyping and hom splitting. An option given explicitly is an error, which exits,

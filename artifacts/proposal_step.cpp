@@ -339,7 +339,7 @@ size_t ProposalStep::run(ReadConsensusStep& consensus, AssemblyProposer& assembl
             both.push_back(dispatched.top_level[member]);
         }
     }
-    std::ranges::sort(both, {}, [&](StagedSite* site) { return dispatched.order.at(site); });
+    std::ranges::sort(both, {}, [&](const StagedSite* site) { return dispatched.order.at(site); });
     unordered_map<const StagedSite*, size_t> index_of;
     for (size_t i = 0; i < both.size(); ++i) {
         index_of[both[i]] = i;

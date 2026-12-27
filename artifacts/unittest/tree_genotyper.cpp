@@ -152,8 +152,8 @@ TEST_CASE("A top-level site that is not genotyped has nothing staged below it",
     }
 
     SECTION("In a region of ploidy 0 the site is done, with no record") {
-        std::istringstream bed("ref\t0\t1000\t0\n");
-        tree.ploidies = PloidyRegions(bed, "ploidy 0");
+        std::istringstream ploidy_bed("ref\t0\t1000\t0\n");
+        tree.ploidies = PloidyRegions(ploidy_bed, "ploidy 0");
         // If these failed, a region the sample lacks would get records, or its nested sites would
         // be called in the site's place.
         REQUIRE(tree.genotype(1, 8));

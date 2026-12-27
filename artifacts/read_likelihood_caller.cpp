@@ -657,15 +657,15 @@ string printed_quality(double quality) {
 
 void ReadLikelihoodSnarlCaller::write_vcf_fields(const vector<int>& site_to_scored,
                                                  const vector<int>& genotype,
-                                                 const ReadLikelihoodCallInfo& info,
+                                                 const ReadLikelihoodCallInfo& call_info,
                                                  const string& sample_name,
                                                  vcflib::Variant& variant) const {
-    add_format(variant, sample_name, "DP", std::to_string(info.n_reads));
+    add_format(variant, sample_name, "DP", std::to_string(call_info.n_reads));
     // BL says whether the reads fit any allele, which GQ does not, so a filter can combine the
     // two.
-    add_format(variant, sample_name, "BL", fixed_decimal(info.mean_best_ln, 2));
+    add_format(variant, sample_name, "BL", fixed_decimal(call_info.mean_best_ln, 2));
     // Write DR whether or not the depth term is on.
-    if (const double depth_ratio = written_depth_ratio(info, site_to_scored, genotype);
+    if (const double depth_ratio = written_depth_ratio(call_info, site_to_scored, genotype);
         depth_ratio >= 0.0) {
         add_format(variant, sample_name, "DR", fixed_decimal(depth_ratio, 3));
     }
@@ -676,10 +676,10 @@ void ReadLikelihoodSnarlCaller::write_vcf_fields(const vector<int>& site_to_scor
     variant.format.push_back("AD");
     for (int k : site_to_scored) {
         long v = 0;
-        if (k >= 0 && (size_t)k < info.allele_support.size()) {
-            v = lround(info.allele_support[k]);
+        if (k >= 0 && (size_t)k < call_info.allele_support.size()) {
+            v = lround(call_info.allele_support[k]);
         }
-        variant.samples[sample_name]["AD"].push_back(info.pinned ? "." : std::to_string(v));
+        variant.samples[sample_name]["AD"].push_back(call_info.pinned ? "." : std::to_string(v));
     }
 
     // Leave GL out if a written allele was not scored. Also leave it out for a genotype with a
@@ -687,8 +687,8 @@ void ReadLikelihoodSnarlCaller::write_vcf_fields(const vector<int>& site_to_scor
     // would have the wrong length.
     const bool all_mapped = std::ranges::none_of(site_to_scored, [](int k) { return k < 0; });
     const bool genotype_has_marker = std::ranges::any_of(genotype, [](int a) { return a < 0; });
-    if (all_mapped && !genotype_has_marker && info.ploidy >= 1) {
-        if (vector<string> gl_strings = written_gl(info, site_to_scored); !gl_strings.empty()) {
+    if (all_mapped && !genotype_has_marker && call_info.ploidy >= 1) {
+        if (vector<string> gl_strings = written_gl(call_info, site_to_scored); !gl_strings.empty()) {
             variant.format.push_back("GL");
             for (const string& gl : gl_strings) {
                 variant.samples[sample_name]["GL"].push_back(gl);
@@ -698,29 +698,29 @@ void ReadLikelihoodSnarlCaller::write_vcf_fields(const vector<int>& site_to_scor
 
     // A pinned genotype has no quality from the reads, so these are missing.
     const string missing = ".";
-    add_format(variant, sample_name, "GQ", info.pinned ? missing : printed_quality(info.gq));
+    add_format(variant, sample_name, "GQ", call_info.pinned ? missing : printed_quality(call_info.gq));
     // GQI is the gap the site's own likelihoods gave, before either discount. Re-genotyping
     // recomputes GQ, but not GQI.
     add_format(variant, sample_name, "GQI",
-               info.pinned ? missing : printed_quality(info.gq_undiscounted));
+               call_info.pinned ? missing : printed_quality(call_info.gq_undiscounted));
     // GQN is a fraction rather than a phred score, or "." where there was no gap to normalise.
     add_format(variant, sample_name, "GQN",
-               info.pinned || info.gq_fraction < 0.0 ? missing
-                                                       : fixed_decimal(info.gq_fraction, 3));
+               call_info.pinned || call_info.gq_fraction < 0.0 ? missing
+                                                       : fixed_decimal(call_info.gq_fraction, 3));
     // GP is in natural log, unlike GL, which the VCF specification puts in log10. The header says
     // so.
     add_format(variant, sample_name, "GP",
-               info.pinned ? missing : std::to_string(info.posterior));
+               call_info.pinned ? missing : std::to_string(call_info.posterior));
 
-    variant.quality = written_quality(info, site_to_scored, genotype);
+    variant.quality = written_quality(call_info, site_to_scored, genotype);
 
     // Mark low-confidence records rather than dropping them, since the linkage model may move
     // their genotypes after this runs.
     variant.filter = "PASS";
-    if (info.n_reads == 0) {
+    if (call_info.n_reads == 0) {
         variant.filter = "noreads";
-    } else if (min_confidence > 0.0 && !info.pinned && info.gq_fraction >= 0.0
-               && info.gq_fraction < min_confidence) {
+    } else if (min_confidence > 0.0 && !call_info.pinned && call_info.gq_fraction >= 0.0
+               && call_info.gq_fraction < min_confidence) {
         variant.filter = "lowconf";
     }
 }

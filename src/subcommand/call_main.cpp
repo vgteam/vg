@@ -233,7 +233,7 @@ static void apply_call_option(CallOptions& opts, int c, const char* optarg,
         opts.ploidy = parse<int>(optarg);
         break;
     case 'R':
-        for (auto& rule : split_delims(optarg, ",")) {
+        for (const auto& rule : split_delims(optarg, ",")) {
             // For each comma-separated rule
             auto parts = split_delims(rule, ":");
             if (parts.size() != 2) {
@@ -877,7 +877,7 @@ static ReferenceSelection select_reference_paths(CallOptions& opts, CallGraph& l
     unordered_set<string> pretend_ref_paths;
     for (const string& ref_path : opts.ref_paths) {
         int path_ploidy = opts.ploidy;
-        for (auto& rule : opts.ploidy_rules) {
+        for (const auto& rule : opts.ploidy_rules) {
             if (std::regex_match(ref_path, rule.first)) {
                 path_ploidy = rule.second;
                 break;
@@ -1109,9 +1109,9 @@ struct GenotypedVcf {
     unique_ptr<FastaReference> ins_fasta;
 };
 
-/// Open the VCF of -v and its FASTA files into `vcf`, and make the caller that genotypes its
+/// Open the VCF of -v and its FASTA files into `genotyped`, and make the caller that genotypes its
 /// variants with `snarl_caller`. A VCF that cannot be opened is a user error, which exits.
-static unique_ptr<GraphCaller> make_vcf_genotyper(GenotypedVcf& vcf, const CallOptions& opts,
+static unique_ptr<GraphCaller> make_vcf_genotyper(GenotypedVcf& genotyped, const CallOptions& opts,
                                                   PathHandleGraph* graph,
                                                   SupportBasedSnarlCaller& snarl_caller,
                                                   SnarlManager& snarl_manager,
@@ -1119,27 +1119,27 @@ static unique_ptr<GraphCaller> make_vcf_genotyper(GenotypedVcf& vcf, const CallO
                                                   AlignmentEmitter* alignment_emitter,
                                                   const Logger& logger) {
     // Genotype the VCF
-    vcf.variant_file.parseSamples = false;
-    vcf.variant_file.open(opts.vcf_filename);
-    if (!vcf.variant_file.is_open()) {
+    genotyped.variant_file.parseSamples = false;
+    genotyped.variant_file.open(opts.vcf_filename);
+    if (!genotyped.variant_file.is_open()) {
         logger.error() << "could not open " << opts.vcf_filename << endl;
     }
 
     // load up the fasta
     if (!opts.ref_fasta_filename.empty()) {
-        vcf.ref_fasta = unique_ptr<FastaReference>(new FastaReference);
-        vcf.ref_fasta->open(opts.ref_fasta_filename);
+        genotyped.ref_fasta = unique_ptr<FastaReference>(new FastaReference);
+        genotyped.ref_fasta->open(opts.ref_fasta_filename);
     }
     if (!opts.ins_fasta_filename.empty()) {
-        vcf.ins_fasta = unique_ptr<FastaReference>(new FastaReference);
-        vcf.ins_fasta->open(opts.ins_fasta_filename);
+        genotyped.ins_fasta = unique_ptr<FastaReference>(new FastaReference);
+        genotyped.ins_fasta->open(opts.ins_fasta_filename);
     }
 
     return unique_ptr<GraphCaller>(new VCFGenotyper(*graph, snarl_caller,
-                                                    snarl_manager, vcf.variant_file,
+                                                    snarl_manager, genotyped.variant_file,
                                                     opts.sample_name, opts.ref_paths, ref_path_ploidies,
-                                                    vcf.ref_fasta.get(),
-                                                    vcf.ins_fasta.get(),
+                                                    genotyped.ref_fasta.get(),
+                                                    genotyped.ins_fasta.get(),
                                                     alignment_emitter,
                                                     opts.traversals_only,
                                                     opts.gaf_output,

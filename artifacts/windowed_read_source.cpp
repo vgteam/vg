@@ -274,7 +274,7 @@ void IndexedReads::add(Alignment&& aln) {
     offset_start.push_back((uint32_t)offsets.size());
     uint32_t offset = 0;
     const Path& path = aln.path();
-    for (int64_t i = 0; i < path.mapping_size(); ++i) {
+    for (int i = 0; i < path.mapping_size(); ++i) {
         node_index.push_back(Entry{path.mapping(i).position().node_id(), read, (uint32_t)i});
         offsets.push_back(offset);
         offset += (uint32_t)mapping_to_length(path.mapping(i));
@@ -427,7 +427,7 @@ namespace {
 /// as it was.
 class FetchMode {
 public:
-    explicit FetchMode(bool& flag) : flag(flag) { flag = true; }
+    explicit FetchMode(bool& to_set) : flag(to_set) { flag = true; }
     ~FetchMode() { flag = false; }
     FetchMode(const FetchMode&) = delete;
     FetchMode& operator=(const FetchMode&) = delete;
@@ -575,7 +575,7 @@ bool WindowedSiteReadSource::for_each_read_uncached(
         return false;
     }
     const vector<pair<nid_t, nid_t>> merged = merge_ranges(ranges);
-    return fetch_span_keyed(ranges, [&](Alignment& aln, uint64_t) {
+    return fetch_span_keyed(ranges, [&](const Alignment& aln, uint64_t) {
         if (touches(aln, merged)) {
             SiteRead read;
             read.aln = &aln;
@@ -592,7 +592,7 @@ void WindowedSiteReadSource::for_each_read_below_floor(
     }
     const vector<pair<nid_t, nid_t>> merged = merge_ranges(ranges);
     const FetchMode mode(below_floor_fetch);
-    fetch_span_keyed(ranges, [&](Alignment& aln, uint64_t) {
+    fetch_span_keyed(ranges, [&](const Alignment& aln, uint64_t) {
         if (touches(aln, merged)) {
             SiteRead read;
             read.aln = &aln;

@@ -165,9 +165,9 @@ string GafBaseProcess::errors() const {
     string message;
     {
         ifstream err_in(err_path);
-        stringstream buffer;
-        buffer << err_in.rdbuf();
-        message = buffer.str();
+        stringstream contents;
+        contents << err_in.rdbuf();
+        message = contents.str();
     }
     // Keep the end, which says what failed, and drop the trailing newline.
     constexpr size_t MOST = 2000;

@@ -651,7 +651,7 @@ TEST_CASE("Read phasing joins both flanks of an assembled site through it", "[as
     // between them lie where its alleles are equal, so its reliability is below the floor. The
     // reads at its left end link it to sites 1 and 2, and those at its right end to sites 4 and 5,
     // which were collected the other way round.
-    auto site = [](size_t key, size_t position, vector<pair<uint64_t, int>> reads) {
+    auto site = [](size_t key, size_t position, const vector<pair<uint64_t, int>>& reads) {
         PhaseSite made;
         made.record_key = key;
         made.phase_set = 1;

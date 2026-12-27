@@ -237,7 +237,7 @@ void TabixGafSiteReadSource::for_each_record_in_run(
         if (ret < 0) {
             break;
         }
-        visit(line, (uint64_t)itr->curr_off);
+        visit(line, itr->curr_off);
     }
     tbx_itr_destroy(itr);
     if (ret < -1) {

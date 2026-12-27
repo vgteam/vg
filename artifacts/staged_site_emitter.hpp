@@ -66,7 +66,7 @@ public:
         const BlockRecordWriter& block_records;
         const AssemblyMarks& assembly_marks;
         const string& sample_name;
-        SortedVCFWriter& output;
+        SortedVCFWriter& vcf_writer;
     };
 
     /// Which parts are on. See the settings of `MultiPassCaller` of the same names.

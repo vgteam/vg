@@ -673,9 +673,9 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
         
         // normal iteration along row unless band height is 1
         if (band_height != 1) {
-            int64_t left_idx = cell((iter_start + 1), ((j - 1)));
-            insert_col[idx] = max(max(match[left_idx] - gap_open, insert_row[left_idx] - gap_open),
-                                  insert_col[left_idx] - gap_extend);
+            int64_t next_left_idx = cell((iter_start + 1), ((j - 1)));
+            insert_col[idx] = max(max(match[next_left_idx] - gap_open, insert_row[next_left_idx] - gap_open),
+                                  insert_col[next_left_idx] - gap_extend);
         }
         else {
             insert_col[idx] = min_inf;
@@ -712,8 +712,8 @@ void BandedGlobalAligner<IntType>::BAMatrix::fill_matrix(const HandleGraph& grap
                     // cell to the right is outside the band
                     ic[i] = min_inf;
                 }
-                for (int64_t i = iter_start + 1; i <= iter_stop - 1; i++) {
-                    ir[i] = max(max(m[i - 1] - gap_open, ir[i - 1] - gap_extend), ic[i - 1] - gap_open);
+                for (int64_t k = iter_start + 1; k <= iter_stop - 1; k++) {
+                    ir[k] = max(max(m[k - 1] - gap_open, ir[k - 1] - gap_extend), ic[k - 1] - gap_open);
                 }
             }
             continue;

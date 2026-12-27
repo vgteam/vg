@@ -50,7 +50,7 @@ MultiPassCaller::MultiPassCaller(const PathPositionHandleGraph& graph,
         .block_records = block_records,
         .assembly_marks = assembly_marks,
         .sample_name = this->sample_name,
-        .output = output,
+        .vcf_writer = output,
     }),
     candidates(graph, traversal_finder, this->ref_paths, allele_length_range),
     record_renderer(phase_table, read_strands, linker, anchor_collector, fill_anchors)

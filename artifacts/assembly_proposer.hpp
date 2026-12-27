@@ -492,7 +492,7 @@ private:
     /// `proposals` with flanks from `windows`, in runs of giraffe that `run_tasks` runs, and set
     /// their `realigned`. Remove the proposals where that fails, counting it in `counts` and
     /// writing why to `report`, where the site or run is named `name`.
-    void realign(const Parts& parts, const string& name,
+    void realign(const string& name,
                  const array<optional<Window>, 2>& windows,
                  const vector<Alignment>& region, vector<AlleleProposal>& proposals,
                  AssemblyCounts& counts, ostream& report,

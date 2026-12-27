@@ -1215,7 +1215,7 @@ string read_path(const CallOptions& opts) {
                                                : "--gaf-base";
 }
 
-void check_call_options(CallOptions& opts, const Logger& logger) {
+void check_call_options(const CallOptions& opts, const Logger& logger) {
     if (!opts.read_likelihood && opts.pack_filename.empty()) {
         logger.error() << "nothing to call from: give reads (--gaf-reads, --gam or --gaf-base) "
                        << "for the read-likelihood path, or a pack (-k) for the pack-based path"

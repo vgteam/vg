@@ -1159,7 +1159,7 @@ vector<AlleleProposal> AssemblyProposer::propose_strands(
                                            .edits = std::move(placements[strand]->edits)});
     }
     if (!proposals.empty() && !options.no_realign) {
-        realign(parts, "unit " + unit_name + " site " + label, both,
+        realign("unit " + unit_name + " site " + label, both,
                 region_of(parts, scored, both), proposals, counts, report, run_tasks);
     }
     if (proposals.empty() && why_none != nullptr) {
@@ -1187,7 +1187,7 @@ void AssemblyProposer::mark_unused(const Parts& parts, const StagedSite& site,
     }
 }
 
-void AssemblyProposer::realign(const Parts& parts, const string& name,
+void AssemblyProposer::realign(const string& name,
                                const array<optional<Window>, 2>& windows,
                                const vector<Alignment>& region,
                                vector<AlleleProposal>& proposals, AssemblyCounts& counts,

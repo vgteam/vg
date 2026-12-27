@@ -56,15 +56,15 @@ size_t GraphAlignedAlleleLikelihoodCalculator::spelled_length(const vector<Allel
 Alignment site_span_of(const SiteRead& read, const unordered_set<nid_t>& site_nodes) {
     const Alignment& aln = *read.aln;
     const Path& path = aln.path();
-    int64_t first = -1;
-    int64_t last = -1;
+    int first = -1;
+    int last = -1;
     size_t from = 0;
     size_t to = 0;
     if (read.indexed()) {
         // Take both ends from the mappings the source found, and the read offset before each,
         // without walking the rest of the read.
         for (size_t k = 0; k < read.mapping_count; ++k) {
-            auto i = (int64_t)read.mappings[k];
+            auto i = (int)read.mappings[k];
             if (!site_nodes.contains(path.mapping(i).position().node_id())) {
                 continue;
             }
@@ -77,7 +77,7 @@ Alignment site_span_of(const SiteRead& read, const unordered_set<nid_t>& site_no
         }
     } else {
         size_t offset = 0;
-        for (int64_t i = 0; i < path.mapping_size(); ++i) {
+        for (int i = 0; i < path.mapping_size(); ++i) {
             auto to_length = (size_t)mapping_to_length(path.mapping(i));
             if (site_nodes.contains(path.mapping(i).position().node_id())) {
                 if (first < 0) {
@@ -107,7 +107,7 @@ Alignment site_span_of(const SiteRead& read, const unordered_set<nid_t>& site_no
         }
     }
     Path* out = span.mutable_path();
-    for (int64_t i = first; i <= last; ++i) {
+    for (int i = first; i <= last; ++i) {
         *out->add_mapping() = path.mapping(i);
     }
     return span;
@@ -123,7 +123,7 @@ bool GraphAlignedAlleleLikelihoodCalculator::get_read_steps(
 
     bool touches_interior = false;
 
-    auto take = [&](int64_t i, size_t read_offset) {
+    auto take = [&](int i, size_t read_offset) {
         const Mapping& mapping = path.mapping(i);
         nid_t node_id = mapping.position().node_id();
         if (!site_nodes.contains(node_id)) {
@@ -147,13 +147,13 @@ bool GraphAlignedAlleleLikelihoodCalculator::get_read_steps(
         // Take the mappings the source found inside the queried ranges, which it hands over in
         // ascending order, with their read offsets.
         for (size_t k = 0; k < read.mapping_count; ++k) {
-            take((int64_t)read.mappings[k], read.read_offsets[read.mappings[k]]);
+            take((int)read.mappings[k], read.read_offsets[read.mappings[k]]);
         }
     } else {
         // Count the read offset across every mapping, including those outside the site, so that
         // the offsets of the ones inside are right.
         size_t read_offset = 0;
-        for (int64_t i = 0; i < path.mapping_size(); ++i) {
+        for (int i = 0; i < path.mapping_size(); ++i) {
             take(i, read_offset);
             read_offset += (size_t)mapping_to_length(path.mapping(i));
         }
@@ -217,7 +217,7 @@ int32_t GraphAlignedAlleleLikelihoodCalculator::score_shared_node(
                             ? &allele_step->sequence : nullptr;
     auto node_pos = (size_t)step.mapping->position().offset();
 
-    for (int64_t i = 0; i < step.mapping->edit_size(); ++i) {
+    for (int i = 0; i < step.mapping->edit_size(); ++i) {
         const Edit& edit = step.mapping->edit(i);
         auto to_len = (size_t)edit.to_length();
         auto from_len = (size_t)edit.from_length();

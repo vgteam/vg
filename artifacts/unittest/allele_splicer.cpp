@@ -292,7 +292,7 @@ private:
 
     /// Make the staged site of the snarl that the walks `walks` cross, the first being the
     /// reference.
-    StagedSite snarl(size_t key, size_t parent_key, const vector<vector<nid_t>>& walks) {
+    StagedSite snarl(size_t key, size_t parent_key, const vector<vector<nid_t>>& walks) const {
         StagedSite site;
         const nid_t start = walks.front().front();
         const nid_t end = walks.front().back();

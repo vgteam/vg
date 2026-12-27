@@ -35,11 +35,11 @@ void GraphAlignedAlleleLikelihoodCalculator::SnarlBounds::set(const HandleGraph&
 
 size_t GraphAlignedAlleleLikelihoodCalculator::SnarlBounds::longest_gap(const ReadStep& step) {
     const Mapping& mapping = *step.mapping;
-    auto inserts = [&](int64_t i) {
+    auto inserts = [&](int i) {
         return mapping.edit(i).from_length() == 0 && mapping.edit(i).to_length() > 0;
     };
-    int64_t from = 0;
-    int64_t to = mapping.edit_size();
+    int from = 0;
+    int to = mapping.edit_size();
     while (from < to && inserts(from)) {
         ++from;
     }
@@ -47,7 +47,7 @@ size_t GraphAlignedAlleleLikelihoodCalculator::SnarlBounds::longest_gap(const Re
         --to;
     }
     size_t longest = 0;
-    for (int64_t i = from; i < to; ++i) {
+    for (int i = from; i < to; ++i) {
         const Edit& edit = mapping.edit(i);
         if (edit.from_length() != edit.to_length()) {
             longest = std::max(longest, (size_t)std::max(edit.from_length(), edit.to_length()));
@@ -116,7 +116,7 @@ static StringAlignerParams sequence_aligner(const EditAlignmentScorer& scorer) {
 }
 
 GraphAlignedAlleleLikelihoodCalculator::SequenceAlleles::SequenceAlleles(
-    const HandleGraph& graph, const MaterializedSite& site, const EditAlignmentScorer& scorer) {
+    const HandleGraph& graph, const MaterializedSite& site) {
     const CandidateAlleles& alleles = site.alleles;
     bool found = false;
     for (size_t a = 0; a < alleles.walks.size(); ++a) {

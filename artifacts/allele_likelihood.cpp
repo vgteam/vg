@@ -548,7 +548,7 @@ AlleleReadLikelihoods GraphAlignedAlleleLikelihoodCalculator::compute(
     vector<ReadStep> read_steps;
     // A flipped read's visits in its own alignment.
     vector<ReadStep> own_steps;
-    SequenceAlleles sequences(graph, site, plain_scorer);
+    SequenceAlleles sequences(graph, site);
     if (sequences.aligned) {
         // Count the alignments the reads that span the snarl need, and do not offer the
         // sequence alleles if they are too many.

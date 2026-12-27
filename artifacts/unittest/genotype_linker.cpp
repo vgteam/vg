@@ -70,7 +70,7 @@ struct NestedChains {
     }
 
 private:
-    StagedSite site(size_t key, nid_t start, nid_t end, const vector<vector<nid_t>>& walks) {
+    StagedSite site(size_t key, nid_t start, nid_t end, const vector<vector<nid_t>>& walks) const {
         StagedSite made;
         made.id = "site" + std::to_string(key);
         made.record_key = key;

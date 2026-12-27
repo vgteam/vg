@@ -171,7 +171,7 @@ static vector<vcflib::Variant> flat_lines_of(const string& reference, const stri
     bdsg::PositionOverlay positioned(&graph);
     vector<vcflib::Variant> lines;
     writer.write_flat(positioned, flat, "sample", nullptr, record, GLLayout::IMajor,
-                      [&](vcflib::Variant& line, size_t) {
+                      [&](const vcflib::Variant& line, size_t) {
                           lines.push_back(line);
                           return true;
                       },

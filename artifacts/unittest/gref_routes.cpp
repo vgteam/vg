@@ -111,7 +111,7 @@ RoutedRecords route_and_write(RouteGraph& fixture, const vector<vector<nid_t>>& 
     record.trav_to_allele = {{0, 0}, {1, 1}};
     bdsg::PositionOverlay positioned(&fixture.graph);
     writer.write_flat(positioned, flat, "sample", nullptr, record, GLLayout::IMajor,
-                      [&](vcflib::Variant& line, size_t) {
+                      [&](const vcflib::Variant& line, size_t) {
                           out.records.push_back(line);
                           return true;
                       });

@@ -47,7 +47,7 @@ static const char* const CR_HEADER_LINE =
     "an allele\">";
 
 StagedSiteEmitter::StagedSiteEmitter(const Parts& parts) :
-    SiteEmitter(parts.output),
+    SiteEmitter(parts.vcf_writer),
     graph(parts.graph),
     sites(parts.sites),
     genotyper(parts.genotyper),

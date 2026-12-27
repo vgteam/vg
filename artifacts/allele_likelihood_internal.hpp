@@ -240,7 +240,7 @@ pair<size_t, size_t> GraphAlignedAlleleLikelihoodCalculator::SnarlBounds::bases_
         return (size_t)edit.to_length();
     };
     size_t from = first.read_offset + first.read_length;
-    for (int64_t i = first.mapping->edit_size() - 1; i >= 0; --i) {
+    for (int i = first.mapping->edit_size() - 1; i >= 0; --i) {
         const size_t moved = inserted(first.mapping->edit(i));
         if (moved == 0) {
             break;
@@ -248,7 +248,7 @@ pair<size_t, size_t> GraphAlignedAlleleLikelihoodCalculator::SnarlBounds::bases_
         from -= moved;
     }
     size_t to = last.read_offset;
-    for (int64_t i = 0; i < last.mapping->edit_size(); ++i) {
+    for (int i = 0; i < last.mapping->edit_size(); ++i) {
         const size_t moved = inserted(last.mapping->edit(i));
         if (moved == 0) {
             break;
@@ -277,8 +277,7 @@ struct GraphAlignedAlleleLikelihoodCalculator::SequenceAlleles : SnarlBounds {
     bool aligned = false;
     /// The bases of each allele between the bounds, where `aligned`.
     vector<string> interiors;
-    SequenceAlleles(const HandleGraph& graph, const MaterializedSite& site,
-                    const EditAlignmentScorer& scorer);
+    SequenceAlleles(const HandleGraph& graph, const MaterializedSite& site);
 
     /// Return whether the site has a sequence allele.
     bool any() const { return has_sequence; }

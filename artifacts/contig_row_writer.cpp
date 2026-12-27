@@ -226,22 +226,22 @@ void ContigRowWriter::add_called_paths(vector<Put>& puts) {
 }
 
 size_t ContigRowWriter::add_allele_rows(const vector<RowVisits::Crossing>& found,
-                                        std::span<const gbwt::node_type> walk,
+                                        std::span<const gbwt::node_type> row_walk,
                                         std::span<const StrandAlleles::StepBases> changed,
                                         vector<AlleleRow>& rows) {
     size_t added = 0;
-    // A row puts its walk on every crossing of its fragment, so a fragment gets one row.
+    // A row puts its row_walk on every crossing of its fragment, so a fragment gets one row.
     size_t last_fragment = std::numeric_limits<size_t>::max();
     for (const RowVisits::Crossing& crossing : found) {
         const size_t row_fragment = visits.fragment_of(crossing.first);
-        if (row_fragment == last_fragment || (changed.empty() && visits.spells(crossing, walk))) {
+        if (row_fragment == last_fragment || (changed.empty() && visits.spells(crossing, row_walk))) {
             continue;
         }
         last_fragment = row_fragment;
         ostringstream row;
         row << "A\t" << sites.front().contig << "\t" << strand << "\t" << row_fragment << "\t"
-            << walk.front() << "\t" << walk.back() << "\t";
-        for (const gbwt::node_type& visited : walk) {
+            << row_walk.front() << "\t" << row_walk.back() << "\t";
+        for (const gbwt::node_type& visited : row_walk) {
             row << (gbwt::Node::is_reverse(visited) ? '<' : '>') << gbwt::Node::id(visited);
         }
         row << "\t";
@@ -249,7 +249,7 @@ size_t ContigRowWriter::add_allele_rows(const vector<RowVisits::Crossing>& found
             row << ".";
         } else {
             auto next = changed.begin();
-            for (size_t step = 0; step < walk.size(); ++step) {
+            for (size_t step = 0; step < row_walk.size(); ++step) {
                 row << (step > 0 ? "," : "");
                 if (next != changed.end() && next->step == step) {
                     row << (next++)->entry();

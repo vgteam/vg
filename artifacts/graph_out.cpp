@@ -203,7 +203,7 @@ OutputGraph::OutputGraph(const HandleGraph& graph, const vector<CalledPath>& pat
         }
     }
     std::ranges::sort(wanted);
-    for (auto& [anchor, order, key, bases] : wanted) {
+    for (const auto& [anchor, order, key, bases] : wanted) {
         vector<nid_t>& ids = made[key];
         for (size_t at = 0; at < bases.size(); at += max_node_length) {
             added[next_id] = bases.substr(at, max_node_length);
@@ -786,7 +786,7 @@ GafCounts write_gaf(const string& in, const string& out, const OutputGraph& grap
     };
     if (!moved.empty()) {
         map<string, size_t> records_of;
-        each_line([&](string& text) {
+        each_line([&](const string& text) {
             const string name = text.substr(0, text.find('\t'));
             if (moved.contains(name)) {
                 ++records_of[name];
@@ -922,19 +922,19 @@ size_t run_to_reference_ends(const PathHandleGraph& graph, const ReferencePathTa
             if (gbwt::Node::is_reverse(step.node)) {
                 return std::nullopt;
             }
-            optional<step_handle_t> found;
+            optional<step_handle_t> visit;
             size_t visits = 0;
             graph.for_each_step_on_handle(graph.get_handle(gbwt::Node::id(step.node)),
                                           [&](const step_handle_t& on) {
                                               if (graph.get_path_handle_of_step(on) == reference) {
                                                   ++visits;
-                                                  found = on;
+                                                  visit = on;
                                               }
                                           });
-            if (visits != 1 || graph.get_is_reverse(graph.get_handle_of_step(*found))) {
+            if (visits != 1 || graph.get_is_reverse(graph.get_handle_of_step(*visit))) {
                 return std::nullopt;
             }
-            return found;
+            return visit;
         };
         auto as_step = [&](const step_handle_t& on) {
             const handle_t handle = graph.get_handle_of_step(on);

@@ -108,12 +108,12 @@ vector<size_t> GraphAlignedAlleleLikelihoodCalculator::shift_equivalent_classes(
                 const Position& position = mapping.position();
                 string node = graph.get_sequence(
                     graph.get_handle(position.node_id(), position.is_reverse()));
-                string bases =
+                string spelled =
                     node.substr((size_t)position.offset(), (size_t)mapping_from_length(mapping));
                 if (dir < 0) {
-                    std::reverse(bases.begin(), bases.end());
+                    std::reverse(spelled.begin(), spelled.end());
                 }
-                covered += bases;
+                covered += spelled;
             }
             // Whether the covered bases spell piece `z` followed by the read's path, so that they
             // and the piece share one frame.

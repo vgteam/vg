@@ -54,7 +54,7 @@ TEST_CASE("StagedSiteTable::remove_with_nested removes the named sites and the s
     SECTION("A top-level site goes with everything under it") {
         vector<size_t> gone;
         const size_t removed = table.remove_with_nested(
-            {1}, [&](const StagedSite& site) { gone.push_back(site.record_key); });
+            {1}, [&](const StagedSite& removed_site) { gone.push_back(removed_site.record_key); });
         REQUIRE(removed == 4);
         std::ranges::sort(gone);
         REQUIRE(gone == vector<size_t>{1, 11, 12, 111});

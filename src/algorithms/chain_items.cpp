@@ -150,7 +150,7 @@ transition_iterator zip_tree_transition_iterator(const std::vector<SnarlDistance
         bool usable = true;
         {
             std::vector<bool> used_as_source(to_chain.size(), false);
-            for (auto& t : forward_transitions) {
+            for (const auto& t : forward_transitions) {
                 if (used_as_source[t.to_anchor]) {
                     usable = false;
                     break;
@@ -166,7 +166,7 @@ transition_iterator zip_tree_transition_iterator(const std::vector<SnarlDistance
             }
         }
         if (usable) {
-            for (auto& t : forward_transitions) {
+            for (const auto& t : forward_transitions) {
                 callback(transition_info(t.from_anchor, t.to_anchor, (size_t) t.indel_size));
             }
             std::vector<compact_transition>().swap(forward_transitions);
@@ -178,7 +178,7 @@ transition_iterator zip_tree_transition_iterator(const std::vector<SnarlDistance
             std::vector<compact_transition>().swap(reverse_transitions);
             // Order the transitions so we handle them in an allowed order for dynamic programming.
             sort_transitions_by_destination(forward_transitions, to_chain);
-            for (auto& t : forward_transitions) {
+            for (const auto& t : forward_transitions) {
                 callback(transition_info(t.from_anchor, t.to_anchor, (size_t) t.indel_size));
             }
         }

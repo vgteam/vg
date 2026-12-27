@@ -715,7 +715,7 @@ bool GenotypeRescorer::rescore(
             workers[qi].correct(*all_records[ri]);
         }
     }
-    for (SiteCorrector& worker : workers) {
+    for (const SiteCorrector& worker : workers) {
         merge_counters(worker.counters, counters);
         moved += worker.moved;
     }

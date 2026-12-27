@@ -207,14 +207,14 @@ ExternalProgramResult run_program(const ExternalProgram& program) {
     if (!program.environment.empty()) {
         for (char** variable = environ; *variable != nullptr; ++variable) {
             const string entry(*variable);
-            const string name = entry.substr(0, entry.find('='));
+            const string inherited = entry.substr(0, entry.find('='));
             if (std::none_of(program.environment.begin(), program.environment.end(),
-                             [&](const pair<string, string>& set) { return set.first == name; })) {
+                             [&](const pair<string, string>& set) { return set.first == inherited; })) {
                 settings.push_back(entry);
             }
         }
-        for (const auto& [name, value] : program.environment) {
-            settings.push_back(name + "=" + value);
+        for (const auto& [given, value] : program.environment) {
+            settings.push_back(given + "=" + value);
         }
         for (string& setting : settings) {
             envp.push_back(setting.data());

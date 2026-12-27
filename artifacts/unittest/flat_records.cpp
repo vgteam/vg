@@ -100,7 +100,7 @@ static TopSiteFlatRecords flatten_top_site(StagedNestedSites& fixture,
     }
     bdsg::PositionOverlay positioned(&fixture.nested.graph);
     out.written = writer.write_flat(positioned, *out.flat, "sample", nullptr, record,
-                                    GLLayout::IMajor, [&](vcflib::Variant& line, size_t) {
+                                    GLLayout::IMajor, [&](const vcflib::Variant& line, size_t) {
                                         out.records.push_back(line);
                                         return true;
                                     });
@@ -251,7 +251,7 @@ TEST_CASE("Flat records of a run of two sites are cut from one alignment of each
         return record;
     };
     vector<vcflib::Variant> records;
-    auto keep = [&](vcflib::Variant& line, size_t) {
+    auto keep = [&](const vcflib::Variant& line, size_t) {
         records.push_back(line);
         return true;
     };
@@ -330,11 +330,11 @@ TEST_CASE("Flat records of a run of two sites are cut from one alignment of each
         REQUIRE(mismatches->strands[0].differences.size() == 3);
     }
     SECTION("Differences of the two strands at the same reference bases are one record") {
-        const shared_ptr<FlatRun> run = writer.align_flat("ACGTA", {"ACCTA", "ACTTA"}, refused);
-        REQUIRE(run);
-        REQUIRE(run->cuts.size() == 1);
-        REQUIRE(run->cuts[0].on_strand[0]->alt == "C");
-        REQUIRE(run->cuts[0].on_strand[1]->alt == "T");
+        const shared_ptr<FlatRun> both = writer.align_flat("ACGTA", {"ACCTA", "ACTTA"}, refused);
+        REQUIRE(both);
+        REQUIRE(both->cuts.size() == 1);
+        REQUIRE(both->cuts[0].on_strand[0]->alt == "C");
+        REQUIRE(both->cuts[0].on_strand[1]->alt == "T");
     }
     SECTION("A gap at the first base of a run has no base before it") {
         REQUIRE(!writer.align_flat("ACGT", {"CGT", "ACGT"}, refused));
