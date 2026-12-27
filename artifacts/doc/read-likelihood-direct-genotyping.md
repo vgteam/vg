@@ -4,10 +4,10 @@
 own, from the site's reads. For each genotype $G$ that the site could have, it computes the
 genotype's **site likelihood** $\mathcal{L}(G)$, a number that measures how well $G$ explains the
 reads. The genotype with the highest site likelihood is the site's **direct call**. No prior over
-genotypes is applied, so the direct call is the maximum-likelihood genotype (ties are broken as
-[Direct genotype](read-likelihood-genotyping.md#direct-genotype) says). Where the site's candidate
-alleles have groups, the grouped likelihood takes the place of the site likelihood (see
-[Groups of alleles](#groups-of-alleles)).
+genotypes is applied, so the direct call is the maximum-likelihood genotype (ties are broken as [The
+direct call](read-likelihood-genotyping.md#the-direct-call) says). Where the site's candidate
+alleles have groups, the grouped likelihood takes the place of the site likelihood (see [Groups of
+alleles](#groups-of-alleles)).
 
 Direct genotyping hands the rest of the caller the site likelihood of every genotype, the direct
 call, and two kinds of value for each of the site's reads: its mismapping probability, and one
@@ -458,21 +458,20 @@ length that set the expected read count. Those two come from the reads that begi
 Reads with MAPQ below `--read-min-mapq`, secondary alignments, and alignments with no placement
 are discarded as they are read in. The reads come from one of four sources:
 
-- `--gam` or `--gaf-reads`: a GAM or [GAF](../../doc/static/GAF.md) file, loaded into memory.
-  `--assemble-alleles` then has no secondary alignments, nor reads below `--read-min-mapq`, to use,
-  and vg warns so. The other inputs give it both.
+- `--gam` or `--gaf-reads`: a GAM or [GAF](../../doc/static/GAF.md) file, loaded into memory. This
+  suits a small read set or a region.
 - `--gam` with `--gam-index`: a GAM file sorted and indexed by `vg gamsort --index`. Reads are
   fetched from it as they are needed, one range of consecutive node IDs at a time; node IDs in a
   typical pangenome graph increase roughly along the genome.
 - `--gaf-reads` with `--gaf-index`: a GAF file sorted by `vg gamsort -G`, compressed with `bgzip`
-  and indexed with `tabix -p gaf`, whose index `--gaf-index` names. Reads are fetched from the
-  file itself as they are needed, one range of node IDs at a time, by vg's own threads; no
-  database or other program is involved.
-- `--gaf-base`: a [GAF-base](https://github.com/jltsiren/gbz-base) database of alignments, made
-  by `gaf-base construct` from a GAF file sorted by `vg gamsort -G`. Each thread that fetches reads
+  and indexed with `tabix -p gaf`, whose index `--gaf-index` names. Reads are fetched from the file
+  itself as they are needed, one range of node IDs at a time, by vg's own threads. This is
+  recommended for a whole genome.
+- `--gaf-base`: a [GAF-base](https://github.com/jltsiren/gbz-base) database of alignments, made by
+  `gaf-base construct` from a GAF file sorted by `vg gamsort -G`. Each thread that fetches reads
   starts one `gaf-base batch` process, which keeps the database open, and asks it for one range of
-  node IDs at a time. `--gaf-base-binary` gives the path to `gaf-base`; vg needs its `batch --ids`,
-  added to gbz-base after v0.6.2.
+  node IDs at a time. `--gaf-base-binary` gives the path to `gaf-base`, which must support
+  `batch --ids`.
 
 These options modify `--gaf-base` and are rejected without it:
 
@@ -489,39 +488,31 @@ These options modify `--gaf-base` and are rejected without it:
   the answer, the seconds spent waiting for it, and the seconds the query took in all. Queries for
   the reads below `--read-min-mapq` are left out.
 
-Loading the reads into memory suits a small read set or a region. For many reads, such as a whole
-genome, `--gaf-reads` with `--gaf-index` is recommended: on a whole human genome of long reads,
-`--gaf-base` took 15–21% longer for the same calls, and an indexed GAF needs no database. To
-prepare the reads:
+To prepare a sorted and indexed GAF:
 
 ```
 vg gamsort -G -t 16 reads.gaf | bgzip -c > reads.sorted.gaf.gz
 tabix -p gaf reads.sorted.gaf.gz
-vg call graph.gbz --read-likelihood --gaf-reads reads.sorted.gaf.gz \
+vg call graph.gbz --gaf-reads reads.sorted.gaf.gz \
     --gaf-index reads.sorted.gaf.gz.tbi > calls.vcf
 ```
 
-`--read-window` sets the size of those ranges, in node IDs, for the three indexed sources. It changes
-which reads are fetched together and the order in which they arrive. The results are the same for
-every value of it. A floating-point sum depends on its order, so a site's reads are put in a fixed
-order, by read name, then by where the alignment begins, then by their values, before anything is
-summed over them. The reads that begin in a rate window (see
-[Depth term inputs](#depth-term-inputs)) are tallied as counts per MAPQ, which do not depend on
-order. Every source gives the same calls for the same reads. In particular, off-panel detection
-sees every read on the called reference paths: after the direct pass, an indexed source fetches
-each range of those paths that no site fetched and counts its off-panel candidates, as the
-in-memory source counts them from all its reads.
+`--read-window` sets the size of those ranges, in node IDs, for the three sources that fetch reads
+as they are needed. Its default depends on the source. It changes which reads are fetched together
+and the order in which they arrive. The results are the same for every value of it. A floating-point
+sum depends on its order, so a site's reads are put in a fixed order, by read name, then by where
+the alignment begins, then by their values, before anything is summed over them. The reads that
+begin in a rate window (see [Depth term inputs](#depth-term-inputs)) are tallied as counts per MAPQ,
+which do not depend on order.
 
-An off-panel candidate becomes a site when its ALT is on at least K fragments and on a share of at
-least F of the fragments covering it (`--off-panel-bar`, and `--off-panel-indels` for indels).
-Where the sample's read coverage X of a diploid region is known, K becomes the larger of the
-candidate floor (3 fragments) and F × X rounded up, where that is below K, so that the bar asks no
-more of an ALT than the reads at that coverage can give it. `--base-coverage` gives X. Without it, X
-is estimated before the direct pass, from up to about 400 evenly spaced positions, at least 16 kb
-apart, of the called reference paths, leaving out those where the ploidy is not 2. The coverage at a
-position is the aligned bases of the reads on its node over the node's length, and X is the median
-over the positions with reads. There is no estimate, and K is unchanged, where fewer than 100 of the
-positions, or fewer than half of them, have reads. Allele assembly takes the same X as its coverage.
+The sources differ in two ways that can reach the results. The two that read GAF as it is needed
+take two records with the same read name and start as one. And a file loaded into memory gives
+[allele assembly](read-likelihood-genotyping.md#allele-assembly---assemble-alleles) neither
+secondary alignments nor reads below `--read-min-mapq`, which the other sources give it; vg warns of
+this.
+
+The same fetches also count the changes that [off-panel
+detection](read-likelihood-genotyping.md#off-panel-detection) looks for.
 
 A read whose alignment crosses the site against the direction of the alleles is reverse-complemented
 before it is scored. We decide the direction by a vote over the read's visits to the nodes that the
@@ -576,12 +567,12 @@ own, so a gap at the edge of one is not joined to a gap in the next.
 
 #### Optimal pairing
 
-With `--optimal-pairing`, we use optimal pairing: the pairing with the highest score $s_{ra}$,
-found by dynamic programming over the read's visits against the allele's, as in affine-gap
-alignment. Only the pairing of visits is searched; bases are not aligned again. When the product
-of the numbers of read visits and allele visits exceeds a fixed limit, the dynamic programming is
-banded (see [Fixed constants](read-likelihood-genotyping.md#fixed-constants)), so at the largest
-sites the pairing found may not be the highest-scoring one.
+With `--optimal-pairing`, we use optimal pairing: the pairing with the highest score $s_{ra}$, found
+by dynamic programming over the read's visits against the allele's, as in affine-gap alignment. Only
+the pairing of visits is searched; bases are not aligned again. When the product of the numbers of
+read visits and allele visits exceeds a fixed limit, the dynamic programming is restricted to a band
+(`PairingGrid` in `read_pairing.cpp`), so at the largest sites the pairing found may not be the
+highest-scoring one.
 
 #### Greedy pairing
 
@@ -638,6 +629,17 @@ approximation into the definition of $p_{ra}$, $B_r$ cancels:
 $$
 p_{ra} = \frac{\Pr(r \mid a)}{\max_{b \in A} \Pr(r \mid b)} \approx \frac{B_r \exp\left(\ell_{ra}\right)}{B_r \exp\left(\max_{b \in A} \ell_{rb}\right)} = \exp\left(\ell_{ra} - \max_{b \in A} \ell_{rb}\right)
 $$
+
+#### Alleles with bases of their own
+
+An allele found in the reads, rather than in the graph, can change the bases of its walk's steps
+(see [Candidate alleles](read-likelihood-genotyping.md#candidate-alleles)). At a [merged
+site](read-likelihood-genotyping.md#merged-sites), pairing node visits would not compare such
+alleles fairly, so each read that spans the site is instead aligned, base by base, to each allele
+between the site's bounds, with the same scores. Reads with too many bases there for this are scored
+as reads that do not span the site (`AlleleLikelihoodParams::sequence_allele_max_bases`). At a site
+with an assembled allele, reads are scored against that allele by the alignment giraffe gives them
+to it.
 
 #### Alleles a read cannot tell apart
 
@@ -702,24 +704,24 @@ Its inputs are:
 
 1. **The read-start rate $\kappa$**, the expected number of correctly mapped reads that begin at
    each base of one haplotype near the site. It is measured over a **rate window** on the reference
-   path. The reference path is cut into buckets of a fixed length (see
-   [Fixed constants](read-likelihood-genotyping.md#fixed-constants)). A site belongs to the bucket
-   that holds the reference position of its start boundary node. If that node has none, vg uses the
-   end boundary node, and failing that, the nearest enclosing site. The site's rate window is its
-   bucket and one bucket on each side. The window's **read rate** is the number of reads whose
-   alignment begins on a reference node in the window, each counted as $1 - e_r$, divided by the
-   reference length of the window. Only reference nodes count, in both the number and the length, so
-   the rate is independent of how many non-reference nodes the window holds. Variation that the
-   sample carries in the window still changes it: a deletion leaves reference bases on which no
-   reads start. The counts are computed once per bucket and shared, and each site divides the read
-   rate by the ploidy of its region (set by `--ploidy-bed`, `--ploidy-preset`, `--ploidy` or
-   `--ploidy-regex`) to give $\kappa$, a rate per haplotype. That is the site's own ploidy, except
-   at a nested site that only some of its parent's alleles cross: the site is genotyped at a lower
-   ploidy, but the window's reads come from every haplotype. When no read begins in the window,
-   $\kappa = 0$, and the depth term is left out (its factor is 1). A site with no reference position
-   anywhere among its enclosing sites, as in a graph without reference path positions, uses a fixed
-   block of consecutive node IDs in place of the rate window, the block that contains the site's
-   lowest node ID, with the summed length of its nodes as the length.
+   path. The reference path is cut into buckets of a fixed length (`RATE_BUCKET` in
+   `allele_likelihood.hpp`). A site belongs to the bucket that holds the reference position of its
+   start boundary node. If that node has none, vg uses the end boundary node, and failing that, the
+   nearest enclosing site. The site's rate window is its bucket and one bucket on each side. The
+   window's **read rate** is the number of reads whose alignment begins on a reference node in the
+   window, each counted as $1 - e_r$, divided by the reference length of the window. Only reference
+   nodes count, in both the number and the length, so the rate is independent of how many
+   non-reference nodes the window holds. Variation that the sample carries in the window still
+   changes it: a deletion leaves reference bases on which no reads start. The counts are computed
+   once per bucket and shared, and each site divides the read rate by the ploidy of its region (set
+   by `--ploidy-bed`, `--ploidy-preset`, `--ploidy` or `--ploidy-regex`) to give $\kappa$, a rate
+   per haplotype. That is the site's own ploidy, except at a nested site that only some of its
+   parent's alleles cross: the site is genotyped at a lower ploidy, but the window's reads come from
+   every haplotype. When no read begins in the window, $\kappa = 0$, and the depth term is left out
+   (its factor is 1). A site with no reference position anywhere among its enclosing sites, as in a
+   graph without reference path positions, uses a fixed block of consecutive node IDs
+   (`RATE_ID_WINDOW`) in place of the rate window, the block that contains the site's lowest node
+   ID, with the summed length of its nodes as the length.
 2. **The mean read length $\bar L$**, the unweighted mean sequence length of the reads that begin in
    $\kappa$'s rate window, or of the site's own reads if none does. The mixture weights use the same
    $\bar L$.
