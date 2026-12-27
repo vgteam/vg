@@ -4,8 +4,8 @@
 #include <memory>
 #include <tuple>
 
-#include "proposal_step.hpp"
 #include "read_consensus_step.hpp"
+#include "site_run.hpp"
 #include "site_values.hpp"
 
 namespace vg::multipass {
@@ -290,7 +290,6 @@ vector<ReadConsensusStep::Run> ReadConsensusStep::find_runs(const Parts& parts,
 vector<AlleleLikelihoodCalculator::SpanningRead> ReadConsensusStep::fetch_spanning(
         const Parts& parts, const vector<StagedSite*>& snarls, const Run& run) const {
     const HandleGraph& graph = *parts.graph;
-    const size_t count = run.members.size();
     // The reads that span the run are those that span a snarl with the run's two outer bounds.
     // Its walks say which way the run reads each node: they are the members' walks, joined.
     CandidateAlleles across;
@@ -299,18 +298,9 @@ vector<AlleleLikelihoodCalculator::SpanningRead> ReadConsensusStep::fetch_spanni
         most_walks = std::max(most_walks, snarls[i]->alleles.walks.size());
     }
     for (size_t w = 0; w < most_walks; ++w) {
-        Traversal walk;
-        for (size_t m = 0; m < count; ++m) {
-            const vector<Traversal>& walks = snarls[run.members[m]]->alleles.walks;
-            const Traversal& part = walks[std::min(w, walks.size() - 1)];
-            if (m == 0) {
-                walk = part;
-                continue;
-            }
-            walk.insert(walk.end(), run.junctions[m - 1].begin() + 1, run.junctions[m - 1].end());
-            walk.insert(walk.end(), part.begin() + 1, part.end());
-        }
-        across.walks.push_back(std::move(walk));
+        across.walks.push_back(*join_walks(snarls, run, [w](const StagedSite& member) {
+            return optional<int>((int)std::min(w, member.alleles.walks.size() - 1));
+        }));
     }
     const handle_t start = parts.sites->get_site_start(snarls[run.members.front()]->net);
     const handle_t end = parts.sites->get_site_end(snarls[run.members.back()]->net);
@@ -434,7 +424,7 @@ ReadConsensusStep::RunFinding ReadConsensusStep::examine_run(const Parts& parts,
     // the junctions between them.
     string called[2];
     bool crosses[2] = {true, true};
-    ProposalStep::spell_called(parts, splicer, snarls, run, called, crosses);
+    spell_called(parts, splicer, snarls, run, called, crosses);
     if (!crosses[0] && !crosses[1]) {
         return found;
     }
@@ -510,12 +500,7 @@ size_t ReadConsensusStep::scored_alleles(const Parts& parts, const vector<Staged
         return optional<int>(std::max(member.alleles.ref_allele, 0));
     });
     if (base && !base->empty()) {
-        string bases;
-        for (const handle_t& node : *base) {
-            bases += graph.get_sequence(node);
-        }
-        if (const optional<string> interior = bases_between(bases, graph.get_length(base->front()),
-                                                            graph.get_length(base->back()))) {
+        if (const optional<string> interior = walk_interior(graph, *base)) {
             add(*interior);
         }
     }

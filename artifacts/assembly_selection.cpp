@@ -3,7 +3,7 @@
 #include "allele_splicer.hpp"
 #include "assembly_report.hpp"
 #include "materialized_site.hpp"
-#include "proposal_step.hpp"
+#include "site_run.hpp"
 #include "site_read_source.hpp"
 #include "site_values.hpp"
 #include "strand_window.hpp"

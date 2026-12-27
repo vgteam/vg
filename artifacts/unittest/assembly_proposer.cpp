@@ -12,7 +12,7 @@
 #include "../unit_pooling.hpp"
 #include "../walk_alignment.hpp"
 #include "../phase_table.hpp"
-#include "../proposal_step.hpp"
+#include "../site_run.hpp"
 #include "../read_phaser.hpp"
 #include "../regenotype.hpp"
 #include "support/staged_nested_sites.hpp"
