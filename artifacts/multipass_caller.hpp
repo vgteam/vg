@@ -28,6 +28,7 @@
 #include "descent_policy.hpp"
 #include "edit_snarl_decomposition_overlay.hpp"
 #include "fill_pins.hpp"
+#include "flat_record_planner.hpp"
 #include "genotype_linker.hpp"
 #include "genotype_rescorer.hpp"
 #include "../src/graph_caller.hpp"
@@ -158,7 +159,7 @@ public:
         double linkage_min_confidence = 0.0;
         /// Whether the top-level sites are written as flat records: the base-level differences of
         /// each strand from the reference, over a run of neighbouring sites, with the called alleles
-        /// of the sites nested in them spliced in (see `plan_flat_records` and
+        /// of the sites nested in them spliced in (see `FlatRecordPlanner` and
         /// `BlockRecordWriter::write_flat`). The sites nested in them then get no lines of their
         /// own. Only the records change: the phase, the anchors and the mosaic are what they are
         /// with this off. A site whose strands cannot be aligned to its reference is written as it
@@ -326,100 +327,6 @@ private:
     /// numbered its alleles, or nothing where the site got no line.
     RecordRenderer::WrittenAlleles write_site(StagedSite& site, const vector<int>& genotype);
 
-    /// Return whether the records `site` has without flat records are kept out of the
-    /// output: those of a site written as flat records, of a site nested in one, of an edit
-    /// site between two sites of a run, and of a site under a merged site, which has no child
-    /// chains and so spells its whole run.
-    ///
-    /// Such a site is still rendered, with its lines dropped, so that the linkage model, the
-    /// anchors and the mosaic are told what they are told without flat records.
-    bool withholds_lines(const StagedSite& site) const {
-        if (site.flat.has_value() || flat_withheld.contains(site.record_key)) {
-            return true;
-        }
-        for (auto up = rendered_sites.find(site.placement.parent_record_key); up != rendered_sites.end();
-             up = rendered_sites.find(up->second->placement.parent_record_key)) {
-            if (sites.is_merged_site(up->second->net)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /// A run of sites written together as flat records, before its strands are spelled.
-    struct FlatRunPlan {
-        /// The sites that write the run's records: neighbouring top-level snarls of one chain,
-        /// in the order of the chain, or one top-level edit site.
-        vector<StagedSite*> sites;
-        /// The nodes from each site's end bound to the next site's start bound, both included.
-        vector<vector<handle_t>> junctions;
-        /// The top-level edit sites in the nodes of the junctions.
-        vector<StagedSite*> between;
-    };
-
-    /**
-     * Return whether the strands of the top-level site `site` can be spelled for flat records,
-     * counting why not.
-     *
-     * They can where the site has a genotype and a phase whose strands carry it, and its
-     * resolved reference is its reference allele, which its records are placed by.
-     */
-    bool can_flatten(const StagedSite& site) const;
-
-    /// Return whether the phase of the site with `phase` orders its two strands, so that its
-    /// record claims a phase.
-    bool orders_strands(const LinkageCollector::PhaseCall& phase) const;
-
-    /**
-     * Group the top-level sites `roots` into the runs that are written as flat records.
-     *
-     * A run is a longest series of snarls that follow each other in a chain, where at most
-     * `flat_run_join_bases` bases lie in the nodes from one's end bound to the next one's start
-     * bound, one phase orders the strands of all of them, the reference path reads them one
-     * after another, and the run's reference has no more than `flat_run_max_bases` bases. The
-     * edit sites in the nodes between two sites of a run are in the run, and two snarls with an
-     * edit site between them that cannot be are in no run together. Every other site that can
-     * be written as flat records is a run of its own.
-     *
-     * @param can Whether each site of `roots` can be written as flat records.
-     */
-    vector<FlatRunPlan> flat_runs(const vector<StagedSite*>& roots, const vector<char>& can) const;
-
-    /**
-     * Spell each strand along the run of `plan`, align it to the run's reference, and give each
-     * site of the run, and each site that owns a record (see `flat_owners`), its part of the
-     * run's records, in `StagedSite::flat`.
-     *
-     * A strand is spelled by the splicer, from the first site's start bound to the last site's
-     * end bound, with every site of the run in it.
-     *
-     * @param refused Set to why not, where false is returned.
-     * @return False, giving no site anything, if a strand cannot be spelled or aligned.
-     */
-    bool align_flat_run(const FlatRunPlan& plan, FlatRefusal& refused) const;
-
-    /**
-     * Estimate, in bases, the work of aligning the strands of `plan`. Count the junctions between
-     * its sites and each site's longest allele: its walk's bases, less those its changes remove,
-     * plus those they add.
-     */
-    size_t flat_run_bases(const FlatRunPlan& plan) const;
-
-    /**
-     * Return the site that writes each record of `run`, the flat run of `plan`, with the
-     * offset in the run's reference of the first base of the site's reference allele.
-     *
-     * It is the innermost site at or under the run's sites whose reference allele holds the
-     * record's difference, on the run's path, and whose record gives each of the `ploidy`
-     * strands an allele. A difference is held where the site's reference allele has the bases
-     * it replaces, or for an insertion the base on either side of it. Where several sites side
-     * by side hold it, it is the site they are under. Where no site holds it, or only top-level
-     * sites side by side do, it is the run's first site.
-     * The record takes its quality, ID and evidence from that site's record.
-     */
-    vector<pair<StagedSite*, size_t>> flat_owners(const FlatRunPlan& plan, const FlatRun& run,
-                                                  size_t ploidy) const;
-
     /// Index the selected gRef fragments, for the routes of flat records (see
     /// `BlockRecordWriter::route_flat`).
     void index_route_fragments();
@@ -430,17 +337,6 @@ private:
     /// Run the read-consensus step, if it is on, and choose the genotypes and phase the reads
     /// again if it gave any site an allele.
     void add_read_consensus_alleles();
-
-    /**
-     * Decide, before any record is written, which top-level sites are written as flat records,
-     * in which runs, and so which other sites get no line.
-     *
-     * The line of a site nested in a site of a run, or of an edit site between two sites of a
-     * run, is left out only once the run is known to align. A run of several sites that does
-     * not is written as a run for each of its sites. A site alone that does not is written as
-     * it is without flat records, with the sites nested in it.
-     */
-    void plan_flat_records();
 
     /// Give `record` the quality fields of its chosen genotype, if the linkage model moved its
     /// site's genotype (see ReadLikelihoodSnarlCaller::rewrite_quality_for_chosen_genotype).
@@ -599,16 +495,6 @@ private:
     /// Spells the alleles of each site with the chosen alleles of the sites under it, from
     /// `phase_table`.
     AlleleSplicer splicer;
-    /// The most bases that the nodes from one site's end bound to the next site's start bound,
-    /// both included, can have for the two to be in one run of flat records.
-    static constexpr size_t flat_run_join_bases = 500;
-    /// The most bases the reference of a run of several sites can have.
-    static constexpr size_t flat_run_max_bases = 50000;
-    /// The record keys of the sites in the render queues whose lines are kept out of the
-    /// output, because the flat records of a run spell them: the sites nested in a site of the
-    /// run, and the edit sites between two of its sites.
-    unordered_set<size_t> flat_withheld;
-
     /// Which allele each panel haplotype carries at a site. Empty without the linkage model.
     PanelLookup panel_lookup;
     /// The linkage model, and the linkage pass that chooses genotypes with it.
@@ -648,6 +534,8 @@ private:
     BlockRecordWriter block_records;
     /// The selected gRef fragments that flat records can route through.
     RouteFragments route_fragments;
+    /// Decides which sites are written as flat records.
+    FlatRecordPlanner flat_records;
 
     /// Read phasing, if it is on.
     ReadPhaser read_phaser;
