@@ -371,9 +371,11 @@ def extract_long_options(text: str) -> Dict[str, OptionInfo]:
     all_caps_values = set()
 
     for line in text.splitlines():
-        # Found start of long_options[]
+        # Found start of long_options[], or of a vector of option groups
+        # named long_option_groups
         if ('struct option long_options' in line
-            or 'std::vector<struct option> long_options' in line):
+            or 'std::vector<struct option> long_options' in line
+            or re.search(r'\blong_option_groups\s*=', line)):
             inside_longopts = True
         # End of long_options[]
         elif inside_longopts and '};' in line:
