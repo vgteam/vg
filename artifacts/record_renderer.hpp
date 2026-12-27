@@ -105,7 +105,7 @@ private:
     /// `WrittenAlleles::traversals` does, and `chosen` must be over them. Where it is empty, the
     /// written alleles are taken to be the reference traversal and those `chosen` names.
     static double anchor_gqn(const StagedSite& site, const vector<int>& chosen,
-                             const vector<int>& written, const LinkageCollector* model);
+                             const vector<int>& written, const GenotypeLinker& linker);
 
     /// Collect anchors for the nested sites that get no line, then move the others to the render
     /// queues (see `StagedSiteTable::hand_off`).

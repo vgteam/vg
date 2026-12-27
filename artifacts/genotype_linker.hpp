@@ -1,8 +1,10 @@
 #ifndef VG_GENOTYPE_LINKER_HPP_INCLUDED
 #define VG_GENOTYPE_LINKER_HPP_INCLUDED
 
+#include <array>
 #include <functional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "../src/handle.hpp"
@@ -45,9 +47,6 @@ public:
     /// Return whether there is a linkage model.
     bool enabled() const { return model != nullptr; }
 
-    /// Return the linkage model, or null.
-    LinkageCollector* collector() const { return model; }
-
     /**
      * File a staged site in the linkage model, with its genotype as the called pair.
      *
@@ -58,11 +57,20 @@ public:
      * Only a read-likelihood call (`score` not null) of one or two alleles, none of them
      * missing, is filed. Filing fills the site's `panel_cache`. This is safe to call from
      * several threads on different sites. It adds an entry even where the key has a live one,
-     * so the linkage pass must retract the old entry first.
+     * so use `refile` for a site that may be filed.
      *
      * @return Whether the site was filed.
      */
     bool file(StagedSite& site) const;
+
+    /// File `site` in place of the site filed under `filed_as`, if one is. The model may file
+    /// nothing, and the old entry is taken out all the same.
+    void refile(size_t filed_as, StagedSite& site) const;
+
+    /// Take the site with `record_key` out of the linkage model.
+    ///
+    /// @return Whether the model had it.
+    bool remove(size_t record_key) const;
 
     /// Return the frequency exponent a site decodes with, or -1 for the model's own.
     ///
@@ -72,6 +80,21 @@ public:
     /// Return the genotype the linkage model chose for a staged site, or else its direct-pass
     /// genotype.
     vector<int> chosen_genotype(const StagedSite& site) const;
+
+    /// Look up the genotype the linkage model chose for each of `record_keys` (see
+    /// `LinkageCollector::chosen_traversals_for`). None is found without a linkage model.
+    void chosen_traversals_for(const vector<size_t>& record_keys, vector<std::array<int, 3>>& out,
+                               vector<char>& found) const;
+
+    /// Return the quality of the genotype chosen for the site with `record_key`, if the linkage
+    /// model changed its genotype, or null.
+    const LinkageCollector::MovedQuality* moved_quality(size_t record_key) const;
+
+    /// Note that the site with `record_key` has a VCF line, if there is a linkage model.
+    void mark_emitted(size_t record_key) const;
+
+    /// Return the record keys of the sites noted by `mark_emitted`.
+    unordered_set<size_t> emitted_records() const;
 
     /// What one linkage pass did, for the report.
     struct PassCounts {

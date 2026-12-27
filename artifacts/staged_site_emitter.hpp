@@ -56,8 +56,8 @@ public:
         /// Writes its fields into each record.
         ReadLikelihoodSnarlCaller& genotyper;
         const AlleleSplicer& splicer;
-        /// Its collector is told which sites have a line.
-        GenotypeLinker& linker;
+        /// It is told which sites have a line.
+        const GenotypeLinker& linker;
         const PhaseTable& phase_table;
         const ReadStrandTable& read_strands;
         /// The staged sites the render writes, by record key.
@@ -141,7 +141,7 @@ private:
     const EditSnarlDecompositionOverlay& sites;
     ReadLikelihoodSnarlCaller& genotyper;
     const AlleleSplicer& splicer;
-    GenotypeLinker& linker;
+    const GenotypeLinker& linker;
     const PhaseTable& phase_table;
     const ReadStrandTable& read_strands;
     const unordered_map<size_t, StagedSite*>& rendered_sites;

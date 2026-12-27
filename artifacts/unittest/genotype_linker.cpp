@@ -159,6 +159,26 @@ TEST_CASE("The linkage model is given only read-likelihood calls of one or two k
     REQUIRE(model.has_entry(TOP));
 }
 
+TEST_CASE("A site filed again takes the place of its old entry in the linkage model",
+          "[genotype_linker]") {
+    NestedChains chains;
+    StagedSite& top = chains.at(TOP);
+    // Without a linkage model there is nothing to take out.
+    REQUIRE(!chains.linker.remove(TOP));
+
+    LinkageCollector model(LinkageModel::Params{}, 4);
+    const PanelLookup panel;
+    chains.linker.configure(&model, &panel);
+    REQUIRE(chains.linker.file(top));
+    // If this failed, the model would link one site twice.
+    chains.linker.refile(TOP, top);
+    REQUIRE(model.has_entry(TOP));
+    REQUIRE(model.num_duplicate_live_keys() == 0);
+    REQUIRE(chains.linker.remove(TOP));
+    REQUIRE(!model.has_entry(TOP));
+    REQUIRE(!chains.linker.remove(TOP));
+}
+
 TEST_CASE("A nested chain is given the copies its parent's chosen pair carries",
           "[genotype_linker]") {
     NestedChains chains;

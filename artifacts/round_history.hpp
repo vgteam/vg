@@ -6,7 +6,7 @@
 #include <utility>
 #include <vector>
 
-#include "linkage_collector.hpp"
+#include "genotype_linker.hpp"
 #include "staged_site.hpp"
 
 namespace vg::multipass {
@@ -26,8 +26,8 @@ public:
     /// record key. A site the model chose nothing for is left out.
     using State = unordered_map<size_t, std::array<int, 3>>;
 
-    /// Return the state `model` has chosen for `sites`, or an empty state if `model` is null.
-    static State state(StagedSiteTable& sites, const LinkageCollector* model);
+    /// Return the state `linker` has chosen for `sites`, which is empty without a linkage model.
+    static State state(StagedSiteTable& sites, const GenotypeLinker& linker);
 
     /// Count the sites whose chosen pair or ploidy differs between `before` and `after`.
     ///

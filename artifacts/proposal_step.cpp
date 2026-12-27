@@ -490,7 +490,6 @@ size_t ProposalStep::commit(const Parts& parts, const vector<StagedSite*>& sites
     std::ranges::sort(tasks, {}, [&](size_t r) { return proposed[r].run.members.front(); });
 
     // File each site again, one at a time, in the order of the sites.
-    LinkageCollector* model = parts.linker->collector();
     size_t filed = 0;
     // The record keys of the sites that a run made one site takes the place of.
     unordered_set<size_t> absorbed;
@@ -525,10 +524,10 @@ size_t ProposalStep::commit(const Parts& parts, const vector<StagedSite*>& sites
             }
         }
         absorbed.insert(treated.edits_between.begin(), treated.edits_between.end());
-        model->retract(site.record_key);
+        const size_t filed_as = site.record_key;
         site = std::move(*treated.site);
         (assembled ? changed_assembled : changed).push_back(site.record_key);
-        parts.linker->file(site);
+        parts.linker->refile(filed_as, site);
     }
 
     // Remove what the merged sites take the place of, which can be a site that gained an allele
@@ -537,7 +536,7 @@ size_t ProposalStep::commit(const Parts& parts, const vector<StagedSite*>& sites
     if (!absorbed.empty()) {
         unordered_set<size_t> removed;
         parts.staged_sites->remove_with_nested(absorbed, [&](const StagedSite& gone) {
-            model->retract(gone.record_key);
+            parts.linker->remove(gone.record_key);
             removed.insert(gone.record_key);
         });
         std::erase_if(changed, [&](size_t key) { return removed.contains(key); });

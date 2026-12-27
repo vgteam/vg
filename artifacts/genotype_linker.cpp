@@ -86,6 +86,45 @@ bool GenotypeLinker::file(StagedSite& site) const {
     return true;
 }
 
+void GenotypeLinker::refile(size_t filed_as, StagedSite& site) const {
+    // Retract before filing, because the model finds the first live entry for a key.
+    remove(filed_as);
+    file(site);
+}
+
+bool GenotypeLinker::remove(size_t record_key) const {
+    return model != nullptr && model->retract(record_key);
+}
+
+void GenotypeLinker::chosen_traversals_for(const vector<size_t>& record_keys,
+                                           vector<std::array<int, 3>>& out,
+                                           vector<char>& found) const {
+    if (model == nullptr) {
+        out.assign(record_keys.size(), {});
+        found.assign(record_keys.size(), 0);
+        return;
+    }
+    model->chosen_traversals_for(record_keys, out, found);
+}
+
+const LinkageCollector::MovedQuality* GenotypeLinker::moved_quality(size_t record_key) const {
+    if (model == nullptr) {
+        return nullptr;
+    }
+    const auto found = model->moved_quality().find(record_key);
+    return found != model->moved_quality().end() ? &found->second : nullptr;
+}
+
+void GenotypeLinker::mark_emitted(size_t record_key) const {
+    if (model != nullptr) {
+        model->mark_emitted(record_key);
+    }
+}
+
+unordered_set<size_t> GenotypeLinker::emitted_records() const {
+    return model != nullptr ? model->emitted_records() : unordered_set<size_t>();
+}
+
 double GenotypeLinker::freq_prior(const CandidateAlleles& candidates) const {
     const LinkageModel::Params& params = model->model_params();
     if (params.hp_prior <= 0.0 && params.sv_prior <= 0.0) {
@@ -272,11 +311,7 @@ void GenotypeLinker::revise_chain(
     }
     const bool had_entry = model != nullptr && model->has_entry(pr.record_key);
     if (pr.score != nullptr) {
-        // Retract before filing, because `live_index` finds the first live entry for a key.
-        if (had_entry) {
-            model->retract(pr.record_key);
-        }
-        file(pr);
+        refile(pr.record_key, pr);
         if (had_entry && !model->has_entry(pr.record_key)) {
             // `record` files nothing for a site whose compact allele space it cannot describe.
             // The old entry stays retracted, and the record keeps its own call.
@@ -402,7 +437,7 @@ size_t GenotypeLinker::drop_subtree(StagedSiteTable& sites, size_t root) {
             continue;
         }
         victim.dropped = true;
-        if (model != nullptr && model->retract(victim.record_key)) {
+        if (remove(victim.record_key)) {
             ++dropped_here;
         }
         if (const vector<size_t>* kids = sites.children_of(victim.record_key)) {

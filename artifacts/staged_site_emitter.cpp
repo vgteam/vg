@@ -224,12 +224,9 @@ void StagedSiteEmitter::on_site_done(const CalledSite& site, bool has_line) {
     // reference still has two alleles, which differ only inside its children, and the children
     // need them to know which strand carries the chain. In VCF allele numbering such a parent is
     // 0/0; only in traversal space is it heterozygous.
-    if (!linker.enabled()) {
-        return;
-    }
     // The site was recorded when it was genotyped. What remains is whether a line was written.
     if (has_line) {
-        linker.collector()->mark_emitted(rendered_site(site).record_key);
+        linker.mark_emitted(rendered_site(site).record_key);
     }
 }
 
@@ -289,16 +286,13 @@ void StagedSiteEmitter::finish_moved_record(vcflib::Variant& record) {
         return;
     }
     // The record already carries the chosen genotype, since it was built from it.
-    const auto& quality = linker.collector()->moved_quality();
-    if (quality.empty()) {
-        return;
-    }
     // Keyed by the site's record key: the hash of the record's ID, or of the site's ID for a block
     // record.
-    auto found = quality.find(record_key_of(block_site_name(record.id)));
-    if (found != quality.end()
+    const LinkageCollector::MovedQuality* moved =
+        linker.moved_quality(record_key_of(block_site_name(record.id)));
+    if (moved != nullptr
         && !ReadLikelihoodSnarlCaller::rewrite_quality_for_chosen_genotype(
-               record, sample_name, found->second, options.min_confidence)) {
+               record, sample_name, *moved, options.min_confidence)) {
         ++quality_declined;
     }
 }

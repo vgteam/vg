@@ -310,7 +310,7 @@ bool MultiPassCaller::rescore() {
 }
 
 bool MultiPassCaller::run_regenotyping_round(size_t round, RoundHistory& history) {
-    const RoundHistory::State before = RoundHistory::state(staged_sites, linker.collector());
+    const RoundHistory::State before = RoundHistory::state(staged_sites, linker);
     if (round == 2) {
         // Remember round 1's genotypes.
         history.remember(before);
@@ -320,7 +320,7 @@ bool MultiPassCaller::run_regenotyping_round(size_t round, RoundHistory& history
     // every site's likelihoods in place, and GL is written from them.
     rerun_linkage_pass();
     phase_reads();
-    const RoundHistory::State after = RoundHistory::state(staged_sites, linker.collector());
+    const RoundHistory::State after = RoundHistory::state(staged_sites, linker);
     const size_t moved = RoundHistory::changed(before, after);
     cerr << "[vg call] re-genotyping round " << round << ": " << moved
          << " chosen genotypes moved" << endl;
@@ -575,7 +575,7 @@ void MultiPassCaller::finalise_linkage_outputs() {
     }
     // Read from the collector, since each PhaseCall's `emitted` was copied before any line was
     // written.
-    const std::unordered_set<size_t> emitted_records = linker.collector()->emitted_records();
+    const std::unordered_set<size_t> emitted_records = linker.emitted_records();
     linker.report();
     if (settings.emit_phasing) {
         report_phasing(phase_table.calls(), emitted_records);

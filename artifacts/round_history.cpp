@@ -6,9 +6,9 @@
 
 namespace vg::multipass {
 
-RoundHistory::State RoundHistory::state(StagedSiteTable& sites, const LinkageCollector* model) {
+RoundHistory::State RoundHistory::state(StagedSiteTable& sites, const GenotypeLinker& linker) {
     State out;
-    if (model == nullptr) {
+    if (!linker.enabled()) {
         return out;
     }
     // Look up the choices on several threads, then file them.
@@ -19,7 +19,7 @@ RoundHistory::State RoundHistory::state(StagedSiteTable& sites, const LinkageCol
     }
     vector<array<int, 3>> chosen;
     vector<char> found;
-    model->chosen_traversals_for(keys, chosen, found);
+    linker.chosen_traversals_for(keys, chosen, found);
     for (size_t i = 0; i < keys.size(); ++i) {
         if (found[i]) {
             out[keys[i]] = chosen[i];

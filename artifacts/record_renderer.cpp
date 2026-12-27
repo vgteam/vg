@@ -18,7 +18,7 @@ RecordRenderer::RecordRenderer(const PhaseTable& phases, const ReadStrandTable& 
 }
 
 double RecordRenderer::anchor_gqn(const StagedSite& rec, const vector<int>& chosen,
-                                  const vector<int>& written, const LinkageCollector* model) {
+                                  const vector<int>& written, const GenotypeLinker& linker) {
     const SiteScore* score = rec.score.get();
     // The value of the direct pass, with -1, which means there was no gap to normalise, turned
     // into NaN, so that it stays apart from the signed range [-1, 1].
@@ -26,12 +26,8 @@ double RecordRenderer::anchor_gqn(const StagedSite& rec, const vector<int>& chos
         ? std::numeric_limits<double>::quiet_NaN()
         : score->gq_fraction;
     const double blank = std::numeric_limits<double>::quiet_NaN();
-    if (model == nullptr) {
-        return direct_value;
-    }
-    const auto& moved = model->moved_quality();
-    const auto found = moved.find(rec.record_key);
-    if (found == moved.end()) {
+    const LinkageCollector::MovedQuality* moved = linker.moved_quality(rec.record_key);
+    if (moved == nullptr) {
         // The linkage model left the call alone, so the value of the direct pass still holds.
         return direct_value;
     }
@@ -42,7 +38,7 @@ double RecordRenderer::anchor_gqn(const StagedSite& rec, const vector<int>& chos
     }
     // Divide the margin by the achievable gap of the direct pass and multiply it by its explained
     // share, so that it agrees with GQN in the VCF.
-    const LinkageCollector::DirectQuality& direct = found->second.direct;
+    const LinkageCollector::DirectQuality& direct = moved->direct;
     if (!(direct.achievable_gap > 0.0)) {
         return blank;
     }
@@ -141,7 +137,7 @@ void RecordRenderer::collect_anchors(const StagedSite& rec, const vector<int>& g
     vector<int> called = genotype;
     std::ranges::transform(called, called.begin(), as_written);
     const AnchorCall call{std::move(ordered), phases.haploid_slot(rec.record_key, genotype),
-                          anchor_gqn(rec, called, written.traversals, linker.collector()),
+                          anchor_gqn(rec, called, written.traversals, linker),
                           score->explained_share};
     const bool leaf = anchors.wants_leaf_test() ? rec.is_leaf() : true;
     if (written_as.empty()) {
