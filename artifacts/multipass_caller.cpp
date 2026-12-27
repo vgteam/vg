@@ -42,6 +42,7 @@ MultiPassCaller::MultiPassCaller(const PathPositionHandleGraph& graph,
         .output = output,
     }),
     assembly_marks(graph, sites, splicer),
+    graph_output(graph, sites, splicer),
     site_emitter({
         .graph = graph,
         .sites = sites,
@@ -421,7 +422,7 @@ void MultiPassCaller::add_read_consensus_alleles() {
                           regenotyping.ceiling < 0.0 ? 1.0 : regenotyping.ceiling},
         regenotyping);
     // The reads realigned to the assembled alleles are written again only with the GAF.
-    proposal_step.set_keep_realigned(!graph_out.gaf_path.empty());
+    proposal_step.set_keep_realigned(graph_output.writes_gaf());
     const size_t changed = proposal_step.run(read_consensus, assembly, read_consensus_parts());
     // The step fetched reads, which no later pass does.
     release_reads();
@@ -481,6 +482,59 @@ void MultiPassCaller::phase_and_regenotype() {
     }
 }
 
+void MultiPassCaller::keep_strands_for_checks(optional<NestedRecordCheck>& nested_check) {
+    if (!nested_check && !graph_output.checks_paths()) {
+        return;
+    }
+    // A run of flat records is one region, from its first site.
+    staged_sites.for_each([&](const StagedSite& site) {
+        if (site.placement.parent_record_key != 0 || site.alleles.ref_allele < 0
+            || (site.flat && site.flat->origin > 0)
+            || flat_records.is_withheld(site.record_key)) {
+            return;
+        }
+        if (graph_output.checks_paths() && !sites.is_edit(site.net)) {
+            graph_output.note_strands(site);
+        }
+        if (nested_check) {
+            nested_check->add_site(graph, sites, splicer, site);
+        }
+    });
+}
+
+void MultiPassCaller::keep_strands_for_mosaic() {
+    if (!mosaic_writer.is_enabled()) {
+        return;
+    }
+    StrandAlleles& kept = mosaic_writer.strand_alleles();
+    staged_sites.for_each([&](const StagedSite& site) {
+        if (site.placement.parent_record_key != 0) {
+            return;
+        }
+        const bool edit_site = sites.is_edit(site.net);
+        kept.unphased_parents += (size_t)(splicer.has_children(site.record_key)
+                                          && !phase_table.rendered(site.record_key));
+        for (int strand = 0; strand < 2; ++strand) {
+            Traversal walk;
+            StepSequences steps;
+            const optional<int> trav = splicer.strand_traversal(site, strand);
+            if (!trav) {
+                continue;
+            }
+            if (!edit_site) {
+                splicer.strand_walk(site, strand, walk, steps);
+                kept.add_site(graph, site.record_key, strand, walk, steps);
+                if (graph_output.enabled()) {
+                    graph_output.note_rebuilt_reads(site, strand, *trav, walk);
+                }
+            } else if (!site.alleles.spelled_by_walk(*trav)) {
+                kept.add_edit_site(graph, site.record_key, strand, site.alleles.walks[*trav],
+                                   site.alleles.edits[*trav]);
+            }
+        }
+    });
+}
+
 void MultiPassCaller::render_retained_records() {
     // Each read's strand log-odds, for the anchors collected during the render and the hand-off.
     // Read phasing is done, so `read_strands` is final here.
@@ -495,7 +549,6 @@ void MultiPassCaller::render_retained_records() {
     // phasing ran, the phase table already carries its swaps.
     phase_table.freeze_for_render(settings.emit_phasing);
     optional<NestedRecordCheck> nested_check;
-    const bool check_paths = graph_out.enabled() && graph_out.check;
     if (settings.nested_calling && settings.check_output) {
         nested_check.emplace();
     }
@@ -504,92 +557,20 @@ void MultiPassCaller::render_retained_records() {
         [&](StagedSite& site, const vector<int>& genotype) { return site_emitter.write_site(site, genotype); },
         settings.show_progress,
         [&]() {
+            // The strands are kept here since the sites are freed as they are rendered, and the
+            // phase is final. The flat records are planned first: the marks are placed on their
+            // runs, and the checks take a run as one region.
             splicer.index(staged_sites, settings.emit_phasing);
             rendered_sites = staged_sites.by_key();
             if (settings.flatten_records) {
                 flat_records.plan(staged_sites);
             }
             assembly_marks.collect(staged_sites);
-            if (nested_check || check_paths) {
-                // Each strand at each top-level site, as the splicer spells it, before the sites
-                // are freed as they are rendered.
-                // A run of flat records is one region, from its first site; its strands are
-                // unordered where its records are unphased.
-                staged_sites.for_each([&](const StagedSite& site) {
-                    if (site.placement.parent_record_key != 0 || site.alleles.ref_allele < 0
-                        || (site.flat && site.flat->origin > 0)
-                        || flat_records.is_withheld(site.record_key)) {
-                        return;
-                    }
-                    if (check_paths && !sites.is_edit(site.net)) {
-                        strands_across.push_back(strand_across(site));
-                    }
-                    if (!nested_check) {
-                        return;
-                    }
-                    // The site is placed as its record is, for its contig and position.
-                    SiteRecord placed{};
-                    place_record(graph, CalledSite{sites.get_site_start(site.net), sites.get_site_end(site.net),
-                                                   site.reference.path_name, site.reference.offset, site.genotype, 0, 0, 0},
-                                 nullptr, placed);
-                    StrandRegion region{site.id, placed.variant.sequenceName, placed.variant.position,
-                                        site.alleles.sequence(graph, site.alleles.ref_allele),
-                                        {splicer.strand_sequence(site, 0), splicer.strand_sequence(site, 1)}};
-                    if (site.flat) {
-                        const FlatRun& run = *site.flat->run;
-                        region.ref = run.reference;
-                        for (size_t strand = 0; strand < 2; ++strand) {
-                            region.strands[strand].reset();
-                            if (strand < run.strands.size() && run.phase_set >= 0) {
-                                region.strands[strand] = run.strands[strand].sequence;
-                            }
-                        }
-                    }
-                    (sites.is_edit(site.net) ? nested_check->edit_sites : nested_check->regions)
-                        .push_back(std::move(region));
-                });
-            }
-            if (mosaic_writer.is_enabled()) {
-                // The mosaic needs each strand as the records spell it at every top-level
-                // site, and the sites are freed as they are rendered. The phase is final here.
-                StrandAlleles& kept = mosaic_writer.strand_alleles();
-                staged_sites.for_each([&](const StagedSite& site) {
-                    if (site.placement.parent_record_key != 0) {
-                        return;
-                    }
-                    const bool edit_site = sites.is_edit(site.net);
-                    kept.unphased_parents += (size_t)(splicer.has_children(site.record_key)
-                                                      && !phase_table.rendered(site.record_key));
-                    for (int strand = 0; strand < 2; ++strand) {
-                        Traversal walk;
-                        StepSequences steps;
-                        const optional<int> trav = splicer.strand_traversal(site, strand);
-                        if (!trav) {
-                            continue;
-                        }
-                        if (!edit_site) {
-                            splicer.strand_walk(site, strand, walk, steps);
-                            kept.add_site(graph, site.record_key, strand, walk, steps);
-                            if (graph_out.enabled() && !walk.empty()
-                                && *trav < (int)site.alleles.realigned.size()
-                                && site.alleles.realigned[*trav] != nullptr) {
-                                rebuilt_reads.push_back(RebuiltSiteReads{
-                                    strand,
-                                    gbwt::Node::encode(graph.get_id(walk.front()), graph.get_is_reverse(walk.front())),
-                                    gbwt::Node::encode(graph.get_id(walk.back()), graph.get_is_reverse(walk.back())),
-                                    site.alleles.realigned[*trav]});
-                            }
-                        } else if (!site.alleles.spelled_by_walk(*trav)) {
-                            kept.add_edit_site(graph, site.record_key, strand,
-                                               site.alleles.walks[*trav],
-                                               site.alleles.edits[*trav]);
-                        }
-                    }
-                });
-            }
+            keep_strands_for_checks(nested_check);
+            keep_strands_for_mosaic();
         });
     if (nested_check) {
-        check_nested_records(*nested_check);
+        nested_check->check_output(output);
     }
     rendered_sites.clear();
     flat_records.clear();
@@ -601,62 +582,6 @@ void MultiPassCaller::render_retained_records() {
     });
     splicer.clear();
     staged_sites.release_unrendered();
-}
-
-StrandAcross MultiPassCaller::strand_across(const StagedSite& site) const {
-    StrandAcross across;
-    if (site.flat) {
-        const FlatRun& run = *site.flat->run;
-        across.start = gbwt::Node::encode(graph.get_id(run.reference_walk.steps.front()),
-                                          graph.get_is_reverse(run.reference_walk.steps.front()));
-        across.end = gbwt::Node::encode(graph.get_id(run.reference_walk.steps.back()),
-                                        graph.get_is_reverse(run.reference_walk.steps.back()));
-        for (size_t strand = 0; strand < 2 && strand < run.strands.size() && run.phase_set >= 0; ++strand) {
-            const SpelledWalk& walk = run.strands[strand].walk;
-            vector<string> steps;
-            for (size_t k = 0; k + 1 < walk.starts.size(); ++k) {
-                steps.push_back(run.strands[strand].sequence.substr(walk.starts[k], walk.starts[k + 1] - walk.starts[k]));
-            }
-            if (steps.size() >= 2) {
-                across.strands[strand] = bases_between_bounds(steps, graph.get_sequence(walk.steps.front()),
-                                                              graph.get_sequence(walk.steps.back()));
-            }
-        }
-        return across;
-    }
-    const handle_t start = sites.get_site_start(site.net);
-    const handle_t end = sites.get_site_end(site.net);
-    across.start = gbwt::Node::encode(graph.get_id(start), graph.get_is_reverse(start));
-    across.end = gbwt::Node::encode(graph.get_id(end), graph.get_is_reverse(end));
-    for (int strand = 0; strand < 2; ++strand) {
-        Traversal walk;
-        StepSequences steps;
-        if (splicer.strand_traversal(site, strand) && splicer.strand_walk(site, strand, walk, steps)
-            && walk.size() >= 2) {
-            vector<string> bases;
-            for (size_t k = 0; k < walk.size(); ++k) {
-                bases.push_back(steps.empty() ? graph.get_sequence(walk[k]) : steps[k]);
-            }
-            across.strands[strand] = bases_between_bounds(bases, graph.get_sequence(walk.front()),
-                                                          graph.get_sequence(walk.back()));
-        }
-    }
-    return across;
-}
-
-void MultiPassCaller::check_nested_records(NestedRecordCheck& regions) const {
-    output.for_each_line([&](const string& text) {
-        if (optional<WrittenLine> line = parse_written_line(text)) {
-            regions.lines.push_back(std::move(*line));
-        }
-    });
-    size_t unphased = 0;
-    const vector<string> failures = regions.check(unphased);
-    cerr << "[vg call] nested check: " << regions.lines.size() << " lines, " << failures.size() << " FAILED; "
-         << unphased << " regions with no phase not checked" << endl;
-    for (const string& failure : failures) {
-        cerr << "[vg call] nested check FAILED: " << failure << endl;
-    }
 }
 
 /// Count the bytes of a map of genotype likelihoods, with an estimate of 48 bytes per map node.
@@ -855,79 +780,11 @@ void MultiPassCaller::finalise_linkage_outputs() {
         // haplotype can take another allele than the called one there too.
         mosaic_writer.unphased_records() = site_emitter.take_unphased_records();
         mosaic_writer.write(written, panel_lookup, sample_name, phase_table.calls(), graph);
-        if (graph_out.enabled()) {
-            write_graph_out();
+        if (graph_output.enabled()) {
+            graph_output.write(mosaic_writer.called_paths(), ref_paths, *panel_lookup.gbwt(),
+                               read_strands, phase_set_ids, sample_name);
         }
     }
-}
-
-void MultiPassCaller::write_graph_out() {
-    // The mosaic runs from the first top-level site to the last; the strands are the reference
-    // beyond them.
-    vector<CalledPath>& paths = mosaic_writer.called_paths();
-    const size_t not_extended = run_to_reference_ends(graph, ref_paths, paths);
-    OutputGraph out(graph, paths, graph_out.split);
-    cerr << "[vg call] graph-out: " << paths.size() << " called paths, " << out.new_nodes()
-         << " new nodes, " << out.split_nodes() << " nodes split" << endl;
-    if (not_extended > 0) {
-        // A strand's first or last path ends on a node the reference path does not visit once,
-        // forward, or its contig has no single reference path, so it stops short of the end.
-        cerr << "[vg call] graph-out: " << not_extended
-             << " called path ends not run to the end of the reference path" << endl;
-    }
-    const bool check = graph_out.check;
-    size_t compared = 0;
-    const vector<string> failures =
-        check ? check_graph_out(out, paths, graph, strands_across, compared) : vector<string>();
-    strands_across.clear();
-    for (const string& failure : failures) {
-        cerr << "[vg call] graph-out check FAILED: " << failure << endl;
-    }
-    GafCounts counts;
-    if (!graph_out.graph_path.empty()) {
-        write_maybe_compressed(graph_out.graph_path, graph_out.compress, [&](ostream& file) {
-            out.write_gfa(file, *panel_lookup.gbwt(), paths, sample_name + ".vgcall");
-        });
-        if (graph_out.split) {
-            write_maybe_compressed(graph_out.graph_path + ".translation", false,
-                                   [&](ostream& table) { out.write_translation(table); });
-        }
-    }
-    if (!graph_out.fasta_path.empty()) {
-        // Compressed where the name says so, with BGZF, which a FASTA index can be made of.
-        write_maybe_compressed(graph_out.fasta_path, graph_out.fasta_path.ends_with(".gz"),
-                               [&](ostream& file) {
-            out.write_fasta(file, paths, sample_name + ".vgcall");
-        });
-    }
-    if (!graph_out.gaf_path.empty()) {
-        // A read's PS is the VCF's, which names its phase set within the contig.
-        vector<size_t> phase_set_of(phase_set_ids.size());
-        for (const auto& [contig_and_ps, id] : phase_set_ids) {
-            phase_set_of[id] = contig_and_ps.second;
-        }
-        counts = write_gaf(
-            graph_out.reads_gaf, graph_out.gaf_path, out, paths, rebuilt_reads,
-            [&](string_view name) -> optional<pair<int, size_t>> {
-                optional<pair<int, size_t>> found = read_strands.read_strand_of(name);
-                if (found && found->second < phase_set_of.size()) {
-                    found->second = phase_set_of[found->second];
-                    return found;
-                }
-                return std::nullopt;
-            },
-            graph_out.split, graph_out.check);
-        cerr << "[vg call] gaf-out: " << counts.records << " records, " << counts.tagged
-             << " with a strand; " << counts.moved_reads << " reads moved to a rebuilt allele as "
-             << counts.moved_records << " records, " << counts.not_moved << " left as they were"
-             << endl;
-    }
-    if (check) {
-        cerr << "[vg call] graph-out check: " << paths.size() << " paths, " << compared
-             << " site strands compared, " << counts.moved_records << " moved records checked; "
-             << failures.size() + counts.check_failed << " FAILED" << endl;
-    }
-    rebuilt_reads.clear();
 }
 
 void MultiPassCaller::configure(const Settings& new_settings) {
@@ -956,14 +813,14 @@ void MultiPassCaller::configure(const Settings& new_settings) {
     if (settings.linkage != nullptr) {
         set_linkage(settings.linkage, settings.gbwt, settings.sequence_to_haplotype);
         mosaic_writer.set_params(settings.mosaic);
-        graph_out = settings.graph_out;
-        graph_out.check = settings.check_output;
+        settings.graph_out.check = settings.check_output;
+        graph_output.set_params(settings.graph_out);
     }
     site_emitter.configure({
         .nested_calling = settings.nested_calling,
         .flatten_records = settings.flatten_records,
         .emit_phasing = settings.emit_phasing,
-        .keep_unphased = graph_out.enabled(),
+        .keep_unphased = graph_output.enabled(),
         .consensus_alleles = read_consensus.enabled(),
         .assembled_alleles = assembly.enabled(),
         .min_confidence = settings.linkage_min_confidence,

@@ -35,7 +35,7 @@
 #include "../src/graph_caller.hpp"
 #include "linkage_collector.hpp"
 #include "mosaic_writer.hpp"
-#include "graph_out.hpp"
+#include "graph_output.hpp"
 #include "nested_record_check.hpp"
 #include "off_panel_ledger.hpp"
 #include "panel_lookup.hpp"
@@ -352,16 +352,14 @@ private:
     /// site's anchors (see `RecordRenderer`).
     void render_retained_records();
 
+    /// Before the render, keep what each strand spells at each top-level site, for `nested_check`
+    /// and for the check of the output graph, as far as they are on.
+    void keep_strands_for_checks(optional<NestedRecordCheck>& nested_check);
 
-    /// With `check_output`, check that the lines written apply to the reference
-    /// bases of each run of flat records, and of each top-level site written without them, to
-    /// spell each strand there (see `NestedRecordCheck`), and report what it found. `regions`
-    /// holds the runs and the sites, noted before their records were rendered.
-    void check_nested_records(NestedRecordCheck& regions) const;
+    /// Before the render, keep each strand as the records spell it at every top-level site, for the
+    /// mosaic and the output graph, if they are on.
+    void keep_strands_for_mosaic();
 
-    /// Return what each strand spells across top-level site `site`, or across the run of flat
-    /// records that it is the first site of, between its bound nodes.
-    StrandAcross strand_across(const StagedSite& site) const;
 
     const PathPositionHandleGraph& graph;
 
@@ -426,15 +424,6 @@ private:
 
     /// Writes the mosaic file, if one was asked for.
     MosaicWriter mosaic_writer;
-    /// The output graph and GAF, the reads aligned to each strand's rebuilt allele at a top-level
-    /// site, kept before the sites are freed.
-    GraphOutParams graph_out;
-    vector<RebuiltSiteReads> rebuilt_reads;
-    /// With `--check-output`, what each strand spells across each top-level site, for the
-    /// check of the called paths (see `check_graph_out`).
-    vector<StrandAcross> strands_across;
-    /// Write the output graph and GAF from the mosaic's called paths.
-    void write_graph_out();
     /// Writes the flat records (see `Settings::flatten_records`), and counts them for the report.
     BlockRecordWriter block_records;
     /// The selected gRef fragments that flat records can route through.
@@ -443,6 +432,8 @@ private:
     FlatRecordPlanner flat_records;
     /// The marks of the sites with assembled alleles.
     AssemblyMarks assembly_marks;
+    /// Writes the output graph, GAF and FASTA, if they were asked for.
+    GraphOutput graph_output;
     /// Writes the record of each staged site into `output`.
     StagedSiteEmitter site_emitter;
 

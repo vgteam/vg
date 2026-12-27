@@ -1,8 +1,11 @@
 #include "nested_record_check.hpp"
 #include "block_records.hpp"
+#include "vcf_record.hpp"
+#include "../src/site_emitter.hpp"
 #include "../src/utility.hpp"
 
 #include <algorithm>
+#include <iostream>
 #include <map>
 #include <numeric>
 #include <unordered_map>
@@ -274,6 +277,47 @@ vector<string> NestedRecordCheck::check(size_t& unphased) const {
         }
     }
     return failures;
+}
+
+void NestedRecordCheck::add_site(const PathPositionHandleGraph& graph,
+                                 const EditSnarlDecompositionOverlay& sites,
+                                 const AlleleSplicer& splicer, const StagedSite& site) {
+    // The site is placed as its record is, for its contig and position.
+    SiteRecord placed{};
+    place_record(graph,
+                 CalledSite{sites.get_site_start(site.net), sites.get_site_end(site.net),
+                            site.reference.path_name, site.reference.offset, site.genotype, 0, 0, 0},
+                 nullptr, placed);
+    StrandRegion region{site.id, placed.variant.sequenceName, placed.variant.position,
+                        site.alleles.sequence(graph, site.alleles.ref_allele),
+                        {splicer.strand_sequence(site, 0), splicer.strand_sequence(site, 1)}};
+    if (site.flat) {
+        const FlatRun& run = *site.flat->run;
+        region.ref = run.reference;
+        for (size_t strand = 0; strand < 2; ++strand) {
+            region.strands[strand].reset();
+            if (strand < run.strands.size() && run.phase_set >= 0) {
+                region.strands[strand] = run.strands[strand].sequence;
+            }
+        }
+    }
+    (sites.is_edit(site.net) ? edit_sites : regions)
+        .push_back(std::move(region));
+}
+
+void NestedRecordCheck::check_output(const SortedVCFWriter& output) {
+    output.for_each_line([&](const string& text) {
+        if (optional<WrittenLine> line = parse_written_line(text)) {
+            lines.push_back(std::move(*line));
+        }
+    });
+    size_t unphased = 0;
+    const vector<string> failures = check(unphased);
+    cerr << "[vg call] nested check: " << lines.size() << " lines, " << failures.size() << " FAILED; "
+         << unphased << " regions with no phase not checked" << endl;
+    for (const string& failure : failures) {
+        cerr << "[vg call] nested check FAILED: " << failure << endl;
+    }
 }
 
 }

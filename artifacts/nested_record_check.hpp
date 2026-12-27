@@ -10,6 +10,12 @@
 #include <string>
 #include <vector>
 
+#include "allele_splicer.hpp"
+#include "edit_snarl_decomposition_overlay.hpp"
+#include "staged_site.hpp"
+#include "../src/handle.hpp"
+#include "../src/sorted_vcf_writer.hpp"
+
 namespace vg::multipass {
 
 using namespace std;
@@ -63,6 +69,16 @@ struct NestedRecordCheck {
     vector<StrandRegion> regions;
     vector<StrandRegion> edit_sites;
     vector<WrittenLine> lines;
+
+    /// Add the region of the top-level site `site`, or of the run of flat records that it is the
+    /// first site of. Call it before the site is rendered, which frees its alleles. The strands of
+    /// a run whose records are unphased are unordered.
+    void add_site(const PathPositionHandleGraph& graph, const EditSnarlDecompositionOverlay& sites,
+                  const AlleleSplicer& splicer, const StagedSite& site);
+
+    /// Check that the lines of `output` apply to the reference bases of each region to spell each
+    /// strand there, and report what was found on stderr.
+    void check_output(const SortedVCFWriter& output);
 
     /// Return one entry per failed region: its ID, place, strand and reason. Count the regions
     /// with no phase, which are not checked, in `unphased`.
