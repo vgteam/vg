@@ -89,7 +89,7 @@ struct DispatchSites {
             if (unphased && *unphased == spec.id) {
                 continue;
             }
-            PhaseTable::PhaseCall call;
+            PhaseCall call;
             call.record_key = record_key_of(spec.id);
             call.contig = "ref";
             call.trav_first = 0;

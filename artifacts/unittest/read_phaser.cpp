@@ -31,7 +31,7 @@ TEST_CASE("Read phasing swaps the strands of a site whose reads contradict the p
     nested.ploidy = 1;
     sites.staged.add_nested(std::move(nested));
     sites.staged.gather_nested();
-    LinkageCollector::PhaseCall& chain = sites.call(4, 1101);
+    PhaseCall& chain = sites.call(4, 1101);
     chain.ploidy = 1;
     chain.trav_second = -1;
     chain.nested_strand = 0;

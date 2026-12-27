@@ -32,7 +32,7 @@ FlatRecordPlanner::FlatRecordPlanner(const Parts& parts) :
 bool FlatRecordPlanner::can_flatten(const StagedSite& site) const {
     // The strands are those of the site's phase, which must carry the chosen genotype.
     const vector<int> genotype = linker.chosen_genotype(site);
-    const LinkageCollector::PhaseCall* phase = phase_table.rendered(site.record_key);
+    const PhaseCall* phase = phase_table.rendered(site.record_key);
     if (genotype.empty() || phase == nullptr) {
         block_records.count_flat_refusal(genotype.empty() ? FlatRefusal::NoGenotype
                                                           : FlatRefusal::NoPhase);
@@ -65,7 +65,7 @@ bool FlatRecordPlanner::can_flatten(const StagedSite& site) const {
     return true;
 }
 
-bool orders_strands(const LinkageCollector::PhaseCall& phase, const ReadStrandTable& read_strands,
+bool orders_strands(const PhaseCall& phase, const ReadStrandTable& read_strands,
                     const AlleleSplicer& splicer) {
     // Where neither the panel nor the reads order the pair, the record claims no phase. A site
     // with sites staged under it keeps its phase, since its one-copy children's `a|.` GTs name
@@ -95,8 +95,8 @@ vector<FlatRecordPlanner::FlatRunPlan> FlatRecordPlanner::flat_runs(
                           || orders_strands(*phase_of(i), read_strands, splicer));
     };
     auto same_phase = [&](size_t a, size_t b) {
-        const LinkageCollector::PhaseCall& first = *phase_of(a);
-        const LinkageCollector::PhaseCall& second = *phase_of(b);
+        const PhaseCall& first = *phase_of(a);
+        const PhaseCall& second = *phase_of(b);
         return first.contig == second.contig && first.phase_set == second.phase_set
                && first.ploidy == second.ploidy;
     };
@@ -306,7 +306,7 @@ bool FlatRecordPlanner::align_flat_run(const FlatRunPlan& plan, FlatRefusal& ref
     }
     vector<const StagedSite*> on_walk(plan.sites.begin(), plan.sites.end());
     on_walk.insert(on_walk.end(), plan.between.begin(), plan.between.end());
-    const LinkageCollector::PhaseCall& phase = *phase_table.rendered(plan.sites.front()->record_key);
+    const PhaseCall& phase = *phase_table.rendered(plan.sites.front()->record_key);
     const size_t ploidy = phase.ploidy;
     // Where each step of a walk starts, from the bases each step spells.
     auto starts_of = [](const vector<size_t>& lengths) {

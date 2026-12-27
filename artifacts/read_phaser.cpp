@@ -19,7 +19,7 @@ void ReadPhaser::configure(bool enable, const ReadPhasingParams& settings) {
  * @return Whether `site` was filled. It is not filled for a site with no two distinct strands to
  * order, no read evidence, or no read that fits either allele.
  */
-static bool pair_evidence(const StagedSite& rec, const LinkageCollector::PhaseCall& pc,
+static bool pair_evidence(const StagedSite& rec, const PhaseCall& pc,
                           PhaseSite& site) {
     if (pc.ploidy != 2 || pc.trav_first < 0 || pc.trav_second < 0
         || pc.trav_first == pc.trav_second) {
@@ -69,7 +69,7 @@ void ReadPhaser::collect_sites(
     StagedSiteTable& staged, const PhaseTable& phases,
     const unordered_map<size_t, size_t>& phase_index, vector<PhaseSite>& sites,
     const function<size_t(const string& contig, size_t phase_set)>& phase_set_id) const {
-    const vector<LinkageCollector::PhaseCall>& calls = phases.calls();
+    const vector<PhaseCall>& calls = phases.calls();
     // Build the sites on several threads, a block of records at a time into each block's own
     // list. Then gather them in record order, numbering the phase sets as they are first seen.
     const vector<StagedSite*> records = staged.in_order(true);
@@ -101,7 +101,7 @@ void ReadPhaser::collect_sites(
     sites.reserve(total_sites);
     for (size_t b = 0; b < n_blocks; ++b) {
         for (size_t i = 0; i < block_sites[b].size(); ++i) {
-            const LinkageCollector::PhaseCall& pc = calls[block_calls[b][i]];
+            const PhaseCall& pc = calls[block_calls[b][i]];
             block_sites[b][i].phase_set = phase_set_id(pc.contig, pc.phase_set);
             sites.push_back(std::move(block_sites[b][i]));
         }
@@ -204,7 +204,7 @@ AssembledJunctions report_assembled_junctions(StagedSiteTable& staged, const Pha
         if (at == phase_index.end()) {
             continue;
         }
-        const LinkageCollector::PhaseCall& own = phases.calls()[at->second];
+        const PhaseCall& own = phases.calls()[at->second];
         if (own.ploidy != 2 || own.trav_first < 0 || own.trav_first == own.trav_second) {
             continue;
         }

@@ -11,7 +11,7 @@
 #include "block_records.hpp"
 #include "edit_snarl_decomposition_overlay.hpp"
 #include "genotype_linker.hpp"
-#include "linkage_collector.hpp"
+#include "phase_call.hpp"
 #include "phase_table.hpp"
 #include "read_strand_table.hpp"
 #include "staged_site.hpp"
@@ -28,7 +28,7 @@ using namespace std;
 
 /// Return whether `phase` orders the two strands of its site, so that the site's record claims a
 /// phase.
-bool orders_strands(const LinkageCollector::PhaseCall& phase, const ReadStrandTable& read_strands,
+bool orders_strands(const PhaseCall& phase, const ReadStrandTable& read_strands,
                     const AlleleSplicer& splicer);
 
 /**

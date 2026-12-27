@@ -7,7 +7,7 @@
 
 #include "descent_policy.hpp"
 #include "genotype_linker.hpp"
-#include "linkage_collector.hpp"
+#include "phase_call.hpp"
 #include "read_strand_table.hpp"
 #include "staged_site.hpp"
 
@@ -31,7 +31,7 @@ void report_linkage_pass(StagedSiteTable& staged_sites, const ReadStrandTable& r
 
 /// Report how many sites `calls` phases, and how many of them the panel leaves in doubt.
 /// `emitted_records` holds the record keys of the sites with a line.
-void report_phasing(const vector<LinkageCollector::PhaseCall>& calls,
+void report_phasing(const vector<PhaseCall>& calls,
                     const unordered_set<size_t>& emitted_records);
 
 }

@@ -60,7 +60,7 @@ struct NestedChains {
     /// Phase the site `key` with the alleles `first` and `second`, or `first` alone if `second` is
     /// negative.
     void choose(size_t key, int first, int second) {
-        PhaseTable::PhaseCall call;
+        PhaseCall call;
         call.record_key = key;
         call.contig = "ref";
         call.trav_first = first;
@@ -127,7 +127,7 @@ TEST_CASE("A nested chain follows the genotype the linkage model moves its paren
     REQUIRE(chains.at(INNER).ploidy == 1);
     REQUIRE(!chains.at(INNER).dropped);
     // If this failed, the phase would name two strands at a chain with one.
-    const PhaseTable::PhaseCall& middle =
+    const PhaseCall& middle =
         chains.phases.calls()[chains.phases.index().at(MIDDLE)];
     REQUIRE(middle.ploidy == 1);
     REQUIRE(middle.nested_strand >= 0);

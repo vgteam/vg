@@ -133,7 +133,7 @@ size_t reference_haplotype(const MosaicParams& params) {
             }
         }
     }
-    return LinkageModel::NO_HAPLOTYPE;
+    return NO_HAPLOTYPE;
 }
 
 /// Return the range of `phasing` that each contig's sites occupy, as [first, past-the-end)
@@ -208,7 +208,7 @@ void MosaicWriter::write(const vector<PhaseCall>& phasing, const PanelLookup& pa
 
     const size_t reference_hap = reference_haplotype(params);
     cerr << "[vg call] mosaic: reference ";
-    if (reference_hap == LinkageModel::NO_HAPLOTYPE) {
+    if (reference_hap == NO_HAPLOTYPE) {
         cerr << "is NOT a panel haplotype, so gaps cannot be patched with it";
     } else {
         cerr << "is panel haplotype " << reference_hap;

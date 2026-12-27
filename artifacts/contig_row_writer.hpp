@@ -18,7 +18,7 @@
 
 #include "mosaic_writer.hpp"
 #include "called_paths.hpp"
-#include "linkage_collector.hpp"
+#include "phase_call.hpp"
 #include "panel_lookup.hpp"
 #include "panel_walker.hpp"
 #include "../src/handle.hpp"
@@ -26,8 +26,6 @@
 namespace vg::multipass {
 
 using namespace std;
-
-using PhaseCall = LinkageCollector::PhaseCall;
 
 /// What a strand holds at a site. A run is cut where the kind changes, so each row has one kind.
 enum class StrandKind {

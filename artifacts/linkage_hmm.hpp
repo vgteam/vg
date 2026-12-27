@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "phase_call.hpp"
+
 namespace vg {
 
 using namespace std;
@@ -182,7 +184,7 @@ public:
         /// chosen. Pinning the parent keeps the path from swapping its strands, which would phase
         /// the group against the wrong strands. A pin that names `NO_HAPLOTYPE` is not applied.
         bool pinned = false;
-        /// The haplotype strand 0 is pinned to, or `NO_HAPLOTYPE` (declared below).
+        /// The haplotype strand 0 is pinned to, or `NO_HAPLOTYPE`.
         size_t pin_first = (size_t)-1;
         /// The haplotype strand 1 is pinned to, or `NO_HAPLOTYPE`.
         size_t pin_second = (size_t)-1;
@@ -220,10 +222,6 @@ public:
         /// The haplotype strand 1 copies, or `NO_HAPLOTYPE`.
         size_t second = NO_HAPLOTYPE;
     };
-
-    /// The haplotype of a strand for which no panel haplotype is named, such as the second strand
-    /// of a ploidy-1 site, or a nested strand that could not be placed.
-    static constexpr size_t NO_HAPLOTYPE = (size_t)-1;
 
     /// Return whether the reference allele `ref` and another allele differ only in the length of
     /// one homopolymer run.

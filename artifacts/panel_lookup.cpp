@@ -194,7 +194,7 @@ map<PanelHaplotype, size_t> number_panel_haplotypes(const gbwt::GBWT& gbwt_index
     sequence_to_haplotype.assign(gbwt_index.sequences(), 0);
     for (gbwt::size_type path = 0; path < meta.paths(); ++path) {
         const gbwt::PathName& name = meta.path(path);
-        size_t index = LinkageModel::NO_HAPLOTYPE;
+        size_t index = NO_HAPLOTYPE;
         if (!is_left_out_of_panel(meta, name, base_samples)) {
             // try_emplace numbers a new haplotype and finds an old one.
             index = hap_index.try_emplace(make_pair((size_t)name.sample, (size_t)name.phase),

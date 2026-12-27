@@ -10,7 +10,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include "linkage_collector.hpp"
+#include "phase_call.hpp"
 #include "read_phasing.hpp"
 #include "regenotype.hpp"
 
@@ -55,8 +55,6 @@ struct TemperFit {
  */
 class ReadStrandTable {
 public:
-    using PhaseCall = LinkageCollector::PhaseCall;
-
     /// Get the evidence of each diploid heterozygous site, reduced to its chosen pair.
     vector<PhaseSite>& sites() { return phase_sites; }
     /// Get the evidence of each diploid heterozygous site, reduced to its chosen pair.

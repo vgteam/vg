@@ -233,7 +233,7 @@ struct StagedChainSites {
     /// `second` on strand 1, or at `ploidy` 1 `first` alone, on strand `nested_strand` of its
     /// parent.
     void phase(size_t key, int first, int second, size_t ploidy = 2, int nested_strand = -1) {
-        PhaseTable::PhaseCall call;
+        PhaseCall call;
         call.record_key = key;
         call.contig = "ref";
         call.trav_first = first;

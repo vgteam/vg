@@ -40,12 +40,12 @@ struct SitePhase {
  * the haploid correction.
  */
 unordered_map<size_t, SitePhase> collect_site_phases(
-    const vector<LinkageCollector::PhaseCall>& calls, const vector<PhaseSite>& phase_sites,
+    const vector<PhaseCall>& calls, const vector<PhaseSite>& phase_sites,
     const function<size_t(const string& contig, size_t phase_set)>& phase_set_id,
     bool haploid_include) {
     unordered_map<size_t, SitePhase> phases;
     phases.reserve(calls.size() * 2);
-    for (const LinkageCollector::PhaseCall& pc : calls) {
+    for (const PhaseCall& pc : calls) {
         SitePhase& phase = phases[pc.record_key];
         phase.phase_set = phase_set_id(pc.contig, pc.phase_set);
         phase.strand0_allele = pc.ploidy == 2 ? pc.trav_first : -1;
@@ -254,7 +254,7 @@ bool GenotypeRescorer::rescore(
     StagedSiteTable& staged, const PhaseTable& phases, const ReadStrandTable& strands,
     TemperFit& fit, const function<size_t(const string& contig, size_t phase_set)>& phase_set_id,
     bool show_calibration) {
-    const vector<LinkageCollector::PhaseCall>& calls = phases.calls();
+    const vector<PhaseCall>& calls = phases.calls();
     if (!on || calls.empty()) {
         return false;
     }

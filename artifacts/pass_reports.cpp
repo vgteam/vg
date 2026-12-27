@@ -151,13 +151,13 @@ void report_linkage_pass(StagedSiteTable& staged_sites, const ReadStrandTable& r
     cerr << endl;
 }
 
-void report_phasing(const vector<LinkageCollector::PhaseCall>& calls,
+void report_phasing(const vector<PhaseCall>& calls,
                     const unordered_set<size_t>& emitted_records) {
     size_t unexplained = 0;
     size_t order_arbitrary = 0;
     // Count the phased sites, separating those that became records from those that did not.
     size_t phased_unwritten = 0;
-    for (const LinkageCollector::PhaseCall& pc : calls) {
+    for (const PhaseCall& pc : calls) {
         if (emitted_records.count(pc.record_key) == 0) {
             // Phased, since its children take their strand from it, but not a record, so it is kept
             // out of the mosaic and the record counts.
@@ -167,8 +167,8 @@ void report_phasing(const vector<LinkageCollector::PhaseCall>& calls,
         // Count only the strands a site has. A haploid site has one strand and an empty slot, and
         // the empty slot can be either: a haploid contig fills the first slot, while a nested site
         // on its parent's second strand fills the second.
-        const bool first_unexplained = pc.hap_first == LinkageModel::NO_HAPLOTYPE;
-        const bool second_unexplained = pc.hap_second == LinkageModel::NO_HAPLOTYPE;
+        const bool first_unexplained = pc.hap_first == NO_HAPLOTYPE;
+        const bool second_unexplained = pc.hap_second == NO_HAPLOTYPE;
         if (pc.ploidy == 1 ? (first_unexplained && second_unexplained)
                            : (first_unexplained || second_unexplained)) {
             ++unexplained;

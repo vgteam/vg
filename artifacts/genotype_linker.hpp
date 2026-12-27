@@ -35,8 +35,6 @@ using namespace std;
  */
 class GenotypeLinker {
 public:
-    using PhaseCall = LinkageCollector::PhaseCall;
-
     /// Set the linkage model, or null for none, and the panel lookup. Neither is owned.
     void configure(LinkageCollector* collector, const PanelLookup* panel);
 

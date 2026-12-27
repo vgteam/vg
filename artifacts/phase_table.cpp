@@ -24,7 +24,7 @@ void PhaseTable::freeze_for_render(bool keep) {
     }
 }
 
-const PhaseTable::PhaseCall* PhaseTable::rendered(size_t record_key) const {
+const PhaseCall* PhaseTable::rendered(size_t record_key) const {
     const auto found = render_phases.find(record_key);
     return found == render_phases.end() ? nullptr : &found->second;
 }
@@ -114,7 +114,7 @@ size_t PhaseTable::swap_strands(const unordered_set<size_t>& flips, vector<Neste
     return moved;
 }
 
-bool phased_gt(const LinkageCollector::PhaseCall& phase, const vector<int>& site_genotype,
+bool phased_gt(const PhaseCall& phase, const vector<int>& site_genotype,
                const map<int, int>& trav_to_allele, string& gt) {
     // `find`, since `operator[]` would insert a default 0 on a miss, and the map's size is not
     // a bound on traversal indices.

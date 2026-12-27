@@ -659,11 +659,11 @@ LinkageCollector::ChainDecode LinkageCollector::decode_chain(
     d.allele_second.assign(d.phase.size(), -1);
     for (size_t t = 0; t < indices.size() && t < d.phase.size(); ++t) {
         const LinkageModel::Phase& ph = d.phase[t];
-        if (ph.first != LinkageModel::NO_HAPLOTYPE
+        if (ph.first != NO_HAPLOTYPE
             && ph.first < sites[t].haplotype_allele.size()) {
             d.allele_first[t] = sites[t].haplotype_allele[ph.first];
         }
-        if (ph.second != LinkageModel::NO_HAPLOTYPE
+        if (ph.second != NO_HAPLOTYPE
             && ph.second < sites[t].haplotype_allele.size()) {
             d.allele_second[t] = sites[t].haplotype_allele[ph.second];
         }
@@ -736,7 +736,7 @@ size_t LinkageCollector::apply_chosen_genotypes(const vector<size_t>& indices,
 ///
 /// Where neither haplotype's allele orders the pair, the genotype's own order is written and
 /// `pc.order_arbitrary` is set. The phase is then unsupported rather than wrong.
-static std::pair<size_t, size_t> order_on_strands(LinkageCollector::PhaseCall& pc, size_t want,
+static std::pair<size_t, size_t> order_on_strands(PhaseCall& pc, size_t want,
                                                   int a, int b) {
     size_t i = 0;
     size_t j = 0;
@@ -762,7 +762,7 @@ static std::pair<size_t, size_t> order_on_strands(LinkageCollector::PhaseCall& p
     return {i, j};
 }
 
-LinkageCollector::PhaseCall LinkageCollector::phase_call_for(
+PhaseCall LinkageCollector::phase_call_for(
         const Entry& e, const ChainDecode& d, size_t t,
         const unordered_map<size_t, NestedPlacement>& placements) const {
     const LinkageModel::Phase& ph = d.phase[t];
@@ -789,10 +789,10 @@ LinkageCollector::PhaseCall LinkageCollector::phase_call_for(
     // Fill the slot that `nested_strand` names, since the mosaic reads that slot and treats the
     // other as empty.
     if (!placement.nameable) {
-        pc.hap_first = LinkageModel::NO_HAPLOTYPE;
-        pc.hap_second = LinkageModel::NO_HAPLOTYPE;
+        pc.hap_first = NO_HAPLOTYPE;
+        pc.hap_second = NO_HAPLOTYPE;
     } else if (placement.strand == 1) {
-        pc.hap_first = LinkageModel::NO_HAPLOTYPE;
+        pc.hap_first = NO_HAPLOTYPE;
         pc.hap_second = ph.first;
     } else {
         pc.hap_first = ph.first;

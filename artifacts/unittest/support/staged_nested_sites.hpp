@@ -69,7 +69,7 @@ struct StagedNestedSites {
     ///
     /// At `ploidy` 1 the site has `first` alone, on strand `nested_strand` of its parent.
     void phase(size_t key, int first, int second, size_t ploidy = 2, int nested_strand = -1) {
-        multipass::PhaseTable::PhaseCall call;
+        PhaseCall call;
         call.record_key = key;
         call.contig = "ref";
         call.trav_first = first;

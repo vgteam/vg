@@ -63,8 +63,8 @@ void place_on_walk(const HandleGraph& graph, const optional<Traversal>& walk,
 }
 
 bool same_phase(const PhaseTable& phases, const StagedSite& a, const StagedSite& b) {
-    const LinkageCollector::PhaseCall* first = phases.rendered(a.record_key);
-    const LinkageCollector::PhaseCall* second = phases.rendered(b.record_key);
+    const PhaseCall* first = phases.rendered(a.record_key);
+    const PhaseCall* second = phases.rendered(b.record_key);
     return first->contig == second->contig && first->phase_set == second->phase_set
            && first->ploidy == second->ploidy && first->nested_strand == second->nested_strand;
 }
@@ -95,7 +95,7 @@ bool edits_between(const HandleGraph& graph, const PhaseTable& phases,
             }
             for (const StagedSite* edit : on_node->second) {
                 vector<int> carried = edit->genotype;
-                if (const LinkageCollector::PhaseCall* phase = phases.rendered(edit->record_key)) {
+                if (const PhaseCall* phase = phases.rendered(edit->record_key)) {
                     carried = {phase->trav_first};
                     if (phase->ploidy != 1) {
                         carried.push_back(phase->trav_second);

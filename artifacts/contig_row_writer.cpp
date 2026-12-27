@@ -24,7 +24,7 @@ size_t strand_haplotype(const PhaseCall& call, int strand) {
 }
 
 StrandKind strand_kind(const PhaseCall& call, int strand) {
-    if (strand_haplotype(call, strand) != LinkageModel::NO_HAPLOTYPE) {
+    if (strand_haplotype(call, strand) != NO_HAPLOTYPE) {
         return StrandKind::Carried;
     }
     if (call.nested_strand >= 0 && (int)call.nested_strand != strand) {
@@ -319,15 +319,15 @@ void ContigRowWriter::write_runs() {
 }
 
 void ContigRowWriter::write_span(size_t from, size_t to, size_t hap) {
-    const gbwt::edge_type pos = (hap == LinkageModel::NO_HAPLOTYPE)
+    const gbwt::edge_type pos = (hap == NO_HAPLOTYPE)
                                     ? gbwt::invalid_edge()
                                     : walk.gbwt_position(site(from).start_node, hap);
-    if (pos == gbwt::invalid_edge() && hap != LinkageModel::NO_HAPLOTYPE && from != to) {
+    if (pos == gbwt::invalid_edge() && hap != NO_HAPLOTYPE && from != to) {
         write_clipped_span(from, to, hap);
         return;
     }
     if (pos == gbwt::invalid_edge() || from == to) {
-        if (pos == gbwt::invalid_edge() && hap != LinkageModel::NO_HAPLOTYPE) {
+        if (pos == gbwt::invalid_edge() && hap != NO_HAPLOTYPE) {
             ++counters.unwalkable;
         }
         write_row(from, to, hap, pos);
@@ -405,7 +405,7 @@ void ContigRowWriter::write_row(size_t a_idx, size_t b_idx, size_t hap,
     carry = row.walkable ? row.end : gbwt::ENDMARKER;
     // A row whose direction was broken cannot join the row before it, so it starts a new
     // fragment. The row after it can join it as usual.
-    if (hap == LinkageModel::NO_HAPLOTYPE || !row.walkable || row.direction_broken) {
+    if (hap == NO_HAPLOTYPE || !row.walkable || row.direction_broken) {
         ++fragment;
     }
     print_row(a, b, from_node, hap, row, b_idx - a_idx + 1);
@@ -416,7 +416,7 @@ void ContigRowWriter::write_row(size_t a_idx, size_t b_idx, size_t hap,
         ++fragment;
     }
     // No consumer could walk across a row with no position, so it also ends the fragment.
-    if (hap == LinkageModel::NO_HAPLOTYPE || !row.walkable) {
+    if (hap == NO_HAPLOTYPE || !row.walkable) {
         ++fragment;
     }
 }
@@ -453,7 +453,7 @@ ContigRowWriter::RowEnd ContigRowWriter::plan_row_end(size_t b_idx, size_t hap,
         // allele governs the stretch from there to the parent's end, covers it.
         end.to_node = b.end_node;
         pending_from_node = b.end_node;
-        pending_from_pos = next_hap == LinkageModel::NO_HAPLOTYPE
+        pending_from_pos = next_hap == NO_HAPLOTYPE
                                ? gbwt::invalid_edge()
                                : walk.gbwt_position(b.end_node, next_hap);
         ++counters.nested_leave;
@@ -463,7 +463,7 @@ ContigRowWriter::RowEnd ContigRowWriter::plan_row_end(size_t b_idx, size_t hap,
         end.to_node = next_start;
         ++counters.extended;
     } else if (!extend_left(b, next_start, hap, next_hap)) {
-        if (params.patch_gaps && reference_hap != LinkageModel::NO_HAPLOTYPE) {
+        if (params.patch_gaps && reference_hap != NO_HAPLOTYPE) {
             plan_reference_fill(b, next, end);
         }
         if (end.fill_to < 0) {
@@ -480,7 +480,7 @@ bool ContigRowWriter::extends_right(const PhaseCall& next, size_t hap,
     // The next row's haplotype must pass the junction in the same direction as this one, not
     // only through the same node.
     const size_t next_hap = strand_haplotype(next, strand);
-    const gbwt::edge_type entry = next_hap == LinkageModel::NO_HAPLOTYPE
+    const gbwt::edge_type entry = next_hap == NO_HAPLOTYPE
                                       ? gbwt::invalid_edge()
                                       : walk.gbwt_position(next.start_node, next_hap);
     return np != gbwt::invalid_edge()
@@ -490,7 +490,7 @@ bool ContigRowWriter::extends_right(const PhaseCall& next, size_t hap,
 
 bool ContigRowWriter::extend_left(const PhaseCall& b, int64_t next_start, size_t hap,
                                   size_t next_hap) {
-    if (next_hap == LinkageModel::NO_HAPLOTYPE) {
+    if (next_hap == NO_HAPLOTYPE) {
         return false;
     }
     const gbwt::edge_type here = walk.gbwt_position(b.end_node, next_hap);
@@ -529,8 +529,8 @@ ContigRowWriter::RowWalk ContigRowWriter::find_row_walk(size_t hap, int64_t from
     const bool carry_applies = carry != gbwt::ENDMARKER
                                && (int64_t)gbwt::Node::id(carry) == from_node;
     const bool can_use_reference = params.patch_gaps
-                                   && reference_hap != LinkageModel::NO_HAPLOTYPE;
-    if (hap == LinkageModel::NO_HAPLOTYPE) {
+                                   && reference_hap != NO_HAPLOTYPE;
+    if (hap == NO_HAPLOTYPE) {
         return row;
     }
     // A row whose own haplotype does not cross it becomes a reference substitution, marked `ref`
@@ -608,7 +608,7 @@ void ContigRowWriter::print_row(const PhaseCall& a, const PhaseCall& b, int64_t 
         << row_start << "\t" << row.end << "\t";
     if (row.as_ref) {
         out << "ref\t" << haplotype_name(reference_hap);
-    } else if (hap == LinkageModel::NO_HAPLOTYPE) {
+    } else if (hap == NO_HAPLOTYPE) {
         out << "*\t*";
         ++unexplained;
     } else {

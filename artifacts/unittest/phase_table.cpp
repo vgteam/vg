@@ -15,8 +15,8 @@ using namespace std;
 using multipass::phased_gt;
 
 /// Make a phase call that puts traversal `first` on strand 0 and `second` on strand 1.
-static LinkageCollector::PhaseCall phase_call(int first, int second, size_t ploidy = 2) {
-    LinkageCollector::PhaseCall call;
+static PhaseCall phase_call(int first, int second, size_t ploidy = 2) {
+    PhaseCall call;
     call.trav_first = first;
     call.trav_second = second;
     call.ploidy = ploidy;
@@ -59,7 +59,7 @@ TEST_CASE("A one-strand record is phased onto its strand", "[phase_table]") {
     map<int, int> trav_to_allele{{5, 0}, {7, 1}};
 
     SECTION("a site of a nested chain carried by strand 1 names that strand") {
-        LinkageCollector::PhaseCall call = phase_call(7, -1, 1);
+        PhaseCall call = phase_call(7, -1, 1);
         call.nested_strand = 1;
         string gt = "1";
         REQUIRE(phased_gt(call, {1}, trav_to_allele, gt));

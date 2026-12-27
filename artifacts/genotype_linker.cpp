@@ -246,7 +246,7 @@ GenotypeLinker::PassCounts GenotypeLinker::link(StagedSiteTable& sites, PhaseTab
     return counts;
 }
 
-unordered_map<size_t, const GenotypeLinker::PhaseCall*> GenotypeLinker::parent_phase_calls(
+unordered_map<size_t, const PhaseCall*> GenotypeLinker::parent_phase_calls(
     const vector<StagedSite>& pending, const PhaseTable& phases, size_t level) {
     unordered_set<size_t> parents;
     for (const StagedSite& pr : pending) {

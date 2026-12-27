@@ -300,7 +300,7 @@ static vector<size_t> single_viterbi(const LinkageModel& model,
                                      const vector<vector<double>>& emissions, size_t m,
                                      const vector<double>* alpha_in) {
     const size_t n = emissions.size();
-    vector out(n, LinkageModel::NO_HAPLOTYPE);
+    vector out(n, NO_HAPLOTYPE);
     vector<double> delta = single_viterbi_start(emissions[0], m, alpha_in);
     vector<vector<uint32_t>> back(n);
     for (size_t t = 1; t < n; ++t) {

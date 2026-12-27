@@ -2,11 +2,13 @@
 #define VG_PHASE_TABLE_HPP_INCLUDED
 
 #include <cstdint>
+#include <map>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
-#include "linkage_collector.hpp"
+#include "phase_call.hpp"
 
 namespace vg::multipass {
 
@@ -21,8 +23,6 @@ using namespace std;
  */
 class PhaseTable {
 public:
-    using PhaseCall = LinkageCollector::PhaseCall;
-
     /// A nested site's place in the snarl tree.
     struct NestedLink {
         /// The site's record key.
@@ -104,7 +104,7 @@ private:
  * @return False, leaving `gt` alone, if the alleles of `phase` are not a reordering of
  * `site_genotype`, since phasing must not change a genotype.
  */
-bool phased_gt(const LinkageCollector::PhaseCall& phase, const vector<int>& site_genotype,
+bool phased_gt(const PhaseCall& phase, const vector<int>& site_genotype,
                const map<int, int>& trav_to_allele, string& gt);
 
 }

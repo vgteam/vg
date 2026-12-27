@@ -258,11 +258,11 @@ int64_t StagedSiteEmitter::phase_record_genotype(size_t record_key,
     if (!options.emit_phasing || !phase_table.has_rendered()) {
         return -1;
     }
-    const LinkageCollector::PhaseCall* found = phase_table.rendered(record_key);
+    const PhaseCall* found = phase_table.rendered(record_key);
     if (found == nullptr) {
         return -1;
     }
-    const LinkageCollector::PhaseCall& phase = *found;
+    const PhaseCall& phase = *found;
     // The output graph's paths break where a record has no phase.
     auto unphased = [&]() {
         if (options.keep_unphased) {

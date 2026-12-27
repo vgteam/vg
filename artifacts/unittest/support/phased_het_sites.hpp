@@ -61,8 +61,8 @@ struct PhasedHetSites {
     }
 
     /// Phase the site `key`, with allele 0 on strand 0.
-    LinkageCollector::PhaseCall& call(size_t key, size_t position) {
-        LinkageCollector::PhaseCall made;
+    PhaseCall& call(size_t key, size_t position) {
+        PhaseCall made;
         made.record_key = key;
         made.contig = "ref";
         made.position = position;

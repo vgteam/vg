@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "called_paths.hpp"
-#include "linkage_collector.hpp"
+#include "phase_call.hpp"
 #include "panel_lookup.hpp"
 #include "../src/handle.hpp"
 
@@ -145,9 +145,9 @@ public:
     ///
     /// `genotyped` holds the phase calls of every genotyped site in the same order, with or
     /// without a line. The sequences of nodes come from `graph`.
-    void write(const vector<LinkageCollector::PhaseCall>& phasing, const PanelLookup& panel,
+    void write(const vector<PhaseCall>& phasing, const PanelLookup& panel,
                const string& sample_name,
-               const vector<LinkageCollector::PhaseCall>& genotyped, const HandleGraph& graph);
+               const vector<PhaseCall>& genotyped, const HandleGraph& graph);
 
 private:
     MosaicParams params;

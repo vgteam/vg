@@ -583,9 +583,9 @@ void MultiPassCaller::finalise_linkage_outputs() {
     if (mosaic_writer.is_enabled()) {
         // Records only: the mosaic's segments are runs over sites of the call set, and it accounts
         // for exactly the written records.
-        vector<LinkageCollector::PhaseCall> written;
+        vector<PhaseCall> written;
         written.reserve(phase_table.calls().size());
-        for (const LinkageCollector::PhaseCall& pc : phase_table.calls()) {
+        for (const PhaseCall& pc : phase_table.calls()) {
             if (emitted_records.count(pc.record_key) != 0) {
                 written.push_back(pc);
             }

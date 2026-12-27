@@ -9,6 +9,7 @@
 
 #include "../src/handle.hpp"
 #include "materialized_site.hpp"
+#include "phase_call.hpp"
 #include "site_values.hpp"
 #include <vg/vg.pb.h>
 
@@ -117,7 +118,7 @@ using PanelHaplotype = pair<size_t, size_t>;
  *
  * A haplotype may be stored as several paths, one per contig or fragment, each with a sequence per
  * orientation. They all get the number of the haplotype, so a haplotype counts once. The sequences
- * of paths left out of the panel get LinkageModel::NO_HAPLOTYPE.
+ * of paths left out of the panel get NO_HAPLOTYPE.
  *
  * @param sequence_to_haplotype Filled with the haplotype number of each GBWT sequence.
  * @return The number of each haplotype.

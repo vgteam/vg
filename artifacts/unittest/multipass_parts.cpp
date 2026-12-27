@@ -221,7 +221,7 @@ TEST_CASE("A strand from another phase set is NaN in the anchor path, and no str
                        site(12, 9, {"elsewhere", "both"})};
     // Site 1 is in phase set 7 and has no read evidence of its own. Site 2 has no phase set.
     auto call = [](size_t record_key, size_t phase_set) {
-        ReadStrandTable::PhaseCall pc;
+        PhaseCall pc;
         pc.record_key = record_key;
         pc.phase_set = phase_set;
         return pc;
@@ -272,7 +272,7 @@ TEST_CASE("A strand from another run counts in the anchor path as far as the run
     // "both" on both, where site 30 points it the other way.
     strands.sites() = {site(20, 0, {"near", "far", "both"}, 0.9f),
                        site(21, 0, {"near", "both"}, 0.9f), site(30, 1, {"far", "both"}, 0.1f)};
-    ReadStrandTable::PhaseCall pc;
+    PhaseCall pc;
     pc.record_key = 20;
     pc.phase_set = 7;
     strands.build_lambda({pc}, [](const string&, size_t phase_set) { return phase_set; },
@@ -291,12 +291,12 @@ TEST_CASE("A strand from another run counts in the anchor path as far as the run
 
 TEST_CASE("A parent's phase swap carries its nested strands and their haplotypes with it",
           "[graph_caller]") {
-    const size_t W = LinkageModel::NO_HAPLOTYPE;
+    const size_t W = NO_HAPLOTYPE;
     // Diploid parent 1, swapped by read phasing. Its ploidy-1 child 2 is on strand 1 with
     // haplotype 7, and 2's own ploidy-1 child 3 is on strand 0 with haplotype 5. Diploid child 4 is
     // not swapped, so its ploidy-1 child 5 keeps its strand.
     auto call = [](size_t key, size_t ploidy, int strand, size_t first, size_t second) {
-        PhaseTable::PhaseCall pc;
+        PhaseCall pc;
         pc.record_key = key;
         pc.ploidy = ploidy;
         pc.nested_strand = (int8_t)strand;
@@ -305,7 +305,7 @@ TEST_CASE("A parent's phase swap carries its nested strands and their haplotypes
         return pc;
     };
     PhaseTable table;
-    vector<PhaseTable::PhaseCall>& phased = table.calls();
+    vector<PhaseCall>& phased = table.calls();
     phased = {
         call(1, 2, -1, 3, 4), call(2, 1, 1, W, 7), call(3, 1, 0, 5, W),
         call(4, 2, -1, 3, 4), call(5, 1, 0, 6, W)};

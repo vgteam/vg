@@ -461,12 +461,12 @@ TEST_CASE("A site with more than 127 alleles links, and places a child its 130th
                  PARENT, crossing, /*level*/ 1);
     REQUIRE(collector.has_entry(PARENT));
 
-    vector<LinkageCollector::PhaseCall> phased;
+    vector<PhaseCall> phased;
     for (size_t level = 0; level <= 1; ++level) {
         collector.resolve_level(level, level == 1, &phased);
     }
-    const LinkageCollector::PhaseCall* child = nullptr;
-    const LinkageCollector::PhaseCall* parent = nullptr;
+    const PhaseCall* child = nullptr;
+    const PhaseCall* parent = nullptr;
     for (const auto& pc : phased) {
         if (pc.record_key == CHILD) {
             child = &pc;
@@ -717,11 +717,11 @@ TEST_CASE("respecify moves a site to the ploidy its chosen parent implies", "[li
                             0, 0, 1, CrossingSet(), 0));
     REQUIRE(collector.has_entry(12345));
 
-    vector<LinkageCollector::PhaseCall> phased;
+    vector<PhaseCall> phased;
     collector.resolve_level(0, true, &phased);
 
     // Nothing to flag: the ploidy the record carries is the one its parent implies.
-        const LinkageCollector::PhaseCall* child = nullptr;
+        const PhaseCall* child = nullptr;
     for (const auto& pc : phased) {
         if (pc.record_key == CHILD) {
             child = &pc;
@@ -763,7 +763,7 @@ TEST_CASE("retract drops a site the chosen parent does not carry", "[linkage_mod
     REQUIRE_FALSE(collector.retract(CHILD));        // already gone
     REQUIRE_FALSE(collector.retract(999));          // never existed
 
-    vector<LinkageCollector::PhaseCall> phased;
+    vector<PhaseCall> phased;
     collector.resolve_level(0, true, &phased);
 
     for (const auto& pc : phased) {
@@ -771,7 +771,7 @@ TEST_CASE("retract drops a site the chosen parent does not carry", "[linkage_mod
     }
     // The neighbour past the hole is still read correctly, which is the thing marking rather than
     // erasing is for.
-    const LinkageCollector::PhaseCall* sibling = nullptr;
+    const PhaseCall* sibling = nullptr;
     for (const auto& pc : phased) {
         if (pc.record_key == SIBLING) {
             sibling = &pc;
@@ -817,13 +817,13 @@ TEST_CASE("A nested site takes its strand from the parent traversal that carries
                          PARENT,
                          /*crossing*/ mask_set((uint64_t)1 << c.carrying_trav), /*level*/ 1);
 
-        vector<LinkageCollector::PhaseCall> phased;
+        vector<PhaseCall> phased;
         for (size_t gen = 0; gen <= 1; ++gen) {
             collector.resolve_level(gen, gen == 1, &phased);
         }
 
-        const LinkageCollector::PhaseCall* child = nullptr;
-        const LinkageCollector::PhaseCall* parent = nullptr;
+        const PhaseCall* child = nullptr;
+        const PhaseCall* parent = nullptr;
         for (const auto& pc : phased) {
             if (pc.record_key == CHILD) {
                 child = &pc;
@@ -842,8 +842,8 @@ TEST_CASE("A nested site takes its strand from the parent traversal that carries
             // haplotype to name. Claiming one would put a variant in the emitted genome that the
             // parent record does not carry.
             REQUIRE(child->nested_strand == -1);
-            REQUIRE(child->hap_first == LinkageModel::NO_HAPLOTYPE);
-            REQUIRE(child->hap_second == LinkageModel::NO_HAPLOTYPE);
+            REQUIRE(child->hap_first == NO_HAPLOTYPE);
+            REQUIRE(child->hap_second == NO_HAPLOTYPE);
             continue;
         }
         // Placed on the strand the carrying traversal was phased onto -- found by asking the
@@ -853,10 +853,10 @@ TEST_CASE("A nested site takes its strand from the parent traversal that carries
         REQUIRE(child->nested_strand == want);
         if (want == 0) {
             REQUIRE(child->hap_first == parent->hap_first);
-            REQUIRE(child->hap_second == LinkageModel::NO_HAPLOTYPE);
+            REQUIRE(child->hap_second == NO_HAPLOTYPE);
         } else {
             REQUIRE(child->hap_second == parent->hap_second);
-            REQUIRE(child->hap_first == LinkageModel::NO_HAPLOTYPE);
+            REQUIRE(child->hap_first == NO_HAPLOTYPE);
         }
     }
 }
@@ -883,7 +883,7 @@ TEST_CASE("The phasing comes back in reference order even with nested sites in i
                      /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
                      /*parent*/ 1, /*crossing*/ mask_set(1), /*level*/ 1);
 
-    vector<LinkageCollector::PhaseCall> phased;
+    vector<PhaseCall> phased;
     for (size_t gen = 0; gen <= 1; ++gen) {
         collector.resolve_level(gen, gen == 1, &phased);
     }
@@ -953,8 +953,8 @@ TEST_CASE("Phasing recovers a planted mosaic", "[linkage_model]") {
 
     for (size_t t = 0; t < sites.size(); ++t) {
         const vector<int>& h = sites[t].haplotype_allele;
-        int a = ph[t].first == LinkageModel::NO_HAPLOTYPE ? -1 : h[ph[t].first];
-        int b = ph[t].second == LinkageModel::NO_HAPLOTYPE ? -1 : h[ph[t].second];
+        int a = ph[t].first == NO_HAPLOTYPE ? -1 : h[ph[t].first];
+        int b = ph[t].second == NO_HAPLOTYPE ? -1 : h[ph[t].second];
         REQUIRE(((a == 0 && b == 1) || (a == 1 && b == 0) || a < 0 || b < 0));
     }
     // One switch per strand, not one per site: the mosaic is piecewise, which is the whole basis
@@ -990,8 +990,8 @@ TEST_CASE("Constrained phasing spells the required genotype everywhere", "[linka
     REQUIRE(ph.size() == n);
     for (size_t t = 0; t < n; ++t) {
         const vector<int>& h = sites[t].haplotype_allele;
-        REQUIRE(ph[t].first != LinkageModel::NO_HAPLOTYPE);
-        REQUIRE(ph[t].second != LinkageModel::NO_HAPLOTYPE);
+        REQUIRE(ph[t].first != NO_HAPLOTYPE);
+        REQUIRE(ph[t].second != NO_HAPLOTYPE);
         size_t got = LinkageModel::genotype_index((size_t)h[ph[t].first],
                                                   (size_t)h[ph[t].second]);
         REQUIRE(got == want[t]);
@@ -1023,8 +1023,8 @@ TEST_CASE("A constraint no panel pair can follow is explained by mutations", "[l
     REQUIRE(ph.size() == 3);
     bool any_mutation = false;
     for (size_t t = 0; t < ph.size(); ++t) {
-        REQUIRE(ph[t].first != LinkageModel::NO_HAPLOTYPE);
-        REQUIRE(ph[t].second != LinkageModel::NO_HAPLOTYPE);
+        REQUIRE(ph[t].first != NO_HAPLOTYPE);
+        REQUIRE(ph[t].second != NO_HAPLOTYPE);
         const vector<int>& h = sites[t].haplotype_allele;
         any_mutation |= LinkageModel::genotype_index((size_t)h[ph[t].first],
                                                      (size_t)h[ph[t].second]) != want[t];
@@ -1051,8 +1051,8 @@ TEST_CASE("Phasing stays feasible where the panel cannot spell the call", "[link
                         LinkageModel::genotype_index(1, 1)};
     auto ph = model.phasing(sites, want);
     REQUIRE(ph.size() == 2);
-    REQUIRE(ph[0].first != LinkageModel::NO_HAPLOTYPE);
-    REQUIRE(ph[0].second != LinkageModel::NO_HAPLOTYPE);
+    REQUIRE(ph[0].first != NO_HAPLOTYPE);
+    REQUIRE(ph[0].second != NO_HAPLOTYPE);
 }
 
 TEST_CASE("The pruned pair model matches the full model where it keeps the true pair",
@@ -1416,8 +1416,8 @@ TEST_CASE("A haploid chain gets a mosaic", "[linkage_model]") {
     // Every site must be explained by a haplotype carrying the allele the reads chose.
     for (size_t t = 0; t < sites.size(); ++t) {
         // One strand, so `second` names none everywhere and only `first` says anything.
-        REQUIRE(path[t].second == LinkageModel::NO_HAPLOTYPE);
-        if (path[t].first == LinkageModel::NO_HAPLOTYPE) {
+        REQUIRE(path[t].second == NO_HAPLOTYPE);
+        if (path[t].first == NO_HAPLOTYPE) {
             continue;
         }
         REQUIRE(sites[t].haplotype_allele[path[t].first] == 1);
@@ -1497,7 +1497,7 @@ TEST_CASE("Constrained haploid phasing spells the called allele", "[linkage_mode
     auto path = model.phasing(sites, want, /*ploidy*/ 1);
     REQUIRE(path.size() == 6);
     for (size_t t = 0; t < 6; ++t) {
-        REQUIRE(path[t].first != LinkageModel::NO_HAPLOTYPE);
+        REQUIRE(path[t].first != NO_HAPLOTYPE);
         REQUIRE(sites[t].haplotype_allele[path[t].first] == 1);
     }
 }
@@ -1617,13 +1617,13 @@ TEST_CASE("A site below depth 1 inherits its parent's strand, not strand 0",
 
         // Each level in turn, accumulating -- a nested site is only produced by the pass for
         // its own level, and a deeper site needs its parent already phased.
-        vector<LinkageCollector::PhaseCall> phased;
+        vector<PhaseCall> phased;
         for (size_t gen = 0; gen <= 2; ++gen) {
             collector.resolve_level(gen, gen == 2, &phased);
         }
 
-        const LinkageCollector::PhaseCall* mid = nullptr;
-        const LinkageCollector::PhaseCall* deep = nullptr;
+        const PhaseCall* mid = nullptr;
+        const PhaseCall* deep = nullptr;
         for (const auto& pc : phased) {
             if (pc.record_key == MID) {
                 mid = &pc;
@@ -1639,7 +1639,7 @@ TEST_CASE("A site below depth 1 inherits its parent's strand, not strand 0",
         REQUIRE(deep->nested_strand == mid->nested_strand);
         // And it names a haplotype rather than inheriting the parent's empty slot.
         const size_t named = deep->nested_strand == 0 ? deep->hap_first : deep->hap_second;
-        REQUIRE(named != LinkageModel::NO_HAPLOTYPE);
+        REQUIRE(named != NO_HAPLOTYPE);
         // The same haplotype as the site that contains it, which both panel haplotypes would
         // explain equally well without the parent's message, on either of the parent's strands.
         const size_t mid_named = mid->nested_strand == 0 ? mid->hap_first : mid->hap_second;
@@ -1675,12 +1675,12 @@ TEST_CASE("A child of a haploid locus gets no strand, so it is not written as a 
                  TOP,
                  /*crossing*/ mask_set((uint64_t)1 << 0), /*level*/ 1);
 
-    vector<LinkageCollector::PhaseCall> phased;
+    vector<PhaseCall> phased;
     for (size_t gen = 0; gen <= 1; ++gen) {
         collector.resolve_level(gen, gen == 1, &phased);
     }
 
-    const LinkageCollector::PhaseCall* kid = nullptr;
+    const PhaseCall* kid = nullptr;
     for (const auto& pc : phased) {
         if (pc.record_key == KID) {
             kid = &pc;
@@ -1772,7 +1772,7 @@ TEST_CASE("Every level is resolved, not only the first", "[linkage_model]") {
                  /*level*/ 1);
 
     // resolve() is level 0 only, by contract. The level-1 site must not appear.
-    vector<LinkageCollector::PhaseCall> gen0;
+    vector<PhaseCall> gen0;
     collector.resolve_level(0, true, &gen0);
     bool deep_in_gen0 = false;
     for (const auto& pc : gen0) {
@@ -1783,7 +1783,7 @@ TEST_CASE("Every level is resolved, not only the first", "[linkage_model]") {
 
     // Resolving the level it belongs to is what produces it, and that is what any caller
     // reaching the writer must do for every level the collector holds.
-    vector<LinkageCollector::PhaseCall> all = gen0;
+    vector<PhaseCall> all = gen0;
     collector.resolve_level(1, true, &all);
     bool deep_now = false;
     for (const auto& pc : all) {
@@ -1821,12 +1821,12 @@ TEST_CASE("A nested site names the haplotype its strand copies, in its strand's 
                      /*share*/ 1.0, /*ploidy*/ 1, /*start*/ 11, /*end*/ 12,
                      PARENT, /*crossing*/ mask_set((uint64_t)1 << 0), /*level*/ 1);
 
-        vector<LinkageCollector::PhaseCall> phased;
+        vector<PhaseCall> phased;
         for (size_t gen = 0; gen <= 1; ++gen) {
             collector.resolve_level(gen, gen == 1, &phased);
         }
 
-        const LinkageCollector::PhaseCall* child = nullptr;
+        const PhaseCall* child = nullptr;
         for (const auto& pc : phased) {
             if (pc.record_key == CHILD) {
                 child = &pc;
@@ -1843,7 +1843,7 @@ TEST_CASE("A nested site names the haplotype its strand copies, in its strand's 
         // reported every second-strand chain as carried on the strand it is not on.
         const size_t named = child->nested_strand == 0 ? child->hap_first : child->hap_second;
         const size_t other = child->nested_strand == 0 ? child->hap_second : child->hap_first;
-        REQUIRE(other == LinkageModel::NO_HAPLOTYPE);
+        REQUIRE(other == NO_HAPLOTYPE);
         REQUIRE(child->trav_first == child->trav_second);    // ploidy 1: one strand, one allele
         if (margin > 10.0) {
             // An e^30 preference outweighs the chance of leaving the parent's haplotype, or of a
@@ -1883,7 +1883,7 @@ TEST_CASE("An off-reference child is linked to its positioned parent by its offs
                      PARENT, /*crossing*/ mask_set(3), /*level*/ 1,
                      /*emitted*/ true, /*chain_key*/ 0, unpositioned);
 
-        vector<LinkageCollector::PhaseCall> phased;
+        vector<PhaseCall> phased;
         collector.resolve_level(0, false, &phased);
         // Put the parent on (1, 0), against the order a tie between the two mirror-image paths
         // gives, so that the child can follow it only through linkage.
@@ -1895,7 +1895,7 @@ TEST_CASE("An off-reference child is linked to its positioned parent by its offs
         }
         collector.resolve_level(1, true, &phased);
 
-        const LinkageCollector::PhaseCall* child = nullptr;
+        const PhaseCall* child = nullptr;
         for (const auto& pc : phased) {
             if (pc.record_key == CHILD) {
                 child = &pc;
@@ -1929,7 +1929,7 @@ TEST_CASE("A nested site that cannot be grouped is still phased when no site can
                  /*share*/ 1.0, /*ploidy*/ 2, /*start*/ 11, /*end*/ 20,
                  MISSING, /*crossing*/ mask_set(3), /*level*/ 1);
 
-    vector<LinkageCollector::PhaseCall> phased;
+    vector<PhaseCall> phased;
     for (size_t gen = 0; gen <= 1; ++gen) {
         collector.resolve_level(gen, gen == 1, &phased);
     }
@@ -1967,13 +1967,13 @@ TEST_CASE("Ploidy-1 sites of one chain on different parent strands are placed ap
                  PARENT, /*crossing*/ mask_set((uint64_t)1 << 1), /*level*/ 1,
                  /*emitted*/ true, CHAIN);
 
-    vector<LinkageCollector::PhaseCall> phased;
+    vector<PhaseCall> phased;
     for (size_t gen = 0; gen <= 1; ++gen) {
         collector.resolve_level(gen, gen == 1, &phased);
     }
 
-    const LinkageCollector::PhaseCall* first = nullptr;
-    const LinkageCollector::PhaseCall* second = nullptr;
+    const PhaseCall* first = nullptr;
+    const PhaseCall* second = nullptr;
     for (const auto& pc : phased) {
         if (pc.record_key == FIRST) {
             first = &pc;
@@ -2013,12 +2013,12 @@ TEST_CASE("A nested haploid chain its parent carries TWICE names no haplotype",
                  PARENT,
                  /*crossing*/ mask_set(0b11), /*level*/ 1);
 
-    vector<LinkageCollector::PhaseCall> phased;
+    vector<PhaseCall> phased;
     for (size_t gen = 0; gen <= 1; ++gen) {
         collector.resolve_level(gen, gen == 1, &phased);
     }
 
-    const LinkageCollector::PhaseCall* child = nullptr;
+    const PhaseCall* child = nullptr;
     for (const auto& pc : phased) {
         if (pc.record_key == CHILD) {
             child = &pc;
@@ -2029,8 +2029,8 @@ TEST_CASE("A nested haploid chain its parent carries TWICE names no haplotype",
     REQUIRE(child->nested_strand == -1);
     // And no haplotype on either side. A named haplotype here would put the chain on one of the
     // parent's two strands, which is the one thing known to be false about it.
-    REQUIRE(child->hap_first == LinkageModel::NO_HAPLOTYPE);
-    REQUIRE(child->hap_second == LinkageModel::NO_HAPLOTYPE);
+    REQUIRE(child->hap_first == NO_HAPLOTYPE);
+    REQUIRE(child->hap_second == NO_HAPLOTYPE);
 }
 
 TEST_CASE("A revised site stops being unemitted when the revision writes a line",
@@ -2062,10 +2062,10 @@ TEST_CASE("A revised site stops being unemitted when the revision writes a line"
     REQUIRE(respecify_dense(collector, B, "chr1", 1013, 2, {-30.0, 0.0, -30.0}, {1, 0}, 0, 1,
                             /*ploidy*/ 2, /*crossing*/ CrossingSet(), /*emitted*/ true));
 
-    vector<LinkageCollector::PhaseCall> phased;
+    vector<PhaseCall> phased;
     collector.resolve_level(0, true, &phased);
 
-    const LinkageCollector::PhaseCall* revised = nullptr;
+    const PhaseCall* revised = nullptr;
     for (const auto& pc : phased) {
         if (pc.record_key == B) {
             revised = &pc;
@@ -2365,8 +2365,8 @@ TEST_CASE("A strand keeps its haplotype through an allele no haplotype carries",
     auto ph = model.phasing(sites, want);
     REQUIRE(ph.size() == sites.size());
     for (size_t t = 0; t < ph.size(); ++t) {
-        REQUIRE(ph[t].first != LinkageModel::NO_HAPLOTYPE);
-        REQUIRE(ph[t].second != LinkageModel::NO_HAPLOTYPE);
+        REQUIRE(ph[t].first != NO_HAPLOTYPE);
+        REQUIRE(ph[t].second != NO_HAPLOTYPE);
     }
     REQUIRE(count_switches(ph) == 0);
     // The strands are haplotypes 0 and 1, in either order.
@@ -2388,9 +2388,9 @@ TEST_CASE("A het whose other allele is a mutation on either of two like haplotyp
     record_dense(c, "chr1", 1000, 2, het, {0, 1, 0, 1}, 0, 1, 1, 1.0);
     record_dense(c, "chr1", 1100, 2, het, {0, 0, 0, 0}, 0, 1, 2, 1.0);
     record_dense(c, "chr1", 1200, 2, het, {0, 1, 0, 1}, 0, 1, 3, 1.0);
-    vector<LinkageCollector::PhaseCall> phasing;
+    vector<PhaseCall> phasing;
     c.resolve_level(0, true, &phasing);
-    const LinkageCollector::PhaseCall* mid = nullptr;
+    const PhaseCall* mid = nullptr;
     for (const auto& pc : phasing) {
         if (pc.record_key == 2) {
             mid = &pc;
@@ -2398,8 +2398,8 @@ TEST_CASE("A het whose other allele is a mutation on either of two like haplotyp
     }
     REQUIRE(mid != nullptr);
     REQUIRE(mid->order_arbitrary);
-    REQUIRE(mid->hap_first != LinkageModel::NO_HAPLOTYPE);
-    REQUIRE(mid->hap_second != LinkageModel::NO_HAPLOTYPE);
+    REQUIRE(mid->hap_first != NO_HAPLOTYPE);
+    REQUIRE(mid->hap_second != NO_HAPLOTYPE);
     REQUIRE(c.mutated_strands() == 1);
 }
 
