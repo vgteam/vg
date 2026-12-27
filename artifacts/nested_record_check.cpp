@@ -289,17 +289,18 @@ void NestedRecordCheck::add_site(const PathPositionHandleGraph& graph,
                             site.reference.path_name, site.reference.offset, site.genotype, 0, 0, 0},
                  nullptr, placed);
     StrandRegion region{site.id, placed.variant.sequenceName, placed.variant.position,
-                        site.alleles.sequence(graph, site.alleles.ref_allele),
-                        {splicer.strand_sequence(site, 0), splicer.strand_sequence(site, 1)}};
+                        {}, {}};
     if (site.flat) {
         const FlatRun& run = *site.flat->run;
         region.ref = run.reference;
         for (size_t strand = 0; strand < 2; ++strand) {
-            region.strands[strand].reset();
             if (strand < run.strands.size() && run.phase_set >= 0) {
                 region.strands[strand] = run.strands[strand].sequence;
             }
         }
+    } else {
+        region.ref = site.alleles.sequence(graph, site.alleles.ref_allele);
+        region.strands = {splicer.strand_sequence(site, 0), splicer.strand_sequence(site, 1)};
     }
     (sites.is_edit(site.net) ? edit_sites : regions)
         .push_back(std::move(region));
