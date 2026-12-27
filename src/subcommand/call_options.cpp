@@ -1090,9 +1090,14 @@ void settle_read_likelihood_options(CallOptions& opts, const Logger& logger) {
     apply_preset(opts, logger);
 }
 
-void refuse_inactive_options(const CallOptions& opts, const Logger& logger) {
-    // The options to refuse, by the name of the subsystem they are refused with: the outermost one
-    // that contains them and is off, since that is the one to turn on first.
+/**
+ * Refuse the options given for a subsystem that is off, and exit.
+ *
+ * An option is refused with the outermost subsystem that contains it and is off, since that is
+ * the one to turn on first.
+ */
+static void refuse_inactive_options(const CallOptions& opts, const Logger& logger) {
+    // The options to refuse, by the name of the subsystem they are refused with.
     map<string, pair<const Subsystem*, vector<string>>> refused;
     for (const ReadLikelihoodOption& row : read_likelihood_options()) {
         if (!opts.given.contains(row.name())) {
@@ -1258,6 +1263,116 @@ void check_call_options(CallOptions& opts, const Logger& logger) {
         && (!opts.snarl_filename.empty() || !opts.pack_filename.empty()
             || !opts.vcf_filename.empty() || opts.legacy)) {
         logger.error() << "--dist-name cannot be used with -r, -k, -v or --legacy" << endl;
+    }
+}
+
+void refuse_phase_dependents(CallOptions& opts, const string& why, const Logger& logger) {
+    vector<string> offenders;
+    if (opts.read_phasing && opts.is_explicit("read-phasing")) {
+        offenders.emplace_back("--read-phasing");
+    }
+    if (opts.regenotype && opts.is_explicit("regenotype")) {
+        offenders.emplace_back("--regenotype");
+    }
+    if (opts.anchor_params.hom_split) {
+        offenders.emplace_back("--anchors-hom-split");
+    }
+    if (!offenders.empty()) {
+        logger.error() << join_with_commas(offenders) << (offenders.size() == 1 ? " starts" : " start")
+                       << " from the phase the linkage model gives each site, " << why
+                       << endl;
+    }
+    opts.read_phasing = false;
+    opts.regenotype = false;
+}
+
+void check_read_likelihood_options(CallOptions& opts, const Logger& logger) {
+    // An index is useless without the reads it indexes, whatever else is given.
+    if (!opts.reads.gam_index.empty() && opts.reads.gam.empty()) {
+        logger.error() << "--gam-index requires --gam" << endl;
+    }
+    if (!opts.reads.gaf_index.empty() && opts.reads.gaf.empty()) {
+        logger.error() << "--gaf-index requires --gaf-reads" << endl;
+    }
+
+    // Refuse options for a subsystem that is off.
+    refuse_inactive_options(opts, logger);
+
+    if (opts.is_explicit("phased") && !opts.phased_output) {
+        refuse_phase_dependents(opts, "which --no-phased turns off", logger);
+    }
+
+    // --read-likelihood needs exactly one read source, and cannot be combined with the ratio
+    // support caller or with the calling modes the read-likelihood caller does not have.
+    if (opts.read_likelihood) {
+        int read_source_count = (opts.reads.gam.empty() ? 0 : 1) + (opts.reads.gaf.empty() ? 0 : 1) +
+                                (opts.reads.gaf_base.empty() ? 0 : 1);
+        if (read_source_count == 0) {
+            logger.error() << "--read-likelihood requires reads: pass --gam, --gaf-reads, "
+                           << "or --gaf-base" << endl;
+        }
+        if (read_source_count > 1) {
+            logger.error() << "--gam, --gaf-reads, and --gaf-base are mutually exclusive" << endl;
+        }
+        if (opts.ratio_caller) {
+            logger.error() << read_path(opts) << " and -B/--bias-mode are mutually exclusive" << endl;
+        }
+        vector<string> modes;
+        if (opts.legacy) {
+            modes.emplace_back("--legacy");
+        }
+        if (opts.bottom_up) {
+            modes.emplace_back("--bottom-up");
+        }
+        if (opts.top_down) {
+            modes.emplace_back("--top-down");
+        }
+        if (opts.star_allele) {
+            modes.emplace_back("-Y/--star-allele");
+        }
+        if (opts.call_chains) {
+            modes.emplace_back("-I/--chains");
+        }
+        if (opts.gaf_output && !opts.traversals_only) {
+            modes.emplace_back("-G/--gaf");
+        }
+        if (opts.traversals_only) {
+            modes.emplace_back("-T/--traversals");
+        }
+        if (!opts.vcf_filename.empty()) {
+            modes.emplace_back("-v/--vcf");
+        }
+        if (!modes.empty()) {
+            logger.error() << read_path(opts) << " cannot be used with " << join_with_commas(modes) << endl;
+        }
+    }
+}
+
+void check_read_scores(CallOptions& opts, const Logger& logger) {
+    if (opts.likelihood.max_mismap_prob <= 0.0 || opts.likelihood.max_mismap_prob >= 1.0) {
+        logger.error() << "--mismap-max must be in (0, 1)" << endl;
+    }
+    if (opts.likelihood.min_mismap_prob <= 0.0 || opts.likelihood.min_mismap_prob > opts.likelihood.max_mismap_prob) {
+        logger.error() << "--mismap-min must be in (0, --mismap-max]" << endl;
+    }
+    // --optimal-pairing also finds good pairings for the alleles a read did not come from, which
+    // lowers reads' confidence at heterozygous sites, so --phase-min-q has a lower default with it.
+    if (opts.likelihood.optimal_pairing && !opts.is_explicit("phase-min-q")) {
+        opts.read_phasing_params.reliability = OPTIMAL_PAIRING_PHASE_MIN_Q;
+    }
+    // Under read phasing, refuse a --phase-min-q above the heterozygous score ceiling. The ceiling
+    // is the confidence of a read that fits one of two equal-length alleles perfectly and the other
+    // not at all, phred(e / (e + (1 - e) / 2)) for e = --mismap-min. Sites whose alleles are of
+    // similar length cannot reach it, so read phasing would do almost nothing.
+    if (opts.read_phasing) {
+        const double het_ceiling =
+            -10.0 * log10(opts.likelihood.min_mismap_prob / (opts.likelihood.min_mismap_prob + (1.0 - opts.likelihood.min_mismap_prob) / 2.0));
+        if (opts.read_phasing_params.reliability > het_ceiling) {
+            logger.error() << "--phase-min-q " << opts.read_phasing_params.reliability
+                           << " is above the heterozygous score ceiling of " << het_ceiling
+                           << " implied by --mismap-min " << opts.likelihood.min_mismap_prob
+                           << "; no site could be reliable" << endl;
+        }
     }
 }
 

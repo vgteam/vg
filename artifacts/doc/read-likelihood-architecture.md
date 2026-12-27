@@ -19,8 +19,9 @@ re-genotyping.
 
 ## The driver
 
-For every `--read-likelihood` run, `main_call` in `subcommand/call_main.cpp` builds five objects
-and hands them to `MultiPassCaller`:
+For every `--read-likelihood` run, `main_call` in `subcommand/call_main.cpp` builds five objects,
+most with the functions of `subcommand/call_read_likelihood.cpp`, and hands them to
+`MultiPassCaller`:
 
 - the sites, a `SnarlManagerDecomposition` over the snarls it loaded or computed, or with
   `--dist-name` the `SnarlDistanceIndex` it loaded, which `MultiPassCaller` reads only through
@@ -32,8 +33,8 @@ and hands them to `MultiPassCaller`:
 - the output, a `SortedVCFWriter`, which buffers the records;
 - the linkage model's `LinkageCollector`, when the linkage model runs.
 
-`main_call` then sets the caller's options through its setters and calls `MultiPassCaller::call()`
-once. `call()` runs every pass, adds the records to the output's buffer, and writes the anchor
+`main_call` then gives the caller its settings (`MultiPassCaller::configure`) and has
+`MultiPassCaller::call()` run once. `call()` runs every pass, adds the records to the output's buffer, and writes the anchor
 file and the mosaic. `main_call` finally writes the VCF with `SortedVCFWriter::write_variants`,
 which adds the nesting INFO tags where they are written, sorts the records and writes them. The
 tags place each record in the caller's snarl decomposition with its edit sites laid over it
@@ -210,7 +211,9 @@ grouped by the step they serve; the driver and its walk come first.
 | | `sorted_vcf_writer.hpp`, `site_emitter.hpp`, `vcf_record.hpp` | `SortedVCFWriter`, the record buffer and VCF writer that vg's callers hold; `SiteEmitter`, which builds one site's record from the caller's allele and field callbacks, and which a caller subclasses to change its decisions; and the helpers that build a record |
 | | `symbolic_allele.hpp`, `block_records.hpp` | symbolic alleles, which let a nested site's variation be reported once, and `BlockRecordWriter`, which writes the flat records |
 | | `anchor_pins.hpp`, `site_anchors.hpp`, `anchor_writer.hpp`, `anchor_collector.hpp`, `fill_pins.hpp`, `mosaic_writer.hpp`, `called_paths.hpp` | the anchor file (`AnchorCollector`, `AnchorWriter`), the fill anchors in it (`FillAnchors`), the mosaic file (`MosaicWriter`), and the called strands as paths, for the mosaic and the graph output (`CalledPath`, `StrandAlleles`) |
-| Command line | `subcommand/call_main.cpp` | the options, grouped by subsystem, the `--preset` table, and the construction of every object above |
+| Command line | `subcommand/call_options.hpp` | `CallOptions`, and the table of the read-likelihood options, one row each, that their parsing, help, range checks, refusals and `--preset` values come from |
+| | `subcommand/call_read_likelihood.hpp` | the settings and the construction of the objects above |
+| | `subcommand/call_main.cpp` | the options of the pack-based callers and of both paths, and `main_call` |
 
 ## Words the headers use
 
@@ -276,8 +279,8 @@ Read the headers in this order. The glossary above covers the words that appear 
 that explains them.
 
 1. **`multipass_caller.hpp`, the class comment of `MultiPassCaller` and `call()`,** and the end of
-   `main_call` in `subcommand/call_main.cpp`, where the caller is built and called. They give the
-   rest a frame.
+   `main_call` in `subcommand/call_main.cpp`, where the caller is built and called through
+   `call_read_likelihood.hpp`. They give the rest a frame.
 2. **`site_read_source.hpp`.** Which reads a site gets, and the places they come from. The details
    of the backends (`in_memory_read_source.hpp`, and the subclasses of the class in
    `windowed_read_source.hpp`) and their caches can be skimmed.
@@ -316,8 +319,8 @@ that explains them.
     `RecordRenderer` builds each staged site's records with a `MultiPassCaller::StagedSiteEmitter`,
     the caller's subclass of `SiteEmitter`, and `SortedVCFWriter` buffers them, gives them the
     nesting tags, sorts them and writes them.
-12. **`mosaic_writer.hpp`,** the mosaic file, and **`subcommand/call_main.cpp`,** the option table
-    and how each option reaches the objects above.
+12. **`mosaic_writer.hpp`,** the mosaic file, and **`subcommand/call_options.cpp`,** the option
+    table and the field each option sets.
 
 The `.cpp` files follow the same order, and `traversal_finder.hpp` can be read whenever the
 candidate alleles need explaining. Unit tests are in `src/unittest/<module>.cpp` for
@@ -334,7 +337,8 @@ candidate alleles need explaining. Unit tests are in `src/unittest/<module>.cpp`
   `ReadLikelihoodCallInfo::read_phasing_evidence`, declared in `read_likelihood_caller.hpp`.
 - `allele_length_weights` is declared in `read_phasing.hpp` but is also used by `regenotype.cpp`
   and `site_anchors.cpp`.
-- `call_main.cpp` constructs `GraphAlignedAlleleLikelihoodCalculator` and `LinkageCollector` itself.
+- `call_read_likelihood.cpp` constructs `GraphAlignedAlleleLikelihoodCalculator` and `LinkageCollector`
+  itself.
 - `--anchors-out` changes more than the output. It turns on the genotyping of off-reference chains,
   which adds groups and sites to read phasing, so the written phase can change, and under
   `--regenotype` genotypes too. Choosing a gRef path as the reference turns that genotyping on as

@@ -177,11 +177,22 @@ void settle_read_likelihood_options(CallOptions& opts, const Logger& logger);
 /// Print the help of the read-likelihood options.
 void print_read_likelihood_help(ostream& out);
 
-/// Refuse the options given for a part of the read-likelihood path that is off, and exit.
-void refuse_inactive_options(const CallOptions& opts, const Logger& logger);
-
 /// Check the options that need nothing but each other. A conflict is a user error, which exits.
 void check_call_options(CallOptions& opts, const Logger& logger);
+
+/// Refuse or turn off the options that start from the phase the linkage model gives each site: read
+/// phasing, re-genotyping and hom splitting. An option given explicitly is an error, which exits,
+/// and one a preset turned on is turned off. `why` ends the error message, saying why there is no
+/// phase.
+void refuse_phase_dependents(CallOptions& opts, const string& why, const Logger& logger);
+
+/// Check the read input, the options given for a part of the read-likelihood path that is off, and
+/// the callers and modes the path cannot be combined with. A conflict is a user error, which exits.
+void check_read_likelihood_options(CallOptions& opts, const Logger& logger);
+
+/// Settle the default --phase-min-q, and check the bounds on the mismapping probability, and
+/// --phase-min-q against them. One out of range is a user error, which exits.
+void check_read_scores(CallOptions& opts, const Logger& logger);
 
 /// Return the option that chose the read-likelihood path, for messages: --read-likelihood where it
 /// was given, and otherwise the read input.
