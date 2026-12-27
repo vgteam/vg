@@ -554,16 +554,16 @@ TEST_CASE("A homozygous site splits by read phase only when both strands are sup
     }
 
     SECTION("a read with no cross-site opinion is placed by the coin, on ONE haplotype") {
-        // `lo > 0 ? 0 : 1` would send every zero to slot 1 -- systematically, in one direction,
-        // with nothing behind it. Dropping it instead was the first answer and it was wrong for a
-        // different reason: the same read IS placed at het sites and at unsplit homozygous ones, so
-        // leaving it out here alone punches a hole in its trail, and a read that vanishes between
-        // two anchors and comes back is the shape of a deletion.
+        // `lo > 0 ? 0 : 1` would send every zero to slot 1, systematically, in one direction, with
+        // nothing behind it. Dropping the read would be wrong for a different reason: it IS placed
+        // at het sites and at unsplit homozygous ones, so leaving it out here alone would punch a
+        // hole in its trail, and a read that vanishes between two anchors and comes back is the
+        // shape of a deletion.
         //
         // So it is placed, by the read name's hash parity. The site is homozygous, so both slots
         // spell the same allele and the read's sequence fits either haplotype: only the label is
         // arbitrary. What must hold is that the label is CONSISTENT -- one haplotype, at both pins.
-        // The earlier all-zero section cannot catch any of this: there the site never splits.
+        // The all-zero section above cannot catch any of this: there the site never splits.
         params.phase_min_side = 1;   // so three opinionated reads are enough to split
         vector<double> strand{+5.0, -5.0, +5.0, 0.0};
         build_site_anchors(ev, AnchorCall{{0, 0}, 0, 0.9, 1.0}, ">1>4", params, out, &strand);

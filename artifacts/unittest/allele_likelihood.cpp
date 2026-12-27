@@ -249,8 +249,8 @@ TEST_CASE("A length-weighted mixture recovers a heterozygous deletion",
     AlleleReadLikelihoods matrix = builder.build();
     REQUIRE(matrix.uses_length_weights());
 
-    // Interior reads now cost the heterozygote ln(1/0.827) rather than ln 2, and
-    // the three junction reads are enough to carry it.
+    // Interior reads cost the heterozygote ln(1/0.827) rather than ln 2, and the three junction
+    // reads are enough to carry it.
     REQUIRE(matrix.genotype_likelihood({0, 1}) > matrix.genotype_likelihood({0, 0}));
     REQUIRE(best_genotype(matrix.score_genotypes(2)) == vector<int>({0, 1}));
 }
@@ -568,9 +568,9 @@ TEST_CASE("Reads that cannot tell two alleles apart still discriminate against a
 
 TEST_CASE("Reads with very different amounts of evidence combine correctly",
           "[allele_likelihood]") {
-    // Reads contributing unequal amounts of information is correct, and must not
-    // be "fixed" by normalising per base: the row normalisation is per read, so
-    // it is insensitive to how long that read's window was.
+    // Reads contributing unequal amounts of information is correct, and must not be normalised
+    // per base: the row normalisation is per read, so it is insensitive to how long that read's
+    // window was.
     AlleleReadLikelihoodsBuilder builder(2, 0.01, 0.1);
     builder.add_read({0.0, -40.0}, 1e-6, "long_read");    // lots of evidence
     builder.add_read({0.0, -1.0}, 1e-6, "short_read");    // barely any

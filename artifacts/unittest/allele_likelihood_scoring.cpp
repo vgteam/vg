@@ -3,12 +3,10 @@
 /// Unit tests for scoring reads against alleles from their existing graph
 /// alignment, on hand-built graphs with hand-built alignments.
 ///
-/// These exist because the model tests in allele_likelihood.cpp deliberately use
-/// hand-built matrices, so they cannot see anything wrong with the scoring that
-/// *produces* those matrices. Two bugs got through exactly that gap: reverse
-/// strand reads failed to anchor and were scored against the wrong allele, and
-/// reads traversing a deletion edge were discarded as uninformative. Both are
-/// pinned below.
+/// These exist because the model tests in allele_likelihood.cpp deliberately use hand-built
+/// matrices, so they cannot see anything wrong with the scoring that *produces* those matrices:
+/// among others, that reverse strand reads anchor and are scored against the right allele, and
+/// that reads traversing a deletion edge are informative.
 ///
 
 #include <tuple>
@@ -48,9 +46,8 @@ struct SnpAndDeletionSite {
     vector<SnarlTraversal> traversals;   // ref (1,2,4), alt (1,3,4), deletion (1,4)
     unique_ptr<SnarlManager> manager;
 
-    /// `tail` is node 4's sequence. It is a parameter only so a test can vary the
-    /// flank length while holding the variant fixed; every existing caller gets the
-    /// original graph.
+    /// `tail` is node 4's sequence. It is a parameter only so a test can vary the flank length
+    /// while holding the variant fixed.
     SnpAndDeletionSite(const string& tail = "GGGGTTTT") {
         handle_t h1 = graph.create_handle("AAAACCCC", 1);
         handle_t h2 = graph.create_handle("T", 2);
@@ -268,9 +265,8 @@ TEST_CASE("A one-base indel costs the same whichever side carries it",
     }
 
     SECTION("equal-length substituted nodes are still charged as a substitution") {
-        // Regression guard for the fix itself: the discriminator must not divert the
-        // genuine substitution case, where the allele's node really is the read node's
-        // counterpart and consuming it is right.
+        // The discriminator must not divert the genuine substitution case, where the allele's node
+        // really is the read node's counterpart and consuming it is right.
         Alignment other_snp = make_matching_alignment(site.graph, "othersnp",
                                                       {{1, false}, {3, false}, {4, false}});
         AlleleReadLikelihoods snp_matrix = score_site(site, {other_snp});
@@ -341,10 +337,9 @@ struct MultiAlleleSite {
 TEST_CASE("Allele sequence between two anchors is charged, outside them is not",
           "[allele_likelihood][scoring]") {
     // Whether an allele node must be paid for depends on where it sits relative to the read's
-    // matched node visits, and getting that wrong is silent. A draft of this walk let the
-    // correspondence stop early and leave allele nodes unconsumed anywhere, so a read spanning
-    // a deletion scored the reference allele at rel = 1.0 -- preferring neither -- and the
-    // homozygous deletion stopped being callable at all. Nothing else in the suite caught it.
+    // matched node visits, and getting that wrong is silent. Were allele nodes left unconsumed
+    // anywhere, a read spanning a deletion would score the reference allele at rel = 1.0,
+    // preferring neither, and no homozygous deletion could be called.
     //
     // Between two matched visits the allele's extra nodes are sequence the read skipped: a
     // deletion, and charged. Before the first match or after the last they are simply beyond
@@ -448,10 +443,8 @@ TEST_CASE("Every read is placeable against every allele, whatever the node layou
     // exactly 0 -- and 0 is indistinguishable from "scored, and hopeless". So a walk that
     // cannot reach an allele at all fails silently: the genotype simply never considers it.
     //
-    // Every defect in the walk's state machine has surfaced here first, and in several cases
-    // only here. Restricting which allele columns a read step may reach -- an optimisation
-    // tried and reverted -- produced exactly this, as did forbidding the transitions that let
-    // a read cross a deleted node. Neither moved any other assertion in this file.
+    // Restricting which allele columns a read step may reach, or forbidding the transitions that
+    // let a read cross a deleted node, would break this and no other assertion in this file.
     //
     // So: every read must reach every allele. A read may of course prefer one strongly, but a
     // relative likelihood of 0 means the walk could not get there at all.

@@ -25,9 +25,7 @@ is "$?" "0" "vg call default path still works with read-likelihood support compi
 
 vg call HGSVC_rl.xg -k HGSVC_rl.pack --read-likelihood --gam call/HGSVC_chr22_17119590_17880307.gam -t 1 > HGSVC_rl.vcf 2>/dev/null
 
-# Address FORMAT fields by NAME, never by position. This block previously hard-coded
-# "GT:DP:GL:GQ:GP" and read GL from sub-field 3; adding AD, BL and GQI moved GL to 5 and
-# broke three assertions at once, none of which was testing field order.
+# Address FORMAT fields by name, never by position, so that a new field breaks no assertion here.
 RL_MISSING=$(grep -v "^#" HGSVC_rl.vcf | awk -F'\t' '{nk=split($9,k,":"); need="GT DP GL GQ GP AD BL GQI GQN"; m=split(need,w," "); for(i=1;i<=m;i++){found=0; for(j=1;j<=nk;j++) if(k[j]==w[i]) found=1; if(!found){print; next}}}' | wc -l | tr -d ' ')
 
 # --min-confidence marks on GQN. A threshold above 1 must catch everything that has a GQN
@@ -48,14 +46,10 @@ MC_DEFAULT=$(grep -v "^#" HGSVC_rl.vcf | awk -F'\t' '$7 ~ /lowconf/' | wc -l | t
 is "${MC_DEFAULT}" "0" "lowconf does not fire without --min-confidence"
 is "$(echo "${MC_VCF}" | wc -l | tr -d ' ')" "$(grep -vc '^#' HGSVC_rl.vcf)" "--min-confidence marks records rather than dropping them"
 
-# --read-min-mapq drops reads before they reach the model, and until now nothing exercised it:
-# it was flagged as a dead option on the strength of no test and no harness use, and it is not
-# dead -- SiteReadFilter::min_mapq is applied in both read paths. Tested by pushing the
-# threshold past what the data can satisfy.
-#
-# The fixture's mapping qualities run 0 to 60, so a floor of 61 must leave the model no reads at
-# all. That direction is the one worth pinning: a comparison the wrong way round would keep
-# exactly the reads the floor is meant to remove and would otherwise look like a working filter.
+# --read-min-mapq drops reads before they reach the model (SiteReadFilter::min_mapq, applied in
+# both read paths). The fixture's mapping qualities run 0 to 60, so a floor of 61 must leave the
+# model no reads at all. A comparison the wrong way round would keep exactly the reads the floor
+# is meant to remove, and would otherwise look like a working filter.
 MAPQ_NONE=$(vg call HGSVC_rl.xg -k HGSVC_rl.pack --read-likelihood --read-min-mapq 61 --gam call/HGSVC_chr22_17119590_17880307.gam -t 1 2>/dev/null | grep -vc "^#")
 is "${MAPQ_NONE}" "0" "--read-min-mapq above the highest mapping quality leaves no record standing"
 
@@ -67,10 +61,9 @@ vg call HGSVC_rl.xg -k HGSVC_rl.pack --read-likelihood --read-min-mapq 30 --gam 
 is "$(awk -v a="$(dp_total HGSVC_rl_q30.vcf)" -v b="$(dp_total HGSVC_rl.vcf)" 'BEGIN{print (a > 0 && a < b) ? "yes" : "no"}')" "yes" \
    "--read-min-mapq 30 removes read depth without removing all of it"
 
-# GQN is a fraction of what the site could have achieved, so it is bounded. An
-# unbounded value would mean the denominator had gone wrong -- which is exactly the
-# failure mode of computing it from the reads' own mismap probabilities rather than
-# from the floor, and that version calibrated worse than not normalising at all.
+# GQN is a fraction of what the site could have achieved, so it is bounded. An unbounded value would
+# mean a wrong denominator, as computing it from the reads' own mismap probabilities rather than
+# from the floor would give.
 GQN_RANGE=$(grep -v "^#" HGSVC_rl.vcf | awk -F'\t' '{nk=split($9,k,":"); n=0; for(j=1;j<=nk;j++) if(k[j]=="GQN") n=j; if(n==0){print; next} split($10,f,":"); if (f[n]==".") next; if (f[n]+0 < 0 || f[n]+0 > 1) print}' | wc -l | tr -d ' ')
 is "${GQN_RANGE}" "0" "GQN is always a fraction in [0,1] or missing"
 
@@ -92,8 +85,7 @@ GT_MISMATCH=$(grep -v "^#" HGSVC_rl.vcf | awk -F'\t' '{nk=split($9,k,":"); gi=0;
 # A sign error or an unclamped share above 1 would show up here and nowhere else.
 GQ_ABOVE_GQI=$(grep -v "^#" HGSVC_rl.vcf | awk -F'\t' '{nk=split($9,k,":"); q=0; qi=0; for(j=1;j<=nk;j++){if(k[j]=="GQ") q=j; if(k[j]=="GQI") qi=j} if(q==0||qi==0){print; next} split($10,f,":"); if (f[q]+0 > f[qi]+0) print}' | wc -l | tr -d ' ')
 
-# ...and with the discount off the two must be identical, which is what makes
-# --no-share-quality a genuine restoration of the previous behaviour.
+# With the discount off the two must be identical: --no-share-quality reports the undiscounted GQ.
 vg call HGSVC_rl.xg -k HGSVC_rl.pack --read-likelihood --no-share-quality --gam call/HGSVC_chr22_17119590_17880307.gam -t 1 > HGSVC_rl_nosq.vcf 2>/dev/null
 GQ_NE_GQI=$(grep -v "^#" HGSVC_rl_nosq.vcf | awk -F'\t' '{nk=split($9,k,":"); q=0; qi=0; for(j=1;j<=nk;j++){if(k[j]=="GQ") q=j; if(k[j]=="GQI") qi=j} split($10,f,":"); if (f[q] != f[qi]) print}' | wc -l | tr -d ' ')
 is "${GQ_NE_GQI}" "0" "--no-share-quality makes GQ equal GQI"
@@ -235,20 +227,14 @@ vg call x.gbz --read-likelihood --gam sim.gam -z --linkage-weight 1 -t 1 2>/dev/
 vg call x.gbz --read-likelihood --gam sim.gam -z --linkage-weight 1 -t 4 2>/dev/null | grep -v "^#" > rl_link_t4.vcf
 is $(diff rl_link_t1.vcf rl_link_t4.vcf | wc -l | tr -d ' ') "0" "--linkage-weight output does not depend on thread count"
 
-# This block used to assert "--linkage-weight 0 is inert" against a run with no flag. That
-# reference *was* the default, and the default is now 2, so the same comparison would pit
-# linkage-on against linkage-off and pass only if the layer did nothing. The property is not
-# expressible against an independent reference any more -- weight 0 is the per-site caller, so
-# there is nothing else to compare it with -- and the assertion worth having is the converse: that
-# the default is not silently doing nothing.
+# The default linkage weight is not 0, so a run with weight 0, the per-site caller, must differ from
+# a run with no flag. If they agreed, the linkage layer would be doing nothing by default.
 vg call x.gbz --read-likelihood --gam sim.gam -z --linkage-weight 0 2>/dev/null | grep -v "^#" > rl_link_off.vcf
 grep -v "^#" callrl_nopack_z.vcf > rl_link_default.vcf
 
-# GQ = GQI * share, so GQ can never exceed GQI -- and that has to hold on records the linkage
-# pass rewrote too, or one file carries two definitions of the field. It did not: the rewritten
-# GQ was the phred complement of the posterior with no discount, and on real data 4.63% of
-# records came out with GQ > GQI. Asserted over the linkage-on run because that is the only
-# path that can break it.
+# GQ = GQI * share, so GQ can never exceed GQI, and that has to hold on records the linkage pass
+# rewrote too, or one file carries two definitions of the field. Asserted over the linkage-on run
+# because that is the only path that rewrites a GQ.
 GQ_OVER_GQI=$(grep -v "^#" callrl_nopack_z.vcf | awk -F'\t' '{
     split($9, k, ":"); split($10, v, ":");
     gq = ""; gqi = "";
@@ -275,28 +261,24 @@ is "$?" "1" "explicit --linkage-weight without haplotype enumeration is refused"
 
 vg call x.gbz --gam sim.gam -z -k x.pack --linkage-weight 1 2>rl_link_err2.txt >/dev/null
 
-# Phasing emits the linkage layer's Viterbi path as phased genotypes. The property that made it safe
-# to turn on by default is that it re-orders a genotype without re-deciding it, so the phased GT must
-# be a permutation of the unphased one at every record -- if it is not, phasing has silently changed
-# a call, which no amount of downstream checking would catch. --phased is now the default and named
-# here only for explicitness; --no-phased below is what produces the unphased side of the comparison.
+# Phasing emits the linkage layer's Viterbi path as phased genotypes. It re-orders a genotype
+# without re-deciding it, so the phased GT must be a permutation of the unphased one at every
+# record; if it is not, phasing has changed a call. --phased is the default and named here only for
+# explicitness; --no-phased below produces the unphased side of the comparison.
 vg call x.gbz --read-likelihood --gam sim.gam --phased 2>/dev/null > rl_phased.vcf
 is "$?" "0" "--phased produces output"
 is $(grep -c "FORMAT=<ID=PS" rl_phased.vcf) "1" "--phased declares FORMAT/PS in the header"
 is $(grep -v "^#" rl_phased.vcf | cut -f10 | cut -d: -f1 | grep -c "/") "0" \
    "every phased record uses | rather than /"
 # The control is --no-phased with --no-nested on BOTH sides, not --no-phased on its own. Where the
-# linkage layer runs, turning phasing off turns nested calling off with it -- a nested site's ploidy
-# and strand come from its parent's phased genotype, so that configuration is refused further up --
-# which makes a bare --phased against --no-phased a comparison of a nested run with a non-nested one.
-# That held only while the two happened to emit the same records. Once the genotype is decided before
-# the record is built it does not: the nested arm emitted 70 records to the unphased arm's 63, and the
-# check read a real difference in which sites become records as a phasing bug.
+# linkage layer runs, turning phasing off turns nested calling off with it: a nested site's ploidy
+# and strand come from its parent's phased genotype, so that configuration is refused further up. A
+# bare --phased against --no-phased would compare a nested run with a non-nested one, which emit
+# different records.
 #
 # Joined on the snarl ID rather than paired by line order, because POS is not an identity here: the
-# flattened position depends on which alleles the line carries, so one snarl legitimately moved from
-# POS 10 to POS 9 between the two arms, and pasting by line number then compared different sites and
-# reported 41 of 70 records broken.
+# flattened position depends on which alleles the line carries, so one snarl can have a different
+# POS in the two arms, and pasting by line number would then compare different sites.
 vg call x.gbz --read-likelihood --gam sim.gam --no-nested --phased 2>/dev/null \
   | grep -v "^#" | awk '{split($10,g,":"); print $3, g[1]}' | sort > rl_phased_gt.txt
 vg call x.gbz --read-likelihood --gam sim.gam --no-nested --no-phased 2>/dev/null \
@@ -315,10 +297,9 @@ is $(grep -c "FORMAT=<ID=PS" rl_nophase.vcf) "0" "--no-phased declares no FORMAT
 is $(grep -v "^#" rl_nophase.vcf | cut -f10 | cut -d: -f1 | grep -c "|") "0" \
    "--no-phased emits unphased genotypes"
 
-# Without a panel there is no linkage layer, so there is no Viterbi path to phase with. That used to
-# be an error whenever phasing was asked for -- correct while it was opt-in, and wrong the moment it
-# became a default, since it would refuse every run without haplotype enumeration. It declines now,
-# and only an explicit --phased still errors (tested above).
+# Without a panel there is no linkage layer, so there is no Viterbi path to phase with. Phasing is a
+# default, so such a run goes on unphased rather than being refused; only an explicit --phased is an
+# error (tested above).
 vg call x.vg --read-likelihood --gam sim.gam -k x.pack 2>rl_nopanel_err.txt > rl_nopanel.vcf
 is "$?" "0" "a run with no haplotype panel is not refused by the phasing default"
 is $(grep -c "FORMAT=<ID=PS" rl_nopanel.vcf) "0" "and comes out unphased rather than empty"
@@ -349,14 +330,13 @@ is $(awk -F'\t' '$1 == "#haplotype" {n++} END {print (n > 0) ? 1 : 0}' rl_mosaic
 # names its haplotypes portably, and it hands the consumer a GBWT position. One test each.
 is $(awk -F'\t' '$1=="#mosaic-version" {print $2}' rl_mosaic.tsv) "6" "the mosaic declares version 6"
 
-# The set of header keys is the format's contract with a parser, and artifacts/doc/read-likelihood-genotyping.md
-# enumerates it. Adding a key without documenting it is exactly the drift that shipped a header with
-# five undocumented #note lines while the doc's example showed none, so pin the set: if this fails,
+# The set of header keys is the format's contract with a parser, and
+# artifacts/doc/read-likelihood-genotyping.md enumerates it. So the set is pinned: if this fails,
 # update the doc's key list in the same commit.
 #
 # LC_ALL=C because the expected string is an ORDER as well as a set. `#H` sorts first under C
-# collation and between `#graph` and `#haplotype` under en_US.UTF-8, so without it this passes on a
-# developer machine with no locale set and fails on a runner that has one.
+# collation and between `#graph` and `#haplotype` under en_US.UTF-8, so without it the order would
+# depend on the locale.
 is "$(grep "^#" rl_mosaic.tsv | cut -f1 | LC_ALL=C sort -u | paste -sd, -)" \
    "#A,#H,#decoding,#graph,#haplotype,#mosaic-version,#nested,#note,#patch,#reference,#sample,#unexplained" \
    "the mosaic header uses exactly the documented set of keys"
@@ -376,9 +356,8 @@ is $(awk -F'\t' '$1=="#haplotype" {name[$2]=$3; next}
    "every segment's hap_index resolves to its named haplotype in the header table"
 
 # (3) The point of the whole format: a consumer holding a segment must be able to walk that
-# haplotype without a locate query or an r-index. In version 5 start_node IS the GBWT position's
-# oriented node, so (start_node, gbwt_offset) is the position outright and the separate gbwt_node
-# column is gone.
+# haplotype without a locate query or an r-index. start_node is the GBWT position's oriented node,
+# so (start_node, gbwt_offset) is the position outright.
 is $(awk -F'\t' '$1=="#H" {print NF"/"$8"/"$12}' rl_mosaic.tsv) "12/end_node/gbwt_offset" \
    "the header ends with end_node and gbwt_offset, and carries 12 columns"
 is $(awk -F'\t' '/^H\t/ && NF != 12 {n++} END {print n+0}' rl_mosaic.tsv) "0" \
@@ -386,11 +365,10 @@ is $(awk -F'\t' '/^H\t/ && NF != 12 {n++} END {print n+0}' rl_mosaic.tsv) "0" \
 is $(awk -F'\t' '$1=="#H" {print $4}' rl_mosaic.tsv) "fragment" \
    "and names the fragment column that groups rows into one contiguous path"
 
-# --- version 5: a strand is one walk -----------------------------------------
-# THE invariant. A segment ends where the next begins, so a strand's rows concatenate into a single
-# oriented path -- which is what the format exists for. Version 4 met this at 3% of boundaries; the
-# extension rule makes it exact. Oriented, because two segments can share a node and traverse it in
-# opposite directions, which is not a walk.
+# --- a strand is one walk ----------------------------------------------------
+# The main invariant. A segment ends where the next begins, so a strand's rows concatenate into a
+# single oriented path, which is what the format exists for. Oriented, because two segments can
+# share a node and traverse it in opposite directions, which is not a walk.
 is $(awk -F'\t' '/^H\t/ {k=$2"/"$3"/"$4; if (k==pk && $7 != pe) bad++; pk=k; pe=$8}
      END {print bad+0}' rl_mosaic.tsv) "0" \
    "consecutive segments of a fragment meet at the same oriented node"
@@ -412,9 +390,8 @@ is $(awk -F'\t' '/^H\t/ {k=$2"/"$3"/"$4; if (k==pk && $9==ph && $9!="ref") n++; 
    "runs are maximal: at most one adjacent pair shares a haplotype"
 
 # --- invariants a consumer can check on any mosaic, not just this fixture -----
-# These are the properties the file has to have for a thread to be reconstructable from it. None of
-# them was asserted before, and the last one is why a bug that silently discarded 90 walkable chr20
-# sites survived: the file said "no position here" and nothing checked whether that was true.
+# These are the properties the file has to have for a thread to be reconstructable from it. The last
+# one checks that where the file says "no position here", there is none.
 
 # (1) Every segment covers at least one site. A zero-site segment is a run that was closed twice.
 is $(awk -F'\t' '/^H\t/ && $9 != "ref" && ($11 == "." || $11 + 0 < 1) {n++} END {print n+0}' rl_mosaic.tsv) "0" \
@@ -462,9 +439,9 @@ is $(awk -F'\t' '/^H\t/ {n += $11} END {print (n > 0) ? 1 : 0}' rl_mosaic.tsv) "
    "the mosaic site total is non-zero, so conserving it means something"
 
 # Haploid chains. chrX outside the pseudoautosomal regions and all of chrY are haploid in an XY
-# sample, and they used to be dropped from the linkage pass by a guard that only accepted a
-# two-allele genotype -- silently costing them both the transition model and any mosaic. The
-# mosaic must name one strand, not two: a second would assert a homozygote where there is one copy.
+# sample. The linkage pass must take one-allele genotypes too, or those chains get neither the
+# transition model nor a mosaic. The mosaic must name one strand, not two: a second would assert a
+# homozygote where there is one copy.
 vg call x.gbz --read-likelihood --gam sim.gam -d 1 --phased --mosaic-out rl_hap_mosaic.tsv 2>/dev/null > rl_hap.vcf
 is "$?" "0" "--read-likelihood -d 1 runs with phasing and a mosaic"
 is $(grep -v "^#" rl_hap.vcf | cut -f10 | cut -d: -f1 | grep -cE "[|/]") "0" \
@@ -479,32 +456,27 @@ is $(if [ $(grep -vc "^#" rl_hap_mosaic.tsv) -gt 0 ]; then echo 1; else echo 0; 
 is $(grep -v "^#" rl_hap_mosaic.tsv | awk -F'\t' '$10 == "?" {n++} END {print n+0}') "0" \
    "every haploid mosaic segment names a known haplotype"
 
-# A haploid record's GT is a bare allele, and apply_linkage_change used to build the genotype it
-# expected as "i/j" regardless. The guard therefore rejected every haploid change: the linkage
-# layer did the work, said so in the progress line, and dropped all of it -- so chrY and
-# non-pseudoautosomal chrX got no linkage correction, and the mosaic (built from the *post*-linkage
-# genotypes) described genotypes the VCF did not contain.
+# A haploid record's GT is a bare allele, not "i/j", and apply_linkage_change must accept it as the
+# genotype it expects. If it did not, the linkage layer's haploid changes would be reported in the
+# progress line and never reach the VCF, and the mosaic (built from the post-linkage genotypes)
+# would describe genotypes the VCF does not contain.
 #
 # Stated as an implication so it can never pass vacuously: if the layer reports changes, the output
 # must differ from the same run with the layer off.
 vg call x.gbz --read-likelihood --gam sim.gam -d 1 --linkage-weight 0 2>/dev/null | grep -v "^#" > rl_hap_lw0.vcf
 vg call x.gbz --read-likelihood --gam sim.gam -d 1 --linkage-weight 8 --progress 2>rl_hap_lw8.err | grep -v "^#" > rl_hap_lw8.vcf
-# "genotypes moved by linkage", not "genotypes changed": the progress line was reworded and this
-# grep kept matching nothing, so HAP_CHANGED defaulted to 0, the implication's antecedent was never
-# true, and the assertion passed on every run without testing anything.
+# The pattern must match the progress line's wording: if it matches nothing, HAP_CHANGED is 0 and
+# the implication's antecedent is never true.
 HAP_CHANGED=$(grep -o '[0-9]* genotypes moved by linkage' rl_hap_lw8.err | awk '{print $1}')
 HAP_CHANGED=${HAP_CHANGED:-0}
 is $(if [ "${HAP_CHANGED}" -eq 0 ] || ! cmp -s rl_hap_lw0.vcf rl_hap_lw8.vcf; then echo 1; else echo 0; fi) "1" \
    "haploid linkage changes reach the VCF rather than being dropped by the genotype guard"
 
-# ...and the GQN goes with them.  apply_linkage_change re-derived GQN only for a two-field numeric
-# GT, so every haploid record the layer moved had its GQN blanked: 159 snarls on chr20 ONT, each
-# with a real GQI beside it (116, 3 and 212 on the first three) and a number in the anchor file's
-# gqn column, which is documented to agree with this field.  The two GL layouts are now told apart
-# by the GL's own length rather than guessed at from the genotype's shape.
+# The GQN of a haploid record the layer moves must be derived again, as a diploid record's is: the
+# two GL layouts are told apart by the GL's own length, not by the genotype's shape.
 #
-# Stated as "the layer must never REMOVE a GQN", which is what blanking did, under the same
-# HAP_CHANGED antecedent so it cannot pass vacuously.
+# Stated as "the layer must never remove a GQN", under the same HAP_CHANGED antecedent so it cannot
+# pass vacuously.
 HAP_DOT_LW0=$(awk -F'\t' '{nk=split($9,k,":"); n=0; for(j=1;j<=nk;j++) if(k[j]=="GQN") n=j; if(n){split($10,f,":"); if(f[n]==".") c++}} END {print c+0}' rl_hap_lw0.vcf)
 HAP_DOT_LW8=$(awk -F'\t' '{nk=split($9,k,":"); n=0; for(j=1;j<=nk;j++) if(k[j]=="GQN") n=j; if(n){split($10,f,":"); if(f[n]==".") c++}} END {print c+0}' rl_hap_lw8.vcf)
 is $(if [ "${HAP_CHANGED}" -eq 0 ] || [ "${HAP_DOT_LW8}" -le "${HAP_DOT_LW0}" ]; then echo 1; else echo 0; fi) "1" \
@@ -525,8 +497,7 @@ is $(grep -v "^#" rl_phased.vcf | awk -F'\t' '{n=split($9,k,":"); for(i=1;i<=n;i
    "one phase set per contig"
 
 # Every read-likelihood option is meaningless without --read-likelihood, and silently ignoring one
-# means the run did not do what the command line says. --linkage-weight was refused while
-# --depth-term and the rest were accepted and dropped; this pins the consistent behaviour.
+# means the run did not do what the command line says, so each is refused.
 vg call x.vg -k x.pack --depth-term 0.5 2>/dev/null >/dev/null
 is "$?" "1" "--depth-term without --read-likelihood is refused"
 
@@ -537,9 +508,7 @@ is "$?" "1" "--flat-mixture without --read-likelihood is refused"
 vg call x.vg -k x.pack --mismap-min=0.4 2>/dev/null >/dev/null
 is "$?" "1" "--mismap-min=VALUE without --read-likelihood is refused"
 
-# --insertion-nats is read-likelihood-only too. It was omitted from the list when it was
-# added, so it was silently accepted and dropped -- which is the exact failure the list
-# exists to stop, and nothing else exercises this flag by name.
+# --insertion-nats is read-likelihood-only too. Nothing else exercises this flag by name.
 vg call x.vg -k x.pack --insertion-nats 0.9 2>/dev/null >/dev/null
 is "$?" "1" "--insertion-nats without --read-likelihood is refused"
 
@@ -547,9 +516,8 @@ is "$?" "1" "--insertion-nats without --read-likelihood is refused"
 vg call x.vg --read-likelihood --gam sim.gam -k x.pack --depth-term 0.5 2>/dev/null | grep -v "^#" > rl_dt.vcf
 is $(if [ $(wc -l < rl_dt.vcf | tr -d ' ') -gt 0 ]; then echo 1; else echo 0; fi) "1" "read-likelihood options are accepted with --read-likelihood"
 
-# And that the flag actually parses under the mode, not merely that the refusal fires. A
-# typo in the option table would leave the refusal working (it scans argv) while the flag
-# itself was unrecognised.
+# And that the flag parses under the mode, not merely that the refusal fires: the refusal scans
+# argv, so it would work even where the option table did not know the flag.
 vg call x.vg --read-likelihood --gam sim.gam -k x.pack --insertion-nats 0.9 2>/dev/null | grep -v "^#" > rl_ins.vcf
 is $(if [ $(wc -l < rl_ins.vcf | tr -d ' ') -gt 0 ]; then echo 1; else echo 0; fi) "1" "--insertion-nats is accepted and parsed with --read-likelihood"
 rm -f rl_ins.vcf
@@ -604,9 +572,9 @@ is $(grep -c "requires --gam" gi_err.txt) "1" "--gam-index without --gam is refu
 # GAF-Base read source. The flag validation and the missing-binary path are checked
 # unconditionally, since none of them ever runs gaf-base. The calls are checked through a stand-in
 # for gaf-base below, and through gaf-base itself when it is installed.
-# These three check flag VALIDATION, which happens after option parsing, so the path only has to
-# exist -- it is never opened.  It has to exist at all now because --gaf-base goes through
-# require_exists(), which rejects a missing file before any flag combination is considered.
+# These three check flag validation, which happens after option parsing. The file is never opened,
+# but it has to exist, because --gaf-base goes through require_exists(), which rejects a missing
+# file before any flag combination is considered.
 touch gb_placeholder.db
 vg call x.vg -k x.pack --read-likelihood --gam sim.sorted.gam --gaf-base gb_placeholder.db -t 1 >/dev/null 2>gb_excl.txt
 is $(grep -c "mutually exclusive" gb_excl.txt) "1" "--gaf-base and --gam together are refused"
@@ -651,10 +619,9 @@ is "$(grep -o -- "--read-likelihood cannot be used with .*" rl_topdown.txt)" \
 rm -f rl_topdown.txt
 
 # --anchors-hom-split splits a homozygous site by each read's phase across the OTHER sites it
-# crosses, and that log-odds comes from the read-phasing chain.  With no phasing,
+# crosses, and that log-odds comes from the read-phasing chain. With no phasing,
 # read_strand_log_odds returns 0.0 for every read, nothing clears phase_min on either side, and the
-# flag runs, splits nothing, and reports the reads as having no opinion -- blaming the data for a
-# switch that was never armed.  Refused now, and the refusal must name the flag that fixes it.
+# flag could split nothing. It is refused, and the refusal must name the flag that fixes it.
 vg call x.gbz --read-likelihood --gam sim.gam --anchors-out hs_norp.tsv \
     --anchors-hom-split -t 1 >/dev/null 2>hs_norp.txt
 is $(grep -c -- "--anchors-hom-split needs --read-phasing" hs_norp.txt) "1" \
@@ -672,12 +639,9 @@ is $(grep -c -- "--read-phasing, --regenotype, --anchors-hom-split start from th
    "--read-phasing, --regenotype and --anchors-hom-split are refused without the linkage model"
 rm -f hs_lw0.txt
 
-# --phase-min-q's default follows the WALK, not the preset: 9.5 fits the greedy distribution
-# (chr20 median 10.06) and 8.5 the exact walk's (median 8.98), and keying it on neither is how the
-# 9.5 came to sit above 94% of the sites it was meant to admit.  The defaults themselves are
-# checked by the chr20 sweep and the chr6 hold-out, which no fixture here can stand in for -- this
-# only holds the documented pair together, so the default cannot move without the help text moving
-# with it.
+# --phase-min-q's default follows the walk (greedy or exact), not the preset, since the two walks
+# give the statistic different distributions. This holds the documented pair together, so the
+# default cannot move without the help text moving with it.
 is $(vg call --help 2>&1 | grep -c -- "\[9.5, or 8.5 under --optimal-pairing\]") "1" \
    "--phase-min-q documents both of its defaults"
 
@@ -708,9 +672,7 @@ is $(grep -c -- "heterozygous score ceiling" pq_op.txt) "0" \
 rm -f pq_hi.txt pq_ok.txt pq_off.txt pq_op.txt
 
 # --split-min-q and --split-min-side expose the two thresholds that decide whether
-# --anchors-hom-split may split a site.  They were hardcoded, so the decision could not be swept at
-# all.  The test that matters is that naming them at their defaults changes nothing -- an additive
-# option that silently moved output would be worse than no option.
+# --anchors-hom-split may split a site. Naming them at their defaults must change nothing.
 # A split needs read strands, which only hets the reads establish give. vg sim writes no MAPQ, so
 # sim.gam's reads hit the mismap ceiling and establish no het; giraffe's MAPQ lets them.
 vg giraffe -Z x.gbz -G sim.gam -t 1 > sq_mapped.gam 2>/dev/null
@@ -728,16 +690,11 @@ vg call x.gbz --read-likelihood --gam sq_mapped.gam --anchors-out sq_side30.tsv 
 is $(if cmp -s sq_default.tsv sq_side30.tsv; then echo 1; else echo 0; fi) "0" \
    "and a non-default --split-min-side does change it, so that test can fail"
 
-# --split-min-q is FITTED, on chr20's phased-run length and confirmed on chr6, and it saturates
-# exactly at 0.5: the read-walkable run N50 is identical at 0.5, 0.25, 0.1 and 0.0 while the run's
-# own held-out agreement keeps falling.  No fixture here can stand in for that sweep, so this only
-# pins the fitted value to the help text, which is what a later edit would silently drift from.
+# The default of --split-min-q must be the one its help text gives, so that neither moves alone.
 is $(vg call --help 2>&1 | grep -c -- "when splitting \[0.5\]") "1" \
    "--split-min-q documents the fitted default"
 
-# A threshold that moved GENOTYPES would be a different change entirely.  Splitting rewrites which
-# haplotype an anchor names; it must not touch the VCF.  Held out on chr6 the two arms' VCFs are
-# byte-identical, and this is the fixture-scale guard for it.
+# Splitting rewrites which haplotype an anchor names; the threshold must not touch the VCF.
 vg call x.gbz --read-likelihood --gam sim.gam --anchors-out sq_lo.tsv \
     --anchors-hom-split --read-phasing --split-min-q 0.0 -t 1 2>/dev/null >sq_lo.vcf
 vg call x.gbz --read-likelihood --gam sim.gam --anchors-out sq_hi.tsv \
@@ -778,9 +735,8 @@ rm -f sq_mapped.gam sq_default.tsv sq_explicit.tsv sq_side30.tsv sq_noout.txt sq
 rm -f hs_norp.tsv hs_norp.txt hs_rp.tsv hs_rp.txt
 
 # The owner column generalises past --read-likelihood: --anchors-*, --mosaic-* and --regeno-* each
-# need their own subsystem switched on, and each was silently dropped without it.  When both
-# switches are missing, the refusal names the outer one, because that is the one the user has to
-# fix first.
+# need their own subsystem switched on, and are refused without it. When both switches are missing,
+# the refusal names the outer one, because that is the one the user has to fix first.
 vg call x.vg -k x.pack --read-likelihood --gam sim.sorted.gam --anchors-min-q 30 -t 1 >/dev/null 2>sub_anch.txt
 is $(grep -c -- "--anchors-min-q only applies to the anchor file" sub_anch.txt) "1" "an --anchors-* option without --anchors-out is refused"
 
@@ -972,17 +928,14 @@ is "$GAFBASE_WINDOW" "0" "gaf-base calls do not depend on the read window size$G
 
 
 # --- nested calling: symbolic alleles and ploidy propagation ------------------
-# The design's whole case in one graph, and it fails on a build without --nested.
-#
 # A top-level snarl (1,6) carries a deletion edge 1->6, and inside it a chain of two nested snarls
 # each carrying a single-base SNP. The sample is heterozygous for both SNPs and carries no deletion,
 # so its two haplotypes cross the chain and differ only inside it.
 #
-# By default the two called traversals differ at two separated bases, so flattening cannot reduce
-# them and the caller emits one 22 bp substitution -- the shape that buries 55,222 SNVs genome-wide,
-# where 90.6% of same-length structural false positives differ at ten bases or fewer. With --nested
-# the traversals are symbolically equal, the top-level record collapses to reference, and each
-# nested snarl is called at the propagated ploidy and emits its SNP.
+# With --no-nested the two called traversals differ at two separated bases, so flattening cannot
+# reduce them and the caller emits one 22 bp substitution, which hides the SNPs. With --nested the
+# traversals are symbolically equal, the top-level record collapses to reference, and each nested
+# snarl is called at the propagated ploidy and emits its SNP.
 rm -f nest.gfa nest.gbz nest.gam nest_default.vcf nest_nested.vcf
 {
   printf 'H\tVN:Z:1.1\n'
@@ -1023,7 +976,7 @@ is $(grep -v "^#" nest_default.vcf | awk '{print length($4)}') "22" \
 # A chain that no called parent allele crosses has no copy in the sample, with the linkage model or
 # without it. The sample here is homozygous for the deletion that spans the chain, and a few stray
 # reads carry both nested ALTs. Without the linkage model nothing can move the parent, so the chain
-# must not be genotyped; it used to be staged anyway and rendered at the parent's ploidy, as 1/1.
+# must not be genotyped, nor rendered at the parent's ploidy as 1/1.
 rm -f nest_del.gam nest_del_lw0.vcf nest_del_link.vcf
 vg sim -x nest.gbz -n 300 -l 40 -a -s 41 --path "p2#0#chr1#0" > nest_del.gam 2>/dev/null
 vg sim -x nest.gbz -n 300 -l 40 -a -s 43 --path "p3#1#chr1#0" >> nest_del.gam 2>/dev/null
@@ -1041,34 +994,27 @@ is "$(cut -f2 nest_del_link.vcf | tr '\n' ' ')" "30 " \
 # A nested haploid site must not fragment the phase block. Reads from the deletion-bearing haplotype
 # and from one that crosses the chain make the parent heterozygous for the deletion, so only one
 # parent allele reaches the nested snarls and they are called at ploidy 1. Those sites are a ploidy
-# change, and treating them like a regional one -- chrX's pseudoautosomal boundary -- cut the chain at
-# every one: chr20's autosomal phasing went from 22 blocks to 9,460 and block N50 from 248 Mb to
-# 1.08 Mb. Switch error looked flat only because short blocks make it cheap.
+# change, but not a regional one such as chrX's pseudoautosomal boundary, which does cut the chain.
+# Switch error does not show such cuts, because short blocks have few switches.
 rm -f nest_hap.gam nest_hap.vcf
 vg sim -x nest.gbz -n 300 -l 40 -a -s 31 --path "p2#0#chr1#0" > nest_hap.gam 2>/dev/null
 vg sim -x nest.gbz -n 300 -l 40 -a -s 37 --path "p2#1#chr1#0" >> nest_hap.gam 2>/dev/null
 vg call nest.gbz --read-likelihood --gam nest_hap.gam -t 1 -s samp --nested --phased 2>nest_hap_err.txt > nest_hap.vcf
 is "$?" 0 "--nested --phased runs with a heterozygous deletion over nested sites"
-# What this fixture is really about: whether the parent's genotype is right, because everything
-# inside the chain follows from it.
+# Whether the parent's genotype is right, because everything inside the chain follows from it.
 #
 # The reads come from one deleted and one crossing haplotype, so the parent is heterozygous for the
-# deletion. It used to be called hom -- and these assertions pinned that mis-call, with a comment
-# saying so, because a parent that deletes the chain on both haplotypes leaves the nested sites with
-# no haplotype to sit on and the whole subtree went uncalled.
-#
-# Moving the linkage layer into traversal space fixed it. The model now sees the panel-carried
-# traversals that symbolic collapsing had merged into the reference, the parent comes out het, and
-# the consequences are visible in one line each: the chain exists on exactly one strand, so the
-# nested site is reachable, is called at ploidy 1, and names the strand it is on.
+# deletion. A parent called homozygous for it would leave the nested sites with no haplotype to sit
+# on, and the whole subtree uncalled. The linkage model must therefore see the panel-carried
+# traversals that symbolic collapsing merges into the reference. With the parent het, the chain
+# exists on exactly one strand, so the nested site is reachable, is called at ploidy 1, and names
+# the strand it is on.
 is $(grep -vc "^#" nest_hap.vcf) "2" \
    "a chain one chosen parent allele carries yields the parent record and the nested one"
-# The strand is the point: a bare "1" would say the allele exists without saying which haplotype
-# carries it, which is what no phasing tool could read and what the mosaic alone used to know.
-# The invariant the whole nested-strand effort exists to produce, asserted directly rather than
-# through a count that could be satisfied for the wrong reason. A bare "1" says an allele is present
-# without saying which haplotype carries it, which no phasing tool can read; every called allele
-# here must name its strand, whether by a pair or by a pair with an empty side.
+# A bare "1" says an allele is present without saying which haplotype carries it, which no phasing
+# tool can read. Every called allele here must name its strand, whether by a pair or by a pair with
+# an empty side. Asserted directly rather than through a count, which could be satisfied for the
+# wrong reason.
 is $(grep -v "^#" nest_hap.vcf | cut -f10 | cut -d: -f1 | grep -cE '^[0-9]+$') "0" \
    "no record carries a bare haploid genotype: every called allele names the strand it sits on"
 # And the mechanism that makes that possible on a collapsed parent: a site that writes no VCF line
@@ -1077,33 +1023,25 @@ is $(grep -v "^#" nest_hap.vcf | cut -f10 | cut -d: -f1 | grep -cE '^[0-9]+$') "
 # the children of a collapsed parent would have no strand to inherit.
 is $(grep -c "collapsed sites phased with no line of their own" nest_hap_err.txt) "1" \
    "a site that emits no line is still phased, so its children can inherit a strand"
-# The invariant the whole nested effort is for, asserted on the progress output because it covers
-# every level at once rather than only the records that reached the VCF. It traces back to one
-# mistake, made repeatedly: treating "no VCF line was written" as "nothing to record".
+# Every nested chain gets its strand from its parent, asserted on the progress output because it
+# covers every level at once rather than only the records that reached the VCF: a site with no VCF
+# line still has something to record.
 #
-# The failure modes are not what they were, so neither is the assertion. The per-strand pass had
-# four -- carried on both parent strands, carried on neither, no phased parent, an unresolved
-# level -- and three of them stopped existing when nested chains moved into the ordinary
-# (parent, chain) grouping. "Carried on both" measured 0 on every contig; "no phased parent" is no
-# longer a failure because the group is formed and decoded either way; and "on neither" split in
-# two. Under a HAPLOID parent there is no strand to choose because there is only one, and the
-# haplotype is nameable -- that is chrX's ordinary case, all 44,139 of it, and counting it as a
-# failure is what the old wording did. Under a DIPLOID parent whose chosen pair does not reach the
-# chain, the sample has no copy of the locus and nothing may be named. That last one is the only
-# remaining way to fail, and it is what this asserts.
+# Under a haploid parent there is no strand to choose because there is only one, and the haplotype
+# is nameable, so that is not a failure. Under a diploid parent whose chosen pair does not reach the
+# chain, the sample has no copy of the locus and nothing may be named. The failures are a chain
+# carried on both parent strands, and a parent whose chosen pair could not be read.
 is $(awk '/nested strands:/ {if ($0 !~ /, 0 carried on both parent strands, /) bad++;
       if ($0 !~ /, 0 whose parent.s chosen pair could not be read/) bad++}
       END {print bad+0}' nest_hap_err.txt) "0" \
    "no nested chain is on both parent strands or under an unreadable chosen pair"
-# The awk above is vacuously true if the report never prints, which the version it replaces also
-# was. Asserted separately so a report that stops being emitted fails loudly instead of silently
-# passing every run.
+# The awk above is vacuously true if the report never prints, so that is asserted separately.
 is $(awk '/nested strands:/ {n++} END {print (n > 0) ? "yes" : "no"}' nest_hap_err.txt) "yes" \
    "the nested-strand report is emitted at all, so the assertion above is not vacuous"
-# Not "the FILTERs never fire" -- they no longer exist to fire. A nested chain takes its ploidy and
-# its strand from one reading of its parent's chosen pair, namely which of that pair's traversals
-# carries the chain, so having one copy and sitting on that traversal's strand are the same
-# statement. Asserted on the header, which is where a reintroduced FILTER would show up first.
+# A nested chain takes its ploidy and its strand from one reading of its parent's chosen pair,
+# namely which of that pair's traversals carries the chain, so having one copy and sitting on that
+# traversal's strand are the same statement. No FILTER is needed for their disagreement, and the
+# header must declare none.
 is $(grep -c "ID=nested_diploid\|ID=nested_haploid\|ID=nested_unreachable" nest_hap.vcf) "0" \
    "the nested coherence FILTERs are gone from the header, not merely unused"
 is $(grep -v "^#" nest_hap.vcf | awk -F'\t' '$7 ~ /nested_(diploid|haploid|unreachable)/ {n++} END {print n+0}') \
@@ -1128,35 +1066,28 @@ vg call nest.gbz --read-likelihood --gam nest_hap.gam -t 1 -s samp --nested --ph
 is $(awk -F'\t' '/^H\t/ {print $3}' nest_hap.mosaic.tsv | sort -u | tr -d '\n') "01" \
    "the mosaic carries both strands when nested sites are assigned to a parent strand"
 # And every record still reaches the mosaic: a nested site dropped here would break the invariant
-# that the mosaic accounts for the whole call set.
-# Exact equality is gone with version 5, and deliberately: a strand's rows now cover only the sites
-# THAT STRAND TRAVERSES, so a nested haploid site counts on one strand and not the other. What
-# survives is that both strands are populated and neither claims more sites than there are records.
+# that the mosaic accounts for the whole call set. A strand's rows cover only the sites that strand
+# traverses, so a nested haploid site counts on one strand and not the other. Hence this asserts
+# only that both strands are populated.
 is $(awk -F'\t' '/^H\t/ && $11 != "." {n[$3] += $11}
      END {print (n["0"] > 0 && n["1"] > 0) ? "both" : "missing"}' nest_hap.mosaic.tsv) "both" \
    "both strands account for sites with nested sites present"
-# Reference order within a strand was asserted here. WITHDRAWN, for two reasons. It passes because
-# the phasing is sorted into reference order before segmentation, so it is near-tautological. And
-# it would be WRONG for a strand traversing an inversion, where walk order is not reference order.
-# What replaces it is the contiguity assertion -- segments meeting at the same oriented node --
-# which is the property a consumer actually needs and which reference order was standing in for.
+# Rows are checked for contiguity, segments meeting at the same oriented node, and not for reference
+# order: a strand that traverses an inversion is not in reference order.
 is $(awk -F'\t' '/^H\t/ {k=$2"/"$3"/"$4; if (k==pk && $7 != pe) bad++; pk=k; pe=$8}
      END {print bad+0}' nest_hap.mosaic.tsv) "0" \
    "nested-fixture segments meet at the same oriented node too"
-# A "." haplotype was asserted to appear here, for a strand carrying no sequence at a nested
-# haploid site. WITHDRAWN because version 5 emits no such row: that strand is not empty, it
-# traverses the parent's other allele and bypasses the child snarl, so the site is not on its walk
-# and there is nothing to write. The row was also cutting the other strand's run in three -- 351 of
-# chr20's 419 were flanked by the same haplotype on both sides. Asserted in the negative now.
+# No row has a "." haplotype. A strand that carries no sequence at a nested haploid site traverses
+# the parent's other allele and bypasses the child snarl, so the site is not on its walk and there
+# is nothing to write. A row there would also cut the strand's run.
 is $(awk -F'\t' '/^H\t/ && $10=="." {n++} END {print n+0}' nest_hap.mosaic.tsv) "0" \
    "no row spells a haplotype '.', which version 5 does not emit"
 # No GT may name an allele the record does not carry. The linkage layer chooses a candidate
-# traversal, not on an emitted allele, and those are different numberings: a traversal can have no
-# ALT on its own line, because symbolic collapsing folds some into the reference and the linkage pass can
-# replace a line with one carrying fewer ALTs than the entry was built against. Writing the number
-# regardless emitted GTs like ".|2" on a record with one ALT -- not a parseable VCF, and invisible to
-# every check that only counted records. Asserted on both nested arms; the phased one is where the
-# genotype and phasing patches both run.
+# traversal, not an emitted allele, and those are different numberings: a traversal can have no ALT
+# on its own line, because symbolic collapsing folds some into the reference and the linkage pass
+# can replace a line with one carrying fewer ALTs than the entry was built against. A GT like ".|2"
+# on a record with one ALT is not a parseable VCF, and no check that only counts records sees it.
+# Asserted on both nested arms; the phased one is where the genotype and phasing patches both run.
 is $(awk -F'\t' '!/^#/ {n = ($5 == "." || $5 == "") ? 0 : split($5, a, ","); \
       split($10, f, ":"); m = split(f[1], g, "[|/]"); \
       for (i = 1; i <= m; i++) if (g[i] != "." && g[i]+0 > n) bad++} END {print bad+0}' \
@@ -1169,12 +1100,9 @@ is $(awk -F'\t' '!/^#/ {n = ($5 == "." || $5 == "") ? 0 : split($5, a, ","); \
    "no nested GT names an allele the record has no ALT for"
 
 # A nested haploid record must name its strand and keep its phase set even when it DECOMPOSES
-# INTO BLOCKS -- which the fixture above cannot reach, because its nested chain is a single SNP and
-# a single difference is a single record. Block emission asked the site's GT for a phased *pair*
-# before looking at anything else, so a haploid record fell straight through to the unphased
-# fallback: bare "1" and PS erased, losing both the strand and the phase set the unsplit record
-# carries. 3,452 lines genome-wide, from 1,517 snarls, every one of them a nested haploid call that
-# happened to split.
+# INTO BLOCKS, which the fixture above cannot reach, because its nested chain is a single SNP and
+# a single difference is a single record. Block emission must take a haploid GT as well as a phased
+# pair, or it writes a bare "1" with no PS and loses both the strand and the phase set.
 #
 # The chain here has two differences separated by a matched run (node 10), which is what makes two
 # blocks. Node 13 bypasses 10 so that 10 is not a cut vertex: without it the decomposition would
@@ -1217,10 +1145,8 @@ is $(grep -v "^#" nestblk.vcf | cut -f10 | cut -d: -f1 | grep -cE '^[0-9]+$') "0
    "and every block names the strand it sits on, not a bare haploid genotype"
 is $(grep -v "^#" nestblk.vcf | awk -F'\t' '$9 !~ /(^|:)PS(:|$)/' | wc -l | tr -d ' ') "0" \
    "and keeps the phase set, which a split record used to drop"
-# A site written as blocks has lines, so the mosaic must count it. It used to be left out, and
-# counted as a collapsed site with no line of its own, because the block path returned before the
-# linkage model was told a line had been written. Strand 0 carries the chain: the parent, the SNP
-# site and the two-block site.
+# A site written as blocks has lines, so the mosaic must count it, and not as a collapsed site with
+# no line of its own. Strand 0 carries the chain: the parent, the SNP site and the two-block site.
 rm -f nestblk.mosaic.tsv nestblk_mosaic.err
 vg call nestblk.gbz --read-likelihood --gam nestblk.gam -t 1 -s samp --nested --phased \
     --mosaic-out nestblk.mosaic.tsv --progress 2>nestblk_mosaic.err >/dev/null
@@ -1596,10 +1522,9 @@ is "$(awk -F'\t' '$3=="op8.10.M1_0"{print length($5) - length($4)}' opx_t1.vcf)"
 is $(grep -v "^#" opx_t1.vcf | cut -f3 | grep -c "^op6\.29\.S\|^op7\.0\.S") "2" \
    "substitutions either side of an edge, on two nodes, are two records"
 
-# The guarantee, on the cases it was written for: the e reads cross bases 30 and 32's sites at one
-# point, node 2's last base and the bubble pin at one point, and the deletion's tract ends where the
-# substitution inside it does. vg leaves an off-panel anchor's read out where another anchor holds
-# its point, and says how many.
+# The e reads cross bases 30 and 32's sites at one point, node 2's last base and the bubble pin at
+# one point, and the deletion's tract ends where the substitution inside it does. vg leaves an
+# off-panel anchor's read out where another anchor holds its point, and says how many.
 is $(awk -F'\t' '/^R/{g=($3==0)?$4+1:$4; print $2"\t"g}' opx_t1.tsv | sort | uniq -d | wc -l | tr -d ' ') "0" \
    "beside touching changes and snarls, no (read, gap) is pinned twice"
 is $(grep -o "[0-9]* off-panel read placements left out" opx_t1.err | awk '{print ($1>0)}') "1" \
@@ -1614,11 +1539,11 @@ is "$(cmp -s opx_t1.vcf opx_t4.vcf && cmp -s opx_t1.tsv opx_t4.tsv && echo same)
    "one thread or four give the same VCF and anchors"
 rm -f opx.gfa opx.gbz opx.json opx.gam opx_t1.vcf opx_t1.tsv opx_t1.err opx_t4.vcf opx_t4.tsv
 
-# Read-backed phasing. The fixture cannot exercise the DECISION -- `vg sim` reads carry no mapping
-# quality, so the mismapping escape sits at its maximum and every site's per-read confidence comes
-# out around 0.84 phred against the 9.87 mean of real chr20 ONT data -- so `--phase-min-q 0` is what
-# makes the three stages run at all here. What is checked is that they run, that they leave the
-# genotypes alone, and that with the feature off nothing moves.
+# Read-backed phasing. The fixture cannot exercise the DECISION: `vg sim` reads carry no mapping
+# quality, so the mismapping escape sits at its maximum and every site's per-read confidence is far
+# below the default threshold. `--phase-min-q 0` is what makes the three stages run at all here.
+# What is checked is that they run, that they leave the genotypes alone, and that with the feature
+# off nothing moves.
 rm -f rl_phase_off.vcf rl_phase_on.vcf rl_phase_forced.vcf
 vg call x.gbz --read-likelihood --phased --gam sim.gam -t 1 2>/dev/null > rl_phase_off.vcf
 vg call x.gbz --read-likelihood --phased --gam sim.gam --read-phasing -t 1 \
@@ -1655,11 +1580,10 @@ for key in set(a) & set(b):
 print(bad)
 ') "0" "read phasing reorders genotypes and never changes them"
 # Phase-aware re-genotyping. `--read-phasing` reorders a chosen pair and never substitutes one;
-# this spends the same evidence on the genotype. The fixture cannot exercise the DECISION -- every
+# this spends the same evidence on the genotype. The fixture cannot exercise the DECISION: every
 # `vg sim` read here spans one site, so its leave-one-out strand log-odds is zero and the
-# correction is provably the identity for it -- but that inertness is itself the property worth
-# pinning, because it is what makes the feature degenerate harmlessly on short reads rather than
-# do something unmeasured.
+# correction is the identity for it. That is itself the property checked, because it is what keeps
+# the feature from changing calls where reads span one site each.
 rm -f rl_rg_off.vcf rl_rg_t0.vcf rl_rg_t0.err rl_rg_bad.err rl_rg_passes.err rl_rg_cap.err rl_rg_pre.err rl_rg_preoff.err rl_rg_nph.err
 vg call x.gbz --read-likelihood --phased --gam sim.gam --read-phasing --phase-min-q 0 -t 1 \
     2>/dev/null > rl_rg_off.vcf
@@ -1670,7 +1594,7 @@ is "$?" "0" "--regenotype runs"
 # At temper 0, re-genotyping must leave the VCF byte-identical, and this holds by construction
 # rather than by tolerance: the tilted weights are the site's own slot weights, so the corrected
 # and uncorrected mixtures are the same arithmetic on the same values and cancel bit for bit. One
-# differing byte is a bug, not rounding.
+# differing byte is an error, not rounding.
 is $(if cmp -s rl_rg_off.vcf rl_rg_t0.vcf; then echo 1; else echo 0; fi) "1" \
    "--regeno-temper 0 reproduces --no-regenotype byte for byte"
 
@@ -1765,15 +1689,11 @@ rm -f rl_rg_off.vcf rl_rg_t0.vcf rl_rg_t0.err rl_rg_bad.err rl_rg_passes.err rl_
       rl_rg_pre.err rl_rg_preoff.err rl_rg_nph.err rl_rg_ext.vcf rl_rg_ext.err rl_rg_ceil0.err \
       rl_rg_ceilhi.err rl_rg_nohap.err
 
-# `slot` IS the phase, and it is the only thing in the file that carries it. This is checked because
-# it once silently was not: `LinkageCollector::settled_traversals` decodes an unordered genotype
-# index -- `genotype_index(i, j)` is triangular, so it returns the pair sorted -- and the phase was
-# applied only later, inside emit_variant. The anchors were handed the sorted pair, so `slot` came
-# out in allele order while the header promised the GT's field order. Every anchor-to-haplotype join
-# was then a coin flip. On this fixture 23 of the 34 comparable sites came out reversed; on chr20's
-# ONT calls not one het site of 60,544 carried the reversed order that a 50/50 split of `0|1`
-# against `1|0` demands, which is what gives the bug away. Nothing in the VCF moves either way --
-# the record is byte-identical -- so no other assertion here can see it.
+# `slot` is the phase, and it is the only thing in the file that carries it. A genotype index is
+# unordered (`genotype_index(i, j)` is triangular, so it decodes to the pair sorted), so the anchors
+# must take the pair as phased, in the GT's field order, and not as decoded. A sorted pair would
+# make every anchor-to-haplotype join a coin flip. Nothing in the VCF depends on it, so no other
+# assertion here can see it.
 #
 # Compared through AD, which is indexed by VCF allele number, and NOT through the anchor `allele`
 # column: that is a candidate-traversal index, it is not the ALT number, and it is not monotone in
@@ -1817,16 +1737,15 @@ is $(if [ $(echo "$PHASE_SLOTS" | cut -d' ' -f1) -gt 20 ]; then echo 1; else ech
 is $(echo "$PHASE_SLOTS" | cut -d' ' -f2) "0" \
    "slot i holds the reads of GT field i, so an anchor joins to a haplotype"
 
-# The half-called sites the comparison above skips -- `g[1] == "." || g[2] == "."` -- are exactly
-# where the same bug survived the v3 -> v4 fix. A nested haploid chain sits on ONE strand of a
-# diploid locus, so its single slot is a haplotype, and v4 stamped it 0 whichever strand that was:
-# every `.|a` site named the wrong one. Nothing in the VCF carries the slot, so no other assertion
-# here can see it, and F1 cannot either -- the VCF is byte-identical across the fix.
+# The half-called sites that the comparison above skips, `g[1] == "." || g[2] == "."`. A nested
+# haploid chain sits on ONE strand of a diploid locus, so its single slot is a haplotype, and must
+# be the strand the GT names rather than always 0. Nothing in the VCF carries the slot, so no other
+# assertion here can see it.
 #
 # x.gbz cannot test this: it has no chain that only one parent allele crosses, so it produces no
-# half-called site at all and the check would pass on an empty comparison. nest.gbz does -- p2#0 is
+# half-called site at all and the check would pass on an empty comparison. nest.gbz does: p2#0 is
 # `>1>6`, deleting the whole middle, so against p2#1 the two nested SNP sites exist on one strand
-# only. It is still alive here; line ~1385 is what removes it.
+# only.
 vg call nest.gbz --read-likelihood --gam nest_hap.gam -t 1 -s samp --nested --phased \
     --anchors-out nest_hap_anchors.tsv 2>/dev/null > nest_hap_anchors.vcf
 HAP_SLOTS=$(awk -F'\t' '
@@ -1846,11 +1765,8 @@ HAP_SLOTS=$(awk -F'\t' '
 # Reachability first: a zero mismatch count from an empty comparison looks exactly like a pass, and
 # on x.gbz that is precisely what it was.
 
-# The anchor file's gqn column and the VCF's GQN are documented to agree, and on chr20 ONT they
-# disagreed on 579 snarls -- 482 of them where the VCF said "." and the anchor gave a number, and
-# not once the other way round.  Two causes, fixed together: the VCF could not express a
-# post-linkage GQN for a haploid genotype (above), and the anchor fell back to the PRE-linkage
-# value on a record linkage had moved, which is the margin of the genotype it moved away from.
+# The anchor file's gqn column and the VCF's GQN must agree, for haploid genotypes too, and on
+# records that linkage moved, where both must be the margin of the genotype moved to.
 #
 # Reachability first: a zero mismatch count over an empty join looks exactly like a pass.
 GQN_JOIN=$(awk -F'\t' '
@@ -1896,7 +1812,7 @@ REL_OK=$(awk -F'\t' '
       total++
       d = want[s] - got[s]; if (d < 0) d = -d
       # Not equality: the column is the UNROUNDED mean and the R rows are written to one decimal,
-      # so re-averaging them lands within ~0.05 (chr20 max 0.046 over 169,358 sites).
+      # so re-averaging them lands within about 0.05.
       if (d > 0.06) bad++
     }
     print total+0, bad+0, dot+0
@@ -1907,7 +1823,7 @@ is $(if [ $(echo "$REL_OK" | cut -d' ' -f1) -gt 20 ]; then echo 1; else echo 0; 
 is $(echo "$REL_OK" | cut -d' ' -f2) "0" \
    "reliability is the mean of the site's per-read scores, deduped across pins and slots"
 
-# The in-process invariant: each pin checked against the graph's own base while the read was live.
+# The in-process invariant: each pin checked against the graph's own base while the read was held.
 is $(grep -c "pins verified against the graph, 0 failed" rl_anchors.err) "1" \
    "every pin verifies against the graph"
 
@@ -1924,8 +1840,7 @@ is $(grep -c "hom-split=off" rl_anchors.tsv) "1" "the default file records that 
 
 rm -f rl_anchors_split.tsv
 # --read-phasing because the split is decided by each read's phase across the OTHER sites it
-# crosses: without a chain there is nothing to split on, and the flag is now refused rather than
-# running and reporting every read as having no opinion.
+# crosses: without a chain there is nothing to split on, and the flag is refused.
 vg call x.gbz --read-likelihood --gam sim.gam --anchors-out rl_anchors_split.tsv \
     --anchors-hom-split --read-phasing -t 1 2>/dev/null >/dev/null
 is $(grep -c "hom-split=on" rl_anchors_split.tsv) "1" "and a split file records that it is on"
@@ -1981,7 +1896,7 @@ for line in open("rl_anchors_sp.tsv"):
 print(sum(1 for k in E if not (E[k] - S[k]) and not (E[k] & shared)))
 ') "0" \
    "and every surviving end pin holds a read its start pin does not"
-# Every read still appears somewhere: the dropped pins were redundant by construction.
+# Every read still appears somewhere: the dropped pins are redundant by construction.
 is $(comm -13 <(awk -F'\t' '/^#read/{print $3}' rl_anchors_sp.tsv | LC_ALL=C sort -u) \
               <(awk -F'\t' '/^#read/{print $3}' rl_anchors.tsv | LC_ALL=C sort -u) | wc -l | tr -d ' ') "0" \
    "and no read is lost from the file by dropping them"
@@ -2059,8 +1974,7 @@ vg sim -x rlg_sim.gbz -n 300 -l 30 -a -s 11 --path "T#0#chr1#0" >  rlg.gam 2>/de
 vg sim -x rlg_sim.gbz -n 300 -l 30 -a -s 13 --path "T#1#chr1#0" >> rlg.gam 2>/dev/null
 # --mismap-max is pinned. These reads come from `vg sim` and carry MAPQ 0, so e_r is the cap for
 # every read, and the cap then scales all the evidence at once instead of discounting the ambiguous
-# reads it exists for. 0.7 is the cap these expectations were set at; the default is swept against
-# real data, where mapping qualities vary.
+# reads it exists for. The expectations below hold at a cap of 0.7, whatever the default is.
 vg call rlg.gref.gbz --read-likelihood --mismap-max 0.7 --gam rlg.gam -t 1 -s samp --phased \
     -p x#0#chr1 > rlg_base.vcf 2>/dev/null
 # --off-ref-nesting descends into the chain inside the insertion without a gref reference. The chain
@@ -2082,10 +1996,9 @@ is "$(rlg_row rlg_gref.vcf chr1_1_alt | wc -l | tr -d ' ')" "1" "with one it is,
 is "$(rlg_row rlg_gref.vcf chr1_1_alt | cut -f4,5)" "$(printf 'G\tT')" "and it is the SNP, not the insertion again"
 is "$(rlg_row rlg_gref.vcf chr1_1_alt | cut -f10 | cut -d: -f1)" "0|1" "phased het, the truth pair differing only inside the insertion"
 is "$(rlg_row rlg_gref.vcf chr1_1_alt | cut -f8 | grep -c 'CH=1')" "1" "INFO/CH marks it one insertion layer deep, which is the wiki filter"
-# CH comes from the CONTIG's gref level, not from which of a record's ancestors happen to carry a
-# record here.  Counting only emitted ancestors left records on a fragment whose enclosing
-# base-contig site produced no line at CH=0 -- indistinguishable from the linear reference, and on
-# a gref-covered chr20 that was 29,843 of 41,669 off-reference records.
+# CH comes from the contig's gref level, not from which of a record's ancestors happen to have a
+# record here. Were only ancestors with records counted, a record on a fragment whose enclosing
+# base-contig site gives no line would get CH=0, the value of the linear reference.
 is "$(awk -F'\t' '!/^#/ && $1!="chr1" && $8 ~ /CH=0/' rlg_gref.vcf | wc -l | tr -d ' ')" "0" "no record on a gref fragment is marked as being on the linear reference"
 is "$(grep -o 'gref nesting levels:.*' rlg_gref.err)" "gref nesting levels: 1:1 2:1" "fragment levels are read off the graph, and the level-2 fragment inside the insertion is seen as such"
 is "$(rlg_row rlg_gref.vcf chr1_1_alt | cut -f3 | grep -c '^>1>6_')" "1" "and its ID names the enclosing top-level snarl, whose flat record it is"
@@ -2263,10 +2176,9 @@ vg pack -x ns.vg -g ns_het.gam -o ns_het.pack 2>/dev/null
 # --mismap-max pinned, because `vg sim` reads carry MAPQ 0, which makes e_r the cap for every read.
 vg call ns.vg -k ns_het.pack -p x --read-likelihood --mismap-max 0.7 --gam ns_het.gam 2>ns_fwd.err > ns_rl.vcf
 
-# Regression: reads traversing the deletion edge touch only the snarl's boundary
-# nodes. A node-based informativeness test discarded them, which left the parent
-# with reference-supporting reads only, called it hom-ref, and dropped the record
-# entirely. The deletion must be called, and its DP must include those reads.
+# Reads traversing the deletion edge touch only the snarl's boundary nodes, and must count as
+# informative. Without them the parent has reference-supporting reads only, is called hom-ref, and
+# its record is dropped. The deletion must be called, and its DP must include those reads.
 is $(grep -v "^#" ns_rl.vcf | awk -F'\t' '$4=="CATG"{nk=split($9,k,":"); di=0; for(j=1;j<=nk;j++) if(k[j]=="DP") di=j; split($10,f,":"); print f[di]}') "300" "deletion-spanning reads are counted, not discarded"
 
 # Independent nested calling (-A): every snarl genotyped on its own reads, with no
@@ -2276,14 +2188,11 @@ is "$?" "0" "--read-likelihood works with -A independent nested calling"
 is $(grep -v "^#" ns_rl_a.vcf | awk '$4=="CATG" && $5=="C"' | wc -l | tr -d ' ') "1" "-A independent calling finds the deletion"
 is $(grep -c "PS=" ns_rl_a.vcf | tr -d ' ') "0" "-A emits no PS tags, since it does not propagate phase"
 
-# -A and the symbolic descent are two different ways to reach a child snarl, and both were on. -A
-# sets RecurseAlways, so GraphCaller queues each child as its own snarl; nested calling -- ON by
-# default under --read-likelihood since 956864c18 -- retained the same child as a nested chain.
-# Both hash the same print_snarl string, so both took the same record_key, and
-# LinkageCollector::live_index returns the first non-retracted entry for a key. Every nested snarl
-# came out twice, the top-level record vanished, and which of the pair described the site depended
-# on insertion order, i.e. on thread assignment -- which is what made `-A` differ from itself run
-# to run at ~1,450 nested records while `-t 1` stayed byte-identical.
+# -A and the symbolic descent are two different ways to reach a child snarl. -A sets RecurseAlways,
+# so GraphCaller queues each child as its own snarl; nested calling, on by default under
+# --read-likelihood, retains the same child as a nested chain. Both hash the same print_snarl string
+# to the same record_key, so with both on a nested snarl would come out twice, and which of the pair
+# described the site would depend on insertion order, i.e. on thread assignment.
 is $(grep -v "^#" ns_rl_a.vcf | awk '{print $1"\t"$2"\t"$3}' | sort | uniq -d | wc -l | tr -d ' ') "0" \
    "-A emits each snarl once, not once per way of reaching it"
 
@@ -2300,10 +2209,8 @@ is $(grep -c "alternatives, not a combination" ns_rl_a_nested.err | tr -d ' ') "
 # topology and sequences of nested_snp_in_del.gfa with every path reversed, x = 6-,5-,3-,2-,1-, so
 # both snarls (1,6) and (2,5) are reversed relative to the graph and flip_snarl rewrites them.
 #
-# This existed only in 26_deconstruct.t, so nothing in the calling suite ever reached the reversed
-# branch: the reverse-oriented fixtures 18_vg_call.t already used run through the support caller with
-# nested calling off, where symbolic projection is not armed at all. A defect that switched symbolic
-# collapsing off for 7.4% of a real contig's sites was therefore invisible to 304 passing tests.
+# The reverse-oriented fixtures in 18_vg_call.t do not reach that branch: they run through the
+# support caller with nested calling off, where symbolic projection is not armed at all.
 vg view -Fv nesting/nested_snp_in_del_rev.gfa > nsr.vg 2>/dev/null
 vg sim -x nsr.vg -P x -n 150 -l 4 -a -s 7 > nsr_het.gam 2>/dev/null
 vg sim -x nsr.vg -P 'a#2#y1#0' -n 150 -l 2 -a -s 8 >> nsr_het.gam 2>/dev/null
@@ -2312,7 +2219,7 @@ vg pack -x nsr.vg -g nsr_het.gam -o nsr_het.pack 2>/dev/null
 vg call nsr.vg -k nsr_het.pack -p x --read-likelihood --mismap-max 0.7 --gam nsr_het.gam 2>nsr_rl.err > nsr_rl.vcf
 
 # The coverage assertions. Without them "the tests pass" says nothing about whether the reversed
-# branch ran at all, which is exactly how the original defect survived.
+# branch ran at all.
 REV_SITES=$(sed -n 's/.*resolve, \([0-9]*\) resolved as the reversal.*/\1/p' nsr_rl.err | head -1)
 
 # And the control: the ns_rl.vcf call on ns.vg, whose reference path runs forward, must NOT take that
@@ -2326,10 +2233,8 @@ rm -f ns.vg ns_het.gam ns_het.pack ns_rl.vcf ns_rl_a.vcf ns_rl_a_nested.err
 
 
 # --- the mosaic writer's structural cases, in one small graph -----------------
-# The existing mosaic tests run on x.gbz, where every thread is a single segment: no join is
-# exercised, so nothing the writer does between segments is tested. Everything that mattered on
-# chr20 -- nested parent/child boundaries, an inversion, a clipped haplotype -- was reachable only
-# through a 22 GB read database. This graph puts three of those in 396 bp:
+# In x.gbz every thread is a single segment: no join is exercised, so nothing the writer does
+# between segments is tested there. This graph puts three structural cases in 396 bp:
 #
 #   (7,14)  a PARENT snarl -- the 7->14 deletion edge makes it one -- holding a chain of TWO child
 #           snarls, (8,11) and (11,20), anchored on both sides so neither shares a boundary with the
@@ -2339,9 +2244,9 @@ rm -f ns.vg ns_het.gam ns_het.pack ns_rl.vcf ns_rl_a.vcf ns_rl_a_nested.err
 #           with the direction the fragment arrived in -- which is what makes the walk break.
 #   pC      a CLIPPED haplotype: two GBWT fragments with a hole over the whole nested parent.
 #
-# Node ids are deliberately NOT ordered along the walk here -- node 16 closes a snarl holding nodes
-# 30..33 -- because real graphs usually are, and testing containment by node id therefore passed on
-# chr20 by luck while silently failing wherever ids run backwards, as they always do in an inversion.
+# Node ids are deliberately NOT ordered along the walk here: node 16 closes a snarl holding nodes
+# 30..33. Ids usually are ordered in real graphs, but run backwards in an inversion, so a test of
+# containment by node id would pass on most sites and must fail here.
 rm -f fx.gfa fx_sim.gfa fx.gbz fx_sim.gbz fx.gam fx.mosaic.tsv fx.paths.gaf fx.graph.gfa
 {
   printf 'H\tVN:Z:1.1\n'
@@ -2419,9 +2324,7 @@ is "$?" 0 "vg call runs on the mosaic structural fixture"
 
 # --- the hierarchy rules -----------------------------------------------------
 # A parent/child haplotype change has two boundaries and both belong to the child: Cs going in, Ce
-# coming out. Getting this wrong put the child run's start at the PARENT's end, past every one of
-# its own sites -- 584 such boundaries on chr20, of which only two collapsed far enough for the
-# round trip to catch them.
+# coming out. The child run must not start at the PARENT's end, past every one of its own sites.
 is $(awk '/enters a child/ {print ($0 ~ /: [1-9][0-9]* boundaries/) ? 1 : 0}' fx.err) "1" \
    "a run boundary where the walk ENTERS a child snarl is exercised"
 is $(awk '/enters a child/ {print ($0 ~ /, [1-9][0-9]* where it leaves/) ? 1 : 0}' fx.err) "1" \
@@ -2454,8 +2357,8 @@ is $(awk -F'\t' '/^H\t/ {k=$2"/"$3"/"$4; n[k]++; if ($12==".") d[k]++}
      END {for (k in n) if (d[k] && n[k]>1) bad++; print bad+0}' fx.mosaic.tsv) "0" \
    "no positionless row shares a fragment with rows that do claim a walk"
 
-# THE ACCEPTANCE TEST, now with something to chew on: nested boundaries, an inversion, a fragment
-# break and a junction. Every fragment must expand to an exact walk in the graph.
+# The acceptance test, over nested boundaries, an inversion, a fragment break and a junction. Every
+# fragment must expand to an exact walk in the graph.
 vg paths -x fx.gbz -A > fx.paths.gaf 2>/dev/null
 vg view -g fx.gbz > fx.graph.gfa 2>/dev/null
 is $(python3 -B ../artifacts/scripts/mosaic_to_path.py --mosaic fx.mosaic.tsv --gaf fx.paths.gaf --gfa fx.graph.gfa \

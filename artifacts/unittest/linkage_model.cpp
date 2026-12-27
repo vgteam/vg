@@ -264,7 +264,7 @@ TEST_CASE("A certain switch is equivalent to forgetting the previous site",
     // A switch probability of 1 means the panel certainly changed identity between the sites, so
     // the transition must carry nothing across -- the same posterior as a fresh chain. Reached
     // here by making the sites effectively infinitely far apart, which is the only way to
-    // saturate rho now that the separate block-switch term is gone.
+    // saturate rho.
     LinkageModel::Params p;
     p.freq_prior = 0.0;
     p.weight = 1.0;
@@ -1634,8 +1634,8 @@ TEST_CASE("A site below depth 1 inherits its parent's strand, not strand 0",
         REQUIRE(mid != nullptr);
         REQUIRE(deep != nullptr);
         REQUIRE(mid->nested_strand >= 0);
-        // The property: the grandchild is on the same haplotype as the site that contains it. Before
-        // this it was always strand 0, so it agreed only when the middle site happened to be there.
+        // The property: the grandchild is on the same haplotype as the site that contains it, and
+        // not on strand 0 whatever that site's strand is.
         REQUIRE(deep->nested_strand == mid->nested_strand);
         // And it names a haplotype rather than inheriting the parent's empty slot.
         const size_t named = deep->nested_strand == 0 ? deep->hap_first : deep->hap_second;

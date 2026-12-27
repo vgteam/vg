@@ -217,8 +217,7 @@ TEST_CASE("A reversed snarl resolves to the same snarl and still symbolises its 
     }
     REQUIRE(has_chain);
 
-    // Two traversals differing only inside the child are still equal through the reversed site,
-    // which is the whole point and is what was lost.
+    // Two traversals differing only inside the child are still equal through the reversed site.
     SnarlTraversal other = make_trav_rev({5, 4, 9, 2, 1});
     REQUIRE(symbolically_equal(backwards, other, flipped, *mgr));
 }
