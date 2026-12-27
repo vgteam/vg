@@ -142,11 +142,11 @@ vector<vector<string>> contigs_given_elsewhere(const vector<map<string, ContigUs
 /// `LARGE_INDEL_MIN_LENGTH` bases or more.
 bool has_large_change(const Placement& placed);
 
-/// Return which strands of a site, each with its allele's placement on its called walk where it
-/// has one, and whether the allele `differs` from the bases the strand is called as, get their
-/// allele proposed: where either placement has a large indel, each strand whose allele differs;
-/// otherwise neither. Read consensus no longer takes a site that is made again with an assembled
-/// allele, so the other strand needs its own.
+/// Return which strands of a site, each with its allele's placement on its called walk where it has
+/// one, and whether the allele `differs` from the bases the strand is called as, get their allele
+/// proposed: where either placement has a large indel, each strand whose allele differs; otherwise
+/// neither. Read consensus does not take a site that is made again with an assembled allele, so
+/// this is where the other strand gets its own.
 array<bool, 2> strands_to_propose(const array<optional<Placement>, 2>& placed,
                                   const array<bool, 2>& differs);
 
@@ -186,36 +186,36 @@ array<bool, 2> strands_to_propose(const array<optional<Placement>, 2>& placed,
  * across each. A unit's window is its sites' windows together.
  *
  * A read is taken where its one record has `min_window_bases` bases or more on the nodes of the
- * unit's window, each node counted once with all its bases, whatever its strand. The reads the
- * read source drops for their mapping quality alone (`SiteReadSource::for_each_read_below_floor`)
- * are taken the same way where no record of theirs passes; they are assembled and scored
- * nowhere. A read is written whole, with the bases its alignment leaves unaligned at either end.
+ * unit's window and of its sites (`unit_read_nodes`), each node counted once with all its bases,
+ * whatever its strand. The reads the read source drops for their mapping quality alone
+ * (`SiteReadSource::for_each_read_below_floor`) are taken the same way where no record of theirs
+ * passes; they are assembled and scored nowhere. A read is written whole, with the bases its
+ * alignment leaves unaligned at either end.
  *
  * ## The allele
  *
- * The unit's reads are assembled once, by `AssemblyOptions::assembler`, hifiasm unless the
- * options give another (`HifiasmAssembler`). An assembly of both copies' reads is given a genome
- * size, its read bases over the sample's coverage (`assembly_genome_size`), where that coverage
- * is above 0: `propose()` takes it from the options, or measures it from the read counts of the
- * call's sites (`chosen_coverage`). The assembly's haplotype contigs, both haplotypes' together,
- * are laid along each site's two
- * strands by `scaffold_alleles`, which gives each contig a strand and builds each strand's
- * allele between the site's bounds from the contigs of that strand, with the strand's called
- * bases filling where no contig reaches. Each strand's guide is its bases over the read window,
- * as far as its called walk goes. The scaffolder may move a bound to one of the places
+ * The unit's reads are assembled once, by `AssemblyOptions::assembler`, hifiasm unless the options
+ * give another (`HifiasmAssembler`). An assembly of both copies' reads is given a genome size, its
+ * read bases over the sample's coverage (`assembly_genome_size`), where that coverage is above 0:
+ * `propose()` takes it from the options, or measures it from the read counts of the call's sites
+ * (`chosen_coverage`). The assembly's haplotype contigs, both haplotypes' together, are laid along
+ * each site's two strands by `scaffold_alleles`, which gives each contig a strand and builds each
+ * strand's allele between the site's bounds from the contigs of that strand, with the strand's
+ * called bases filling where no contig reaches. Each strand's guide is its bases over the read
+ * window, as far as its called walk goes. The scaffolder may move a bound to one of the places
  * `bound_candidates` gives, up to the bounds of the other selected sites; the site or run then
  * grows to the sites the moved bounds are at, and is made one site across the grown run, as a
  * unit's run is (`grow`). Where that cannot be done, it is scaffolded again with its bounds where
- * they are. Where each strand's reads are assembled apart
- * (`AssemblyOptions::per_strand`), a strand's reads are those `read_sets_of` puts on it, with
- * the unit's phase set, and the primary contigs of each strand's assembly serve that strand; a read with no strand in that phase set, which includes every read below
- * the mapping quality floor, goes to both strands' assemblies. A unit with both strands whose
- * sites do not all share one phase set cannot have its reads told apart, and is assembled as
- * if they were not asked apart, the scaffolder giving its contigs their strands. A site strand is refused where the assembler fails,
- * where no contig gives its allele a base, or where the allele cannot be placed on the strand's
- * called walk. Where either strand's allele changes its walk by a large indel
- * (`has_large_change`), each strand's allele that differs from the bases the strand is called as
- * (its steps' bases) is kept; where neither does, none is. A site that is not made again with a
+ * they are. Where each strand's reads are assembled apart (`AssemblyOptions::per_strand`), a
+ * strand's reads are those `read_sets_of` puts on it, with the unit's phase set, and the primary
+ * contigs of each strand's assembly serve that strand. A read with no strand in that phase set goes
+ * to both strands' assemblies, and so does every read below the mapping quality floor. A unit with
+ * both strands whose sites do not all share one phase set cannot have its reads told apart. It is
+ * assembled once, and the scaffolder gives its contigs their strands. A site strand is refused
+ * where the assembler fails, where no contig gives its allele a base, or where the allele cannot be
+ * placed on the strand's called walk. Where either strand's allele changes its walk by a large
+ * indel (`has_large_change`), each strand's allele that differs from the bases the strand is called
+ * as (its steps' bases) is kept; where neither does, none is. A site that is not made again with a
  * kept allele is left to read consensus as if it had not been given to the proposer.
  *
  * ## The region's reads
@@ -460,13 +460,12 @@ private:
                 ostream& report,
                 const RealignRunner& run_tasks) const;
 
-    /// Place each strand's allele of `built` on its called walk in `both`, from `start` to
-    /// `end`, keep those `strands_to_propose` keeps, align the reads scored at `scored` to them
-    /// in runs of giraffe that `run_tasks` runs, and return them as proposals for `record_key`.
-    /// `label` names the site in `report`; what it did goes to `counts`, and each allele
-    /// offered for proposal to `offered`.
-    /// Where none is returned and `why_none` is given, it is set to why, as `AssemblyCounts::unused`
-    /// names it.
+    /// Place each strand's allele of `built` on its called walk in `both`, from `start` to `end`,
+    /// keep those `strands_to_propose` keeps, align the reads scored at `scored` to them in runs of
+    /// giraffe that `run_tasks` runs, and return them as proposals for `record_key`. `label` names
+    /// the site in `report`; what it did goes to `counts`, and each allele offered for proposal to
+    /// `offered`. Where none is returned and `why_none` is given, it is set to why, as
+    /// `AssemblyCounts::unused` names it.
     vector<AlleleProposal> propose_strands(const Parts& parts, const string& unit_name,
                                            const string& label,
                                            const vector<const StagedSite*>& scored,

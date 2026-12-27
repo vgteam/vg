@@ -778,7 +778,8 @@ optional<int64_t> Scaffolder::exact_cut(const vector<Anchor>& anchors, const str
 
 optional<pair<int64_t, ScaffoldJunction>> Scaffolder::item_flank_cut(const Item& item, int strand, int64_t at,
                                                                      bool left, ScaffoldCounters& counts) {
-    // The chain counts what it finds once per scaffold, as before; the cut depends only on it.
+    // `cut_chain` makes each chain, and counts what it finds in it, once per scaffold. The cut
+    // depends only on the chain.
     const vector<Anchor>& anchors = cut_chain(item, strand, at, left);
     const auto key = make_tuple(item.contig, item.reverse, strand, at, left);
     auto found = memo.flank_cuts.find(key);

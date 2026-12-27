@@ -91,8 +91,7 @@ public:
                      const std::atomic<bool>* stop) const override;
 
     /// Return whether the run's log, `hifiasm.log`, says that the first of its three rounds of read
-    /// correction has ended. In runs of an hour or more, that is a quarter to half of the way
-    /// through.
+    /// correction has ended. In a long run, much of the work is then still to come.
     bool well_under_way(const string& directory) const override;
 
     /// Return its datasheet, fitted to its runs on the read sets of a whole-genome call.

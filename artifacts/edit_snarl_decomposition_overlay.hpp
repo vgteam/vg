@@ -46,12 +46,14 @@ using handlegraph::SnarlDecomposition;
  * is made of. A merged site has no children and no net edges of its own. `is_merged_site` is
  * true for it, and `is_edit`, like the predicates of `SnarlDecomposition`, is false.
  *
- * Edits and merged sites can only be added, and are never changed, so no net handle is ever
- * invalidated.
+ * An edit or merged site is never changed once added, and its net handle stays valid. A merged site
+ * can be taken out of its parent's children (`remove_merged_site`). Its handle still reads as
+ * before.
  *
- * Several threads may add edits and merged sites and read the overlay at once. Reading an edit through its net
- * handle takes no lock. Listing an element's children takes a lock, and lists the edits added
- * before the listing began. It may or may not list an edit another thread adds during it.
+ * Several threads may add edits and merged sites and read the overlay at once. Reading an edit
+ * through its net handle takes no lock. Listing an element's children takes a lock, and lists the
+ * edits added before the listing began. It may or may not list an edit another thread adds during
+ * it.
  *
  * The overlay's net handles hold their content shifted up one bit, with the lowest bit telling
  * the two kinds apart: 0 for an element of the inner decomposition, whose net handle is the rest,
@@ -80,8 +82,7 @@ public:
      * @param start_offset The number of bases of `start` before the start boundary.
      * @param end The node holding the end boundary, oriented to read out of the edit.
      * @param end_offset The number of bases of `end` before the end boundary.
-     * @throws std::invalid_argument If no element of the decomposition holds both nodes, or an
-     * offset is past the end of its node.
+     * @throws std::invalid_argument If an offset is past the end of its node.
      */
     net_handle_t add_edit(const handle_t& start, size_t start_offset, const handle_t& end,
                           size_t end_offset);
@@ -97,8 +98,8 @@ public:
      */
     net_handle_t add_merged_site(const handle_t& start, const handle_t& end);
 
-    /// Take a merged site that was not made back out of its parent's children, so that the
-    /// decomposition lists what it listed before the site was added.
+    /// Take a merged site out of its parent's children, where no site was genotyped for it after
+    /// all. The decomposition then lists what it listed before the site was added.
     void remove_merged_site(const net_handle_t& net);
 
     /// Return true if `net` is a merged site.

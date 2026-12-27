@@ -130,10 +130,10 @@ int64_t allele_core_length(const vector<string>& alleles);
  * and DP. It rewrites the fields with an entry per allele (the alleles, AT, AD, GL, GT and MAD)
  * and records the merge in INFO/MAT.
  *
- * `allele_visits` gives the visits of each allele, empty for "*". An allele whose visits make
- * no walk (see visits_to_walk) is left alone. Alleles are merged when their walks are at least `threshold`
- * similar, and only in a variant whose core length is at least `min_len`. `gl_layout` is the order
- * in which the caller wrote GL, which cannot be recovered from the record.
+ * `allele_visits` gives the visits of each allele, empty for "*". An allele whose visits make no
+ * walk (see visits_to_walk) is left alone. Alleles are merged when their walks are at least
+ * `threshold` similar, and only in a variant whose core length is at least `min_len`. `gl_layout`
+ * is the order in which the caller wrote GL, which cannot be recovered from the record.
  */
 bool merge_similar_alleles(const PathPositionHandleGraph& graph,
                            const vector<vector<NodeVisit>>& allele_visits,
@@ -190,7 +190,8 @@ void add_star_for_missing(vcflib::Variant& out_variant, const vector<int>& site_
 /// apart, or the ID of any other record unchanged.
 string block_site_name(const string& id);
 
-/// Return the phased GT of a nested ploidy-1 site: `allele` on strand `strand`, and "." on the other.
+/// Return the phased GT of a nested ploidy-1 site: `allele` on strand `strand`, and "." on the
+/// other.
 ///
 /// The other strand carries nothing here, since its parent allele deletes the chain.
 string nested_strand_genotype(int allele, int strand);

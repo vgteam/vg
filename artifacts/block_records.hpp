@@ -357,16 +357,16 @@ public:
      * Align each strand of a run of sites to the run's reference `reference`.
      *
      * `strands` gives the sequence of each strand of the run, in the order of the phase. Each
-     * strand is aligned by itself, at the least cost inside the region that its corners in
-     * `guides` and its anchors guide, widened by `FLAT_GUIDE_MARGIN` (see `align_guided`): the
-     * anchors that `anchors` returns, where it is given, from the strand's index and sequence and
-     * the reference, guide it through the first base of each anchor and the base after its last.
-     * A strand with neither is aligned at the least cost (see `align_global`). Its gaps are then moved as far left as they go without leaving
-     * the first base of the run. An alignment that does not fit the aligner's cells is made again
-     * with up to `flat_wide_cells`, at most `FLAT_WIDE_AT_ONCE` such alignments at a time, since
-     * the aligner keeps a byte for each cell. Where that does not fit either and `anchors` is
-     * given, the strand is aligned between its anchors (see `align_anchored`). With `anchored`,
-     * it is aligned between them straight away.
+     * strand is aligned by itself, at the least cost inside the region that its corners in `guides`
+     * and its anchors guide, widened by `FLAT_GUIDE_MARGIN` (see `align_guided`): the anchors that
+     * `anchors` returns, where it is given, from the strand's index and sequence and the reference,
+     * guide it through the first base of each anchor and the base after its last. A strand with
+     * neither is aligned at the least cost (see `align_global`). Its gaps are then moved as far
+     * left as they go without leaving the first base of the run. An alignment that does not fit the
+     * aligner's cells is made again with up to `flat_wide_cells`, at most `FLAT_WIDE_AT_ONCE` such
+     * alignments at a time, since the aligner keeps a byte for each cell. Where that does not fit
+     * either and `anchors` is given, the strand is aligned between its anchors (see
+     * `align_anchored`). With `anchored`, it is aligned between them straight away.
      *
      * @param refused Set to why, where nothing is returned.
      * @return Nothing if the aligner reaches its limit, or if a difference that needs the

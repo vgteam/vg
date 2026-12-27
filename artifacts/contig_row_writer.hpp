@@ -170,7 +170,8 @@ private:
 class ContigRowWriter {
 public:
     /// Prepare to write the rows of strand `strand` (0 or 1) of `sites`, one contig's phase calls
-    /// in reference order, to `out`. `reference_hap` is the reference's index in the panel, or NO_HAPLOTYPE.
+    /// in reference order, to `out`. `reference_hap` is the reference's index in the panel, or
+    /// NO_HAPLOTYPE.
     ///
     /// The strand's `A` rows are written after its `H` rows, from `exact`.
     ContigRowWriter(std::span<const PhaseCall> sites, const PanelLookup& panel,

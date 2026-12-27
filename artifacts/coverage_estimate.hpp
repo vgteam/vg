@@ -1,6 +1,12 @@
 #ifndef VG_COVERAGE_ESTIMATE_HPP_INCLUDED
 #define VG_COVERAGE_ESTIMATE_HPP_INCLUDED
 
+/** \file coverage_estimate.hpp
+ *
+ * Estimates the sample's read coverage before any site is called, from the reads at sampled
+ * positions of the reference.
+ */
+
 #include <string>
 #include <vector>
 
@@ -15,8 +21,8 @@ using namespace std;
 
 /// The least distance between two sampled positions, in reference bases.
 constexpr size_t COVERAGE_SAMPLE_SPACING = 16384;
-/// About the most positions sampled. Each is a fetch, and the median of this many is within a few
-/// percent of the coverage.
+/// About the most positions sampled. Each is a fetch, and the median of this many is close to the
+/// coverage.
 constexpr size_t COVERAGE_MAX_SAMPLES = 400;
 /// The fewest positions with reads whose median is taken as the coverage.
 constexpr size_t COVERAGE_MIN_SAMPLES = 100;

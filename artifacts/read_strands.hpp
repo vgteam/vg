@@ -332,9 +332,11 @@ public:
     /// Get the record keys of the sites whose chosen pair read phasing reversed.
     const unordered_set<size_t>& flips() const { return phase_flips; }
 
-    /// Get the sites that the reads ordered where the panel did not (see `PhaseSite::panel_ordered`).
+    /// Get the sites that the reads ordered where the panel did not (see
+    /// `PhaseSite::panel_ordered`).
     unordered_set<size_t>& read_ordered() { return ordered_by_reads; }
-    /// Get the sites that the reads ordered where the panel did not (see `PhaseSite::panel_ordered`).
+    /// Get the sites that the reads ordered where the panel did not (see
+    /// `PhaseSite::panel_ordered`).
     const unordered_set<size_t>& read_ordered() const { return ordered_by_reads; }
     /// Get the correlations between the runs of `sites()`.
     RunCorrelationTable& run_correlations() { return correlations; }

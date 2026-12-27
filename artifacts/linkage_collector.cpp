@@ -48,8 +48,8 @@ LinkageCollector::Relation LinkageCollector::relate_to_parent(const CrossingSet&
 vector<int> LinkageCollector::compact_allele_space(const vector<int>& haplotype_traversal,
                                                    int called_trav_i, int called_trav_j) {
     // Keep only the traversals that can matter, so that the space and its likelihood vector stay
-    // small. build_emission reads the likelihoods only at pairs of panel-carried alleles, and the
-    // constraint needs only the called pair.
+    // small. The model reads the likelihoods only at pairs of these alleles: those some panel
+    // haplotype carries, and the called pair.
     set<int> needed;
     if (called_trav_i >= 0) {
         needed.insert(called_trav_i);
@@ -477,9 +477,9 @@ LinkageCollector::DecodeChain LinkageCollector::parent_group(
 vector<double> LinkageCollector::haploid_group_message(
         size_t parent, bool parent_in_group, const vector<size_t>& members,
         const PinnedPhase& pin, unordered_map<size_t, NestedPlacement>& placements) {
-    // The group sits on the parent strand that `PinnedPhase::strand_carrying` names. Every member is carried
-    // by the same parent traversal, which is part of the group key, so the first member stands
-    // for all.
+    // The group sits on the parent strand that `PinnedPhase::strand_carrying` names. Every member
+    // is carried by the same parent traversal, which is part of the group key, so the first member
+    // stands for all.
     const Entry& child = entries[members.front()];
     const int carrying = relation_to(child, entries[parent]).carrying_trav;
     const int strand = pin.strand_carrying(carrying);
@@ -549,7 +549,7 @@ vector<LinkageModel::Site> LinkageCollector::model_sites(
         if (e.level < level) {
             // Clamp the site with a point-mass emission at its chosen genotype. It still carries
             // transition context for its neighbours, which is why it is in the chain at all, but
-            // cannot move. build_emission maps a non-finite entry to zero mass.
+            // cannot move. The model gives a genotype with a non-finite likelihood no probability.
             const size_t chosen = e.chosen_genotype();
             for (size_t g = 0; g < s.genotype_ln_likelihood.size(); ++g) {
                 s.genotype_ln_likelihood[g] =

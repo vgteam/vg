@@ -49,9 +49,8 @@ static constexpr size_t REALIGN_OVERSPLIT = 3;
 
 /// Return the allocator settings giraffe runs with: transparent huge pages for its memory, before
 /// any settings this process was given, which come later and so win. Giraffe gives back and takes
-/// again large blocks of memory for each read. With huge pages, 16 giraffe runs at once on the
-/// chr20 and chr19 centromere alleles had 63% fewer page faults, 35% less kernel time and ended
-/// 10% sooner, holding 7% more memory. The allocator does not change what giraffe aligns.
+/// again large blocks of memory for each read, and huge pages make that cost fewer page faults. The
+/// allocator does not change what giraffe aligns.
 static string giraffe_malloc_conf() {
     const char* own = std::getenv("MALLOC_CONF");
     return own != nullptr && *own != '\0' ? string("thp:always,") + own : string("thp:always");

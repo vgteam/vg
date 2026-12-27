@@ -86,8 +86,7 @@ public:
                                ReadConsensusStep& consensus, const AssemblyProposer& assembly);
 
     /**
-     * Run each proposer that is on over the sites dispatched to it, and commit the proposals of
-     * read consensus.
+     * Run each proposer that is on over the sites dispatched to it, and commit what both propose.
      *
      * Never call this inside a parallel region.
      *

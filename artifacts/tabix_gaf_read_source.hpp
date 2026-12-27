@@ -115,12 +115,9 @@ private:
         htsFile* file = nullptr;
     };
 
-    /// The most bytes of decompressed blocks each thread's handle keeps: 16 MiB for each
-    /// thread, so 1 GiB with 64 threads. Keeping blocks saves decompressing them again where
-    /// fetches overlap: with 64 MiB for each thread, about 68 CPU seconds of a chr20 call with
-    /// 6 threads, --read-consensus and flat records. With 16 MiB, a whole-genome call with 64
-    /// threads holds 2.5 to 6.6 GiB less in the steps where every thread fetches reads, in the
-    /// same time, and a chr20 call with 32 threads 1.3 to 2.0 GiB less, taking 2% longer.
+    /// The most bytes of decompressed blocks each thread's handle keeps. Keeping blocks saves
+    /// decompressing them again where fetches overlap. Every thread holds this much, so with many
+    /// threads a larger cache costs more memory than the time it saves is worth.
     static constexpr int BLOCK_CACHE_BYTES = 16 << 20;
 
     /// Return this thread's state, opening its handle if it has none.

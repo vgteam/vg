@@ -93,8 +93,9 @@ struct ReadStarts {
  * own, from its windows or from the backend directly.
  *
  * With off-panel detection, each window's reads are counted for candidates on the window's own
- * nodes, the first time a query other than a wide site's fetch uses the window. A wide site's fetch counts its nodes that no
- * window has counted. Either way each node is counted once, from every read on it.
+ * nodes, the first time a query other than a wide site's fetch uses the window. A wide site's fetch
+ * counts its nodes that no window has counted. Either way each node is counted once, from every
+ * read on it.
  *
  * Subclasses supply fetch_span() and its per-thread resources. The windowing, the cache, and the
  * narrowing of a window's reads to the requested ranges live here, so that all backends interpret
@@ -407,8 +408,9 @@ private:
     /// of the ranges from the backend would deliver them.
     ///
     /// The windows are fetched whole and cached like any other, but their read starts are left
-    /// untallied and their candidates uncounted until another query uses them. The reads come in file order, each once. A read with the name and start of an
-    /// earlier one is dropped and counted in `dropped`.
+    /// untallied and their candidates uncounted until another query uses them. The reads come in
+    /// file order, each once. A read with the name and start of an earlier one is dropped and
+    /// counted in `dropped`.
     ///
     /// @return false, having visited nothing, if one of the windows' own fetches dropped a read.
     /// That window can then lack a read that the fetch by ranges delivers.

@@ -595,11 +595,12 @@ vector<SiteProposals> ReadConsensusStep::treat_all(const Parts& parts,
     };
     // The work is in the order of its node IDs, so the work whose reads one fetch brings follows
     // one another. A source that fetches reads a window at a time fetches a window on one thread
-    // while every thread that asks for it waits. Handed out one at a time in order, the work
-    // would leave every thread waiting for the same window, one window after another. So it is
-    // handed out a window at a time: one thread takes the first work of a window, which fetches
-    // the window, and the rest of the window's work then goes to any thread. As many windows are
-    // fetched at once as there are threads. What is found is filed by its index, as before.
+    // while every thread that asks for it waits. Handed out one at a time in order, the work would
+    // leave every thread waiting for the same window, one window after another. So it is handed out
+    // a window at a time: one thread takes the first work of a window, which fetches the window,
+    // and the rest of the window's work then goes to any thread. As many windows are fetched at
+    // once as there are threads. What is found is filed by its index, so the order of the work does
+    // not reach the output.
     vector<size_t> starts;
     for (size_t w = 0; w < work.size(); ++w) {
         if (w == 0 || (parts.read_source != nullptr

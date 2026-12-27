@@ -59,11 +59,11 @@ struct AlleleLikelihoodParams {
      * The rate at which a read shows an insertion that the sequence it was read from lacks, per
      * base of the repeat tract it shows it in.
      *
-     * An allele whose step sequences differ from its walk by one indel, as an off-panel indel's
-     * do, is scored with this rate and `indel_deletion_rate`. A read covering the indel's tract
-     * and a base on each side counts for or against the allele by these rates, and any other read
-     * for neither (see `observe_indel`). The rates were measured on short reads. On long reads the
-     * mismapping floor binds before them outside long homopolymers.
+     * An allele whose step sequences differ from its walk by one indel, as an off-panel indel's do,
+     * is scored with this rate and `indel_deletion_rate`. A read covering the indel's tract and a
+     * base on each side counts for or against the allele by these rates, and any other read for
+     * neither (see `observe_indel`). The rates are those of short reads. A long read's evidence is
+     * bounded by the mismapping floor before it is by them, except in long homopolymers.
      */
     double indel_insertion_rate = 2.8e-5;
     /// The rate at which a read shows a deletion that the sequence it was read from lacks, per
@@ -666,6 +666,20 @@ protected:
                    const EditAlignmentScorer& read_scorer, const SiteAlleles& alleles,
                    ReadScratch& scratch, vector<double>& row) const;
 
+    /// What a read that spans a snarl has between its bounds: the part of its score that needs no
+    /// alignment, and the bases that do.
+    struct SpannedBases {
+        /// The read's bases between the bounds, in upper case.
+        string bases;
+        /// The read's score on the two boundary nodes, in nats.
+        double boundary = 0.0;
+    };
+
+    /// Return what a read that spans a snarl with a sequence allele has between the bounds, or
+    /// nothing if it has more bases there than `sequence_allele_max_bases`.
+    optional<SpannedBases> spanned_bases(const Alignment& aln, const vector<ReadStep>& read_steps,
+                                         const EditAlignmentScorer& read_scorer) const;
+
     /**
      * Fill `row` with the ln-likelihood under each allele of a read that spans a snarl with a
      * sequence allele, by aligning the read's bases between the snarl's bounds to each allele's.
@@ -688,22 +702,13 @@ protected:
      * The work is in two parts, so that the alignments can be made after the reads are
      * fetched: `spanned_bases` takes what the read has between the bounds, and `score_spanned`
      * aligns it.
+     *
+     * @param spanned The read's bases between the bounds.
+     * @param sequences The alleles.
+     * @param row Set to the ln-likelihood of the read under each allele.
+     * @return False, leaving `row` as it was, if an alignment is not found within the aligner's
+     * limits.
      */
-    struct SpannedBases {
-        /// The read's bases between the bounds, in upper case.
-        string bases;
-        /// The read's score on the two boundary nodes, in nats.
-        double boundary = 0.0;
-    };
-
-    /// Return what a read that spans a snarl with a sequence allele has between the bounds, or
-    /// nothing if it has more bases there than `sequence_allele_max_bases`.
-    optional<SpannedBases> spanned_bases(const Alignment& aln, const vector<ReadStep>& read_steps,
-                                         const EditAlignmentScorer& read_scorer) const;
-
-    /// Fill `row` with the ln-likelihood of the read whose bases between the bounds are
-    /// `spanned` under each allele of `sequences`. Return false, leaving `row` as it was, if an
-    /// alignment is not found within the aligner's limits.
     bool score_spanned(const SpannedBases& spanned, const SequenceAlleles& sequences,
                        vector<double>& row) const;
 

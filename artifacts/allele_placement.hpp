@@ -44,9 +44,10 @@ vector<pair<uint32_t, uint32_t>> chained_matches(const string& first, const stri
  * Place `allele`, the bases a new allele has between a site's two bounds, on `walk`, the walk
  * a strand is called with across the site.
  *
- * The bases of the nodes of `walk` between its first and last steps are aligned to `allele`
- * (see `align_anchored` in the source), and each difference becomes changes to the steps holding
- * its bases, as in `add_walk_allele`. The bound nodes keep their bases unless `walk` has none between them.
+ * The bases of the nodes of `walk` between its first and last steps are aligned to `allele` (see
+ * `align_anchored` in the source), and each difference becomes changes to the steps holding its
+ * bases, as in `add_walk_allele`. The bound nodes keep their bases unless `walk` has none between
+ * them.
  *
  * @return Nothing if `walk` does not start on `start` and end on `end`, has fewer than two steps,
  * starts and ends on one node, or does not spell `allele` with the changes.

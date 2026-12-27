@@ -52,9 +52,9 @@ unique_ptr<SiteReadSource> open_site_read_source(const PathHandleGraph& graph,
                                                  bool show_progress, const Logger& logger) {
     // Each windowed source caches whole windows of reads, in one cache that all threads share. A
     // larger cache fetches fewer windows again, but holds more reads in memory. A GAF-Base source
-    // keeps four windows per thread until one per thread is measured with it; each window it
-    // fetches again costs a query to the thread's gaf-base process. An indexed GAM source also
-    // keeps four, since its windows are narrow and hold few reads.
+    // keeps four windows per thread, since each window it fetches again costs a query to the
+    // thread's gaf-base process. An indexed GAM source also keeps four, since its windows are
+    // narrow and hold few reads.
     const size_t threads = (size_t)vg::get_thread_count();
     const size_t cached_windows = 4 * threads;
     if (!reads.gaf_base.empty()) {

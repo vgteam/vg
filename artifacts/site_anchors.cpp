@@ -378,7 +378,8 @@ static void emit_slot_anchors(vector<SlotAnchors>& slots, bool degenerate,
 static void set_site_reliability(vector<AnchorWriter::Anchor>& out, size_t begin) {
     // Key by the name itself, not by its index in read_names(). The scores are summed in the map's
     // iteration order, which depends on the hashes of the keys, and the last digits of a
-    // floating-point sum depend on that order. Keying by name keeps the file as it was.
+    // floating-point sum depend on that order. The hash of a name does not depend on the order in
+    // which names were numbered.
     unordered_map<string_view, float> per_read;
     for (size_t i = begin; i < out.size(); ++i) {
         for (const AnchorWriter::ReadRow& row : out[i].reads) {

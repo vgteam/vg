@@ -142,8 +142,8 @@ FlatAlleles alleles_of(const FlatSite& flat, const FlatCut& cut, const map<int, 
     return result;
 }
 
-/// Return the GL of a flat record with the alleles `record`, taken from the GL of the site, or nothing if an entry it
-/// needs is missing.
+/// Return the GL of a flat record with the alleles `record`, taken from the GL of the site, or
+/// nothing if an entry it needs is missing.
 ///
 /// `site_allele_count` is the number of alleles of the site, and `gl_layout` the order of both
 /// GLs. Only a haploid or diploid genotype has a GL.
@@ -219,8 +219,9 @@ void take_site_evidence(vcflib::Variant& line, const string& sample_name, size_t
     }
 }
 
-/// Return the flat record of `cut`, which `flat` writes, with the alleles `record` and the position,
-/// genotype and evidence that go with them. Every other field is that of the site record `bare`.
+/// Return the flat record of `cut`, which `flat` writes, with the alleles `record` and the
+/// position, genotype and evidence that go with them. Every other field is that of the site record
+/// `bare`.
 vcflib::Variant flat_record(const FlatSite& flat, const FlatCut& cut, const SiteRecord& bare,
                             const FlatAlleles& record, const string& sample_name,
                             GLLayout gl_layout) {
@@ -575,13 +576,12 @@ struct Stretch {
     size_t end;
 };
 
-/// Return the stretches of the steps of `walk` that spell bases inside [first, past) that follow
-/// a fragment of `fragments` over at least `RouteFragments::MIN_BASES` of its bases, and lie in
-/// no longer one, in walk order. A stretch
-/// on a fragment goes on while the walk visits nodes of the fragment forward, each further along
-/// it than the one before, whatever other nodes it visits between them. It ends where the walk
-/// visits a node of `parent`, the contig its run is cut against, or visits a node of the fragment
-/// otherwise.
+/// Return the stretches of the steps of `walk` that spell bases inside [first, past) that follow a
+/// fragment of `fragments` over at least `RouteFragments::MIN_BASES` of its bases, and lie in no
+/// longer one, in walk order. A stretch on a fragment goes on while the walk visits nodes of the
+/// fragment forward, each further along it than the one before, whatever other nodes it visits
+/// between them. It ends where the walk visits a node of `parent`, the contig its run is cut
+/// against, or visits a node of the fragment otherwise.
 vector<Stretch> stretches_of(const HandleGraph& graph, const SpelledWalk& walk, size_t first, size_t past,
                              const unordered_set<nid_t>& parent, const RouteFragments& fragments) {
     vector<Stretch> stretches;

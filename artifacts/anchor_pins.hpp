@@ -18,8 +18,8 @@
  * A *fill anchor* pins a point that the graph alone chooses, inside a run of nodes with no branch,
  * so that sequence far from any site's pins is pinned too (see `FillAnchors`).
  *
- * This header holds where a read lies on the pins of a site, the table of read names, and what a site
- * keeps of each read for its anchors.
+ * This header holds where a read lies on the pins of a site, the table of read names, and what a
+ * site keeps of each read for its anchors.
  */
 
 #include <array>
@@ -129,7 +129,8 @@ struct AnchorCounters {
     /// Both slots spell the same allele, so such a read is placed by a coin flip derived from its
     /// name, which puts it in the same slot at every site.
     atomic<size_t> hom_split_coin{0};
-    /// Read placements at a heterozygous site whose slot choice used the strand log-odds of the read.
+    /// Read placements at a heterozygous site whose slot choice used the strand log-odds of the
+    /// read.
     ///
     /// Reads with no strand log-odds, or with a strand from another phase set, are left out.
     atomic<size_t> het_phase_tilted{0};

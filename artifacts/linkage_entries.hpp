@@ -176,9 +176,9 @@ public:
 
     /// Replace the likelihoods and panel alleles of an entry with those of `cs`.
     ///
-    /// Where the compact space is unchanged, overwrite the likelihoods in place. Otherwise append
-    /// new slices and point the entry at them, since a slice of another width does not fit.
-    /// Leave the called pair alone.
+    /// Where the compact space is unchanged, so are the panel alleles, and only the likelihoods are
+    /// overwritten, in place. Otherwise append new slices and point the entry at them, since a
+    /// slice of another width does not fit. Leave the called pair alone.
     ///
     /// @return False, changing nothing, where the space is unchanged but `cs` has the wrong number
     /// of likelihoods for the entry's ploidy.

@@ -66,17 +66,13 @@ bool HifiasmAssembler::well_under_way(const string& directory) const {
 }
 
 AssemblerDatasheet HifiasmAssembler::datasheet() const {
-    // Fitted to the runs of hifiasm 0.25.0-r726 on the 247 read sets of a whole-genome call of HG002
-    // (ONT reads at 44x) on CHM13, given no genome size. On the 199 read sets whose stretch of CHM13
-    // was known, a least-squares fit gives log CPU time = c + 1.24 log(read bases) + log(11) x (the
-    // repeated share of the stretch), with leave-one-out R2 0.86. It ranks the costly read sets
-    // apart from the rest, but cannot tell the costliest among them: chr19's centromere took two
-    // thirds of hifiasm's CPU time and was eleventh by predicted cost. 27 read sets had 1 Mb or more
-    // of high-copy bases in their stretch (the least of them 1.16 Mb; of the rest, the most had
-    // 0.24 Mb), and the 23 costliest read sets were among them. chr19's and chr11's centromeres and
-    // the long arm of chrY were the three costliest, and each of the other 24 took 8 CPU hours or
-    // less. A read set of 50 Mb of reads (100 MB of FASTQ) or less took half a minute at the median
-    // on four threads, and five minutes at the most.
+    // The cost is a least-squares fit of the logarithm of hifiasm's CPU time to the logarithm of
+    // the read bases and to the share of the reference stretch that is repeated, over the read sets
+    // of a whole-genome call with ONT reads. It ranks the costly read sets apart from the rest, but
+    // does not order the costliest among themselves. Those have far more high-copy bases in their
+    // stretch than any other, so a threshold on these bases, between the two groups, finds them. In
+    // each of the times, most of the runs it applies to end. Fit all of them again if hifiasm's
+    // version changes its speed, or if the settings asserted here change.
     static_assert(RepeatContent::kmer_length == 31 && RepeatContent::minimizer_window == 50
                       && RepeatContent::repeated_places == 10
                       && RepeatContent::high_copy_places == 100,

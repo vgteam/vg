@@ -100,97 +100,38 @@ struct ReadConsensusCounts {
 };
 
 /**
- * The step that adds to a snarl, or to the snarls of a run, the consensus of the reads of a
- * strand where the reads gain by it, and genotypes them again.
+ * The step that adds to a snarl, or to a run of neighbouring snarls, the consensus of the reads of
+ * a strand where the reads gain by it.
  *
- * It runs after the first linkage pass and read phasing, on the staged snarls that have a phase.
- * At each, a strand's reads are the reads that span the snarl from bound to bound and that the
- * read strand table puts on the strand. Where the table gives a strand to fewer than half of
- * the spanning reads, all of them are taken to be on strand 0. A snarl with one strand has all
- * of them on it.
+ * `ProposalStep` runs it, after the first linkage pass and read phasing, on the staged snarls that
+ * have a phase and a call. `select` says which snarls and runs to test, and fetches no reads.
+ * `propose` tests them in parallel, calls the caller's `build` at each run it treats, and returns
+ * the proposals. `ProposalStep` then files the new sites. "Read consensus" in
+ * artifacts/doc/read-likelihood-genotyping.md describes the method, how runs are formed, and what a
+ * merged site is. What follows is how the code measures it.
  *
- * One threshold decides what is built and what is kept: `min_gain`, in nats. One read's say is
- * the most nats by which the genotyper lets one read favour an allele
- * (`AlleleLikelihoodCalculator::read_clamp`). A read's gain by a sequence is what it scores
- * more against that sequence than against its strand's called sequence
- * (`AlleleSplicer::strand_sequence`), each scored as a read is against a sequence allele
- * (`AlleleLikelihoodCalculator::sequence_nats`). It is no more than one read's say, and no less
- * than that below zero. So `reads_needed` reads at least gain `min_gain` nats.
+ * One threshold, `min_gain`, decides what is built and what is kept. One read's say is
+ * `AlleleLikelihoodCalculator::read_clamp`. A read's gain by a sequence is what it scores more
+ * against it than against its strand's called sequence (`AlleleSplicer::strand_sequence`), each
+ * scored by `AlleleLikelihoodCalculator::sequence_nats`, and held within one read's say of zero. So
+ * at least `reads_needed` reads gain `min_gain` nats, and a strand with fewer spanning reads gets
+ * no consensus.
  *
- * A strand with `reads_needed` spanning reads gets their consensus, with its called sequence as
- * the backbone (`read_consensus`). The strand is a candidate where the consensus differs from
- * the called sequence. The consensus becomes an allele where the strand's reads gain
- * `min_gain` nats by it in all, unless an allele of the snarl spells it already. The snarl is
- * then a run of one, and becomes one site as a run of several does (below). Two strands with
- * one consensus add one allele.
+ * A snarl is tested on its own where its spanning reads lose `min_gain` nats or more in all under
+ * its alleles. The direct pass keeps that sum with each snarl's call (`SpanSummary::loss`), and no
+ * new allele can gain its reads more.
  *
- * The caller then runs the linkage pass and read phasing again.
+ * Two snarls are neighbours, and can be in one run, where they share a bound node or only nodes
+ * that every walk of the chain takes lie between them, one phase set orders both, `reads_needed`
+ * reads span each, and no called sequence is longer than the scorer aligns. A snarl seeds a run
+ * where its loss is large enough, or where enough reads have a long enough gap at the bound that
+ * faces a neighbour (`Alone::start_gap`, `Alone::end_gap`). `find_runs` seeds runs at
+ * `effective_run_min_gain` first, and then at `min_gain` among the snarls in no run, which the
+ * first runs divide. Two seeds are in one run where at most `run_max_junction` bases lie between
+ * them and the whole run is no longer than the scorer aligns.
  *
- * Before any read is fetched, a snarl is left out where its reads cannot gain `min_gain` nats
- * by an allele. A spanning read loses what it scores, between the bounds, against the allele it
- * fits best below a sequence that spells it. A read can gain no more by a new allele than it
- * loses, and no more than one read's say, so the direct pass sums each spanning read's loss,
- * up to one read's say, with each snarl's call (`SpanSummary::loss`), and a snarl is tested
- * where that sum is `min_gain` or more: the quantity the acceptance sums.
- *
- * ## Runs
- *
- * A mapper places a difference in a repeat in one of several neighbouring snarls, and not in
- * the same one for every read, so no one snarl need hold the difference in enough reads, and
- * the bases that two reads have between the bounds of one snarl cannot be compared. So the step
- * tests a run of snarls as it tests one snarl. A run is read from its first member's start
- * bound to its last member's end bound: a strand's called sequence across the run is its
- * called sequence at each member with the junctions between, and a read's bases are those it
- * has between the run's two outer bounds.
- *
- * Two snarls are neighbours where one follows the other in a chain, at any level: they share a
- * bound node, or only nodes that every walk of the chain takes lie between them. One phase set
- * orders the strands of both, `reads_needed` reads span each, and each has a called sequence of
- * no more bases than the scorer aligns of a read. Their junction is the bases of the nodes from
- * the one's end bound to the other's start bound, both included, which are at most
- * `run_max_junction`.
- *
- * A snarl's signal is the sum of its spanning reads' losses, each up to one read's say. A read's
- * gap is a run of bases it inserts in a node or beside it, or a run of a node's bases it
- * lacks. Let `seed_gain` be `max(min_gain, run_min_gain)`. Run seeding runs in two passes:
- * Pass 1 seeds primary runs at `seed_gain` (using `run_reads_needed` gap reads), and when
- * `seed_gain > min_gain`, Pass 2 seeds additional runs at `min_gain` among unclaimed snarls
- * only, treating Pass-1 run members as hard barriers. Single-site testing and consensus
- * acceptance always use `min_gain`.
- *
- * A run begins and ends at a seed, and holds every snarl between two of its seeds. Two seeds
- * that follow each other in a sequence of neighbours are in one run where at most
- * `run_max_junction` bases lie between them, in the nodes of the junctions and in the snarls
- * that are no seeds, and the run has no more bases between its outer bounds than the scorer
- * aligns of a read. The bases of a snarl are those of its longest called sequence. Where one
- * more seed would pass either number, the run ends and the next begins at that seed. A run of
- * two or more is tested, and is treated where a strand has a consensus that is to become an
- * allele and the run can become one site. A snarl in no treated run is treated as a run of
- * one where it has a consensus, so a snarl is in at most one treated run.
- *
- * ## A run as one site
- *
- * The step proposes the alleles, and the proposal step (`ProposalStep`) commits them. A treated
- * run becomes one site in place of its members: a merged site of the overlay of sites
- * (`EditSnarlDecompositionOverlay::add_merged_site`), from the first member's start bound to
- * the last member's end bound. `TreeGenotyper::merged_site` makes and genotypes it. Its
- * alleles are sequences across the run: the walk that takes each member's reference allele,
- * which is its reference allele; what each strand is called as across the run; and each
- * strand's consensus. Each of the last two is the walk that takes the strand's allele at each
- * member, with changes to the bases of its steps where it spells other bases
- * (`add_walk_allele`). Alleles that spell the same bases are one. It is genotyped from its
- * reads, which the calculator aligns to every allele.
- *
- * The site is staged in the place of the run's first member, and filed in the linkage model in
- * place of that member's entry. A run of one keeps its member's ID. The other members, every
- * site staged under a member, and the
- * edit sites inside the nodes of the junctions are removed from the staged sites and from the
- * linkage model (`StagedSiteTable::remove_with_nested`), since the site's alleles spell what
- * was called at them.
- *
- * A run cannot become one site, and is left alone, where its members are not placed alike in
- * the nesting tree and on the reference, or where a change is called at an edit site inside a
- * node of a junction, which the strands' called sequences across the run do not have.
+ * A run is treated where a strand has a consensus that is to become an allele and the run can
+ * become one site (`can_merge`). A snarl in no treated run is treated as a run of one.
  *
  * The reads are fetched with `SiteReadSource::for_each_read_uncounted`, both to compare them and
  * to genotype again, so the step adds nothing to the source's tallies of read starts or to its
@@ -228,7 +169,7 @@ public:
         bool can_disagree = false;
         /// The most bases a called sequence has between the bounds.
         size_t longest = 0;
-        /// One read's say for each spanning read that no allele explains.
+        /// The nats the site's spanning reads lose, in all (`SpanSummary::loss`).
         double signal = 0.0;
         /// The longest gap that enough reads to gain `min_gain` nats have inside the node of the
         /// start bound or in the nodes before it, and inside that of the end bound or in the nodes

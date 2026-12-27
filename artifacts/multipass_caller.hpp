@@ -149,12 +149,12 @@ public:
         optional<PloidyRegions> ploidy_regions;
         /// The GQN below which a record whose GQN the linkage model recomputes gets FILTER
         /// `lowconf`, or 0 for none. Give the threshold given to
-        /// `ReadLikelihoodSnarlCaller::set_min_confidence`, so that these records are marked against
-        /// the same threshold as the rest.
+        /// `ReadLikelihoodSnarlCaller::set_min_confidence`, so that these records are marked
+        /// against the same threshold as the rest.
         double linkage_min_confidence = 0.0;
         /// Whether the top-level sites are written as flat records: the base-level differences of
-        /// each strand from the reference, over a run of neighbouring sites, with the called alleles
-        /// of the sites nested in them spliced in (see `FlatRecordPlanner` and
+        /// each strand from the reference, over a run of neighbouring sites, with the called
+        /// alleles of the sites nested in them spliced in (see `FlatRecordPlanner` and
         /// `BlockRecordWriter::write_flat`). The sites nested in them then get no lines of their
         /// own. Only the records change: the phase, the anchors and the mosaic are what they are
         /// with this off. A site whose strands cannot be aligned to its reference is written as it
@@ -178,9 +178,9 @@ public:
         LinkageCollector* linkage = nullptr;
         const gbwt::GBWT* gbwt = nullptr;
         const vector<size_t>* sequence_to_haplotype = nullptr;
-        /// Under the linkage model, whether to write phased genotypes (`0|1`) and FORMAT/PS from the
-        /// chosen phase: the model's Viterbi path, as read phasing reordered it when read phasing is
-        /// on. A mosaic with a path turns this on, since the mosaic is the phasing.
+        /// Under the linkage model, whether to write phased genotypes (`0|1`) and FORMAT/PS from
+        /// the chosen phase: the model's Viterbi path, as read phasing reordered it when read
+        /// phasing is on. A mosaic with a path turns this on, since the mosaic is the phasing.
         bool emit_phasing = false;
         MosaicParams mosaic;
         /// The output graph, GAF and FASTA, which need the linkage model and a mosaic.
@@ -205,33 +205,33 @@ public:
         /// (see `SiteReadSource::count_edits`).
         const SiteReadSource* off_panel_reads = nullptr;
         EditCallBar off_panel_bar;
-        /// The source the reads of the sites come from. It can hold a wide site's reads for the sites
-        /// below it (see `SiteReadSource::hold_reads`).
+        /// The source the reads of the sites come from. It can hold a wide site's reads for the
+        /// sites below it (see `SiteReadSource::hold_reads`).
         const SiteReadSource* read_source = nullptr;
-        /// Re-genotyping from the phase (see `GenotypeRescorer`), which needs read phasing, which gives
-        /// each read its strand log-odds.
+        /// Re-genotyping from the phase (see `GenotypeRescorer`), which needs read phasing, which
+        /// gives each read its strand log-odds.
         bool regenotype = false;
         RegenotypeParams regenotype_params;
         size_t regenotype_passes = 2;
-        /// Whether groups of each site's walks, from `candidate_groups`, choose its genotype. The walks
-        /// then choose within the chosen groups.
+        /// Whether groups of each site's walks, from `candidate_groups`, choose its genotype. The
+        /// walks then choose within the chosen groups.
         bool group_candidates = false;
         /// Whether to report progress to stderr.
         bool show_progress = false;
-        /// Batch the top-level sites of the direct pass into one parallel job per window of this many
-        /// node IDs (see `SiteScheduler`). At 0, each top-level site is its own job.
+        /// Batch the top-level sites of the direct pass into one parallel job per window of this
+        /// many node IDs (see `SiteScheduler`). At 0, each top-level site is its own job.
         size_t snarl_batch_window = 0;
         /// The stretches the graph's `reference_only` tag lists, or nothing where the graph has
         /// no such tag (see `set_reference_only`).
         optional<vector<ReferenceOnlyStretch>> reference_only;
         /// Where to write the table of marks once the records are written (see `RegionMark`): the
-        /// stretches `set_reference_only` marks, each strand written with a rebuilt allele that holds
-        /// fill, and each site whose assembly is not used. Empty for nowhere.
+        /// stretches `set_reference_only` marks, each strand written with a rebuilt allele that
+        /// holds fill, and each site whose assembly is not used. Empty for nowhere.
         string marks_path;
     };
 
-    /// Apply `new_settings`. Call it once, before `add_header_lines` and `call`: a second call throws
-    /// `std::logic_error`.
+    /// Apply `new_settings`. Call it once, before `add_header_lines` and `call`: a second call
+    /// throws `std::logic_error`.
     void configure(const Settings& new_settings);
 
     /// Add the header lines of this caller's own fields to the output. Call it once, after
@@ -399,8 +399,8 @@ private:
     /// The linkage model, and the linkage pass that chooses genotypes with it.
     GenotypeLinker linker;
 
-    /// What the caller does, as `configure` was given it, but that `emit_phasing` is on where a mosaic
-    /// is written and off without a linkage model.
+    /// What the caller does, as `configure` was given it, but that `emit_phasing` is on where a
+    /// mosaic is written and off without a linkage model.
     Settings settings;
 
     /// Whether `configure` has run.

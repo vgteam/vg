@@ -411,11 +411,9 @@ optional<string> read_consensus(const vector<string>& reads, const string& backb
         return keep_lengths(*built);
     }
 
-    // One round from the backbone. The backbone is the consensus where that round changes
-    // nothing, or only what `keep_homopolymer_lengths` undoes, and the reads are neither all
-    // longer than the backbone nor all shorter.
-    // The first round is cut short where it cannot change the backbone, which is then the
-    // consensus if the reads are neither all longer nor all shorter.
+    // One round from the backbone. The backbone is the consensus where that round changes nothing,
+    // or only what `keep_homopolymer_lengths` undoes, and the reads are neither all longer than the
+    // backbone nor all shorter. The first round is cut short where it cannot change the backbone.
     const auto [shortest, longest] = std::ranges::minmax_element(
         used, {}, [](const string* read) { return read->size(); });
     const bool within = (*shortest)->size() <= backbone.size()

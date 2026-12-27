@@ -278,9 +278,9 @@ size_t reference_genotype_index(const vector<pair<vector<int>, double>>& scored,
 }
 
 /// The best scores among the genotypes of one multiset of groups. The own score of a genotype is
-/// its ln likelihood. Its shared score is its ln likelihood with the relative likelihood of each read
-/// for an allele replaced by the best relative likelihood of the read over the allele's group. Each
-/// score comes with the index, in the scored list, of the first genotype that has it.
+/// its ln likelihood. Its shared score is its ln likelihood with the relative likelihood of each
+/// read for an allele replaced by the best relative likelihood of the read over the allele's group.
+/// Each score comes with the index, in the scored list, of the first genotype that has it.
 struct MultisetBest {
     double shared;
     size_t by_shared;

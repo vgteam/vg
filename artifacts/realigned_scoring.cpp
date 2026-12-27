@@ -1,7 +1,7 @@
 /** \file realigned_scoring.cpp
  *
- * Scores a read by aligning its bases again to each allele's sequence. Methods of
- * GraphAlignedAlleleLikelihoodCalculator.
+ * Scores a read against each allele it was aligned to again (`CandidateAlleles::realigned`) by that
+ * alignment. Methods of GraphAlignedAlleleLikelihoodCalculator.
  */
 
 #include "allele_likelihood.hpp"

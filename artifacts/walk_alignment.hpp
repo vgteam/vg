@@ -110,13 +110,14 @@ IndelObservation observe_indel(const WalkAlignment& aln, const WalkIndel& indel,
 
 /// What the left-aligned alignment `aln` says about the left-aligned indel `indel` of
 /// `LARGE_INDEL_MIN_LENGTH` bases or more, whose tract ends at walk base `after`, matched as
-/// `params` says. A merged change's ALT can be such an indel. ALT if the read's indels of its kind within `slop` of the tract sum to its length
-/// within `length_ratio`, or, for a deletion, if the read is clipped by `min_clip` bases or more
-/// at either of its ends; REF if the read spans either end by `flank` bases each side with neither;
-/// OTHER if it spans one with something else; and NONE if it spans neither. The read reaches from
-/// walk base `reach_begin` to `reach_end`, which may lie past the bases `aln` covers where the
-/// read carries on beyond the walk. `by_clip`, if given, is set to 1 for an ALT that was a clip at
-/// the deletion's left end, 2 for one at its right end, and 0 otherwise.
+/// `params` says. A merged change's ALT can be such an indel. ALT if the read's indels of its kind
+/// within `slop` of the tract sum to its length within `length_ratio`, or, for a deletion, if the
+/// read is clipped by `min_clip` bases or more at either of its ends; REF if the read spans either
+/// end by `flank` bases each side with neither; OTHER if it spans one with something else; and NONE
+/// if it spans neither. The read reaches from walk base `reach_begin` to `reach_end`, which may lie
+/// past the bases `aln` covers where the read carries on beyond the walk. `by_clip`, if given, is
+/// set to 1 for an ALT that was a clip at the deletion's left end, 2 for one at its right end, and
+/// 0 otherwise.
 IndelObservation observe_large_indel(const WalkAlignment& aln, const WalkIndel& indel,
                                      int64_t after, const LargeIndelParams& params,
                                      int64_t reach_begin, int64_t reach_end,

@@ -202,7 +202,7 @@ Two of these headers have more than one `.cpp` file. `allele_likelihood.hpp` is 
 - `walk_changes.cpp`: the substitutions and indels of an allele against the walk a read was aligned
   to.
 - `sequence_allele_scoring.cpp`: aligning a read's bases between a site's bounds to each allele.
-- `realigned_scoring.cpp`: aligning a read's bases again to each allele's sequence.
+- `realigned_scoring.cpp`: scoring a read by its alignment to an assembled allele.
 - `shift_equivalence.cpp`: the alleles a read cannot tell apart.
 - `read_rate_windows.cpp`: how many reads start near a site.
 

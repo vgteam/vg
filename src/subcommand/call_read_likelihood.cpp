@@ -236,9 +236,9 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
 
 /**
  * Set up the linkage model of `rl`, where the linkage weight is above 0, on the haplotypes of
- * `gbwt_index`: number them, make the model, and point the caller's settings at it and at the mosaic.
- * A panel of fewer than 2 haplotypes turns the model off, and with it what starts from its phase
- * (see `refuse_phase_dependents`).
+ * `gbwt_index`: number them, make the model, and point the caller's settings at it and at the
+ * mosaic. A panel of fewer than 2 haplotypes turns the model off, and with it what starts from its
+ * phase (see `refuse_phase_dependents`).
  */
 static void set_up_linkage(ReadLikelihoodCaller& rl, CallOptions& opts,
                            const gbwt::GBWT* gbwt_index, const string& graph_filename,

@@ -71,15 +71,15 @@ void write_read(ostream& out, const string& name, const string& sequence, const 
  * Align `reads`, the records of the reads of a region, to each of `alleles`, each a new allele
  * with flanks.
  *
- * For each allele, a graph of one node holding the allele, and one path along it, is written,
- * its indexes are built and giraffe aligns the reads to it with the ONT preset, each with
- * `params.vg`, in a directory of its own made under TMPDIR, which is removed afterwards. The reads
- * are written in the order of their names, each under its number in that order, once for all the
- * alleles, and aligned in runs of giraffe, which `params.run_tasks` runs: each allele's reads in
- * one run, or split evenly into as many runs as `params.runs_at_once` shared among the alleles
- * asks for, each of at least `params.batch_reads` reads. The alignments are given back their
- * names. giraffe aligns a read the same way in any run and on any
- * number of threads, so the alignments do not depend on the runs.
+ * For each allele, a graph of one node holding the allele, and one path along it, is written, its
+ * indexes are built and giraffe aligns the reads to it with the ONT preset, each with `params.vg`,
+ * in a directory of its own made under TMPDIR, which is removed afterwards. The reads are written
+ * in the order of their names, each under its number in that order, once for all the alleles, and
+ * aligned in runs of giraffe, which `params.run_tasks` runs: each allele's reads in one run, or
+ * split evenly into as many runs as `params.runs_at_once` shared among the alleles asks for, each
+ * of at least `params.batch_reads` reads. The alignments are given back their names. giraffe aligns
+ * a read the same way in any run and on any number of threads, so the alignments do not depend on
+ * the runs.
  *
  * A read with more than one record is not aligned. Each alignment's mapping quality is the lower
  * of the record's and giraffe's. Alleles that are the same are aligned to once.

@@ -345,8 +345,8 @@ static const Subsystem REGENO{
     [](const CallOptions& opts) { return opts.regenotype && opts.read_phasing; }};
 
 /// The presets, in the order the help lists them. The values for `ont` were fitted to Oxford
-/// Nanopore reads, those for `hifi` to PacBio HiFi reads (HG002, Revio), and those for `illumina`
-/// to Illumina short reads.
+/// Nanopore reads, those for `hifi` to PacBio HiFi reads, and those for `illumina` to Illumina
+/// short reads.
 static const vector<string> PRESETS = {"ont", "hifi", "illumina"};
 
 /// The place of a preset's value that the help of --preset leaves out, since the option's own help

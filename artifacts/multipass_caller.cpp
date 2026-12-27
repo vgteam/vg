@@ -141,9 +141,8 @@ void MultiPassCaller::call(GraphCaller::RecurseType recurse_type,
     if (fill_reads) {
         // No fetch is running between the passes, so the observer can be removed. Then place the
         // reads at the fill points of the windows the direct pass never fetched whole, while the
-        // read source is open. No pass after the direct pass reads reads, and this query adds
-        // nothing to the source's tallies of read starts or to its off-panel candidates, so it
-        // cannot change a genotype.
+        // read source is open. This query adds nothing to the source's tallies of read starts or to
+        // its off-panel candidates, so it cannot change a genotype.
         settings.read_source->set_window_observer(nullptr);
         fill_anchors.place(sites);
         fill_anchors.resolve_reads(*settings.read_source);
@@ -277,8 +276,8 @@ void MultiPassCaller::rerun_linkage_pass() {
     if (!linker.enabled()) {
         return;
     }
-    // Give the linkage model the corrected likelihoods, then run the linkage pass again in full, so that
-    // every child is reassessed against its parent's new chosen pair, as on the first pass.
+    // Give the linkage model the corrected likelihoods, then run the linkage pass again in full, so
+    // that every child is reassessed against its parent's new chosen pair, as on the first pass.
     linker.resync(staged_sites);
     run_linkage_pass();
 }

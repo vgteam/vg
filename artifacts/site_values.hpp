@@ -9,8 +9,8 @@
  * (`SiteChildren`). An allele of a site is a `Traversal`, a walk of handles from the start bound of
  * the site to its end bound.
  *
- * Namespace vg holds how edit sites and sequence alleles are made. Namespace vg::multipass holds the caller's own types,
- * and the functions that read them from a decomposition.
+ * Namespace vg holds how edit sites and sequence alleles are made. Namespace vg::multipass holds
+ * the caller's own types, and the functions that read them from a decomposition.
  */
 
 #include <functional>

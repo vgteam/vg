@@ -105,8 +105,8 @@ public:
      * It is the walk and the bases that `strand_sequence` spells.
      *
      * @param walk Set to the walk.
-     * @param steps Set to the bases of each step of `walk`, or left empty where every step has
-     * the bases of its node.
+     * @param steps Set to the bases of each step of `walk`, or to nothing where neither the site's
+     * allele nor a nested site changes any step.
      * @return False if the site has no phase, or the strand does not cross the site.
      */
     bool strand_walk(const StagedSite& site, int strand, Traversal& walk,

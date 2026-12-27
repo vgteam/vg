@@ -23,8 +23,8 @@ void LinkageModel::haploid_emission(const Site& site, size_t n_hap, vector<doubl
     size_t m = n_hap;
     size_t n = site.num_alleles;
 
-    // Shift so the best allele is exp(0) = 1, as build_emission does for genotypes. This keeps
-    // the numbers in range without changing any ratio.
+    // Shift so the best allele is exp(0) = 1, as build_emission_scale does for genotypes. This
+    // keeps the numbers in range without changing any ratio.
     double best = -numeric_limits<double>::infinity();
     for (double v : site.genotype_ln_likelihood) {
         if (std::isfinite(v)) {

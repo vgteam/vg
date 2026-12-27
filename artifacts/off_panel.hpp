@@ -3,9 +3,9 @@
 
 /** \file off_panel.hpp
  *
- * Off-panel detection, stage A: finding the substitutions and short indels that recur in the reads
- * but that no graph walk spells, while a window of reads is in memory. Each surviving candidate
- * later becomes an edit site (`edit_site_of`), genotyped, phased and written like any other site.
+ * Off-panel detection: finding the substitutions and short indels that recur in the reads but that
+ * no graph walk spells, while a window of reads is in memory. Each surviving candidate later
+ * becomes an edit site (`edit_site_of`), genotyped, phased and written like any other site.
  */
 
 #include <algorithm>
@@ -107,8 +107,9 @@ struct EditCandidate {
 
 /// The call bar: which candidates become edit sites, and which of those are staged once genotyped.
 ///
-/// It applies after the floors of `EditCountParams`. The defaults were fitted on chr20 at about
-/// 30x, for short reads and ONT reads alike.
+/// It applies after the floors of `EditCountParams`. The defaults suit a sample whose heterozygous
+/// changes are on more fragments than the bar asks for; `scale_to_coverage` lowers the bar for one
+/// read less deeply.
 struct EditCallBar {
     /// The fewest fragments carrying the ALT.
     size_t min_alt_fragments = 7;
@@ -200,11 +201,11 @@ private:
 /// on its own nodes in full, wherever its reads first placed them.
 ///
 /// With `params.bar`, the candidates on one node that it admits whose changed bases touch or
-/// overlap are merged: a substitution changes its base, an indel its repeat tract.
-/// The ALTs are the spellings the reads on the longest of their walks give between the bases on
-/// either side, each admitted as a candidate of its own would be, and changing the length only
-/// with a walk base on each side. They are not merged where they are all indels at one anchor, or
-/// where one is in no ALT.
+/// overlap are merged: a substitution changes its base, an indel its repeat tract. The ALTs are the
+/// spellings the reads on the longest of their walks give between the bases on either side, each
+/// admitted as a candidate of its own would be, and changing the length only with a walk base on
+/// each side. They are not merged where they are all indels at one anchor, or where one is in no
+/// ALT.
 vector<EditCandidate> count_edits(
     const HandleGraph& graph,
     const function<void(const function<void(const Alignment&)>&)>& for_each_read,

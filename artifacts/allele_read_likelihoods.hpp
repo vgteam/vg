@@ -291,13 +291,12 @@ public:
         /// best allele below a read that an allele spells base for base there, each read
         /// counting at most `AlleleLikelihoodParams::span_loss_cap`.
         double loss = 0.0;
-        /// The longest gap that the read with the `AlleleLikelihoodParams::span_rank`-th
-        /// longest has inside the node of
-        /// the start bound or in the nodes that every walk takes before that node, for up to
-        /// `AlleleLikelihoodParams::span_gap_reach` bases of them, in bases, or 0 where fewer
-        /// reads than that span the snarl.
-        /// A read's gap is a run of bases it inserts in a node or beside it, or a run of a
-        /// node's bases it lacks. The bases a read inserts between the bounds are no gap.
+        /// The longest gap that the read with the `AlleleLikelihoodParams::span_rank`-th longest
+        /// has inside the node of the start bound or in the nodes that every walk takes before that
+        /// node, for up to `AlleleLikelihoodParams::span_gap_reach` bases of them, in bases, or 0
+        /// where fewer reads than that span the snarl. A read's gap is a run of bases it inserts in
+        /// a node or beside it, or a run of a node's bases it lacks. The bases a read inserts
+        /// between the bounds are no gap.
         uint32_t start_gap = 0;
         /// The same inside the node of the end bound and in the nodes after it.
         uint32_t end_gap = 0;

@@ -56,8 +56,7 @@ public:
      * then made in `phases`, and carried down to the nested sites.
      *
      * This does nothing when read phasing is off or `phases` is empty. When no site has read
-     * evidence, it leaves `strands.flips()` as it was, so a later round keeps an earlier round's
-     * swaps.
+     * evidence, it swaps nothing, and leaves the rest of `strands` as it was.
      *
      * @param phase_set_id Returns the run-wide ID of a phase set of a contig.
      */

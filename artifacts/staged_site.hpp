@@ -91,7 +91,8 @@ struct StagedSite {
     /**
      * The place of the site in the nesting tree, or the default for a site staged as top level.
      *
-     * Its `level` is capped at 255, the deepest level the linkage model has.
+     * Its `level` is at most `MAX_NESTING`, the deepest level the linkage model has. A site nested
+     * deeper stops the run with an error.
      *
      * The linkage pass revises some fields of a nested chain from the genotype chosen for its
      * parent. It moves `parent_offset` to where the chain starts along that genotype, so that an
@@ -302,7 +303,8 @@ public:
     /// Move every nested site that gets a line of its own into the render queues, spread over them
     /// in turn.
     ///
-    /// Discard the `dropped` sites. Keep those with no reference path in `unrendered()`. Call it once, after the last linkage pass.
+    /// Discard the `dropped` sites. Keep those with no reference path in `unrendered()`. Call it
+    /// once, after the last linkage pass.
     HandOff hand_off();
 
     /// Count the render queues.

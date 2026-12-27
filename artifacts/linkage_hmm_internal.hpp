@@ -53,10 +53,11 @@ static inline int allele_at(const LinkageModel::Site& site, size_t h, size_t n_h
 
 /// One strand's distribution over a site's `n` alleles, as a uniform part plus a point mass.
 ///
-/// P(allele i) = base + keep * [i == allele]. Under mutation (`Params::mutation`), a strand that copies a haplotype carrying `allele` keeps it
-/// with probability 1 - mutation, and takes each other allele with probability mutation / (n - 1).
-/// So `base` is mutation / (n - 1), and `keep` the rest. A strand whose haplotype does not pass
-/// through the site has no allele, and takes each allele with probability escape / n.
+/// P(allele i) = base + keep * [i == allele]. Under mutation (`Params::mutation`), a strand that
+/// copies a haplotype carrying `allele` keeps it with probability 1 - mutation, and takes each
+/// other allele with probability mutation / (n - 1). So `base` is mutation / (n - 1), and `keep`
+/// the rest. A strand whose haplotype does not pass through the site has no allele, and takes each
+/// allele with probability escape / n.
 ///
 /// Writing the distribution as a uniform part plus a point mass makes a pair's emission a sum of
 /// four terms, each a likelihood summed over a row or over the whole table, so it costs O(1) per
