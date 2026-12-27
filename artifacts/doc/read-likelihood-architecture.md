@@ -48,8 +48,8 @@ given references to the tables it uses, and none refers back to `MultiPassCaller
 3. **Read phasing.** `ReadPhaser::phase` swaps strands in the `PhaseTable`, and records in the
    `ReadStrandTable` what each read says at each site.
 4. **New alleles**, with `--read-consensus` or `--assemble-alleles`. `ProposalStep::run` has the
-   proposers build alleles from the reads, and replaces the sites that gain one. If any did, steps
-   2 and 3 run again. This is the only step after the direct pass that fetches reads.
+   proposers build alleles from the reads, and replaces the sites that gain one. If any did, steps 2
+   and 3 run again. The proposers fetch reads for this.
 5. **Re-genotyping rounds**, with `--regenotype`. In each, `GenotypeRescorer::rescore` corrects the
    likelihoods from the phase, `GenotypeLinker::resync` hands them to the linkage model, and steps 2
    and 3 run again. `RoundHistory` says when to stop.
@@ -65,7 +65,8 @@ steps 2 to 5. With `--no-phased` the `PhaseTable` stays empty, and steps 3 to 5 
 
 With fill anchors on, `FillAnchors` works beside the passes. It places its points before the direct
 pass, takes the reads that cross them as the read source fetches each window, and makes its anchors
-after the render.
+after the render. Between the direct pass and the first linkage pass, `resolve_reads` fetches the
+reads at points in fetch windows that the direct pass never fetched whole.
 
 ## State the passes share
 
@@ -102,11 +103,11 @@ A site is found in these tables by its **record key**, a hash of its ID.
 | `TabixGafSiteReadSource` | `--gaf-reads` with `--gaf-index` | fetches from the sorted, compressed GAF |
 | `GafBaseSiteReadSource` | `--gaf-base` | asks child processes of the `gaf-base` program |
 
-The last three are subclasses of `WindowedSiteReadSource`. It fetches reads by **windows** of node
-IDs (`--read-window`), keeps recent windows in a cache all threads share, and counts off-panel
-candidates in each window as it is first used. A subclass supplies only the fetch. The rest of the
-caller asks a source what it does (`fetches_by_window`, `examined`, `finish_fetching`) rather than
-which class it is.
+The last three are subclasses of `WindowedSiteReadSource`. It fetches reads by **fetch windows**,
+ranges of node IDs (`--read-window`), keeps recent ones in a cache all threads share, and counts
+off-panel candidates in each fetch window as it is first used. A subclass supplies only the fetch.
+The rest of the caller asks a source what it does (`fetches_by_window`, `examined`,
+`finish_fetching`) rather than which class it is.
 
 Two differences reach the results. The in-memory source drops secondary alignments and reads below
 `--read-min-mapq` as it loads, so it has none to give allele assembly, which asks for both. And the
@@ -137,7 +138,7 @@ General tools, and views of the graph and its sites. They know nothing of reads 
 | `limit_counts.hpp` | the hard-coded limits whose firing is counted and reported | `limit_counts` |
 | `string_aligner.hpp` | global alignment of two strings, and left-aligning its gaps | `string_aligner` |
 | `repeat_content.hpp` | how much of a sequence repeats within it | `repeat_content` |
-| `read_consensus.hpp` | the consensus of reads that span a window | `read_consensus` |
+| `read_consensus.hpp` | the consensus of reads over a stretch of sequence that they span | `read_consensus` |
 | `plegma_consensus.hpp` | the same through the plegma library, where vg is built with it | `read_consensus` |
 | `walk_alignment.hpp` | a read laid along one walk, and its indels against the walk | `off_panel_indels` |
 | `walk_alignment_internal.hpp` | the cursor over a read's walk | — |
@@ -239,10 +240,10 @@ Alleles built from the reads. Two proposers make them, and `proposal_step` enter
 
 | Module | What it holds | Unit test |
 |---|---|---|
-| `allele_proposal.hpp` | a proposed allele, and the run of sites it is for | — |
+| `allele_proposal.hpp` | a proposed allele, and the consensus run it is for | — |
 | `proposal_parts.hpp` | the objects a proposer reads | `proposal_step` |
 | `proposal_step.hpp` | choosing each proposer's sites, and entering what they propose | `proposal_step` |
-| `site_run.hpp` | what a run of sites spells, and whether it can be one site | `assembly_proposer` |
+| `site_run.hpp` | what a consensus run spells, and whether it can be one site | `assembly_proposer` |
 | `allele_placement.hpp` | writing an allele as changes to a strand's walk | `allele_placement` |
 | `read_consensus_step.hpp` | the proposer that takes the consensus of spanning reads | `read_consensus_step` |
 | `assembly_proposer.hpp` | the proposer that assembles reads | `assembly_proposer` |
@@ -266,7 +267,7 @@ Records and files.
 |---|---|---|
 | `record_renderer.hpp` | the render: each site's records once, and its anchors | — |
 | `staged_site_emitter.hpp` | the records of one staged site | — |
-| `flat_record_planner.hpp` | which sites are flat records, and in which runs | — |
+| `flat_record_planner.hpp` | which sites are flat records, and in which flattened runs | — |
 | `no_panel.hpp` | `FILTER=nopanel` and its block records | `multipass_caller` |
 | `assembly_marks.hpp` | `INFO/FB`, and the marks of assembled sites | — |
 | `nested_record_check.hpp` | `--check-output`: whether the records spell the strands | `nested_record_check` |
@@ -288,14 +289,29 @@ Records and files.
 |---|---|---|
 | `multipass_caller.hpp` | `MultiPassCaller`: the settings, the shared tables and the order of the passes | `multipass_caller` |
 
+### Unit tests of more than one module
+
+These test files are not named in the tables above. All are in `artifacts/unittest/`.
+
+| Test file | What it tests |
+|---|---|
+| `allele_likelihood_realigned` | scoring a read by its alignment to a new allele |
+| `sequence_allele` | an allele given as bases between a site's bounds: its spelling, its scores and the linkage model |
+| `off_panel_merge` | merging off-panel changes whose bases touch |
+| `gref_routes` | flat records that are parents of records on gRef fragments |
+| `called_site_records` | building a called site's record with `SiteEmitter`, in `src/` |
+| `multipass_parts` | sorting records, nesting tags, and phasing reads and nested sites |
+| `split_delims` | the string helpers of `src/utility.cpp` |
+
 ### Dependencies that surprise
 
 - `allele_likelihood.hpp` includes `anchor_pins.hpp` and `read_phasing.hpp`. The calculator is the
   only place that has each read's alignment in hand, so it also keeps the evidence that the anchors
   and read phasing need later.
 - `--anchors-out` changes more than the output. It turns on the genotyping of off-reference chains,
-  which adds sites to read phasing, so the written phase can change. A gRef fragment as a reference
-  path does the same. `--no-off-ref-nesting` turns it off.
+  which adds sites to read phasing, so the written phase can change. `--no-off-ref-nesting` prevents
+  that. A gRef fragment as a reference path also turns off-reference chains on, and then the option
+  has no effect.
 
 ## Words the headers use
 
@@ -309,8 +325,15 @@ Records and files.
   staged, in case a linkage pass gives the parent an allele that does.
 - **Moved.** Said of a site whose chosen genotype is not its direct call. Its quality fields are
   computed again.
-- **Run.** In `flat_record_planner.hpp` and `site_run.hpp`, neighbouring sites of one chain taken
-  together. In `read_phasing.hpp`, sites whose phases the reads fix relative to each other.
+- **Run.** Four things, which the documents name apart. In `read_consensus_step.hpp` and
+  `site_run.hpp`, a consensus run: neighbouring sites tested or merged as one. In
+  `flat_record_planner.hpp`, a flattened run: neighbouring sites written as flat records together.
+  In `read_phasing.hpp` and `read_strands.hpp`, a phase run: sites whose phases the reads fix
+  relative to each other. In `linkage_hmm.hpp`, the repeats of one base in a homopolymer.
+- **Window.** In the read sources, a fetch window: a range of node IDs. In the likelihoods, a rate
+  window: the stretch of reference whose read starts give a site's expected depth. In
+  `linkage_hmm.hpp`, a decoding window: the sites decoded together. In the assembly headers, the
+  sequence around a unit's sites.
 - **Nested calling.** Genotyping the sites of child chains through their parents. `set_nested` of
   `SortedVCFWriter` is something else: it writes the nesting INFO tags.
 
@@ -341,6 +364,27 @@ Records and files.
 4. Add the option to the table under
    [Options](read-likelihood-genotyping.md#options), and a case to a `.t` file.
 
+## How to add an output field or column
+
+For a VCF field:
+
+1. Add its header line in the `add_header_lines` of the class that will write it, listed under
+   [Where each output is written](#where-each-output-is-written). `StagedSiteEmitter` and
+   `NoPanelMarks` have one too.
+2. Fill it. A field from a site's reads is filled in `ReadLikelihoodSnarlCaller::write_vcf_fields`,
+   from `ReadLikelihoodCallInfo`. If it depends on the genotype, also rewrite it in
+   `rewrite_quality_for_chosen_genotype`, which runs where the linkage model moved the site. A flag
+   for a kind of record is set by `StagedSiteEmitter`.
+3. A flat record starts as a copy of its owner's site record. If the field depends on the record's
+   alleles, set it again in `block_records.cpp`.
+
+For a column of another file, change its writer: `anchor_writer.cpp`, `contig_row_writer.cpp` (the
+mosaic) or `region_marks.cpp`. Then change the file's header lines, and raise `#anchors-version` or
+`#mosaic-version`. The version is raised whenever the columns or their meaning change.
+
+In both cases, add the field to its table in
+[read-likelihood-genotyping.md](read-likelihood-genotyping.md), and a case to a `.t` file.
+
 ## How to add a module
 
 1. Put `name.hpp` and `name.cpp` in `artifacts/`, with a file comment that says what the module
@@ -355,13 +399,21 @@ Records and files.
 ## How to test a change
 
 - **Lint:** `make lint`. It checks comments as well as code.
-- **Unit tests:** `bin/vg test "[tag]"` runs the cases of one tag, which is the name of the module
-  or of its test file in most cases. `bin/vg test` runs them all.
+- **Build:** `make -j8` builds `bin/vg`, with the unit tests in it.
+- **Unit tests:** `bin/vg test "[tag]"` runs the cases of one tag. In most cases the tag is the name
+  of the test file; `grep TEST_CASE` in the file shows it where it is not. `bin/vg test` runs them
+  all. To build and run the tests of one file alone, `make bin/unittest/read_phasing` and then
+  `bin/unittest/read_phasing`.
 - **Command-line tests:** from `test/`, `prove -v t/18_vg_call.t` and
   `prove -v ../artifacts/test/vg_call_read_likelihood.t`. The first runs under `make test`. The
   second does not, so run it by hand; most of the read-likelihood cases are in it. Its cases compare
   messages on standard error as well as files, so a change to a message can fail one.
 - **Byte gate:** build the program before and after the change, call the same reads with both, and
-  compare the VCF and every other output byte for byte. Cover short and long reads, `--no-phased`,
-  and `--read-consensus`. A change meant to alter no call must alter no byte. Unit tests alone do not
+  compare the VCF and every other output byte for byte. A fixed region of one chromosome is enough:
+  a graph and reads cut down to it. The fixture used so far is the maintainer's own and is not in
+  the repository, so make one from your own data. Cover short and long reads, `--no-phased`, and
+  `--read-consensus`. A change meant to alter no call must alter no byte. Unit tests alone do not
   show that. A change to a VCF header description alters only `##` lines, so compare the records.
+- **Threads:** the output must not depend on the number of threads. Some `.t` cases compare one
+  thread with four. Results gathered by several threads are put in a fixed order before they are
+  written or summed.

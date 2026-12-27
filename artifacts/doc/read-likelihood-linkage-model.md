@@ -57,9 +57,9 @@ algorithm gives the phase. This model differs from PanGenie's as follows.
   as the states imply it. This model raises it to a power, `--linkage-prior` (or `--sv-prior` at
   SV sites, or `--hp-prior` at long homopolymers), which can strengthen or weaken it (see
   [Allele-frequency prior](#allele-frequency-prior)).
-- **Windows.** PanGenie runs forward–backward along each chromosome as a whole. This model decodes
-  a long linkage chain in overlapping windows of a fixed number of sites (see
-  [Forward–backward windows](#forwardbackward-windows)).
+- **Windows.** PanGenie runs forward–backward along each chromosome as a whole. This model decodes a
+  long linkage chain in overlapping **decoding windows** of a fixed number of sites (see [Decoding
+  windows](#decoding-windows)).
 - **Ploidy 1.** PanGenie's states are always pairs. Where the sample has one strand, the states
   here are single panel haplotypes: on a contig or region of ploidy 1,
   and at a nested site that only one strand passes through.
@@ -221,17 +221,17 @@ model chooses the genotype with the highest posterior.
 
 ## Homopolymer sites
 
-Sequencing errors in a long homopolymer run tend to recur in many reads at the same site, and the
-site likelihood counts each such read as independent evidence. A larger exponent $F$ at a site like
-this gives the panel's allele frequencies more weight against these reads.
+Sequencing errors in a long homopolymer tend to recur in many reads at the same site, and the site
+likelihood counts each such read as independent evidence. A larger exponent $F$ at a site like this
+gives the panel's allele frequencies more weight against these reads.
 
 `--hp-prior`, when not 0, replaces $F$ at **homopolymer sites**. At a homopolymer site, the
-reference allele and some other candidate allele differ only in the length of one homopolymer run,
-by at least one copy of its base and at most a fixed number of them
-(`LinkageModel::run_length_site`). The run must also be long: in the longer of the two alleles it
-has at least `--hp-prior-run` bases, or it reaches an end of the allele's sequence between its
-boundary nodes. A run that reaches an end can continue into a boundary node, so its full length is
-unknown, and it counts as long.
+reference allele and some other candidate allele differ only in the length of one homopolymer, by at
+least one copy of its base and at most a fixed number of them (`LinkageModel::run_length_site`). The
+homopolymer must also be long: in the longer of the two alleles it has at least `--hp-prior-run`
+bases, or it reaches an end of the allele's sequence between its boundary nodes. A homopolymer that
+reaches an end can continue into a boundary node, so its full length is unknown, and it counts as
+long.
 
 ## SV sites
 
@@ -241,20 +241,20 @@ variant (`LinkageModel::SV_PRIOR_MIN_SPREAD`). The candidate alleles are all the
 for the site, not only those the model decodes. At a site that is both an SV site and a homopolymer
 site, `--sv-prior` replaces $F$.
 
-## Forward–backward windows
+## Decoding windows
 
-vg runs the forward–backward algorithm over overlapping windows of a linkage chain. Each window
+vg runs the forward–backward algorithm over overlapping decoding windows of a linkage chain. Each
 **keeps** a fixed number of consecutive sites (`LinkageModel::Params::window`), and the kept sites
-of successive windows cover the chain without overlapping. A window also decodes a fixed margin of
-sites (`Params::margin`) on each side of its kept sites, fewer at the ends of the chain, and
-discards their posteriors. The windows are decoded independently of one another. Every kept
-posterior therefore has the margin's number of sites on each side, except near the ends of the
+of successive decoding windows cover the chain without overlapping. A decoding window also decodes a
+fixed margin of sites (`Params::margin`) on each side of its kept sites, fewer at the ends of the
+chain, and discards their posteriors. The decoding windows are independent of one another. Every
+kept posterior therefore has the margin's number of sites on each side, except near the ends of the
 linkage chain, and approximates the posterior from decoding the whole chain at once. The first
-window of a chain below the top level starts from the state that the parent's Viterbi path chose at
-the parent site, or from a uniform distribution where the parent was not phased (see [Linkage
-chains](#linkage-chains)). Every later window starts from a uniform distribution. A linkage chain at
-ploidy 2 that starts from its parent's panel haplotypes is decoded as one window, whatever its
-length.
+decoding window of a chain below the top level starts from the state that the parent's Viterbi path
+chose at the parent site, or from a uniform distribution where the parent was not phased (see
+[Linkage chains](#linkage-chains)). Every later one starts from a uniform distribution. A linkage
+chain at ploidy 2 that starts from its parent's panel haplotypes is decoded in one piece, whatever
+its length.
 
 ## Kept haplotypes
 
@@ -264,14 +264,15 @@ $O(K + k^2)$ rather than $O(K^2)$. With $k = 0$ or $k \geq K$ every haplotype is
 is as described above. A site keeps the union of:
 
 - the $k$ haplotypes ranked highest, taken from the two strands in turn, by three single-strand
-  forward–backward passes over the window: each strand alone against the panel's allele
+  forward–backward passes over the decoding window: each strand alone against the panel's allele
   frequencies, then the second strand given that the first copies the first pass's most likely
   haplotype, then the first strand given the second's posterior alleles;
 - the haplotype ranked highest among the carriers of each **plausible** allele: an allele of a
   genotype whose log-likelihood is close to the site's best. A fixed number of alleles at most is
   taken, from the most likely genotype down (`PLAUSIBLE_LN_MARGIN` and `PLAUSIBLE_ALLELE_CAP` in
   `linkage_hmm.cpp`). At a site held to a genotype, these are that genotype's alleles;
-- the haplotypes of the states a window starts or ends from, and of any pin.
+- the haplotypes of the state that a decoding window starts or ends from, and of any site held to a
+  state, as a parent site is while the chains inside it are decoded.
 
 A site can therefore keep more than $k$ haplotypes.
 
@@ -298,20 +299,19 @@ panel haplotype that does not pass through the chain's first site.
 ## Phasing from the panel
 
 vg phases each linkage chain from its **Viterbi path**: the most probable sequence of the model's
-states along the chain, found window by window (below), given each site's chosen genotype $G$. For
-the path, a state's emission is the probability that its two strands carry $G$'s alleles, in
-either order, times $\mathcal{L}(G)$. A state whose haplotypes carry $G$'s alleles is therefore
-preferred, and the path keeps a strand's haplotype through a mutation where a switch and back would
-cost more. Phasing orders each chosen genotype's alleles to match the path's haplotypes, and keeps
-the genotype. The order of a heterozygous site's alleles is arbitrary where the path's two
-haplotypes carry the same allele there, or where neither carries either chosen allele, since
-either strand could then carry either (see [Phasing](read-likelihood-genotyping.md#phasing)). Read
-phasing, when on, re-decides the phases afterwards (see
-[Read phasing](read-likelihood-read-phasing.md#read-phasing)).
+states along the chain, found one decoding window at a time (below), given each site's chosen
+genotype $G$. For the path, a state's emission is the probability that its two strands carry $G$'s
+alleles, in either order, times $\mathcal{L}(G)$. A state whose haplotypes carry $G$'s alleles is
+therefore preferred, and the path keeps a strand's haplotype through a mutation where a switch and
+back would cost more. Phasing orders each chosen genotype's alleles to match the path's haplotypes,
+and keeps the genotype. The order of a heterozygous site's alleles is arbitrary where the path's two
+haplotypes carry the same allele there, or where neither carries either chosen allele, since either
+strand could then carry either (see [Phasing](read-likelihood-genotyping.md#phasing)). Read phasing,
+when on, re-decides the phases afterwards (see [Read
+phasing](read-likelihood-read-phasing.md#read-phasing)).
 
 A site decoded at an earlier level, such as a parent decoded with its child chain, is held to the
-state it was phased with, where that state can carry its chosen genotype, and otherwise only to
-its genotype. On every linkage chain, the path is decoded over overlapping
-windows of the sizes given in [Forward–backward windows](#forwardbackward-windows). Each window
-after the first is held, at the previous window's last kept site, to the state that the previous
-window chose there.
+state it was phased with, where that state can carry its chosen genotype, and otherwise only to its
+genotype. On every linkage chain, the path is decoded over overlapping decoding windows of the sizes
+given in [Decoding windows](#decoding-windows). Each one after the first is held, at the last kept
+site of the one before it, to the state chosen there.

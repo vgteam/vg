@@ -32,8 +32,8 @@ Read in this order:
 1. [read-likelihood-genotyping.md](read-likelihood-genotyping.md): the overview, the vocabulary, and
    passes and rounds. The rest can wait until it is needed.
 2. [read-likelihood-architecture.md](read-likelihood-architecture.md): where the code is, its
-   layers, the order of the passes in the code, and how to add an option or a module and test a
-   change.
+   layers, the order of the passes in the code, how to add an option, an output field or a module,
+   and how to build and test a change.
 3. The statistics, one page for each step, before changing that step:
    - [read-likelihood-direct-genotyping.md](read-likelihood-direct-genotyping.md): the likelihood of
      a genotype from a site's reads.

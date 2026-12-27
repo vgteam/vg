@@ -112,6 +112,10 @@ with a `--no-` option.
   $\lbrace 0, 1 \rbrace$.
 - **Strand.** One of the sample's haplotypes, not a strand of DNA. At ploidy 2 the strands are
   numbered 0 and 1. A genotype's **phase** says which strand carries which allele.
+- **Phase set.** A set of sites whose phases are given relative to one another (see
+  [Phasing](#phasing)).
+- **Flat record.** A VCF record that gives how the strands differ from the reference at one place,
+  rather than the alleles of a whole site (see [Flat records](#flat-records)).
 - **Read placement.** The walk a read's alignment takes, with the matches, mismatches, insertions
   and deletions inside each node and its mapping quality (MAPQ).
 - **Reads of a site.** The reads that visit an interior node of the site, or both of its boundary
@@ -126,10 +130,11 @@ less memory.
 
 For the two to give the same sites, `vg index` must be told which nodes end the reference paths,
 since `vg call` weights those nodes to make them bound sites. `vg index -P` with the reference
-sample's name does so, where the graph has no gRef fragments; otherwise name the nodes with `-w`.
-`vg call` refuses an index whose nodes are not those of the graph, and warns where a reference path
-ends inside a site. Two differences can remain. A distance index leaves out a snarl that holds no
-node, and it may bound a looping chain at another node.
+sample's name does so, if the reference paths have reference or generic sense in the graph;
+otherwise name the nodes with `-w`. Do not name the ends of gRef fragments, which `vg call` does not
+weight. `vg call` refuses an index whose nodes are not those of the graph, and warns where a
+reference path ends inside a site. Two differences can remain. A distance index leaves out a snarl
+that holds no node, and it may bound a looping chain at another node.
 
 ## Passes and rounds
 
@@ -209,7 +214,7 @@ is the reference allele or one of the three steps below makes it a candidate:
 | Step | Finds | On by default |
 |---|---|---|
 | [Off-panel detection](#off-panel-detection) | SNVs and short indels | yes |
-| [Read consensus](#read-consensus---read-consensus) | the sequence of a short run of sites | no |
+| [Read consensus](#read-consensus---read-consensus) | the sequence of a short stretch of sites | no |
 | [Allele assembly](#allele-assembly---assemble-alleles) | large insertions and deletions | no |
 
 `--max-snarl-edges` limits the size of a site, counted in edges with those of its nested sites. vg
@@ -231,10 +236,10 @@ turns it off.
    quality are left out.
 2. **The bar.** `--off-panel-bar` sets how many fragments, and what fraction of them, must carry a
    change for it to become a candidate. `--off-panel-indels` sets the same for indels, and can
-   refuse indels in long runs of one base. At low coverage, a heterozygous change cannot reach a
-   fixed number of fragments, so vg lowers the number to the required fraction of the sample's
-   coverage, though never below a small floor. The coverage is estimated from the reads before
-   calling starts, unless `--base-coverage` gives it.
+   refuse indels in long homopolymers, which are repeats of one base. At low coverage, a
+   heterozygous change cannot reach a fixed number of fragments, so vg lowers the number to the
+   required fraction of the sample's coverage, though never below a small floor. The coverage is
+   estimated from the reads before calling starts, unless `--base-coverage` gives it.
 3. **Merging.** Candidates on one node whose changed bases touch are merged into one, whose alleles
    are what the reads spell there. Elsewhere, one candidate is kept per base: the one most fragments
    carry.
@@ -275,8 +280,8 @@ At each site and each strand:
 2. The consensus of those reads is built (`--consensus-method`), starting from the called sequence.
    With `vote`, the reads are aligned to the called sequence and vote on each base. With `plegma`,
    in a vg built with the [plegma](https://github.com/kokyriakidis/plegma) library, it is that of a
-   partial order alignment. A change that only alters the length of a long run of one base is
-   undone, since sequencers often misread those (`--consensus-hp-min-run`).
+   partial order alignment. A change that only alters the length of a long homopolymer is undone,
+   since sequencers often misread those (`--consensus-hp-min-run`).
 3. The consensus becomes an allele if, together, the reads score at least `--consensus-min-gain`
    better against it than against the called sequence, and no allele of the site spells it already.
 
@@ -285,34 +290,35 @@ made again, as a [merged site](#merged-sites), and genotyped from its reads. The
 for each site, how much its spanning reads lose against its alleles, so vg fetches reads again only
 where that loss is large enough to reach the threshold.
 
-#### Runs of sites
+#### Consensus runs
 
 In a repeat, a mapper can place one difference in any of several neighbouring sites, and not in the
-same one for every read. No single site then holds it in enough reads. So vg also tests **runs** of
-neighbouring sites of one chain, as if each were one site, and tests them first.
+same one for every read. No single site then holds it in enough reads. So vg also tests **consensus
+runs**, series of neighbouring sites of one chain, each as if it were one site, and tests them
+first.
 
-A run starts and ends at a site whose reads show enough disagreement with its alleles, or have a gap
-next to the neighbour that is large enough. Such a site is a **seed**. Two seeds belong to one run
-if the sequence between them is short, one phase set covers both, and the whole run is no longer
-than the scorer aligns. Seeds are first chosen at `--consensus-run-min-gain`. If
-`--consensus-min-gain` is lower, sites outside those runs are then considered at the lower
-threshold, so that lowering it does not stretch the first runs. A site in no accepted run is tested
-alone.
+A consensus run starts and ends at a site whose reads show enough disagreement with its alleles, or
+have a gap next to the neighbour that is large enough. Such a site is a **seed**. Two seeds belong
+to one consensus run if the sequence between them is short, one phase set covers both, and the whole
+of it is no longer than the scorer aligns. Seeds are first chosen at `--consensus-run-min-gain`. If
+`--consensus-min-gain` is lower, sites outside those consensus runs are then considered at the lower
+threshold, so that lowering it does not stretch the first ones. A site in no accepted consensus run
+is tested alone.
 
 #### Merged sites
 
-An accepted run becomes one **merged site** in place of its members, and so does a single site that
-gains an allele. Its bounds are the start of the first member and the end of the last, and no sites
-are nested in it. Its alleles are the reference across the run, what each strand is called as across
-the run, and the new alleles. It takes the first member's place in the linkage model. A linkage pass
-and read phasing then run again.
+An accepted consensus run becomes one **merged site** in place of its members, and so does a single
+site that gains an allele. Its bounds are the start of the first member and the end of the last, and
+no sites are nested in it. Its alleles are the reference across the consensus run, what each strand
+is called as across it, and the new alleles. It takes the first member's place in the linkage model.
+A linkage pass and read phasing then run again.
 
-A run cannot be merged where its members lie differently on the reference, or where an off-panel
-change is called between two of them, since no strand's called sequence has that change.
+A consensus run cannot be merged where its members lie differently on the reference, or where an
+off-panel change is called between two of them, since no strand's called sequence has that change.
 
 Very long sequences and very large numbers of alignments are not attempted. vg reports on standard
-error how many sites and runs were tested, merged and left out for such a limit. Records whose
-called genotype has a consensus allele carry `INFO/CR`.
+error how many sites and consensus runs were tested, merged and left out for such a limit. Records
+whose called genotype has a consensus allele carry `INFO/CR`.
 
 ### Allele assembly (`--assemble-alleles`)
 
@@ -323,27 +329,21 @@ builds each strand's allele from the contigs. It needs `--phased`, `--read-phasi
 
 1. **Selection.** A site is selected where read consensus cannot take it, and enough of one strand's
    reads have a large indel, or an unaligned end, within a short stretch of the strand's walk.
-2. **Units.** Selected sites whose surrounding windows overlap are assembled together, as a
-   **unit**. Units are also pooled where a large share of the reads of one also align to the other,
-   as secondary alignments, and the two lie near each other on one reference path. This keeps the
-   reads of a repeat with several copies in one assembly.
-3. **Assembly.** The unit's reads are those on any node of its sites, or in its window. Reads below
-   the mapping quality floor are included, although no site scores them. hifiasm is told the size of
-   the region, worked out from the reads and the sample's coverage.
-4. **Scaffolding.** Each contig is placed along each site's two strands by the k-mers it shares with
-   them, and is given to the strand it matches better. A contig serves only a site it reaches from
-   the sequence beside the site. Each strand's allele is then read along its contigs. Where no
-   contig reaches, the bases the strand was called as fill in; these stretches are the allele's
-   **fill**. A bound of the site may be moved outwards to where contig and strand agree.
-5. **Test.** The new alleles of a site are kept only if one of them changes its strand by a large
-   indel.
-6. **Scoring.** The site's reads are aligned to the kept alleles with giraffe, so that each can be
-   scored against them. The site, or the run of sites the allele crosses, becomes a [merged
+2. **Assembly.** Selected sites that lie close together are assembled as one **unit**, and so are
+   those whose reads also align to each other, as in a repeat with several copies. The unit's reads
+   are those on its sites and beside them. They include reads below `--read-min-mapq`, although no
+   site scores these.
+3. **New alleles.** Each contig is given to the strand it matches better, and each strand's allele
+   is read along its contigs. Where no contig reaches, the bases the strand was called as fill in;
+   these stretches are the allele's **fill**. The new alleles of a site are kept only if one of them
+   changes its strand by a large indel.
+4. **Scoring.** The site's reads are aligned to the kept alleles with giraffe, so that each can be
+   scored against them. The site, or the series of sites the allele crosses, becomes a [merged
    site](#merged-sites) and is genotyped.
 
 A site that keeps no allele is given to read consensus as if it had not been selected. The class
 comment of `AssemblyProposer` and the comment of `scaffold_alleles` in `contig_scaffold.hpp` give
-the algorithm in full.
+the algorithm in full, and `unit_pooling.hpp` says which sites are assembled together.
 
 Records whose called genotype has an assembled allele carry `INFO/AS`, and `INFO/FB` says how much
 of each allele is fill. vg also reports on standard error what each step did, the contigs that no
@@ -421,8 +421,13 @@ the records of the top-level site (see [Flat records](#flat-records)). It is on 
 sites is reported in its alleles.
 
 vg may be unable to genotype a top-level site: it can have no reference walk or no candidate allele,
-or be skipped by `--max-snarl-edges` or by the allele length limits (`-c`, `-C`). The sites of its
-child chains are then genotyped as top-level sites, with or without nested calling.
+or be skipped by `--max-snarl-edges` or by the allele length limits (`--min-length`,
+`--max-length`). The sites of its child chains are then genotyped as top-level sites, with or
+without nested calling.
+
+`--all-snarls` turns nested calling off, and genotypes each snarl by itself, whether or not it is
+nested in another. Variation inside a nested snarl can then be in the records of both. An explicit
+`--nested` with it is an error.
 
 ### Which child chains are genotyped
 
@@ -441,9 +446,10 @@ these cases:
 
 - With `--anchors-out`, their sites are genotyped and get anchors, but no records. They also take
   part in read phasing, so they can change the phase, and through it the genotypes, of other sites.
-  `--no-off-ref-nesting` keeps them out.
+  `--no-off-ref-nesting` keeps them out, unless the next case holds.
 - When the reference paths include a [gRef fragment](#graph) that the chain lies on. The variation
-  is then written in records on the fragment.
+  is then written in records on the fragment. A fragment among the reference paths always turns the
+  genotyping of off-reference chains on, whatever `--no-off-ref-nesting` says.
 - With `--off-ref-nesting`, which turns their genotyping on by itself.
 
 ### Choosing among alleles that differ inside child chains
@@ -493,9 +499,10 @@ of these by name together with `--no-phased` is an error.
 
 With `--regenotype`, which every preset turns on, a read's evidence at its other sites says which
 strand it came from. That changes how likely each genotype makes the read, so the site likelihoods
-are corrected at the start of each round after the first. Off-reference chains keep the likelihoods
-of the direct pass. The correction is described under [Re-genotyping from the
-phase](read-likelihood-read-phasing.md#re-genotyping-from-the-phase).
+are corrected at the start of each round after the first. It needs `--read-phasing`: asking for it
+by name without that is an error, and a preset's is turned off by `--no-read-phasing`. Off-reference
+chains keep the likelihoods of the direct pass. The correction is described under [Re-genotyping
+from the phase](read-likelihood-read-phasing.md#re-genotyping-from-the-phase).
 
 ## Records
 
@@ -511,12 +518,12 @@ calling off.
 
 ### Flat records
 
-1. **Runs.** vg takes neighbouring top-level sites of one chain together, as a **run**, where they
-   lie close together, are in one phase set with one ploidy, are phased where heterozygous, and
-   follow each other on the reference path. An off-panel site between two of them is part of the
-   run.
-2. **Strand sequences.** Each strand's sequence over the run is spelled from the alleles it carries:
-   at each site, at every site nested in it, and in the nodes between.
+1. **Flattened runs.** vg takes neighbouring top-level sites of one chain together, as a **flattened
+   run**, where they lie close together, are in one phase set with one ploidy, are phased where
+   heterozygous, and follow each other on the reference path. An off-panel site between two of them
+   is part of it.
+2. **Strand sequences.** Each strand's sequence over the flattened run is spelled from the alleles
+   it carries: at each site, at every site nested in it, and in the nodes between.
 3. **Alignment.** Each strand's sequence is aligned end to end to the reference's, with the scores
    minimap2 uses for two assemblies of one species. Each gap is then moved as far left as it goes.
 4. **Cutting.** Each maximal stretch of the alignment without a match is one difference. A gap's
@@ -524,15 +531,15 @@ calling off.
    reference bases are one record. A strand with no difference there has `0` in the `GT`, or `*` if
    another of its records covers one of those bases.
 
-The `GT` lists the strands in the order of the phase, and the record's `PS` is that of the run's
-first site.
+The `GT` lists the strands in the order of the phase, and the record's `PS` is that of the flattened
+run's first site.
 
-Each record has an **owner**: the innermost genotyped site that holds the difference, or the run's
-first site where none does. The likelihoods belong to a whole site, so a flat record takes its
-quality fields (`QUAL`, `FILTER`, `DP`, `DR`, `BL`, `GQ`, `GQI`, `GQN`, `GP`) from its owner, and
-its `AD` and `GL` through the owner's alleles that the strands carry. Its ID is the owner's ID, `_`,
-and its index among the owner's records. Several flat records can therefore repeat one site's
-evidence.
+Each record has an **owner**: the innermost genotyped site that holds the difference, or the
+flattened run's first site where none does. The likelihoods belong to a whole site, so a flat record
+takes its quality fields (`QUAL`, `FILTER`, `DP`, `DR`, `BL`, `GQ`, `GQI`, `GQN`, `GP`) from its
+owner, and its `AD` and `GL` through the owner's alleles that the strands carry. Its ID is the
+owner's ID, `_`, and its index among the owner's records. Several flat records can therefore repeat
+one site's evidence.
 
 A site whose strands cannot be spelled or aligned is written as a site record, and so are the sites
 nested in it. vg reports on standard error, in lines that start with `[vg call] flatten:`, how many
@@ -565,7 +572,7 @@ This section defines every INFO, FORMAT and FILTER field that `vg call --read-li
 |---|---|
 | `GT` | the settled genotype, with `\|` where it is phased |
 | `FORMAT/PS` | the [phase set](#phasing) |
-| `GL` | $\log_{10} \mathcal{L}(G)$ for every genotype of the record's alleles, in the order VCF specifies. With re-genotyping, from the corrected likelihoods |
+| `GL` | $\log_{10} \mathcal{L}(G)$ for every genotype of the record's alleles, in the order VCF specifies. With re-genotyping, from the corrected likelihoods. Left out where an allele of the record was not scored |
 | `DP` | the number of reads of the site |
 | `AD` | for each allele of the record, the number of reads that fit it best, rounded; a read tied between alleles counts a fraction to each. Only the record's alleles have an entry, so `AD` need not sum to `DP` |
 | `DR` | the depth ratio: the site's reads over the number the written genotype predicts (see [Depth term inputs](read-likelihood-direct-genotyping.md#depth-term-inputs)). Near 1 where they agree |
@@ -585,8 +592,8 @@ more quantities scale it:
 
 | Field | Meaning |
 |---|---|
-| `GQI` | the margin, in phred units |
-| `GQ` | the margin in phred units, times the explained share (unless `--no-share-quality`), and times the `--depth-quality` factor where that applies |
+| `GQI` | the margin, in phred units, cut to a whole number no larger than 256 |
+| `GQ` | the margin in phred units, times the explained share (unless `--no-share-quality`), and times the `--depth-quality` factor where that applies; cut in the same way |
 | `GQN` | the margin over the achievable gap, held at 1 or less, times the explained share. `.` where there is no margin |
 | `GP` | one value: the natural log of the posterior probability of the direct call under a uniform prior over genotypes. The VCF specification's `GP` is instead a value per genotype |
 | `QUAL` | the phred-scaled posterior probability, under the same prior, of the genotype with only reference alleles; 0 when `GT` is all reference |
@@ -613,6 +620,9 @@ again for the settled genotype:
 
 A moved site written as several flat records has a `GQN` worked out for each of them, over that
 record's own alleles. No field marks a moved record.
+
+Under `--assemble-no-realign`, a site can take its genotype from the assembly instead of from its
+reads. `AD`, `GQ`, `GQI`, `GQN` and `GP` are then `.`.
 
 With re-genotyping, `GL` and `QUAL` come from the corrected likelihoods, and `GQ` does where the
 correction changed the direct call. `GQI`, `GQN` and `GP` stay as they were before it, except at a
@@ -873,9 +883,9 @@ A site's **anchor reliability** is the mean anchor confidence of the reads writt
 ### Fill anchors
 
 Long stretches of the graph can have no site. **Fill anchors** put pins there too. A **unitig** is a
-longest run of nodes joined with no branch. In each unitig longer than `--anchors-fill`, pins are
+longest series of nodes joined with no branch. In each unitig longer than `--anchors-fill`, pins are
 placed at equal distances so that none are further apart than that. They depend only on the graph,
-so every run on one graph has the same ones.
+so every call on one graph has the same ones.
 
 A read is placed at a fill anchor where it visits the node once, is aligned at the base before the
 pin, and continues past the pin. A fill anchor has one slot, and its kind and slot come from its
@@ -950,7 +960,7 @@ mentions. The path cannot be combined with `--bottom-up`, `--top-down`, `--star-
 |---|---|
 | [Reads](read-likelihood-direct-genotyping.md#read-input) | `--gam`, `--gam-index`, `--gaf-reads`, `--gaf-index`, `--gaf-base`, `--gaf-base-binary`, `--gaf-base-args`, `--gaf-base-locking`, `--read-window`, `--read-min-mapq` |
 | [Sites](#how-snarls-are-found) | `--snarls`, `--dist-name`, `--ref-path`, `--path-prefix`, `--ref-sample`, `--all-snarls` |
-| [Candidate alleles](#candidate-alleles) | `--enumerate-support`, `--pack`, `--gbwt`, `--gbz`, `--max-snarl-edges` |
+| [Candidate alleles](#candidate-alleles) | `--enumerate-support`, `--pack`, `--gbwt`, `--gbz`, `--max-snarl-edges`, `--min-length`, `--max-length` |
 | [Off-panel detection](#off-panel-detection) | `--off-panel`, `--no-off-panel`, `--off-panel-bar`, `--off-panel-indels` |
 | [Read consensus](#read-consensus---read-consensus) | `--read-consensus`, `--consensus-method`, `--consensus-hp-model`, `--consensus-hp-min-run`, `--consensus-min-gain`, `--consensus-run-min-gain`, `--consensus-max-reads`, `--consensus-flank`, `--consensus-no-backbone` |
 | [Allele assembly](#allele-assembly---assemble-alleles) | `--assemble-alleles`, `--assemble-keep`, `--assemble-chain-predecessors`, `--assemble-pool-link-fraction`, `--assemble-pool-distance` |

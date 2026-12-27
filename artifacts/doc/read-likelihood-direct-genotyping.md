@@ -356,15 +356,13 @@ $$
 \ln Z(\lambda, \beta) \approx \ln \hat Z(\lambda, \beta) = \frac{1 - \beta}{2} \ln (2 \pi \lambda) - \frac{1}{2} \ln \beta
 $$
 
-Against numerical integration at $\beta = 0.1$, $0.5$ and $1$, $\ln \hat Z$ is within 0.13 of
-$\ln Z$ for every $\lambda \geq 2$, and within 0.02 for $\lambda \geq 30$. Below $\lambda = 2$,
-$\ln \hat Z$ falls without bound as $\lambda$ shrinks while $\ln Z$ does not, so there we use its
-value at $\lambda = 2$. At $\beta = 1$, $\ln \hat Z = 0$. At $\beta < 1$, $Z$ grows with $\lambda$,
-about as $\lambda^{(1 - \beta)/2}$, so the normaliser counts against the genotype with the larger
-expected read count, by about $\frac{1 - \beta}{2} \ln (\mu_G / \mu_{G'})$ in $\ln \mathcal{L}$
-between genotypes $G$ and $G'$. That is 0 between genotypes whose alleles have equal lengths, such
-as at a SNP. At $\beta = 0.1$, when one genotype expects twice as many reads as the other, it is
-0.31.
+The approximation improves as $\lambda$ grows. Towards $\lambda = 0$, $\ln \hat Z$ falls without
+bound while $\ln Z$ does not, so below $\lambda = 2$ we use its value at $\lambda = 2$. At
+$\beta = 1$, $\ln \hat Z = 0$. At $\beta < 1$, $Z$ grows with $\lambda$, about as
+$\lambda^{(1 - \beta)/2}$, so the normaliser counts against the genotype with the larger expected
+read count, by about $\frac{1 - \beta}{2} \ln (\mu_G / \mu_{G'})$ in $\ln \mathcal{L}$ between
+genotypes $G$ and $G'$. That is 0 between genotypes whose alleles have equal lengths, such as at a
+SNP.
 
 The expected read count is
 
@@ -455,8 +453,8 @@ length that set the expected read count. Those two come from the reads that begi
 
 ### Read input
 
-Reads with MAPQ below `--read-min-mapq`, secondary alignments, and alignments with no placement
-are discarded as they are read in. The reads come from one of four sources:
+A site is scored without reads whose MAPQ is below `--read-min-mapq`, secondary alignments, or
+alignments with no placement. The reads come from one of four sources:
 
 - `--gam` or `--gaf-reads`: a GAM or [GAF](../../doc/static/GAF.md) file, loaded into memory. This
   suits a small read set or a region.
@@ -497,15 +495,15 @@ vg call graph.gbz --gaf-reads reads.sorted.gaf.gz \
     --gaf-index reads.sorted.gaf.gz.tbi > calls.vcf
 ```
 
-`--read-window` sets the size of those ranges, in node IDs, for the three sources that fetch reads
-as they are needed. Its default depends on the source. It changes which reads are fetched together
-and the order in which they arrive. The results are the same for every value of it. A floating-point
-sum depends on its order, so a site's reads are put in a fixed order, by read name, then by where
-the alignment begins, then by their values, before anything is summed over them. The reads that
-begin in a rate window (see [Depth term inputs](#depth-term-inputs)) are tallied as counts per MAPQ,
-which do not depend on order.
+`--read-window` sets the size of those ranges, the **fetch windows**, in node IDs, for the three
+sources that fetch reads as they are needed. Its default depends on the source. It changes which
+reads are fetched together and the order in which they arrive. The results are the same for every
+value of it. A floating-point sum depends on its order, so a site's reads are put in a fixed order,
+by read name, then by where the alignment begins, then by their values, before anything is summed
+over them. The reads that begin in a rate window (see [Depth term inputs](#depth-term-inputs)) are
+tallied as counts per MAPQ, which do not depend on order.
 
-The sources differ in two ways that can reach the results. The two that read GAF as it is needed
+The sources differ in two ways that can reach the results.  The two that read GAF as it is needed
 take two records with the same read name and start as one. And a file loaded into memory gives
 [allele assembly](read-likelihood-genotyping.md#allele-assembly---assemble-alleles) neither
 secondary alignments nor reads below `--read-min-mapq`, which the other sources give it; vg warns of
@@ -545,12 +543,12 @@ unpaired, and the pairs come in the same order in both sequences. A pair is one 
 So a visit that the read and the allele share is either paired with the same visit or left
 unpaired. Visits left unpaired are gaps, measured in bases:
 
-- A run of consecutive read visits left unpaired is an **insertion**, scored as one gap as long as
-  their bases. A visit that the read and the allele share may be left unpaired, which can explain
+- A series of consecutive read visits left unpaired is an **insertion**, scored as one gap as long
+  as their bases. A visit that the read and the allele share may be left unpaired, which can explain
   a read with poor edits in that node better. Before the read's first pair of same visits, each
   unpaired read visit is a gap of its own. A read visit with no bases, where the read deletes its
-  whole node, adds nothing when left unpaired and does not break a run.
-- A run of allele visits left unpaired after the read's first pair of same visits and before its
+  whole node, adds nothing when left unpaired and does not break a series.
+- A series of allele visits left unpaired after the read's first pair of same visits and before its
   last pair is a **deletion**, scored as one gap as long as their bases. Unpaired allele visits
   before the read's first pair of same visits, or after its last pair, lie outside the read and
   score 0, so that a read is not penalised for being short.
@@ -587,7 +585,7 @@ the allele's visits are used up, the remaining read visits are left unpaired. Ea
 once made.
 
 Greedy pairing considers the same pairs as optimal pairing and scores the pairing it finds by the
-same rules, including those for runs of unpaired read visits, so the two differ only in which
+same rules, including those for series of unpaired read visits, so the two differ only in which
 pairing they find.
 
 #### From scores to relative likelihoods
@@ -605,9 +603,9 @@ their probability as unrelated random sequence. This is how vg interprets alignm
 probabilities elsewhere. The scorers with and without the quality adjustment have different log
 bases. $I_{ra}$ is the number of insertions in the pairing in which the read has bases the allele
 lacks: those inside the mapper's edits, each unpaired read visit with bases, and each substitution
-whose read node is the longer. Each unpaired read visit counts once here, even where a run of them is scored as
-one gap, so $I_{ra}$ depends on how many nodes an inserted sequence spans. $\iota$ is
-`--insertion-nats`. A positive $\iota$ makes an insertion, where the read has bases the allele
+whose read node is the longer. Each unpaired read visit counts once here, even where a series of
+them is scored as one gap, so $I_{ra}$ depends on how many nodes an inserted sequence spans. $\iota$
+is `--insertion-nats`. A positive $\iota$ makes an insertion, where the read has bases the allele
 lacks, cost less than a deletion of the same length, where the allele has bases the read lacks.
 Optimal pairing chooses the pairing by $s_{ra}$ alone, and then adds $\iota$ for its insertions.
 
@@ -643,58 +641,49 @@ to it.
 
 #### Alleles a read cannot tell apart
 
-A read that begins or ends inside a site may not reach the bases that tell two alleles apart, as
-when it ends inside a repeat tract whose length the alleles disagree on. At a site with two bound
-nodes, a read that enters through one bound places its bases before the bound the same way under
-every allele. For each allele, the read past the bound is compared with the allele's bases past
-the bound followed by the sequence of the nodes along the read's own path beyond the site, the
-read's end being free. The comparison runs over a **window**: the read's bases past the bound, or
-the graph bases its own alignment covers past the bound, whichever is more, so a read with
-deletions there is compared over the graph it covers. Two alleles whose sequences agree over the
-window explain the read identically, and the read **cannot tell them apart**. The same holds,
-mirrored, for the bound a read leaves through, and the relation is closed transitively into
-classes. Alleles are joined only for a read that enters or leaves through a bound; a read that
-does neither, lying inside the site's interior, is scored against every allele separately. A read
-that spans a repeat tract with a flank base on each side tells its lengths apart. An allele that
-spells a bound node differently from the graph is told apart from every other allele on that
-side. Two alleles whose bases past the bound are identical are joined even when, with the read's
-path, they hold fewer bases than the window; otherwise an allele that with the read's path holds
-fewer bases than the window is told apart from every other allele on that side.
+A read that begins or ends inside a site may not reach the bases that tell two alleles apart. For
+example, let one allele have five copies of `CA` and another seven, and let a read enter the site
+and end after three copies. It fits both alleles, but the scores above can differ, since its aligned
+nodes may be on only one of them.
 
-Where the mapper starts a soft clip is its free choice, so a read whose alignment ends in a soft
-clip on the side of a comparison is placed by its aligned bases alone. The clip is read from the
-end of the read's whole alignment, which may lie on a node beyond the site: an edit there that adds
-read bases without covering graph bases is a clip. vg writes a terminal insertion as it writes a
-soft clip, so a terminal insertion counts as a clip. Let two alleles, each followed by the read's
-path, first differ at base $i$ of the comparison, and let $d$ be the difference of their lengths
-past the bound. The read cannot tell them apart if three things hold: its aligned bases past the
-bound, counted in graph bases, end no more than $d$ bases after $i$; the graph bases its alignment
-covers there spell one of the two alleles followed by the read's path, so that the read follows
-that allele; and every covered base from $i$ on repeats the covered base $d$ before it. Under the
-other allele the clip would then start at $i$ and the read's aligned bases would be placed the
-same way. The repeat condition keeps apart alleles whose extra bases are an insertion's own
-sequence rather than tandem copies of what precedes it, and keeps a read that follows the shorter
-allele into the flank past it apart from the longer allele, unless the flank bases it covers
-themselves repeat the bases $d$ before them. Two alleles neither of which the read
-follows are not joined this way; they may still fall into one class through the allele the read
-follows. Equal-length alleles ($d = 0$) are joined this way only if they first differ inside the
-clip, at or past the end of the aligned bases. The rule applies on each side separately, to the
-end of the read's alignment that the comparison runs towards.
-
-With $C_r(a)$ the class of allele $a$ for read $r$, the read's score against $a$ is the best of
-its scores against the class:
+So vg groups the alleles that a read **cannot tell apart** into classes, and gives every allele of a
+class the score of its best allele. With $C_r(a)$ the class of allele $a$ for read $r$,
 
 $$
 \ell'_{ra} = \max_{b \in C_r(a)} \ell_{rb}
 $$
 
-and $\ell'_{ra}$ replaces $\ell_{ra}$ in $p_{ra}$. This is the last step of a read's scoring, so
-it holds for rows scored by aligning a spanning read to the alleles, or from reads realigned to
-new alleles, too. A read whose alleles all fall into one class, as every read at a site with one
-allele does, keeps its row, with $p_{ra} = 1$ for every allele. Its mixture is 1 under every
-genotype made of the site's scored alleles (the mixture skips star and missing alleles), so it
-adds the same to every such genotype's read term, but it still counts in the read count
-$N$ of the depth term and in the site's depth (`DP`).
+and $\ell'_{ra}$ replaces $\ell_{ra}$ in $p_{ra}$. This is the last step of a read's scoring,
+however its scores were made.
+
+A read is compared at each boundary node it passes through. At the one it enters by:
+
+- Each allele's sequence is taken from just inside the boundary node, and is followed by the
+  sequence of the read's own path beyond the site, if the read leaves the site.
+- The **comparison window** is the part of that sequence that the read reaches: as many bases as the
+  read has past the boundary node, or as many graph bases as its alignment covers there if that is
+  more. In the example it is three copies of `CA`.
+- Two alleles are in one class if their sequences agree on every base of the comparison window. In
+  the example they do. If the read instead crossed all five copies and the base after them, and that
+  base is not a `C`, the two sequences would differ there, and the read would tell the alleles
+  apart.
+
+At the boundary node it leaves by, the same is done backwards. Classes that share an allele are
+joined. Two alleles that are identical inside the site are always in one class. An allele whose
+sequence ends inside the comparison window is told apart from any other. A read that passes through
+neither boundary node is scored against every allele separately.
+
+A read whose alignment ends in a **soft clip**, bases left unaligned at its end, needs one more
+rule. The mapper chooses where a clip starts, so a difference between two alleles near the clip may
+be the mapper's choice, not the read's evidence. The two alleles are then in one class if the read,
+placed on the other allele, could have been clipped where they first differ with its aligned bases
+unmoved. This holds where the alleles first differ inside the clip, or where they differ by copies
+of a repeat and the read's aligned bases end within these copies. The comments of
+`shift_equivalence.cpp` give the conditions.
+
+If all the alleles are in one class, as at a site with one allele, $p_{ra} = 1$ for every one of
+them. The read then adds the same to every genotype's read term. It still counts in the effective
+read count $N_{\mathrm{eff}}$ of the depth term, and in the site's depth (`DP`).
 
 ### Depth term inputs
 
@@ -708,18 +697,18 @@ Its inputs are:
    `allele_likelihood.hpp`). A site belongs to the bucket that holds the reference position of its
    start boundary node. If that node has none, vg uses the end boundary node, and failing that, the
    nearest enclosing site. The site's rate window is its bucket and one bucket on each side. The
-   window's **read rate** is the number of reads whose alignment begins on a reference node in the
-   window, each counted as $1 - e_r$, divided by the reference length of the window. Only reference
-   nodes count, in both the number and the length, so the rate is independent of how many
-   non-reference nodes the window holds. Variation that the sample carries in the window still
+   rate window's **read rate** is the number of reads whose alignment begins on a reference node in
+   the rate window, each counted as $1 - e_r$, divided by the reference length of the rate window.
+   Only reference nodes count, in both the number and the length, so the rate is independent of how
+   many non-reference nodes the rate window holds. Variation that the sample carries there still
    changes it: a deletion leaves reference bases on which no reads start. The counts are computed
    once per bucket and shared, and each site divides the read rate by the ploidy of its region (set
    by `--ploidy-bed`, `--ploidy-preset`, `--ploidy` or `--ploidy-regex`) to give $\kappa$, a rate
    per haplotype. That is the site's own ploidy, except at a nested site that only some of its
-   parent's alleles cross: the site is genotyped at a lower ploidy, but the window's reads come from
-   every haplotype. When no read begins in the window, $\kappa = 0$, and the depth term is left out
-   (its factor is 1). A site with no reference position anywhere among its enclosing sites, as in a
-   graph without reference path positions, uses a fixed block of consecutive node IDs
+   parent's alleles cross: the site is genotyped at a lower ploidy, but the rate window's reads come
+   from every haplotype. When no read begins in the rate window, $\kappa = 0$, and the depth term is
+   left out (its factor is 1). A site with no reference position anywhere among its enclosing sites,
+   as in a graph without reference path positions, uses a fixed block of consecutive node IDs
    (`RATE_ID_WINDOW`) in place of the rate window, the block that contains the site's lowest node
    ID, with the summed length of its nodes as the length.
 2. **The mean read length $\bar L$**, the unweighted mean sequence length of the reads that begin in

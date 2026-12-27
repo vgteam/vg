@@ -6,8 +6,8 @@ optional steps, which every `--preset` turns on, then use the reads' evidence ag
 of their own rather than the linkage model's:
 
 - **Read phasing** (`--read-phasing`) re-decides the phases from reads that span several sites.
-- **Re-genotyping** (`--regenotype`) uses the phase to correct each site's likelihoods, so that
-  the next linkage pass chooses the genotypes from the corrected likelihoods.
+- **Re-genotyping** (`--regenotype`) uses the phase to correct each site's likelihoods, so that the
+  next linkage pass chooses the genotypes from the corrected likelihoods. It needs read phasing.
 
 Both work from the evidence that direct genotyping keeps for each read of a site: its mismapping
 probability $e_r$ and its relative likelihood $p_{ra}$ under each candidate allele $a$ (see [The
@@ -19,6 +19,27 @@ here, such as phaseable site, phase set, strand and nested haploid chain, are de
 is under [Phasing](read-likelihood-genotyping.md#phasing) there. The code is in `read_phasing.hpp`
 and `read_phaser.hpp` (read phasing), `read_strands.hpp` (each read's strand) and `regenotype.hpp`
 (the correction).
+
+## Notation
+
+$e_r$, $p_{ra}$ and $\bar L$ are those of the [direct genotyping
+page](read-likelihood-direct-genotyping.md#notation). The other symbols are this page's own.
+
+| Symbol | Meaning |
+|---|---|
+| $r$; $s$, $t$ | a read; phaseable sites |
+| $a_0, a_1$ | a site's alleles on strand 0 and strand 1 |
+| $v_a$ | the allele-length weight of allele $a$ |
+| $q_{rs}$ | the probability that read $r$ carries $a_0$ at $s$, given that it came from one of the two strands |
+| $c_{rs}$ | the probability that it came from one of them, rather than being mismapped |
+| $\mathrm{link}(s, t)$ | what the reads shared by $s$ and $t$ say of their phases, in $\log_{10}$ units |
+| $p(d)$ | the probability that the panel phases two sites $d$ bases apart as the reads would |
+| $\lambda$, $f$ | the panel's rate of switches per base, and its probability of a flip at a site |
+| $S$ | the sum of the votes at a break of the phase chain |
+| $\omega$ | a phase run's correlation with the phase run before it |
+| $\Lambda_{rs}$, $y_{rs}$ | read $r$'s strand log-odds at $s$, and the same after tempering |
+| $\tau$, $C$ | the temper and the ceiling of the tempering |
+| $\pi_{ra}$ | read $r$'s own weight for allele $a$ |
 
 ## Read phasing
 
@@ -83,7 +104,8 @@ $$
 $$
 
 A positive link favours the two sites' current phases. A link's **size** is its absolute value.
-`--phase-cap`, when not 0, limits the size of each link, and of each run's vote in stage 4 below.
+`--phase-cap`, when not 0, limits the size of each link, and of each phase run's vote in stage 4
+below.
 
 ### Reliable sites
 
@@ -108,109 +130,147 @@ nothing about the strands of its reads at other sites.
 
 To **flip** a site is to reverse its phase. For each site, read phasing decides whether to flip it
 against the phase the panel gave. It phases the reliable sites first, each relative to the one
-before it, and then phases every other site on its own. A wrong link between reliable sites flips
-every site after it, while a wrong decision for another site flips only that site.
+before it, and then every other site on its own. A wrong link between reliable sites flips every
+site after it, while a wrong decision for another site flips only that site.
 
-Each phase set goes through five stages:
+Four terms are used throughout:
 
-1. **Phase chain.** The reliable sites of the phase set that give strands, in order of position,
-   form its **phase chain**, and each is linked to the next. The phase chain breaks wherever no read
-   links two neighbouring sites or the size of their link is below `--phase-break` $\log_{10}$
-   units, and the breaks divide it into **pieces**. The first site of each piece keeps its phase.
-   Each later site of the piece is flipped relative to the site before it when their link, taken in
-   the panel's phases, is negative.
-2. **Relink.** At each break, read phasing decides from the links across it whether to flip the
-   later piece. Take the last `--phase-relink` sites of the piece before the break and the first
-   `--phase-relink` sites of the piece after it, or all of a piece's sites if it has fewer. Sum the
-   links between every site on one side and every site on the other, each in the current phases.
-   With the panel's error rates fitted, the sum also takes the panel's vote (see [The panel's
-   errors](#the-panels-errors)) for its phase of two sites it phases: the nearest one after the
-   break, if it is in the later piece, and the nearest one before the break, if every break between
-   it and the break is decided. A break is **decided** when this sum is not 0. If the sum is
-   negative, every site of the later piece is flipped; otherwise the later piece keeps the phases
-   stage 1 gave it. Breaks are taken from left to right, so each piece is oriented against the
-   piece before it as that piece now stands. Each time stage 2 is done, every stretch of pieces
-   whose breaks were all decided is flipped as a whole if that is needed for the panel's phase to be
-   kept at its first site where the panel orders the two alleles (see [Phasing from the
-   panel](read-likelihood-linkage-model.md#phasing-from-the-panel)). A stretch without such a site
-   keeps the phases stages 1 and 2 gave it.
-3. **Coherence.** This stage removes phase-chain sites whose reads disagree with the rest of the
-   phase chain. Take a read that spans two or more phase-chain sites, and one of those sites, $s$.
-   The read's other phase-chain sites $t$ vote for the strand it came from. Strand 0 scores
-   $\sum_t \log_{10}(c_{rt} q_{rt} + (1 - c_{rt})/2)$, strand 1 scores
-   $\sum_t \log_{10}(c_{rt}(1 - q_{rt}) + (1 - c_{rt})/2)$, and the higher score wins. The read
-   **agrees** at $s$ if $q_{rs}$ lies on the winning strand's side of $1/2$. Every $q$ here is taken
-   in the current phase. A site's **coherence** is the fraction of its reads that agree, counting
-   only reads that span another phase-chain site. A site with at least a fixed number of counted
-   reads (in `read_phase_flips`) and a coherence below `--phase-coherence` is removed from the phase
-   chain. If any site is removed, stages 1 and 2 run again on the sites left, starting again from
-   the panel's phases, and then this stage runs again. This stops when the stage removes no site, or
-   after it has removed sites `--phase-coh-rounds` times (once if that is 0). The stage runs only on
-   a phase chain of at least 3 sites, and removes sites only when at least 2 would be left.
-   `--phase-coherence 0` skips this stage.
-4. **Hang.** Each phaseable site $t$ of the phase set that is not in the phase chain, because it
-   is unreliable or stage 3 removed it, is then phased on its own. Its nearest phase-chain sites
-   are used, up to $\lfloor H/2 \rfloor + 1$ on each side, where $H$ is `--phase-hang`. The reads
-   that $t$ shares with them vote, once for each run (see [Runs](#runs)) among those sites. For the
-   sites $U$ of one run that a read $r$ spans, in their current phases, the read's alleles have
-   likelihood
+- The **phase chain** is the series of a phase set's reliable sites that give strands, in order of
+  position.
+- A **break** is a place in the phase chain where the reads do not firmly link two neighbouring
+  sites. Breaks divide the phase chain into **pieces**.
+- The **panel's vote** is the weight given to the panel's phase of two sites, in the units of a
+  link. It falls with the distance between them (see [The panel's errors](#the-panels-errors)). A
+  site is **panel-ordered** if the panel orders its two alleles (see [Phasing from the
+  panel](read-likelihood-linkage-model.md#phasing-from-the-panel)). Only such sites have a panel's
+  vote.
+- A **phase run** is a stretch of one or more pieces that reads join, so that reads fix the phases
+  of its sites relative to each other (see [Phase runs](#phase-runs)).
 
-   $$
-   L_{r0} = \prod_{u \in U} \left(c_{ru} q_{ru} + \frac{1 - c_{ru}}{2}\right), \qquad
-   L_{r1} = \prod_{u \in U} \left(c_{ru} (1 - q_{ru}) + \frac{1 - c_{ru}}{2}\right)
-   $$
+Each phase set goes through five stages.
 
-   if it came from strand 0 and from strand 1. In the phase the panel gave $t$, its allele at $t$
-   has likelihood $g_r = c_{rt} q_{rt} + (1 - c_{rt})/2$ on strand 0 and
-   $h_r = c_{rt} (1 - q_{rt}) + (1 - c_{rt})/2$ on strand 1. The run's vote is
+#### Stage 1: phase chain
 
-   $$
-   \sum_r \log_{10} \frac{L_{r0} g_r + L_{r1} h_r}{L_{r0} h_r + L_{r1} g_r}
-   $$
+Each site of the phase chain is linked to the next. The chain breaks wherever no read links two
+neighbouring sites, or the size of their link is below `--phase-break` $\log_{10}$ units. The first
+site of each piece keeps its phase. Each later site is flipped relative to the site before it if
+their link, taken in the panel's phases, is negative.
 
-   positive for keeping $t$'s phase. A read thus counts once for each run, however many of that
-   run's sites it spans, so that one long read cannot outweigh the panel's vote by counting its
-   allele at $t$ once for each site. With one site, a run's vote is the link between it and $t$. The
-   panel votes too, to keep the site's phase relative to the nearest phase-chain site where it
-   orders the two alleles, as it gave it: it favours flipping the site if that site was flipped, and
-   keeping its phase if not. Its vote is the panel's vote at the distance between the two sites (see
-   [The panel's errors](#the-panels-errors)), or, with nothing fitted, `--phase-prior`. The site
-   takes the phase with the larger total vote, and a tie keeps the panel's phase.
+#### Stage 2: relink
 
-5. **Order by reads alone.** Some sites are ordered neither by the panel nor, in stage 4, by a read
-   that links them to the phase chain. These are ordered by the reads that link them to the nearest
-   ordered sites, or to each other.
+This stage decides, at each break from left to right, whether to flip the later piece as a whole.
+
+1. Take the last `--phase-relink` sites of the piece before the break and the first `--phase-relink`
+   sites of the piece after it, or all of a piece's sites if it has fewer. Sum the links between
+   every site on one side and every site on the other, in the current phases.
+2. If the panel's error rates are fitted, add the panel's vote for its phase of two sites: the
+   nearest panel-ordered sites on either side of the break. The one after must be in the later
+   piece. The one before can be in an earlier piece, if every break between it and this one is
+   decided.
+3. A break is **decided** if this sum, $S$, is not 0. If $S$ is negative, flip every site of the
+   later piece.
+
+A series of pieces whose breaks are all decided now has fixed phases within it, but may be reversed
+as a whole. It is flipped as a whole if its first panel-ordered site would otherwise not keep the
+panel's phase. A series with no such site stays as it is.
+
+#### Stage 3: coherence
+
+This stage removes phase-chain sites whose reads disagree with the rest of the phase chain. Take a
+read that spans two or more phase-chain sites, and one of those sites, $s$. The read's other
+phase-chain sites $t$ vote for the strand it came from. Strand 0 scores
+$\sum_t \log_{10}(c_{rt} q_{rt} + (1 - c_{rt})/2)$, strand 1 scores
+$\sum_t \log_{10}(c_{rt}(1 - q_{rt}) + (1 - c_{rt})/2)$, and the higher score wins. The read
+**agrees** at $s$ if $q_{rs}$ lies on the winning strand's side of $1/2$. Every $q$ here is taken in
+the current phase.
+
+A site's **coherence** is the fraction of its reads that agree, counting only reads that span
+another phase-chain site. A site is removed from the phase chain if its coherence is below
+`--phase-coherence` and it has at least a fixed number of counted reads (in `read_phase_flips`). If
+any site is removed, stages 1 and 2 run again on the sites left, from the panel's phases, and then
+this stage runs again. It stops when it removes no site, or after it has removed sites
+`--phase-coh-rounds` times (once if that is 0). It runs only on a phase chain of at least 3 sites,
+and removes sites only when at least 2 would be left. `--phase-coherence 0` skips it.
+
+#### Stage 4: hang
+
+Each phaseable site $t$ that is not in the phase chain is now **hung** from it: phased on its own,
+by votes for keeping its phase (positive) or flipping it (negative). Two kinds of vote are added,
+and a tie keeps the phase.
+
+- **Reads.** The voters are the phase-chain sites nearest to $t$, up to $\lfloor H/2 \rfloor + 1$ on
+  each side, where $H$ is `--phase-hang`. Each phase run among them has one vote, given below.
+- **The panel**, if $t$ is panel-ordered. It votes to keep the phase of $t$ relative to the nearest
+  panel-ordered site of the phase chain. So it favours flipping $t$ if that site was flipped, and
+  keeping its phase if not. The weight is the panel's vote at the distance between the two, or
+  `--phase-prior` where the error rates are not fitted.
+
+For a phase run's vote, let $U$ be the voters of that phase run that read $r$ spans. The read's
+alleles there have the likelihoods
+
+$$
+L_{r0} = \prod_{u \in U} \left(c_{ru} q_{ru} + \frac{1 - c_{ru}}{2}\right), \qquad L_{r1} = \prod_{u
+\in U} \left(c_{ru} (1 - q_{ru}) + \frac{1 - c_{ru}}{2}\right)
+$$
+
+if it came from strand 0 and from strand 1, in the current phases. In the phase the panel gave $t$,
+the read's allele at $t$ has likelihood $g_r = c_{rt} q_{rt} + (1 - c_{rt})/2$ on strand 0 and
+$h_r = c_{rt} (1 - q_{rt}) + (1 - c_{rt})/2$ on strand 1. The vote is
+
+$$
+\sum_r \log_{10} \frac{L_{r0} g_r + L_{r1} h_r}{L_{r0} h_r + L_{r1} g_r}
+$$
+
+A read thus counts once for each phase run, however many of its sites it spans. Otherwise one long
+read could outweigh the panel by counting its allele at $t$ once for each site. With one voter, the
+vote is the link between it and $t$.
+
+#### Stage 5: order by reads alone
+
+Some sites that are not panel-ordered share no informative read with their voters in stage 4, so
+nothing has ordered them yet. All other sites count as **ordered**. This stage goes over the
+unordered sites in order of position, twice. A site's voters are again the nearest ones, up to
+$\lfloor H/2 \rfloor + 1$ on a side. Each votes with its link to the site, in the current phases,
+and the site is flipped if the sum is negative.
+
+1. **Against ordered sites.** The voters are the nearest ordered sites on each side that give
+   strands. The sites that this step has already ordered can vote too. A site that reads link to at
+   least one voter becomes ordered.
+2. **Against each other.** The voters of each site left are the nearest sites before it that are
+   also left. A site with no link to any of them keeps the phase it had, which is arbitrary.
 
 When read phasing flips a site, its alleles change strands, and so does every nested haploid chain
 that takes its strand from them, directly or through another nested haploid chain. A diploid
 nested site keeps its own phase, which read phasing decides like any other site's.
 
-### Runs
+### Phase runs
 
-The phase chain is divided into **runs**, in each of which reads fix the phases of the sites
-relative to each other. A break starts a new run unless reads link across it and its sum has the
-sign of their links alone, so a break that no read links, or one where the panel's vote outweighed
-the reads, starts one.
+Reads fix the phases of one phase run's sites relative to each other, but not relative to another
+phase run's. Two neighbouring pieces are in one phase run if reads link across the break between
+them and $S$ has the sign of the reads' links alone. So a phase run starts at each break that no
+read links, and at each break where the panel's vote outweighed the reads.
 
-Each site is given the run its phase is relative to. A phase-chain site is in the run it is part of.
-A site hung in stage 4 takes the run whose reads' vote agrees with the phase it took and is the
-largest, the lower-numbered run on a tie. If no run's vote agrees, its phase came from the panel's
-vote, and it takes the run of the site whose panel phase it kept. A site the panel does not order
-that no read links to the phase chain is ordered by reads against the nearest ordered sites, and
-takes the run whose links to it agree with the phase it took and add up to the most. Sites that are
-ordered only against each other make a run of their own for each set of them that reads join. A site
-that the panel phases but that neither a read nor the panel's vote relates to a run is in none.
+Each site is given the phase run its phase is relative to:
 
-Each run but the first of a phase set has a **run correlation** with the run before it: $2p - 1$,
-for the probability $p = 1/(1 + 10^{-\vert S \vert})$ that the decision at the break between them
-is right, where $S$ is the break's sum. At a break that no read links, this is the panel's
-$2 p(d) - 1$. A run that nothing related to the run before it, and a run of sites ordered only
-against each other, has a run correlation of 0. Treating the errors at different breaks as
-independent, read phasing orients two runs of a phase set against each other as the reads would
-with probability $(1 + \prod c)/2$, over the run correlations $c$ of the runs after the earlier
-one, up to the later one. They are not independent where one site the panel orders is the nearest
-to two breaks: its flip then counts twice, which understates the probability. Runs of different
-phase sets are oriented against each other as the reads would with probability $1/2$.
+| Site | Its phase run |
+|---|---|
+| in the phase chain | the one it is part of |
+| hung in stage 4 | the one whose reads' vote agrees with the phase the site took and is the largest; on a tie, the earlier one |
+| hung, where no phase run's vote agrees | that of the site whose panel phase it kept, if the panel's vote agrees; otherwise none |
+| ordered in the first step of stage 5 | the one whose links to the site agree with the phase it took and add up to the most |
+| ordered in the second step of stage 5 | a new one for each set of sites that reads join |
+
+Each phase run but the first of a phase set has a **run correlation** $\omega$ with the one before
+it: $\omega = 2p - 1$, where $p = 1/(1 + 10^{-\vert S \vert})$ is the probability that the decision
+at the break between them is right. At a break that no read links, this is the panel's $2 p(d) - 1$.
+$\omega$ is 0 for a phase run that nothing related to the one before it, and for one made in stage
+5.
+
+Read phasing orients two phase runs of a phase set against each other as the reads would with
+probability $(1 + \prod \omega)/2$. The product is over the phase runs after the earlier one, up to
+the later one. This treats the errors at different breaks as independent. They are not where one
+panel-ordered site is the nearest to two breaks: its flip then counts twice, which understates the
+probability. For phase runs of different phase sets the probability is $1/2$.
 
 ### The panel's errors
 
@@ -224,14 +284,14 @@ $$
 p(d) = \frac{1 + (1 - 2f)^2 e^{-2 \lambda d}}{2},
 $$
 
-which falls to $1/2$ with distance, and its phase of the two counts as a vote of
-$\log_{10}(p / (1 - p))$ in the units of a link. $\lambda$ and $f$ are fitted before any phase set
-is phased, from the pieces of stage 1 over all phase sets: within a piece the reads fix the relative
-phase of every two sites, so each pair of the piece's sites that the panel phases, with no such site
-between them, shows whether the panel phases them as the reads do. The rates are those that maximise
-the likelihood of the pairs under $p$, from a fixed grid. With too few pairs (`PANEL_FIT_MIN_PAIRS`
-in `read_phasing.cpp`), nothing is fitted: only reads decide a break, so each stretch is a run, and
-stage 4 weighs the panel's phase by `--phase-prior`.
+which falls to $1/2$ with distance. The panel's vote is $\log_{10}(p(d) / (1 - p(d)))$.
+
+$\lambda$ and $f$ are fitted before any phase set is phased, from the pieces of stage 1 over all
+phase sets. Within a piece the reads fix the relative phase of every two sites. So each two
+successive panel-ordered sites of a piece show whether the panel phases them as the reads do. The
+rates are those that maximise the likelihood of these pairs under $p$, from a fixed grid. With too
+few pairs (`PANEL_FIT_MIN_PAIRS` in `read_phasing.cpp`), nothing is fitted. Then only reads decide a
+break, and stage 4 weighs the panel's phase by `--phase-prior`.
 
 ## Re-genotyping from the phase
 
@@ -255,17 +315,21 @@ $$
 \Lambda_{rs} = \sum_{t \neq s} \ln \frac{c_{rt} q_{rt} + (1 - c_{rt})/2}{c_{rt}(1 - q_{rt}) + (1 - c_{rt})/2}
 $$
 
-Leaving out $s$ keeps a site from confirming its own genotype. Each phase set labels its strands
-independently, so a read's strand is usable only at the sites of the phase set it was used in.
-Within a phase set, reads fix the phases of one [run](#runs)'s sites relative to each other but not
-to another run's, so terms from sites of different runs do not add up. If the read's other sites lie
-in more than one run, $\Lambda_{rs}$ is instead the sum of the terms of one run: the run of $s$ if
-any of them come from it, and otherwise the one whose sum is largest in magnitude. It is 0 if the
-read's sites, $s$ included, lie in more than two runs. Sites in no run are counted only in a read
-whose other sites lie in at most one run. The run that $\Lambda_{rs}$ comes from is the read's run
-at $s$. Its $\Lambda_{rs}$ is 0 at a site of another phase set, and at every site if it was used in
-more than one phase set. At a site that the linkage model did not phase, and so has no phase set,
-any read used in one phase set keeps its $\Lambda_{rs}$.
+Leaving out $s$ keeps a site from confirming its own genotype. The sum is taken only over sites
+whose strands can be compared with each other and with those of $s$. Each phase set labels its
+strands independently, and within a phase set, reads do not fix one [phase run](#phase-runs)'s
+strands against another's. The first case below that fits gives the value:
+
+| The read's sites | $\Lambda_{rs}$ |
+|---|---|
+| lie in more than one phase set, or in another than that of $s$ | 0 |
+| lie in more than two phase runs, counting $s$ if the read is used there | 0 |
+| other than $s$, lie in two phase runs, one of them that of $s$ | the sum over the sites in the phase run of $s$ |
+| other than $s$, lie in two phase runs, neither that of $s$ | of the two phase runs' sums, the larger in magnitude |
+| other than $s$, lie in one phase run or none | the sum over all of them, those in no phase run included |
+
+The phase run that $\Lambda_{rs}$ comes from is the read's phase run at $s$. A site that the linkage
+model did not phase has no phase set, and there the second half of the first case does not apply.
 
 ### Tempering
 
@@ -283,19 +347,19 @@ $(1 - C)/2$ and $(1 + C)/2$.
 
 Unless `--regeno-temper` is given, $\tau$ is fitted once, from the phase that read phasing gave
 before the first correction. The fit uses $\Lambda'_{rs}$, each read's sum over all its other sites
-of the phase set, whatever their runs. Each read at each phaseable site $s$ gives an **observation**
-when $\Lambda'_{rs} \neq 0$ and $q_{rs} \neq 1/2$. Each of the two points to a strand:
-$\Lambda'_{rs}$ to strand 0 when it is positive, $q_{rs}$ to strand 0 when it is above $1/2$, and
-each to strand 1 otherwise. The observation records whether they point to the same strand. The
-observations are sorted by $\vert \Lambda'_{rs} \vert$ and grouped into bins. Every bin but the last
-holds the larger of a fixed number and a fixed fraction of the observations, and the last holds the
-remainder (`RegenotypeParams::fit_min_per_bin` and `fit_bins`). For each bin, the tempered
-probability of the strand, $C \sigma(\tau \vert \Lambda' \vert) + (1 - C)/2$ at the bin's mean
-$\vert \Lambda' \vert$, predicts its rate of agreement. $\tau$ is chosen from a fixed grid, with $C$
-held at its given value, to minimise the squared difference between the predicted and observed
-rates, with each bin weighted by its size. The fit treats the strand that $q_{rs}$ points to as
-true, so errors in $q_{rs}$ lower the fitted $\tau$. With too few observations, $\tau$ is 0 and
-re-genotyping leaves the likelihoods as they were.
+of the phase set, whatever their phase runs. Each read at each phaseable site $s$ gives an
+**observation** when $\Lambda'_{rs} \neq 0$ and $q_{rs} \neq 1/2$. Each of the two points to a
+strand: $\Lambda'_{rs}$ to strand 0 when it is positive, $q_{rs}$ to strand 0 when it is above
+$1/2$, and each to strand 1 otherwise. The observation records whether they point to the same
+strand. The observations are sorted by $\vert \Lambda'_{rs} \vert$ and grouped into bins. Every bin
+but the last holds the larger of a fixed number and a fixed fraction of the observations, and the
+last holds the remainder (`RegenotypeParams::fit_min_per_bin` and `fit_bins`). For each bin, the
+tempered probability of the strand, $C \sigma(\tau \vert \Lambda' \vert) + (1 - C)/2$ at the bin's
+mean $\vert \Lambda' \vert$, predicts its rate of agreement. $\tau$ is chosen from a fixed grid,
+with $C$ held at its given value, to minimise the squared difference between the predicted and
+observed rates, with each bin weighted by its size. The fit treats the strand that $q_{rs}$ points
+to as true, so errors in $q_{rs}$ lower the fitted $\tau$. With too few observations, $\tau$ is 0
+and re-genotyping leaves the likelihoods as they were.
 
 ### Likelihood correction
 
@@ -312,18 +376,21 @@ $$
 \sum_{r \in R} \left[ \ln\left((1 - e_r)(\pi_{ra} p_{ra} + \pi_{rb} p_{rb}) + e_r\right) - \ln\left((1 - e_r)(v_a p_{ra} + v_b p_{rb}) + e_r\right) \right]
 $$
 
-A genotype other than the chosen one has no phase, so each heterozygous genotype, the chosen one
+A genotype other than the chosen one has no phase. So each heterozygous genotype, the chosen one
 included, is scored under both assignments of its alleles to the strands, and the larger correction
-is kept. Reads fix the strands of one run's sites relative to each other but not to another run's,
-so the reads are split into groups by their run at $s$. The **frame** group holds the reads of the
-site's own run, if a read with nonzero $\Lambda_{rs}$ comes from it, and otherwise of the run with
-the most such reads, and the reads with $\Lambda_{rs} = 0$. Each assignment of the alleles to the
-frame group's strands is scored with every other group in turn: if the group's sum is $F$ under the
-same assignment and $R$ under the other, it adds $\ln(p e^F + (1 - p) e^R)$, with $p$ the
-probability that read phasing orients its run against the frame group's as the reads would (see
-[Runs](#runs)). The larger of the two totals is kept. A site whose reads with nonzero $\Lambda_{rs}$
-come from one run is scored as one group. Homozygous genotypes are unchanged and have no assignment
-to choose, so this choice can only favour heterozygous genotypes.
+is kept. Homozygous genotypes are unchanged and have no assignment to choose, so this choice can
+only favour heterozygous genotypes.
+
+Where the site's reads take their strands from more than one phase run, the sum is taken by group:
+
+1. The reads are split into groups by their phase run at $s$. The **frame group** is that of the
+   site's own phase run if a read with nonzero $\Lambda_{rs}$ comes from it, and otherwise the one
+   with the most such reads. It also holds the reads with $\Lambda_{rs} = 0$.
+2. For each assignment of the alleles to the frame group's strands, let $A$ be another group's sum
+   under the same assignment, and $B$ its sum under the opposite one. The group adds
+   $\ln(p e^A + (1 - p) e^B)$, where $p$ is the probability that read phasing orients its phase run
+   against the frame group's as the reads would (see [Phase runs](#phase-runs)).
+3. The larger of the two assignments' totals is kept.
 
 Both terms of the correction use the allele-length weights $v$, while the site likelihood's read
 term uses the mixture weights. The two agree when the alleles have the same length and neither
@@ -337,12 +404,14 @@ weights to tilt. Instead, a read is made less informative when the phase places 
 strand. Let $y$ be the read's tempered strand log-odds towards the chain's strand, and
 $\eta = \min(1, e^{y})$. Each of the read's relative likelihoods $p$ becomes $\eta p + 1 - \eta$.
 $\eta$ is 1 when $\tau = 0$ or when the read points to the chain's strand, so those reads are
-unchanged. The chain's strand is named in the run of the site whose two alleles it lies on: the
-nearest enclosing site that is not a haploid chain, if it is phaseable. A read whose other sites lie
-in that run and one other counts only its terms from that run. The reads are then grouped by the run
-their strands come from. The frame group, which keeps the chain's strand, holds the reads of that
-run, or, where that run is not known, of the run that most reads with nonzero $\Lambda_{rs}$ come
-from, and the reads with $\Lambda_{rs} = 0$. Each other group adds $\ln(p e^F + (1 - p) e^R)$, with
-$p$ the probability that read phasing orients its run against the frame group's as the reads would,
-$F$ its sum taking the chain's strand as the frame group does, and $R$ its sum taking the other
-strand. `--no-regeno-haploid` turns this off.
+unchanged.
+
+The chain lies on one of the two alleles of an enclosing site: the nearest one that is not itself in
+a nested haploid chain. If that site is phaseable, the chain's strand is named in its phase run, and
+the table under [Strand log-odds](#strand-log-odds) uses that phase run as that of $s$. The reads
+are grouped as under [Likelihood correction](#likelihood-correction). The frame group is that of the
+chain's phase run or, where that is not known, of the phase run that most reads with nonzero
+$\Lambda_{rs}$ come from. For each other group, $A$ is its sum with the chain on the strand the
+frame group has it on, and $B$ its sum with the chain on the other strand.
+
+`--no-regeno-haploid` turns this off.
