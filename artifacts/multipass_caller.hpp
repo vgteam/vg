@@ -39,6 +39,7 @@
 #include "nested_record_check.hpp"
 #include "off_panel_ledger.hpp"
 #include "panel_lookup.hpp"
+#include "pass_reports.hpp"
 #include "phase_table.hpp"
 #include "no_panel.hpp"
 #include "ploidy_regions.hpp"
@@ -306,17 +307,8 @@ private:
     ///
     /// Do nothing for the in-memory source, which counts every read as it loads them.
     void count_reference_windows() const;
-    /// Report what nested descent did: the depth histogram, and how many children it skipped and
-    /// why.
-    ///
-    /// Do nothing in a run without nested descent.
-    void report_descent_instrumentation() const;
-
     /// Run the linkage pass over the staged sites (see `GenotypeLinker::link`).
     void run_linkage_pass();
-
-    /// Report the memory kept for the staged sites, and what the linkage pass did.
-    void report_linkage_pass(const GenotypeLinker::PassCounts& counts);
 
     /// Feed the corrected likelihoods back to the linkage layer and run the linkage pass again.
     ///
