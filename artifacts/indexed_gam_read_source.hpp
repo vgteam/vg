@@ -44,6 +44,8 @@ public:
                              size_t window_size = 256,
                              size_t cache_entries = 2);
 
+    const char* backend_name() const override { return "Indexed GAM"; }
+
 protected:
 
     void fetch_span(const vector<pair<nid_t, nid_t>>& ranges,

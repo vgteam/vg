@@ -74,10 +74,6 @@ unique_ptr<SiteReadSource> open_site_read_source(const PathHandleGraph& graph,
                                                  const SiteReadFilter& read_filter,
                                                  bool show_progress, const Logger& logger);
 
-/// Log how the fetches and the cache of a windowed read source performed.
-void log_windowed_read_source_stats(const Logger& logger,
-                                    const WindowedSiteReadSource& windowed, bool off_panel);
-
 }
 
 #endif

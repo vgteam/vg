@@ -100,7 +100,13 @@ public:
     bool fetched_together(nid_t a, nid_t b) const final;
     /// Return whether the reads on the node have been examined: its window's read starts are
     /// tallied, or a wide site's fetch counted it. Fetches that count nothing do not examine.
-    bool examined(nid_t id) const;
+    bool examined(nid_t id) const final;
+    bool fetches_by_window() const final { return true; }
+
+    /// Drop every cached window (see `drop_cached_windows`).
+    void finish_fetching(const Logger* logger) override;
+    void log_stats(const Logger& logger, bool off_panel) const override;
+
     vector<EditCandidate> counted_edit_candidates() const final;
     void hold_reads(const EditCallBar& bar) const final;
     void release_reads() const final;
@@ -160,6 +166,9 @@ public:
     /// that follow calling, when the run uses the most memory. A later query fetches its window
     /// again.
     size_t drop_cached_windows();
+
+    /// Return the name of the backend, which starts each line of `log_stats`.
+    virtual const char* backend_name() const { return "Windowed reads"; }
 
     /// Sort the ranges and merge overlapping and adjacent ones.
     ///

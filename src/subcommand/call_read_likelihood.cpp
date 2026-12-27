@@ -14,13 +14,11 @@
 #include "../path.hpp"
 #include "../../artifacts/coverage_estimate.hpp"
 #include "../../artifacts/external_program.hpp"
-#include "../../artifacts/gaf_base_read_source.hpp"
 #include "../../artifacts/open_read_source.hpp"
 #include "../../artifacts/output_file.hpp"
 #include "../../artifacts/panel_lookup.hpp"
 #include "../../artifacts/plegma_consensus.hpp"
 #include "../../artifacts/tabix_gaf_read_source.hpp"
-#include "../../artifacts/windowed_read_source.hpp"
 
 namespace vg {
 namespace subcommand {
@@ -323,8 +321,7 @@ void build_read_likelihood_genotyper(ReadLikelihoodCaller& rl, CallOptions& opts
         opts.reads.window_size = default_read_window(opts.reads);
     }
     rl.read_source = open_site_read_source(*graph, opts.reads, read_filter, opts.show_progress, logger);
-    if (opts.assembly.enabled
-        && dynamic_cast<const WindowedSiteReadSource*>(rl.read_source.get()) == nullptr) {
+    if (opts.assembly.enabled && !rl.read_source->fetches_by_window()) {
         // `for_each_read_below_floor` and `for_each_secondary` give nothing from memory.
         logger.warn() << "--assemble-alleles uses no secondary alignments, nor reads below "
                       << "--read-min-mapq, when the reads are all loaded into memory; to use them, "
@@ -502,7 +499,7 @@ void configure_multipass_caller(ReadLikelihoodCaller& rl, CallOptions& opts, Pat
     // A read source that fetches reads by node-ID window works best when snarls are called
     // in node-ID order, batched by its window, so that each fetched window serves many
     // sites in a row.
-    if (dynamic_cast<WindowedSiteReadSource*>(rl.read_source.get()) != nullptr) {
+    if (rl.read_source->fetches_by_window()) {
         rl.settings.snarl_batch_window = opts.reads.window_size;
     }
     rl.caller->configure(rl.settings);
@@ -513,7 +510,7 @@ void call_read_likelihood(ReadLikelihoodCaller& rl, const CallOptions& opts,
                           GraphCaller::RecurseType recurse_type, const Logger& logger) {
     // The MultiPassCaller visits the snarls in node-ID order, in the windows of a windowed read
     // source.
-    if (opts.show_progress && dynamic_cast<WindowedSiteReadSource*>(rl.read_source.get()) != nullptr) {
+    if (opts.show_progress && rl.read_source->fetches_by_window()) {
         logger.info() << "Visiting snarls in node-ID order, window " << opts.reads.window_size << endl;
     }
     // Run every pass of the multipass caller.
@@ -522,28 +519,10 @@ void call_read_likelihood(ReadLikelihoodCaller& rl, const CallOptions& opts,
         // The passes after the first use the read likelihoods that the first pass stored, and
         // read no more reads. So we free the read source's cached windows, which use the most
         // memory, before those passes run.
-        if (auto* windowed = dynamic_cast<WindowedSiteReadSource*>(rl.read_source.get())) {
-            size_t freed = windowed->drop_cached_windows();
-            if (opts.show_progress) {
-                logger.info() << "Freed the read cache: " << freed << " reads" << endl;
-            }
-        }
-        // Each thread's handle on an indexed GAF keeps blocks it decompressed.
-        if (auto* indexed_gaf = dynamic_cast<TabixGafSiteReadSource*>(rl.read_source.get())) {
-            indexed_gaf->close_handles();
-        }
-        // The gaf-base processes hold caches of their own, and no more reads are needed.
-        if (auto* gaf_base = dynamic_cast<GafBaseSiteReadSource*>(rl.read_source.get())) {
-            gaf_base->stop_processes();
-            if (opts.show_progress) {
-                logger.info() << "Stopped the gaf-base processes" << endl;
-            }
-        }
+        rl.read_source->finish_fetching(opts.show_progress ? &logger : nullptr);
     });
     if (opts.show_progress) {
-        if (const auto* windowed = dynamic_cast<const WindowedSiteReadSource*>(rl.read_source.get())) {
-            log_windowed_read_source_stats(logger, *windowed, opts.off_panel);
-        }
+        rl.read_source->log_stats(logger, opts.off_panel);
     }
 
     if (opts.show_progress) {

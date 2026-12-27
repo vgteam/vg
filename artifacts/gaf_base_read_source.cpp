@@ -675,4 +675,30 @@ GafBaseSiteReadSource::QueryTotals GafBaseSiteReadSource::get_query_totals() con
     return totals;
 }
 
+void GafBaseSiteReadSource::finish_fetching(const Logger* logger) {
+    WindowedSiteReadSource::finish_fetching(logger);
+    stop_processes();
+    if (logger != nullptr) {
+        logger->info() << "Stopped the gaf-base processes" << endl;
+    }
+}
+
+void GafBaseSiteReadSource::log_stats(const Logger& logger, bool off_panel) const {
+    WindowedSiteReadSource::log_stats(logger, off_panel);
+    const QueryTotals totals = get_query_totals();
+    logger.info() << "GAF-Base: " << totals.processes << " gaf-base processes answered "
+                  << totals.queries << " queries; " << get_skipped_count()
+                  << " records lay between a fetch's ranges without touching its nodes; "
+                  << get_duplicate_count() << " duplicate reads dropped" << endl;
+    // Where the time went. The processes' CPU and memory are known once they have stopped.
+    constexpr double GIB = 1024.0 * 1024.0 * 1024.0;
+    logger.info() << "GAF-Base: threads waited " << totals.wait_s / 3600 << " h for answers and "
+                  << "spent " << totals.parse_s / 3600 << " h parsing their "
+                  << totals.gaf_bytes / 1e9 << " GB of GAF; the processes used "
+                  << totals.child_user_s / 3600 << " h of CPU in their own code and "
+                  << totals.child_system_s / 3600 << " h in the kernel, and at most "
+                  << totals.child_max_rss / GIB << " GiB of memory each ("
+                  << totals.child_rss_sum / GIB << " GiB added up)" << endl;
+}
+
 }

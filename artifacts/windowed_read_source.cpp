@@ -1319,4 +1319,53 @@ WindowedSiteReadSource::FetchStats WindowedSiteReadSource::fetch_stats() const {
     return stats;
 }
 
+void WindowedSiteReadSource::finish_fetching(const Logger* logger) {
+    const size_t freed = drop_cached_windows();
+    if (logger != nullptr) {
+        logger->info() << "Freed the read cache: " << freed << " reads" << endl;
+    }
+}
+
+void WindowedSiteReadSource::log_stats(const Logger& logger, bool off_panel) const {
+    const WindowedSiteReadSource::FetchStats stats = fetch_stats();
+    const size_t hits = stats.cache_hits;
+    const size_t misses = stats.cache_misses;
+    const size_t total = hits + misses;
+    const string label = string(backend_name()) + ": ";
+    logger.info() << label
+                  << stats.fetched << " reads fetched, "
+                  << hits << "/" << total << " site queries served from cache"
+                  << (total > 0 ? " (" + std::to_string((int)(100.0 * hits / total)) + "%)" : "")
+                  << endl;
+    // Reads examined by site queries, against reads delivered to sites.
+    const size_t seen = stats.scanned;
+    const size_t used = stats.delivered;
+    logger.info() << label
+                  << seen << " read candidates examined, " << used << " delivered"
+                  << (seen > 0 ? " (" + std::to_string((int)(100.0 * used / seen)) + "%)" : "")
+                  << endl;
+    // A site across a few windows is served from those windows. A wider one is fetched uncached,
+    // by its exact node ranges.
+    logger.info() << label
+                  << stats.wide_from_windows << " site queries across windows "
+                  << "answered from the cached windows" << endl;
+    logger.info() << label
+                  << stats.straddles << " site queries too wide for a "
+                  << "window, fetched uncached over " << stats.straddle_wanted
+                  << " node IDs (spanning " << stats.straddle_nodes << ")"
+                  << endl;
+    logger.info() << label
+                  << stats.whole_fetches << " windows fetched whole, holding "
+                  << stats.whole_fetch_reads << " reads" << endl;
+    if (off_panel) {
+        logger.info() << label << stats.refetches
+                      << " of the whole fetches were of a window the cache had dropped, and "
+                      << stats.edit_fetches
+                      << " only to count a window's off-panel candidates; "
+                      << stats.held_queries
+                      << " site and read-start queries were answered from reads held for edit sites"
+                      << endl;
+    }
+}
+
 }

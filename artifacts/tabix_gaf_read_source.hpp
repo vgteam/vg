@@ -60,6 +60,11 @@ public:
     /// thread fetches.
     void close_handles();
 
+    /// Close the handles as well, since each keeps blocks it decompressed.
+    void finish_fetching(const Logger* logger) override;
+    void log_stats(const Logger& logger, bool off_panel) const override;
+    const char* backend_name() const override { return "Indexed GAF"; }
+
     /// Return how many index lookups were made.
     ///
     /// A fetch makes one per group of nearby node IDs it asks for.

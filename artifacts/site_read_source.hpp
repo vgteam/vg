@@ -17,6 +17,7 @@
 
 #include "off_panel.hpp"
 #include "../src/handle.hpp"
+#include "../src/log.hpp"
 
 namespace vg {
 
@@ -223,6 +224,31 @@ public:
     /// End the innermost hold on this thread, dropping its reads.
     virtual void release_reads() const {
         // A source that holds nothing has nothing to release.
+    }
+
+    /// Return whether the source fetches reads as they are asked for, by windows of node IDs, so
+    /// that sites are best called in node-ID order (see `WindowedSiteReadSource`). A source that
+    /// does not has every read in memory.
+    virtual bool fetches_by_window() const { return false; }
+
+    /// Return whether the reads on the node have been examined. A source with every read in memory
+    /// examines them all.
+    virtual bool examined(nid_t /*id*/) const { return true; }
+
+    /**
+     * Free what the source keeps only to fetch reads, once no more are needed for a while. A later
+     * fetch still works. Must not run while a thread fetches.
+     *
+     * @param logger Where to log what was freed, or null to log nothing.
+     */
+    virtual void finish_fetching(const Logger* /*logger*/) {
+        // A source with every read in memory keeps nothing for fetching.
+    }
+
+    /// Log how the fetches and the cache performed, if the source has any, with the counts of
+    /// off-panel detection where `off_panel`.
+    virtual void log_stats(const Logger& /*logger*/, bool /*off_panel*/) const {
+        // A source with every read in memory fetches nothing.
     }
 
 };

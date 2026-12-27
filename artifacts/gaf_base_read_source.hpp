@@ -81,6 +81,11 @@ public:
     /// a new process. Must not run while a thread fetches.
     void stop_processes();
 
+    /// Stop the processes as well, since they hold caches of their own.
+    void finish_fetching(const Logger* logger) override;
+    void log_stats(const Logger& logger, bool off_panel) const override;
+    const char* backend_name() const override { return "GAF-Base"; }
+
     /// Return whether gaf-base is handed the database as a SQLite immutable URI (see `immutable`).
     bool immutable_database() const { return immutable; }
 

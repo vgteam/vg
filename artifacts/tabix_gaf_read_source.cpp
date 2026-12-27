@@ -395,4 +395,22 @@ size_t TabixGafSiteReadSource::fetch_span_keyed(
     return fetch_dropped;
 }
 
+void TabixGafSiteReadSource::finish_fetching(const Logger* logger) {
+    WindowedSiteReadSource::finish_fetching(logger);
+    close_handles();
+}
+
+void TabixGafSiteReadSource::log_stats(const Logger& logger, bool off_panel) const {
+    WindowedSiteReadSource::log_stats(logger, off_panel);
+    logger.info() << "Indexed GAF: " << get_query_count() << " index lookups; "
+                  << get_skipped_count() << " records overlapped a fetch's node "
+                  << "interval without touching its nodes; "
+                  << get_duplicate_count() << " duplicate reads dropped" << endl;
+    logger.info() << "Indexed GAF: of those records, " << get_unparsed_count()
+                  << " were dropped from their path text without being parsed; threads spent "
+                  << get_read_seconds() / 3600 << " h reading "
+                  << get_gaf_bytes() / 1e9 << " GB of GAF through the index and "
+                  << get_parse_seconds() / 3600 << " h parsing it" << endl;
+}
+
 }

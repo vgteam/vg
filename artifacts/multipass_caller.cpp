@@ -9,7 +9,6 @@
 #include "multipass_caller.hpp"
 #include "symbolic_allele.hpp"
 #include "output_file.hpp"
-#include "windowed_read_source.hpp"
 #include "../src/utility.hpp"
 
 namespace vg::multipass {
@@ -130,13 +129,13 @@ void MultiPassCaller::call(GraphCaller::RecurseType recurse_type,
         count_reference_windows();
         tree_genotyper.genotype_top_level_edits(off_panel.source()->counted_edit_candidates());
     }
-    if (const auto* windowed = dynamic_cast<const WindowedSiteReadSource*>(settings.read_source)) {
+    if (settings.read_source != nullptr && settings.read_source->fetches_by_window()) {
         // The stretches of the reference whose reads no site's fetch examined.
         graph.for_each_path_handle([&](const path_handle_t& path) {
             if (ref_paths.contains(graph.get_path_name(path))) {
                 add_limit_count(Limit::unexamined_reference,
                                 unexamined_stretches(graph, path, [&](nid_t id) {
-                                    return windowed->examined(id);
+                                    return settings.read_source->examined(id);
                                 }));
             }
         });
@@ -184,7 +183,7 @@ void MultiPassCaller::call(GraphCaller::RecurseType recurse_type,
 
 void MultiPassCaller::count_reference_windows() const {
     const SiteReadSource* source = off_panel.source();
-    if (dynamic_cast<const WindowedSiteReadSource*>(source) == nullptr) {
+    if (!source->fetches_by_window()) {
         // The in-memory source counted every read when it loaded them.
         return;
     }
