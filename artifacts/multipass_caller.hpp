@@ -22,6 +22,7 @@
 #include "../src/traversal_finder.hpp"
 #include "anchor_collector.hpp"
 #include "anchor_writer.hpp"
+#include "assembly_marks.hpp"
 #include "block_records.hpp"
 #include "candidate_finder.hpp"
 #include "allele_splicer.hpp"
@@ -268,23 +269,6 @@ private:
     /// Add the block record of each stretch `set_reference_only` marked.
     void write_no_panel_blocks();
 
-    /**
-     * Before the render, add to the marks each strand of a site that the render writes with an
-     * assembled allele holding fill, and each site with assembled alleles whose strands carry
-     * none of them (`not_called`). Place the fill of each run of flat records on its strands, for
-     * their INFO/FB.
-     */
-    void collect_assembly_marks();
-
-    /// Give the record of `site`, where it has INFO/AS, INFO/FB from the fill marks of the site's
-    /// strands: for each ALT, the number of its bases that lie in fill, the largest over the
-    /// strands that carry it, and "." for each ALT where similar alleles were merged or a strand's
-    /// allele is not spelled as its marks say.
-    void add_fill_field(const StagedSite& site, SiteRecord& record) const;
-
-    /// Write the table of marks, with the proposer's, to `settings.marks_path`.
-    void write_marks() const;
-
     /// File each site in the linkage model while calling, so that it can choose the genotypes
     /// afterwards.
     ///
@@ -479,13 +463,6 @@ private:
     /// having it, if the graph lists them.
     optional<NoPanelMarks> no_panel;
 
-    /// The marks `collect_assembly_marks` adds. The INFO/FB of each record is read from them.
-    vector<RegionMark> marks;
-    /// By the record key of a site, the indices in `marks` of the fill marks of its strands.
-    unordered_map<size_t, vector<size_t>> fill_marks_of;
-    /// The fill of each run of flat records with fill, placed on its strands.
-    unordered_map<const FlatRun*, StrandFill> flat_fill;
-
     /// Every phased site.
     ///
     /// The linkage model fills it, the mosaic reads it, the linkage pass looks up a parent's
@@ -536,6 +513,8 @@ private:
     RouteFragments route_fragments;
     /// Decides which sites are written as flat records.
     FlatRecordPlanner flat_records;
+    /// The marks of the sites with assembled alleles.
+    AssemblyMarks assembly_marks;
 
     /// Read phasing, if it is on.
     ReadPhaser read_phaser;
