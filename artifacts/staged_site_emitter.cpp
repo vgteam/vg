@@ -22,9 +22,10 @@ static const char* const OP_HEADER_LINE =
 /// The header line of INFO/AS.
 static const char* const AS_HEADER_LINE =
     "##INFO=<ID=AS,Number=0,Type=Flag,Description=\"Assembled allele (--assemble-alleles): the "
-    "called genotype of the record's snarl, or of a snarl in its run of flat records, has an "
-    "allele assembled from the reads of one called haplotype. Its AT is the walk the strand is "
-    "called as, whose bases the allele changes.\">";
+    "called genotype of the record's snarl has an allele assembled from the reads of one called "
+    "haplotype. Its AT is the walk the strand is called as, whose bases the allele changes. On a "
+    "flat record (INFO/FL), the called genotype of the site its ID names, or of a snarl "
+    "nested in that site, has such an allele\">";
 
 /// The header line of INFO/FB.
 static const char* const FB_HEADER_LINE =
@@ -43,8 +44,7 @@ static const char* const CR_HEADER_LINE =
     "changes, or the snarl's two bound nodes alone where the allele is given as its bases. The "
     "record's site can be a run of neighbouring snarls of one chain made one site, which is "
     "named by the run's two outer bound nodes. On a flat record (INFO/FL), the called "
-    "genotype of a top-level snarl of the record's run, or of a snarl nested in one, has such "
-    "an allele\">";
+    "genotype of the site its ID names, or of a snarl nested in that site, has such an allele\">";
 
 StagedSiteEmitter::StagedSiteEmitter(const Parts& parts) :
     SiteEmitter(parts.vcf_writer),
