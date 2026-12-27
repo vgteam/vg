@@ -81,11 +81,13 @@ bool StrandAlleles::add_site(const HandleGraph& graph, size_t record_key, int st
             ++bound_changed;
             return false;
         }
-        string entry = kept ? "*" : steps[i];
-        if (joined || (kept && steps[i].size() > own.size())) {
-            entry += "+" + (kept ? steps[i].substr(own.size()) : string());
+        StepBases& entry = changed.emplace_back(StepBases{(uint32_t)i, {}, {}});
+        if (!kept) {
+            entry.bases = steps[i];
         }
-        changed.push_back(StepBases{(uint32_t)i, std::move(entry)});
+        if (joined || (kept && steps[i].size() > own.size())) {
+            entry.after = kept ? steps[i].substr(own.size()) : string();
+        }
     }
     SiteEntry& entry = sites[record_key];
     entry.walk[strand] = Slice{nodes.size(), walk.size()};

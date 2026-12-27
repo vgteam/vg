@@ -131,7 +131,7 @@ TEST_CASE("AlleleSplicer gives the walk of a strand and the bases of its steps",
         REQUIRE(kept.find(fixture.top_key, 0, allele));
         REQUIRE(allele.changed.size() == 1);
         REQUIRE(allele.changed[0].step == 3);
-        REQUIRE(allele.changed[0].entry == "CAGA");
+        REQUIRE(allele.changed[0].entry() == "CAGA");
         // Strand 1 has no change, so its steps are left empty.
         REQUIRE(fixture.splicer.strand_walk(fixture.site(fixture.top_key), 1, walk, steps));
         REQUIRE(steps.empty());
@@ -153,11 +153,11 @@ TEST_CASE("StrandAlleles keeps what a row of the mosaic can say", "[allele_splic
         REQUIRE(kept.add_site(graph, 1, 0, {nested.handle(1), nested.handle(7)}, {"GCA", "G"}));
         REQUIRE(kept.find(1, 0, allele));
         REQUIRE(allele.changed.size() == 1);
-        REQUIRE(allele.changed[0].entry == "*+");
+        REQUIRE(allele.changed[0].entry() == "*+");
         REQUIRE(kept.add_site(graph, 2, 1, {nested.handle(1), nested.handle(8)},
                               {"GCATT", "CTGA"}));
         REQUIRE(kept.find(2, 1, allele));
-        REQUIRE(allele.changed[0].entry == "*+TT");
+        REQUIRE(allele.changed[0].entry() == "*+TT");
         REQUIRE(kept.bound_changed == 0);
     }
     SECTION("A strand that changes the bases of a bound node is refused") {

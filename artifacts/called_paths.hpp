@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -91,13 +92,19 @@ vector<PathStretch> cut_into_stretches(const vector<size_t>& step_fragment,
  */
 class StrandAlleles {
 public:
-    /// The entry of one step of a walk in an `A` row's bases, where it is not `*`: the step's
-    /// bases are not those of its node, or no edge of the graph leads to the next step.
+    /// What one step of a walk spells, where its bases are not those of its node, or no edge of
+    /// the graph leads to the next step.
     struct StepBases {
         /// The index of the step in the walk.
         uint32_t step;
-        /// The entry of the step in an `A` row's bases.
-        string entry;
+        /// The bases in place of the node's, read along the step, if they are changed.
+        optional<string> bases;
+        /// The bases after the step on no node, which can be none, if the strand leaves the graph
+        /// before the next step.
+        optional<string> after;
+
+        /// Return the entry of the step in an `A` row's bases.
+        string entry() const { return bases.value_or("*") + (after ? "+" + *after : string()); }
     };
 
     /// One strand at a top-level snarl.
@@ -105,7 +112,7 @@ public:
         /// The strand's walk, from the site's start bound node to its end bound node, as
         /// oriented GBWT nodes.
         std::span<const gbwt::node_type> walk;
-        /// The steps of the walk that have an entry other than `*`, in walk order.
+        /// The steps of the walk that do not just spell their node, in walk order.
         std::span<const StepBases> changed;
     };
 

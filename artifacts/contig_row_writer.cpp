@@ -112,7 +112,7 @@ void ContigRowWriter::write_allele_rows() {
             vector<RowVisits::Crossing> found = visits.crossings(visited, visited);
             std::erase_if(found, [&](const RowVisits::Crossing& at) { return inside[at.first]; });
             const StrandAlleles::StepBases changed{
-                0, reversed ? reverse_complement(bases[0]) : bases[0]};
+                0, reversed ? reverse_complement(bases[0]) : bases[0], {}};
             added += add_allele_rows(found, std::span(&visited, 1), std::span(&changed, 1), rows);
             for (const RowVisits::Crossing& at : exact.called != nullptr ? found
                                                  : vector<RowVisits::Crossing>()) {
@@ -135,7 +135,7 @@ void ContigRowWriter::write_allele_rows() {
 
 void ContigRowWriter::add_called_paths(vector<Put>& puts) {
     // The strand's steps, as `mosaic_to_path.py` rebuilds them: a put's walk replaces the visits
-    // between its two bounds, and each step takes its entry of bases. Of two puts that change one
+    // between its two bounds, and each step takes its bases. Of two puts that change one
     // visit, the first is kept.
     constexpr uint32_t NONE = std::numeric_limits<uint32_t>::max();
     std::ranges::sort(puts, {}, [](const Put& put) { return make_pair(put.first, put.last); });
@@ -173,14 +173,12 @@ void ContigRowWriter::add_called_paths(vector<Put>& puts) {
         }
         for (const StrandAlleles::StepBases& entry : put.changed) {
             CalledPath::Step& step = steps[of_step[entry.step]];
-            const size_t plus = entry.entry.find('+');
-            const string own = entry.entry.substr(0, plus);
-            if (own != "*") {
+            if (entry.bases) {
                 step.changed = true;
-                step.bases = own;
+                step.bases = *entry.bases;
             }
-            if (plus != string::npos) {
-                step.after = entry.entry.substr(plus + 1);
+            if (entry.after) {
+                step.after = *entry.after;
             }
         }
     }
@@ -254,7 +252,7 @@ size_t ContigRowWriter::add_allele_rows(const vector<RowVisits::Crossing>& found
             for (size_t step = 0; step < walk.size(); ++step) {
                 row << (step > 0 ? "," : "");
                 if (next != changed.end() && next->step == step) {
-                    row << (next++)->entry;
+                    row << (next++)->entry();
                 } else {
                     row << "*";
                 }
