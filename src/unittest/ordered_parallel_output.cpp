@@ -8,7 +8,7 @@
 #include <thread>
 #include <vector>
 
-#include "../../src/unittest/catch.hpp"
+#include "catch.hpp"
 #include "../ordered_parallel_output.hpp"
 
 namespace vg {

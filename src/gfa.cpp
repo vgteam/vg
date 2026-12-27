@@ -1,7 +1,7 @@
 #include "gfa.hpp"
 #include "utility.hpp"
 #include "path.hpp"
-#include "../artifacts/ordered_parallel_output.hpp"
+#include "ordered_parallel_output.hpp"
 #include <sstream>
 
 #include <gbwtgraph/utils.h>
