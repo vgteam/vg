@@ -321,11 +321,10 @@ static void write_header(ostream& out, const string& graph_name, const string& s
     if (params.hom_split) {
         // The two slots of a split homozygous site look like a heterozygote's, except that their
         // `allele` column is equal, so the header says that splitting was on.
-        out << "#note\thom-split is ON: a homozygous site whose reads partition confidently by "
-               "cross-site phase is written as TWO slots carrying the SAME allele. Slot is then a "
-               "haplotype claim inferred from other sites, not read off this one -- held out on "
-               "chr20 ONT it agrees with the allele partition 94.7% of the time, so roughly one "
-               "read in twenty is on the wrong strand. Equal alleles across two slots is the tell.\n";
+        out << "#note\thom-split is on: a homozygous site whose reads can be divided by their "
+               "strand log-odds is written as two slots with the same allele. Its two alleles are "
+               "the same, so each read's slot is inferred from the other sites the read crosses, "
+               "and some reads are in the wrong slot.\n";
     }
     out << "#note\tan anchor is a zero-length pin at a point between two adjacent graph bases. A "
            "snarl pins at the junctions between its boundary nodes and its interior. An off-panel "
@@ -337,7 +336,7 @@ static void write_header(ostream& out, const string& graph_name, const string& s
            "translated segment names, so under them node is not one of the IDs in snarl.\n";
     out << "#note\tR rows name their read by an integer id into the #read table above them, which "
            "is sorted by name. The table is the file's only copy of each name.\n";
-    out << "#note\toffset is the 0-based index, in the read AS SEQUENCED, of the last base before "
+    out << "#note\toffset is the 0-based index, in the read as sequenced, of the last base before "
            "the pin read in the site's direction. strand 0: the pin follows that base. strand 1: "
            "it precedes it. For the oriented read, use (read length - 1 - offset).\n";
     out << "#note\tR rows belong to the A row above them and do not repeat its key. The file is "
@@ -349,60 +348,59 @@ static void write_header(ostream& out, const string& graph_name, const string& s
            "on stderr how many placements it left out. Two alignments of one read name (paired-end "
            "mates, or a long read's supplementary alignments) share a read_id, so one read_id can "
            "name one gap twice, once for each alignment.\n";
-    out << "#note\tslot indexes the settled PHASED pair, so slot i is field i of that snarl's GT in "
-        << "the VCF -- slot 0 the left allele, slot 1 the right. A homozygous site collapses to one "
-        << "slot holding every read, and carries no haplotype information to join on. A site is "
-        << "homozygous when its GT is: two called traversals that spell one sequence are one VCF "
-        << "allele, and their reads are pooled. Alleles that -L merges as similar, which INFO/MAT "
-        << "marks, are not pooled\n";
-    out << "#note\ta nested HAPLOID site also holds one slot, but it is a haplotype: the chain is "
-        << "on one strand of a diploid locus because the parent's other allele deletes it. Its slot "
-        << "is the strand, matching the non-'.' field of the site's a|. or .|a GT. From v5 -- v4 "
-        << "wrote 0 for both strands\n";
-    out << "#note\tallele is the index into the site's candidate traversal set, which is NOT the "
-        << "VCF ALT number. At a site with a line it is the traversal the slot's VCF allele is "
-        << "spelled from, so a called traversal that is symbolically the reference is written as "
-        << "the reference traversal. Use slot to join to GT\n";
-    out << "#note\tgqn is SIGNED in [-1,1] and matches the VCF's GQN, including on the records the "
-           "linkage layer moved: negative means linkage called against the reads, which is the "
-           "population that carries a 37.8% false-positive rate against 8.6% overall. `.` means the "
-           "site offered no gap to normalise, which is not the same as a negative value.\n";
+    out << "#note\tslot indexes the site's phased genotype, so slot i is field i of the GT of "
+           "that snarl's record in the VCF: slot 0 the left allele, slot 1 the right. A "
+           "homozygous site has one slot, holding every read, unless its reads are divided (kind "
+           "hom-split), and that slot names no haplotype. A site is homozygous when its GT is: "
+           "two called traversals that spell one sequence are one VCF allele, and their reads are "
+           "pooled. Alleles that -L merges as similar, which INFO/MAT marks, are not pooled\n";
+    out << "#note\ta nested haploid site also has one slot, but the slot names a haplotype: the "
+           "site's chain is on one strand of a diploid locus because the parent's other allele "
+           "deletes it. The slot is that strand, the field of the site's a|. or .|a GT that is "
+           "not '.'\n";
+    out << "#note\tallele is an index into the site's candidate traversals, not a VCF allele "
+           "number. At a site with a VCF record it is the traversal the slot's VCF allele is "
+           "spelled from, so a called traversal that is symbolically the reference is written as "
+           "the reference traversal. Use slot to find the allele in the GT\n";
+    out << "#note\tgqn is the site's normalised genotype quality, worked out once over all the "
+           "alleles the site is written with. A VCF record's GQN is worked out over that record's "
+           "own alleles, so the two can differ at a site whose genotype the linkage model changed "
+           "and that is written as flat records. At a site whose genotype the model changed, gqn "
+           "is in [-1,1], and is negative where the reads favour another genotype; elsewhere it "
+           "is in [0,1]. '.' means that the site has no gap between genotypes to normalise, which "
+           "is not 0.\n";
     out << "#note\tgqn and explained are the site's, so they repeat across its slots. Anything else "
            "about the site is in the VCF, joinable on the snarl column, which is its ID.\n";
-    out << "#note\tscore is the read's phred-scaled complement of the winning slot's share of its "
-        << "own responsibility, the mismapping probability included in the denominator. So its "
-        << "CEILING DEPENDS ON THE SITE. A site with one distinct allele -- a homozygote, split "
-        << "or not, and a haploid -- gives the winner the whole (1-e) weight and caps at "
-        << "phred(--mismap-min) = "
+    out << "#note\tscore is the phred-scaled probability that the read does not belong to its "
+           "slot: 1 less the slot's share of the read's likelihood, where the probability e that "
+           "the read is mismapped is part of the whole. The largest score depends on the site, "
+           "since e is at least --mismap-min. At a site with one distinct allele the slot can have "
+           "the whole of 1-e, and the largest score is phred(--mismap-min) = "
         << std::fixed << std::setprecision(2)
         << (mismap_min > 0.0 ? -10.0 * log10(mismap_min) : 99.0)
-        << ". A HETEROZYGOTE splits that weight between two alleles and caps at "
-        << "phred(e/(e+(1-e)/2)) = "
+        << ". At a heterozygous site two alleles divide 1-e, and it is phred(e/(e+(1-e)/2)) = "
         << (mismap_min > 0.0
                 ? -10.0 * log10(mismap_min / (mismap_min + (1.0 - mismap_min) / 2.0))
                 : 99.0)
         << std::defaultfloat
-        << ", measured p99 on chr20 ONT. Neither is 60 or 99. A threshold set from the "
-        << "homozygous cap therefore discards EVERY heterozygous site, which is the opposite of "
-        << "what a consumer filtering for phase information wants. 99 means the winner took the "
-        << "whole share and no cap applied\n";
-    out << "#note\treliability is the site's mean score over the reads it emitted, each read once "
-        << "across both pins and both slots -- the same quantity --phase-min-q thresholds, default "
-        << "9.5. It is low exactly where the reads cannot tell the site's alleles apart, which on "
-        << "ONT means a 1 bp indel. Site-level, so it repeats across the site's rows. It is the "
-        << "UNROUNDED mean, while the R rows it averages are written to one decimal, so "
-        << "re-deriving it from them lands within about 0.05 rather than exactly. An off-panel "
-        << "site's reliability counts the reads it placed before the rule above removed any. From "
-        << "v6\n";
+        << ". A threshold between the two leaves out every heterozygous site. 99 means that the "
+           "slot has the whole share\n";
+    out << "#note\treliability is the site's anchor reliability: the mean score of the reads "
+           "placed at the site, each read once across both pins and both slots. It is low where "
+           "the reads cannot tell the site's alleles apart. It is the site's, so it repeats "
+           "across the site's rows. The mean is taken of scores before they are rounded, and the "
+           "R rows are written to one decimal, so a mean of the R rows can differ from it "
+           "slightly. At an off-panel site it counts the reads placed before any was left out "
+           "because another anchor holds its point.\n";
     out << "#reads-interned\t" << table.names.size() << "\n";
-    out << "#note\tpin is where the anchor lies in its node: the node's bases before it, along the "
-           "node's forward strand. A snarl pins at a node end; an off-panel site can pin inside a "
-           "node. From v8. Off-panel changes on one node that the call bar admits, large indels "
-           "aside, whose changed bases touch or overlap are written as one site where the reads "
-           "spell alleles that carry each of them and they are not all indels at one anchor, with ID "
-           "op<node>.<offset>.M<length>: offset is its first changed base along the node's forward "
-           "strand, length the bases it replaces, and its ALTs are what the reads spell there. "
-           "From v9\n";
+    out << "#note\tpin is where the anchor lies in its node: the number of the node's bases "
+           "before it, along the node's forward strand. A snarl pins at a node end; an off-panel "
+           "site can pin inside a node. Off-panel changes on one node that the call bar admits, "
+           "large indels aside, whose changed bases touch or overlap are written as one site "
+           "where the reads spell alleles that carry each of them and they are not all indels at "
+           "one anchor base, with ID op<node>.<offset>.M<length>: offset is its first changed "
+           "base along the node's forward strand, length the number of bases it replaces, and its "
+           "ALTs are what the reads spell there.\n";
     out << "#note\ta fill anchor, with snarl column fill<node>.<pin>, pins a point chosen from the "
            "graph alone. A unitig is a longest run of nodes joined end to end with no branch. Inside "
            "each unitig longer than the fill spacing K (fill=K in #filters, 0 for no fill anchors), "
