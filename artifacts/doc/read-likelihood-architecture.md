@@ -196,6 +196,18 @@ The statistics. They work on one site, or on tables of numbers, and do not know 
 | `linkage_collector.hpp` | running the model over chains of sites, one level at a time | `linkage_model` |
 | `panel_lookup.hpp` | which allele of a site each panel haplotype carries | `allele_sequences` |
 
+Two of these headers have more than one `.cpp` file. `allele_likelihood.hpp` is also implemented by:
+
+- `read_pairing.cpp`: pairing a read's node visits with an allele's.
+- `walk_changes.cpp`: the substitutions and indels of an allele against the walk a read was aligned
+  to.
+- `sequence_allele_scoring.cpp`: aligning a read's bases between a site's bounds to each allele.
+- `realigned_scoring.cpp`: aligning a read's bases again to each allele's sequence.
+- `shift_equivalence.cpp`: the alleles a read cannot tell apart.
+- `read_rate_windows.cpp`: how many reads start near a site.
+
+`linkage_hmm.hpp` is also implemented by `linkage_hmm_haploid.cpp`, for ploidy 1.
+
 ### 4. Shared tables
 
 The state the passes share, and what is derived from it.
@@ -332,7 +344,7 @@ Records and files.
 ## How to add a module
 
 1. Put `name.hpp` and `name.cpp` in `artifacts/`, with a file comment that says what the module
-   does. The Makefile finds them.
+   does. The Makefile finds them. The name must not be that of a file in `src/`.
 2. Decide its layer, and include only that layer and lower ones. Use `src/` headers as
    `"../src/name.hpp"`.
 3. Put its unit tests in `artifacts/unittest/name.cpp`, tagged `[name]`. The file name must not be
