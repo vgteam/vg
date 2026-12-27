@@ -16,6 +16,53 @@
 
 namespace vg::multipass {
 
+/// The header line of INFO/SB.
+static const char* const SB_HEADER_LINE =
+    "##INFO=<ID=SB,Number=2,Type=Integer,Description=\"Index and count of this "
+    "flat record among the flat records of its top-level snarl, or of its run of "
+    "snarls; the count can be 1. A flat record's ID is the snarl's ID with _ and the "
+    "index appended. DOUBLE COUNTING: the per-sample evidence is the SNARL's, repeated "
+    "on every flat record, not apportioned between them -- AD, GL, GQ, GQI, GP and QUAL "
+    "are identical across the set, because the genotype likelihood was computed over "
+    "whole-snarl traversals. DP, DR and BL are per-site read counts. So any consumer "
+    "that sums, averages or otherwise aggregates evidence across records must group by "
+    "the snarl's ID first and count each snarl once. Records without SB are site "
+    "records: the only record their snarl emitted.\">";
+
+/// The header line of INFO/FL.
+static const char* const FL_HEADER_LINE =
+    "##INFO=<ID=FL,Number=0,Type=Flag,Description=\"Flat record: a "
+    "base-level difference between the strands and the reference over a run of neighbouring "
+    "top-level sites of one chain, or over one top-level site, where each strand is spelled "
+    "with the called alleles of the sites of the run, of the sites nested in them and of the "
+    "edit sites between them, which have no other records. Each strand is aligned to the "
+    "reference by itself. A run of mismatches is one record, and so is a gap, with the "
+    "reference base before it. The differences of the strands that cover the same reference "
+    "bases are one record, with GT 1|1, 1|2, 1|0 or 0|1. A strand with no difference there is "
+    "0, or * where another of its records covers some of those bases. The record belongs to the innermost of those sites whose reference "
+    "allele holds the bases it replaces, or those on either side of an insertion, and whose "
+    "genotype gives each strand an allele; to the site they "
+    "are nested in where several side by side hold it; and to the run's first site where "
+    "none does. The ID is that site's ID with _ and the record's index among its records "
+    "(INFO/SB) appended. QUAL and the FORMAT fields other than GT and PS are those of that "
+    "site, with AD and GL taken through its allele each strand carries. AT is the walk of "
+    "the reference, or of a strand with the allele, that spells exactly the allele's bases, "
+    "or . where no walk of whole nodes does\">";
+
+/// The header line of INFO/RT.
+static const char* const RT_HEADER_LINE =
+    "##INFO=<ID=RT,Number=A,Type=String,Description=\"Route of a parent flat record through "
+    "selected gRef fragments, per ALT, or . for an ALT with none. Pieces are joined by |, in ALT "
+    "order, each F:start-end@offset: the ALT has the bases start to end of contig F (1-based, "
+    "inclusive, in the fragment's unclipped coordinates) from its 0-based offset. A record is "
+    "a parent where its strand follows at least 50 bases of F inside it, and some strand's "
+    "record differs from F on that stretch of F. It keeps the reference bases it has without "
+    "routes; its ALT is the strand's bases with each such piece given F's own bases, and the "
+    "records on contig F inside start-end, those of the strands that carry the ALT, give each "
+    "strand's own bases there. Overlapping parents are one, so two strands that differ only "
+    "inside a piece share an ALT. A parent's alleles keep their common first and last bases. Its AT "
+    "is . for an ALT with a route\">";
+
 /// A description of each `FlatRefusal`, in the order of the enum.
 static constexpr auto g_flat_refuse_name = std::to_array<const char*>({
     "no genotype is written",
@@ -1184,6 +1231,14 @@ int BlockRecordWriter::write_flat(const PathPositionHandleGraph& graph, const Fl
     }
     flat_counters.lines += (size_t)added;
     return added;
+}
+
+void BlockRecordWriter::add_header_lines(SortedVCFWriter& output) const {
+    output.add_info_line(SB_HEADER_LINE);
+    output.add_info_line(FL_HEADER_LINE);
+    if (has_route_fragments()) {
+        output.add_info_line(RT_HEADER_LINE);
+    }
 }
 
 }

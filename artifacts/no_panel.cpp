@@ -147,4 +147,56 @@ void NoPanelMarks::mark(vcflib::Variant& record) const {
     record.filter += NO_PANEL_FILTER;
 }
 
+void NoPanelMarks::add_header_lines(SortedVCFWriter& output) {
+    output.add_info_line(
+        "##INFO=<ID=END,Number=1,Type=Integer,Description=\"The last base of the stretch a "
+        "block record covers\">");
+    output.add_filter_line(
+        "##FILTER=<ID=nopanel,Description=\"The sampled graph carries only reference sequence "
+        "over this stretch and no panel haplotype has that sequence across it, so the panel "
+        "gives no support here and calls rest on the reads alone. The stretch's block record "
+        "has a missing genotype\">");
+    output.add_alt_line(
+        "##ALT=<ID=*,Description=\"Any allele: the block record of a stretch over which the "
+        "sampled graph carries only reference sequence and no panel haplotype has that "
+        "sequence across it\">");
+}
+
+void NoPanelMarks::write_blocks(const PathPositionHandleGraph& graph,
+                                const ReferencePathTable& ref_paths,
+                                const PloidyRegions& ploidy_regions,
+                                SortedVCFWriter& output) const {
+    for (const NoPanelMarks::Block& block : placed) {
+        const string name = graph.get_path_name(block.path);
+        const int fallback = ref_paths.ploidy_of(name);
+        // Split the stretch into one block record per run of constant ploidy, each with the
+        // genotype of its run. The runs are taken in 0-based positions along the contig, as the
+        // ploidy BED has them; block.first - 1 is the stretch's first base.
+        const size_t stretch_begin = (size_t)(block.first - 1);
+        const size_t stretch_end = (size_t)block.last;
+        size_t begin = stretch_begin;
+        while (begin < stretch_end) {
+            const int ploidy = ploidy_regions.region_ploidy(name, begin, fallback);
+            size_t end = std::min(ploidy_regions.next_boundary(name, begin), stretch_end);
+            while (end < stretch_end && ploidy_regions.region_ploidy(name, end, fallback) == ploidy) {
+                end = std::min(ploidy_regions.next_boundary(name, end), stretch_end);
+            }
+            // A run of ploidy 0 is a run of which the sample has no copy, so it has no genotype
+            // to be missing.
+            if (ploidy != 0) {
+                const size_t along = block.along + (begin - stretch_begin);
+                const step_handle_t step = graph.get_step_at_position(block.path, along);
+                const handle_t handle = graph.get_handle_of_step(step);
+                const size_t into = along - graph.get_position_of_step(step);
+                const char ref = graph.get_base(handle, into);
+                const string line = block.contig + "\t" + std::to_string(begin + 1) + "\t.\t"
+                                    + string(1, ref) + "\t<*>\t.\t" + NO_PANEL_FILTER + "\tEND="
+                                    + std::to_string(end) + "\tGT\t" + no_call_gt_text(ploidy);
+                output.add_line(block.contig, begin + 1, ".", line);
+            }
+            begin = end;
+        }
+    }
+}
+
 }

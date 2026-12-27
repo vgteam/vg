@@ -13,6 +13,7 @@
 
 #include "../src/handle.hpp"
 #include "../src/snarls.hpp"
+#include "../src/sorted_vcf_writer.hpp"
 #include "region_marks.hpp"
 #include "string_aligner.hpp"
 #include "vcf_genotype_likelihoods.hpp"
@@ -321,6 +322,9 @@ public:
     bool has_route_fragments() const {
         return route_fragments != nullptr && !route_fragments->fragments.empty();
     }
+
+    /// Add to `output` the header lines of the fields only flat records have.
+    void add_header_lines(SortedVCFWriter& output) const;
 
     /**
      * Make the differences of `run` that hold variation nested in a selected gRef fragment

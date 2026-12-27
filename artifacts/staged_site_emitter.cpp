@@ -13,6 +13,39 @@
 
 namespace vg::multipass {
 
+/// The header line of INFO/OP.
+static const char* const OP_HEADER_LINE =
+    "##INFO=<ID=OP,Number=0,Type=Flag,Description=\"Off-panel variant (--off-panel): "
+    "the ALT is a change recurring in the reads that no walk of the graph spells, "
+    "called at an edit site. Its ID starts with op\">";
+
+/// The header line of INFO/AS.
+static const char* const AS_HEADER_LINE =
+    "##INFO=<ID=AS,Number=0,Type=Flag,Description=\"Assembled allele (--assemble-alleles): the "
+    "called genotype of the record's snarl, or of a snarl in its run of flat records, has an "
+    "allele assembled from the reads of one called haplotype. Its AT is the walk the strand is "
+    "called as, whose bases the allele changes.\">";
+
+/// The header line of INFO/FB.
+static const char* const FB_HEADER_LINE =
+    "##INFO=<ID=FB,Number=A,Type=Integer,Description=\"Fill bases (--assemble-alleles), on a "
+    "record with AS: for each ALT, the number of the bases of the ALT allele string, its anchor "
+    "base included for an indel, that are kept bases: bases a rebuilt allele keeps from what the "
+    "strand was called as before, where no assembled contig is placed. The largest over the "
+    "strands that carry the ALT; 0 where none are, and . where the ALT's bases cannot be placed "
+    "on the rebuilt allele. The exact stretches are in the --marks-out file\">";
+
+/// The header line of INFO/CR.
+static const char* const CR_HEADER_LINE =
+    "##INFO=<ID=CR,Number=0,Type=Flag,Description=\"Read consensus (--read-consensus): the "
+    "called genotype of the record's snarl has an allele that is the consensus of the reads "
+    "spanning the snarl. Its AT is the walk the strand is called as, whose bases the allele "
+    "changes, or the snarl's two bound nodes alone where the allele is given as its bases. The "
+    "record's site can be a run of neighbouring snarls of one chain made one site, which is "
+    "named by the run's two outer bound nodes. On a flat record (INFO/FL), the called "
+    "genotype of a top-level snarl of the record's run, or of a snarl nested in one, has such "
+    "an allele\">";
+
 StagedSiteEmitter::StagedSiteEmitter(const Parts& parts) :
     SiteEmitter(parts.output),
     graph(parts.graph),
@@ -28,6 +61,31 @@ StagedSiteEmitter::StagedSiteEmitter(const Parts& parts) :
     assembly_marks(parts.assembly_marks),
     sample_name(parts.sample_name) {
     // Nothing to do
+}
+
+void StagedSiteEmitter::add_header_lines(bool off_panel) {
+    if (options.emit_phasing) {
+        // FORMAT/PS is the VCF phase set, which phasing tools read. It is unrelated to INFO/PS,
+        // vg's parent-snarl field; the two are in different namespaces, so both are legal, and
+        // their descriptions say which is which.
+        output.add_format_line(
+            "##FORMAT=<ID=PS,Number=1,Type=Integer,Description=\"Phase set: the phase of a "
+            "genotype is comparable only with others carrying the same PS. One phase set per "
+            "chain, so blocks are chromosome-scale -- much longer than a read-based phaser "
+            "gives, because the phase comes from the haplotype panel rather than from reads "
+            "spanning consecutive sites. Not the INFO/PS emitted under -A, which is a parent "
+            "snarl pointer\">");
+    }
+    if (off_panel) {
+        output.add_info_line(OP_HEADER_LINE);
+    }
+    if (options.consensus_alleles) {
+        output.add_info_line(CR_HEADER_LINE);
+    }
+    if (options.assembled_alleles) {
+        output.add_info_line(AS_HEADER_LINE);
+        output.add_info_line(FB_HEADER_LINE);
+    }
 }
 
 RecordRenderer::WrittenAlleles StagedSiteEmitter::write_site(StagedSite& site,

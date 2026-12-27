@@ -89,6 +89,10 @@ public:
     /// Turn on the parts `new_options` says. Call it before writing a site.
     void configure(const Options& new_options) { options = new_options; }
 
+    /// Add to the output the header lines of the fields the emitter writes, INFO/OP among them with
+    /// `off_panel`. Call it after `configure`.
+    void add_header_lines(bool off_panel);
+
     /// Write the records of a staged site at `genotype`, during the render, and return how they
     /// numbered its alleles, or nothing where the site got no line.
     RecordRenderer::WrittenAlleles write_site(StagedSite& site, const vector<int>& genotype);

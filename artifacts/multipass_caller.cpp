@@ -174,7 +174,9 @@ void MultiPassCaller::call(GraphCaller::RecurseType recurse_type,
     finalise_linkage_outputs();
     off_panel.report(tree_genotyper.edit_nodes_after_pass());
     site_emitter.report_declined();
-    write_no_panel_blocks();
+    if (no_panel.has_value()) {
+        no_panel->write_blocks(graph, ref_paths, ploidy_regions, output);
+    }
     assembly_marks.write(settings.marks_path, no_panel, assembly.counts().unused);
     block_records.report();
 }
@@ -282,86 +284,6 @@ void MultiPassCaller::report_descent_instrumentation() const {
     }
 }
 
-/// The header line of INFO/OP.
-static const char* const OP_HEADER_LINE =
-    "##INFO=<ID=OP,Number=0,Type=Flag,Description=\"Off-panel variant (--off-panel): "
-    "the ALT is a change recurring in the reads that no walk of the graph spells, "
-    "called at an edit site. Its ID starts with op\">";
-
-/// The header line of INFO/AS.
-static const char* const AS_HEADER_LINE =
-    "##INFO=<ID=AS,Number=0,Type=Flag,Description=\"Assembled allele (--assemble-alleles): the "
-    "called genotype of the record's snarl, or of a snarl in its run of flat records, has an "
-    "allele assembled from the reads of one called haplotype. Its AT is the walk the strand is "
-    "called as, whose bases the allele changes.\">";
-
-/// The header line of INFO/FB.
-static const char* const FB_HEADER_LINE =
-    "##INFO=<ID=FB,Number=A,Type=Integer,Description=\"Fill bases (--assemble-alleles), on a "
-    "record with AS: for each ALT, the number of the bases of the ALT allele string, its anchor "
-    "base included for an indel, that are kept bases: bases a rebuilt allele keeps from what the "
-    "strand was called as before, where no assembled contig is placed. The largest over the "
-    "strands that carry the ALT; 0 where none are, and . where the ALT's bases cannot be placed "
-    "on the rebuilt allele. The exact stretches are in the --marks-out file\">";
-
-/// The header line of INFO/CR.
-static const char* const CR_HEADER_LINE =
-    "##INFO=<ID=CR,Number=0,Type=Flag,Description=\"Read consensus (--read-consensus): the "
-    "called genotype of the record's snarl has an allele that is the consensus of the reads "
-    "spanning the snarl. Its AT is the walk the strand is called as, whose bases the allele "
-    "changes, or the snarl's two bound nodes alone where the allele is given as its bases. The "
-    "record's site can be a run of neighbouring snarls of one chain made one site, which is "
-    "named by the run's two outer bound nodes. On a flat record (INFO/FL), the called "
-    "genotype of a top-level snarl of the record's run, or of a snarl nested in one, has such "
-    "an allele\">";
-
-/// The header line of INFO/SB.
-static const char* const SB_HEADER_LINE =
-    "##INFO=<ID=SB,Number=2,Type=Integer,Description=\"Index and count of this "
-    "flat record among the flat records of its top-level snarl, or of its run of "
-    "snarls; the count can be 1. A flat record's ID is the snarl's ID with _ and the "
-    "index appended. DOUBLE COUNTING: the per-sample evidence is the SNARL's, repeated "
-    "on every flat record, not apportioned between them -- AD, GL, GQ, GQI, GP and QUAL "
-    "are identical across the set, because the genotype likelihood was computed over "
-    "whole-snarl traversals. DP, DR and BL are per-site read counts. So any consumer "
-    "that sums, averages or otherwise aggregates evidence across records must group by "
-    "the snarl's ID first and count each snarl once. Records without SB are site "
-    "records: the only record their snarl emitted.\">";
-
-/// The header line of INFO/FL.
-static const char* const FL_HEADER_LINE =
-    "##INFO=<ID=FL,Number=0,Type=Flag,Description=\"Flat record: a "
-    "base-level difference between the strands and the reference over a run of neighbouring "
-    "top-level sites of one chain, or over one top-level site, where each strand is spelled "
-    "with the called alleles of the sites of the run, of the sites nested in them and of the "
-    "edit sites between them, which have no other records. Each strand is aligned to the "
-    "reference by itself. A run of mismatches is one record, and so is a gap, with the "
-    "reference base before it. The differences of the strands that cover the same reference "
-    "bases are one record, with GT 1|1, 1|2, 1|0 or 0|1. A strand with no difference there is "
-    "0, or * where another of its records covers some of those bases. The record belongs to the innermost of those sites whose reference "
-    "allele holds the bases it replaces, or those on either side of an insertion, and whose "
-    "genotype gives each strand an allele; to the site they "
-    "are nested in where several side by side hold it; and to the run's first site where "
-    "none does. The ID is that site's ID with _ and the record's index among its records "
-    "(INFO/SB) appended. QUAL and the FORMAT fields other than GT and PS are those of that "
-    "site, with AD and GL taken through its allele each strand carries. AT is the walk of "
-    "the reference, or of a strand with the allele, that spells exactly the allele's bases, "
-    "or . where no walk of whole nodes does\">";
-
-/// The header line of INFO/RT.
-static const char* const RT_HEADER_LINE =
-    "##INFO=<ID=RT,Number=A,Type=String,Description=\"Route of a parent flat record through "
-    "selected gRef fragments, per ALT, or . for an ALT with none. Pieces are joined by |, in ALT "
-    "order, each F:start-end@offset: the ALT has the bases start to end of contig F (1-based, "
-    "inclusive, in the fragment's unclipped coordinates) from its 0-based offset. A record is "
-    "a parent where its strand follows at least 50 bases of F inside it, and some strand's "
-    "record differs from F on that stretch of F. It keeps the reference bases it has without "
-    "routes; its ALT is the strand's bases with each such piece given F's own bases, and the "
-    "records on contig F inside start-end, those of the strands that carry the ALT, give each "
-    "strand's own bases there. Overlapping parents are one, so two strands that differ only "
-    "inside a piece share an ALT. A parent's alleles keep their common first and last bases. Its AT "
-    "is . for an ALT with a route\">";
-
 void MultiPassCaller::index_route_fragments() {
     route_fragments = vg::multipass::index_route_fragments(
         graph, [&](const string& name) { return ref_paths.contains(name); },
@@ -371,52 +293,13 @@ void MultiPassCaller::index_route_fragments() {
 
 void MultiPassCaller::add_header_lines() {
     if (no_panel.has_value()) {
-        output.add_info_line(
-            "##INFO=<ID=END,Number=1,Type=Integer,Description=\"The last base of the stretch a "
-            "block record covers\">");
-        output.add_filter_line(
-            "##FILTER=<ID=nopanel,Description=\"The sampled graph carries only reference sequence "
-            "over this stretch and no panel haplotype has that sequence across it, so the panel "
-            "gives no support here and calls rest on the reads alone. The stretch's block record "
-            "has a missing genotype\">");
-        output.add_alt_line(
-            "##ALT=<ID=*,Description=\"Any allele: the block record of a stretch over which the "
-            "sampled graph carries only reference sequence and no panel haplotype has that "
-            "sequence across it\">");
+        NoPanelMarks::add_header_lines(output);
     }
-    if (settings.emit_phasing) {
-        // FORMAT/PS is the VCF phase set, which phasing tools read. It is unrelated to INFO/PS,
-        // vg's parent-snarl field; the two are in different namespaces, so both are legal, and
-        // their descriptions say which is which.
-        output.add_format_line(
-            "##FORMAT=<ID=PS,Number=1,Type=Integer,Description=\"Phase set: the phase of a "
-            "genotype is comparable only with others carrying the same PS. One phase set per "
-            "chain, so blocks are chromosome-scale -- much longer than a read-based phaser "
-            "gives, because the phase comes from the haplotype panel rather than from reads "
-            "spanning consecutive sites. Not the INFO/PS emitted under -A, which is a parent "
-            "snarl pointer\">");
-    }
-    if (off_panel.is_enabled()) {
-        output.add_info_line(OP_HEADER_LINE);
-    }
-    if (read_consensus.enabled()) {
-        output.add_info_line(CR_HEADER_LINE);
-    }
-    if (assembly.enabled()) {
-        output.add_info_line(AS_HEADER_LINE);
-        output.add_info_line(FB_HEADER_LINE);
-    }
+    site_emitter.add_header_lines(off_panel.is_enabled());
     if (settings.flatten_records) {
-        output.add_info_line(SB_HEADER_LINE);
-        output.add_info_line(FL_HEADER_LINE);
-    }
-    if (block_records.has_route_fragments()) {
-        output.add_info_line(RT_HEADER_LINE);
+        block_records.add_header_lines(output);
     }
 }
-
-
-
 
 void MultiPassCaller::install_widgets() {
     const SiteReader reader{
@@ -1106,43 +989,6 @@ void MultiPassCaller::set_reference_only(const vector<ReferenceOnlyStretch>& str
     no_panel.emplace(stretches, graph, ref_paths);
     const NoPanelMarks* marks = &*no_panel;
     output.set_record_edit([marks](vcflib::Variant& record) { marks->mark(record); });
-}
-
-void MultiPassCaller::write_no_panel_blocks() {
-    if (!no_panel.has_value()) {
-        return;
-    }
-    for (const NoPanelMarks::Block& block : no_panel->blocks()) {
-        const string name = graph.get_path_name(block.path);
-        const int fallback = ref_paths.ploidy_of(name);
-        // Split the stretch into one block record per run of constant ploidy, each with the
-        // genotype of its run. The runs are taken in 0-based positions along the contig, as the
-        // ploidy BED has them; block.first - 1 is the stretch's first base.
-        const size_t stretch_begin = (size_t)(block.first - 1);
-        const size_t stretch_end = (size_t)block.last;
-        size_t begin = stretch_begin;
-        while (begin < stretch_end) {
-            const int ploidy = ploidy_regions.region_ploidy(name, begin, fallback);
-            size_t end = std::min(ploidy_regions.next_boundary(name, begin), stretch_end);
-            while (end < stretch_end && ploidy_regions.region_ploidy(name, end, fallback) == ploidy) {
-                end = std::min(ploidy_regions.next_boundary(name, end), stretch_end);
-            }
-            // A run of ploidy 0 is a run of which the sample has no copy, so it has no genotype
-            // to be missing.
-            if (ploidy != 0) {
-                const size_t along = block.along + (begin - stretch_begin);
-                const step_handle_t step = graph.get_step_at_position(block.path, along);
-                const handle_t handle = graph.get_handle_of_step(step);
-                const size_t into = along - graph.get_position_of_step(step);
-                const char ref = graph.get_base(handle, into);
-                const string line = block.contig + "\t" + std::to_string(begin + 1) + "\t.\t"
-                                    + string(1, ref) + "\t<*>\t.\t" + NO_PANEL_FILTER + "\tEND="
-                                    + std::to_string(end) + "\tGT\t" + no_call_gt_text(ploidy);
-                output.add_line(block.contig, begin + 1, ".", line);
-            }
-            begin = end;
-        }
-    }
 }
 
 }

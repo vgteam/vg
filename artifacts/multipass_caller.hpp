@@ -266,9 +266,6 @@ private:
      */
     void set_reference_only(const vector<ReferenceOnlyStretch>& stretches);
 
-    /// Add the block record of each stretch `set_reference_only` marked.
-    void write_no_panel_blocks();
-
     /// File each site in the linkage model while calling, so that it can choose the genotypes
     /// afterwards.
     ///

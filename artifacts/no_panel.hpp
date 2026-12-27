@@ -10,6 +10,8 @@
 #include "Variant.h"
 
 #include "../src/handle.hpp"
+#include "../src/sorted_vcf_writer.hpp"
+#include "ploidy_regions.hpp"
 #include "reference_path_table.hpp"
 
 namespace vg::multipass {
@@ -82,6 +84,14 @@ public:
     /// Add the FILTER `nopanel` to a record whose reference span, POS to POS + length of REF - 1,
     /// overlaps a block: in place of PASS or a missing FILTER, or after its other filters.
     void mark(vcflib::Variant& record) const;
+
+    /// Add to `output` the header lines of the block records and of FILTER `nopanel`.
+    static void add_header_lines(SortedVCFWriter& output);
+
+    /// Add to `output` the block records of each stretch: one for each run of constant ploidy in it,
+    /// with a missing genotype at that ploidy, except a run of ploidy 0, which gets none.
+    void write_blocks(const PathPositionHandleGraph& graph, const ReferencePathTable& ref_paths,
+                      const PloidyRegions& ploidy_regions, SortedVCFWriter& output) const;
 
 private:
     vector<Block> placed;
