@@ -65,35 +65,36 @@ void MultiPassCaller::call(GraphCaller::RecurseType recurse_type,
                 return site_name(graph, start, end, output.translation());
             },
             .edit_source = off_panel.source(),
-            .read_source = read_source,
+            .read_source = settings.read_source,
             .edit_outcomes = off_panel.outcomes(),
             .sites = &sites,
         },
         TreeGenotyper::Options{
-            .nested_calling = nested_calling,
-            .off_reference = off_reference_nesting,
-            .group_candidates = group_candidates,
+            .nested_calling = settings.nested_calling,
+            .off_reference = settings.off_reference_nesting,
+            .group_candidates = settings.group_candidates,
             .edit_bar = off_panel.bar(),
         });
 
     // Place the fill points before the direct pass, and have the read source pass each window it
     // fetches whole to the fill anchors, which place the reads crossing that window's points while
     // the window is in memory. The fill windows must be the source's windows, or
-    // `resolve_window_reads` takes none of them; `snarl_batch_window` is the source's window (see
-    // `set_snarl_batching`). The observer adds nothing to the source's tallies of read starts or to
+    // `resolve_window_reads` takes none of them; `settings.snarl_batch_window` is the
+    // source's window. The observer adds nothing to the source's tallies of read starts or to
     // its off-panel candidates, so it cannot change a genotype.
-    const size_t fill_window = snarl_batch_window > 0 ? snarl_batch_window : FILL_READ_WINDOW;
-    const bool fill_reads = fill_anchors.is_enabled() && read_source != nullptr;
+    const size_t fill_window = settings.snarl_batch_window > 0 ? settings.snarl_batch_window
+                                                                   : FILL_READ_WINDOW;
+    const bool fill_reads = fill_anchors.is_enabled() && settings.read_source != nullptr;
     if (fill_reads) {
         fill_anchors.place_points(graph, fill_window);
-        read_source->set_window_observer(
+        settings.read_source->set_window_observer(
             [this](nid_t first, nid_t last, const SiteReadSource::WindowReads& reads) {
                 fill_anchors.resolve_window_reads(first, last, reads);
             });
     }
 
     // The direct pass.
-    walker.walk(recurse_type, snarl_batch_window, show_progress,
+    walker.walk(recurse_type, settings.snarl_batch_window, settings.show_progress,
                 [&](const net_handle_t& site) { return tree_genotyper.genotype(site); });
     if (off_panel.is_enabled()) {
         // The edit sites no site holds. A windowed source has counted only the windows the sites
@@ -102,7 +103,7 @@ void MultiPassCaller::call(GraphCaller::RecurseType recurse_type,
         count_reference_windows();
         tree_genotyper.genotype_top_level_edits(off_panel.source()->counted_edit_candidates());
     }
-    if (const auto* windowed = dynamic_cast<const WindowedSiteReadSource*>(read_source)) {
+    if (const auto* windowed = dynamic_cast<const WindowedSiteReadSource*>(settings.read_source)) {
         // The stretches of the reference whose reads no site's fetch examined.
         graph.for_each_path_handle([&](const path_handle_t& path) {
             if (ref_paths.contains(graph.get_path_name(path))) {
@@ -113,7 +114,7 @@ void MultiPassCaller::call(GraphCaller::RecurseType recurse_type,
             }
         });
     }
-    if (show_progress) {
+    if (settings.show_progress) {
         report_descent_instrumentation();
     }
     if (fill_reads) {
@@ -122,9 +123,9 @@ void MultiPassCaller::call(GraphCaller::RecurseType recurse_type,
         // read source is open. No pass after the direct pass reads reads, and this query adds
         // nothing to the source's tallies of read starts or to its off-panel candidates, so it
         // cannot change a genotype.
-        read_source->set_window_observer(nullptr);
+        settings.read_source->set_window_observer(nullptr);
         fill_anchors.place(sites);
-        fill_anchors.resolve_reads(*read_source);
+        fill_anchors.resolve_reads(*settings.read_source);
     }
     release_reads();
 
@@ -266,7 +267,7 @@ MultiPassCaller::StagedSiteEmitter::StagedSiteEmitter(MultiPassCaller& caller,
 }
 
 bool MultiPassCaller::StagedSiteEmitter::same_as_reference(const CalledSite& site, int trav) {
-    return caller.nested_calling
+    return caller.settings.nested_calling
            && caller.is_symbolically_reference(caller.rendered_site(site), trav,
                                                site.ref_trav_idx);
 }
@@ -316,7 +317,7 @@ int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGra
             },
             fill);
     }
-    if (caller.flatten_records && caller.withholds_lines(staged)) {
+    if (caller.settings.flatten_records && caller.withholds_lines(staged)) {
         // Under flat records a site whose lines are kept out has a line where its record has an
         // ALT, which is where some strand differs from the reference. A record with no ALT goes
         // to the writer hidden, as the site record of any other site does, so that the records
@@ -736,7 +737,7 @@ bool MultiPassCaller::align_flat_run(const FlatRunPlan& plan, FlatRefusal& refus
         run->strands[strand].walk = std::move(walks[strand]);
     }
     // The records are phased as the record of the run's first site is.
-    run->phase_set = emit_phasing && orders_strands(phase) ? (int64_t)phase.phase_set : -1;
+    run->phase_set = settings.emit_phasing && orders_strands(phase) ? (int64_t)phase.phase_set : -1;
     block_records.route_flat(graph, *run);
     // Each record is written by the site that owns it. Every site of the run gets a part, so
     // that its own lines are left out, even where it owns no record.
@@ -855,7 +856,7 @@ vector<pair<StagedSite*, size_t>> MultiPassCaller::flat_owners(const FlatRunPlan
 
 void MultiPassCaller::plan_flat_records() {
     flat_withheld.clear();
-    if (!flatten_records) {
+    if (!settings.flatten_records) {
         return;
     }
     vector<StagedSite*> roots;
@@ -1024,7 +1025,7 @@ void MultiPassCaller::finish_moved_record(vcflib::Variant& record) {
     auto found = quality.find(record_key_of(block_site_name(record.id)));
     if (found != quality.end()
         && !ReadLikelihoodSnarlCaller::rewrite_quality_for_chosen_genotype(
-               record, sample_name, found->second, linkage_min_confidence)) {
+               record, sample_name, found->second, settings.linkage_min_confidence)) {
         ++quality_declined;
     }
 }
@@ -1131,7 +1132,7 @@ void MultiPassCaller::add_header_lines() {
             "sampled graph carries only reference sequence and no panel haplotype has that "
             "sequence across it\">");
     }
-    if (emit_phasing) {
+    if (settings.emit_phasing) {
         // FORMAT/PS is the VCF phase set, which phasing tools read. It is unrelated to INFO/PS,
         // vg's parent-snarl field; the two are in different namespaces, so both are legal, and
         // their descriptions say which is which.
@@ -1153,7 +1154,7 @@ void MultiPassCaller::add_header_lines() {
         output.add_info_line(AS_HEADER_LINE);
         output.add_info_line(FB_HEADER_LINE);
     }
-    if (flatten_records) {
+    if (settings.flatten_records) {
         output.add_info_line(SB_HEADER_LINE);
         output.add_info_line(FL_HEADER_LINE);
     }
@@ -1204,7 +1205,7 @@ bool MultiPassCaller::rescore() {
                                [this](const string& contig, size_t phase_set) {
                                    return phase_set_id(contig, phase_set);
                                },
-                               show_progress);
+                               settings.show_progress);
 }
 
 bool MultiPassCaller::run_regenotyping_round(size_t round, RoundHistory& history) {
@@ -1266,7 +1267,7 @@ ReadConsensusStep::Parts MultiPassCaller::read_consensus_parts() {
         .staged_sites = &staged_sites,
         .phase_table = &phase_table,
         .read_strands = &read_strands,
-        .read_source = read_source,
+        .read_source = settings.read_source,
     };
 }
 
@@ -1357,18 +1358,18 @@ void MultiPassCaller::render_retained_records() {
     // before the hand-off, which collects anchors for the records that get no line
     // (`no_reference`) and reads the frozen phase to order them. If read
     // phasing ran, the phase table already carries its swaps.
-    phase_table.freeze_for_render(emit_phasing);
+    phase_table.freeze_for_render(settings.emit_phasing);
     optional<NestedRecordCheck> nested_check;
     const bool check_paths = graph_out.enabled() && graph_out.check;
-    if (nested_calling && check_output) {
+    if (settings.nested_calling && settings.check_output) {
         nested_check.emplace();
     }
     record_renderer.render(
         staged_sites,
         [&](StagedSite& site, const vector<int>& genotype) { return write_site(site, genotype); },
-        show_progress,
+        settings.show_progress,
         [&]() {
-            splicer.index(staged_sites, emit_phasing);
+            splicer.index(staged_sites, settings.emit_phasing);
             rendered_sites = staged_sites.by_key();
             plan_flat_records();
             collect_assembly_marks();
@@ -1631,8 +1632,8 @@ void MultiPassCaller::report_linkage_pass(const GenotypeLinker::PassCounts& coun
 }
 
 void MultiPassCaller::run_linkage_pass() {
-    const GenotypeLinker::PassCounts counts = linker.link(staged_sites, phase_table, emit_phasing);
-    if (show_progress) {
+    const GenotypeLinker::PassCounts counts = linker.link(staged_sites, phase_table, settings.emit_phasing);
+    if (settings.show_progress) {
         report_linkage_pass(counts);
     }
 }
@@ -1682,7 +1683,7 @@ void MultiPassCaller::finalise_linkage_outputs() {
         }
     }
     linker.report();
-    if (emit_phasing) {
+    if (settings.emit_phasing) {
         // At sites where a strand names no panel haplotype, the phase across them rests on the
         // transitions alone.
         cerr << "[vg call] phasing: " << (phase_table.calls().size() - phased_unwritten)
@@ -1797,7 +1798,7 @@ void MultiPassCaller::write_graph_out() {
 bool MultiPassCaller::is_symbolically_reference(const StagedSite& site, int trav_idx,
                                                 int ref_trav_idx) const {
     // Only with nested calling.
-    if (!nested_calling || ref_trav_idx < 0 || trav_idx < 0 ||
+    if (!settings.nested_calling || ref_trav_idx < 0 || trav_idx < 0 ||
         ref_trav_idx >= (int)site.alleles.walks.size()
         || trav_idx >= (int)site.alleles.walks.size()) {
         return false;
@@ -1811,58 +1812,48 @@ bool MultiPassCaller::is_symbolically_reference(const StagedSite& site, int trav
                               site.children);
 }
 
-void MultiPassCaller::configure(const Settings& settings) {
+void MultiPassCaller::configure(const Settings& new_settings) {
     if (configured) {
         throw std::logic_error("MultiPassCaller::configure called twice");
     }
     configured = true;
-    set_max_snarl_edges(settings.max_snarl_edges);
+    settings = new_settings;
+    candidates.set_max_snarl_edges(settings.max_snarl_edges);
     if (settings.ploidy_regions.has_value()) {
-        set_ploidy_regions(*settings.ploidy_regions);
-    }
-    set_linkage_min_confidence(settings.linkage_min_confidence);
-    if (settings.flatten_records) {
-        set_flatten_records(true);
+        ploidy_regions = *settings.ploidy_regions;
     }
     if (settings.read_consensus.enabled) {
-        set_read_consensus(settings.read_consensus);
+        read_consensus.set_options(settings.read_consensus);
     }
     if (settings.assembly.enabled) {
-        set_assembly(settings.assembly);
+        assembly.set_options(settings.assembly);
     }
-    if (settings.nested_calling) {
-        set_nested_calling(true);
-    }
-    set_off_reference_nesting(settings.off_reference_nesting);
-    if (flatten_records && off_reference_nesting) {
+    if (settings.flatten_records && settings.off_reference_nesting) {
         index_route_fragments();
     }
+    settings.emit_phasing = settings.linkage != nullptr
+                            && (settings.emit_phasing || !settings.mosaic.path.empty());
     if (settings.linkage != nullptr) {
         set_linkage(settings.linkage, settings.gbwt, settings.sequence_to_haplotype);
-        set_emit_phasing(settings.emit_phasing);
-        set_mosaic_out(settings.mosaic);
+        mosaic_writer.set_params(settings.mosaic);
         graph_out = settings.graph_out;
         graph_out.check = settings.check_output;
     }
     if (!settings.anchors_path.empty()) {
-        set_anchors_out(settings.anchors_path, settings.anchor_params, settings.anchors_graph_name,
-                        settings.anchors_reads_source, settings.anchors_mismap_min,
-                        settings.fill_scores);
+        anchor_collector.configure(settings.anchors_path, settings.anchor_params,
+                                   settings.anchors_graph_name, settings.anchors_reads_source,
+                                   settings.anchors_mismap_min);
+        fill_anchors.configure(settings.anchor_params.fill_spacing, settings.fill_scores,
+                               settings.anchor_params.min_read_score);
     }
-    check_output = settings.check_output;
-    set_read_phasing(settings.read_phasing, settings.read_phasing_params);
+    read_phaser.configure(settings.read_phasing, settings.read_phasing_params);
     if (settings.off_panel_reads != nullptr) {
-        set_off_panel(settings.off_panel_reads, settings.off_panel_bar);
+        off_panel.configure(settings.off_panel_reads, settings.off_panel_bar);
     }
-    set_read_source(settings.read_source);
-    set_regenotype(settings.regenotype, settings.regenotype_params, settings.regenotype_passes);
-    set_group_candidates(settings.group_candidates);
-    set_show_progress(settings.show_progress);
-    set_snarl_batching(settings.snarl_batch_window);
+    rescorer.configure(settings.regenotype, settings.regenotype_params, settings.regenotype_passes);
     if (settings.reference_only.has_value()) {
         set_reference_only(*settings.reference_only);
     }
-    set_marks_out(settings.marks_path);
 }
 
 void MultiPassCaller::set_reference_only(const vector<ReferenceOnlyStretch>& stretches) {
@@ -2028,7 +2019,7 @@ void MultiPassCaller::add_fill_field(const StagedSite& site, SiteRecord& record)
 }
 
 void MultiPassCaller::write_marks() const {
-    if (marks_path.empty()) {
+    if (settings.marks_path.empty()) {
         return;
     }
     vector<RegionMark> table = marks;
@@ -2042,20 +2033,16 @@ void MultiPassCaller::write_marks() const {
         const vector<RegionMark>& unused = assembly.counts().unused;
         table.insert(table.end(), unused.begin(), unused.end());
     }
-    ofstream out = open_output_file(marks_path);
+    ofstream out = open_output_file(settings.marks_path);
     vg::multipass::write_marks(out, table);
-    close_output_file(out, marks_path);
-}
-
-void MultiPassCaller::set_nested_calling(bool on) {
-    nested_calling = on;
+    close_output_file(out, settings.marks_path);
 }
 
 int64_t MultiPassCaller::phase_record_genotype(size_t record_key,
                                                const vector<int>& site_genotype,
                                                const map<int, int>& trav_to_allele,
                                                string& gt) const {
-    if (!emit_phasing || !phase_table.has_rendered()) {
+    if (!settings.emit_phasing || !phase_table.has_rendered()) {
         return -1;
     }
     const LinkageCollector::PhaseCall* found = phase_table.rendered(record_key);

@@ -254,7 +254,7 @@ grouped by the step they serve; the driver and its walk come first.
   a linkage pass and read phasing; each later round corrects the likelihoods first.
 - **Nested.** Three senses:
   - **nested calling**, the descent into child chains in the direct pass
-    (`MultiPassCaller::set_nested_calling`);
+    (`MultiPassCaller::Settings::nested_calling`);
   - `set_nested` on `SortedVCFWriter`, which writes the nesting INFO tags
     (`LV`, `PS`, `CH`, ...);
   - `NestingPlacement`, a site's place under its parent.
