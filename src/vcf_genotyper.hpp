@@ -14,7 +14,6 @@
 #include "handle.hpp"
 #include "snarls.hpp"
 #include "traversal_finder.hpp"
-#include "../artifacts/regenotype.hpp"
 #include "snarl_caller.hpp"
 #include "../artifacts/symbolic_allele.hpp"
 #include "region.hpp"

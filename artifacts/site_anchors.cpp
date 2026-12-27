@@ -1,6 +1,6 @@
 #include "site_anchors.hpp"
 #include "read_phasing.hpp"
-#include "regenotype.hpp"
+#include "read_strands.hpp"
 #include "../src/utility.hpp"
 
 #include <algorithm>

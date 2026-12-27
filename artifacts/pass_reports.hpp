@@ -8,7 +8,7 @@
 #include "descent_policy.hpp"
 #include "genotype_linker.hpp"
 #include "phase_call.hpp"
-#include "read_strand_table.hpp"
+#include "read_strands.hpp"
 #include "staged_site.hpp"
 
 /** \file

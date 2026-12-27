@@ -13,7 +13,7 @@
 #include "genotype_linker.hpp"
 #include "phase_call.hpp"
 #include "phase_table.hpp"
-#include "read_strand_table.hpp"
+#include "read_strands.hpp"
 #include "staged_site.hpp"
 #include "../src/handle.hpp"
 #include "../src/sorted_vcf_writer.hpp"

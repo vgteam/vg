@@ -21,7 +21,7 @@
 #include "genotype_linker.hpp"
 #include "phase_table.hpp"
 #include "read_likelihood_caller.hpp"
-#include "read_strand_table.hpp"
+#include "read_strands.hpp"
 #include "record_renderer.hpp"
 #include "staged_site.hpp"
 #include "../src/handle.hpp"

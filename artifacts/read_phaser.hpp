@@ -7,7 +7,7 @@
 
 #include "read_phasing.hpp"
 #include "phase_table.hpp"
-#include "read_strand_table.hpp"
+#include "read_strands.hpp"
 #include "staged_site.hpp"
 
 namespace vg::multipass {

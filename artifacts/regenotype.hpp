@@ -29,261 +29,20 @@
  */
 
 #include <array>
-#include <cstddef>
 #include <cstdint>
-#include <limits>
+#include <functional>
 #include <map>
+#include <string>
 #include <unordered_map>
-#include <unordered_set>
+#include <utility>
 #include <vector>
 
-#include "read_phasing.hpp"
+#include "genotype_linker.hpp"
+#include "phase_table.hpp"
+#include "read_strands.hpp"
+#include "staged_site.hpp"
 
 namespace vg {
-
-using std::map;
-using std::pair;
-using std::size_t;
-using std::uint64_t;
-using std::unordered_map;
-using std::unordered_set;
-using std::vector;
-
-/**
- * One read's accumulated evidence about which strand of its phase set it came from.
- *
- * A read normally lies in one phase set, so this is kept per read. Each phase set labels its
- * strands independently, so a read's strand is usable only at a site of the phase set it was found
- * in (see `read_strand_usable`).
- */
-struct ReadLambda {
-    /// Lambda, the natural-log odds of strand 0 against strand 1.
-    ///
-    /// Each site's contribution is signed by its chosen order.
-    double lambda = 0.0;
-    /// How many sites contributed.
-    size_t sites = 0;
-    /// The phase set the read was found in, as an ID unique across contigs.
-    size_t phase_set = 0;
-    /// Whether the read was seen in more than one phase set.
-    ///
-    /// Then `lambda` mixes unrelated strand labellings, and the read's strand is usable nowhere.
-    bool multi_phase_set = false;
-    /// The part of `lambda` from the sites of one run (see `PhaseSite::run`).
-    struct RunPart {
-        /// The run, or `NO_RUN` for a part not yet used.
-        size_t run = NO_RUN;
-        /// How many of the read's sites lie in the run.
-        size_t sites = 0;
-        /// Their sum of the read's log-odds.
-        double lambda = 0.0;
-    };
-    /// The parts of the first two runs the read's sites lie in. Sites with no run are not counted.
-    ///
-    /// Only the panel relates one run's strands to another's, so the read's strand is comparable
-    /// only with those of the run its other sites lie in (see `read_strand`).
-    std::array<RunPart, 2> run_parts;
-    /// Whether the read's sites lie in more than two runs.
-    bool many_runs = false;
-};
-
-/// Each read's `ReadLambda`, by read key.
-using LambdaTable = unordered_map<uint64_t, ReadLambda>;
-
-/// The phase set of a site that has none, because the linkage model did not phase it.
-constexpr size_t NO_PHASE_SET = std::numeric_limits<size_t>::max();
-
-/// A run of read phasing: its phase set, and its number there (see `PhaseSite::run`).
-struct RunKey {
-    size_t phase_set = NO_PHASE_SET;
-    size_t run = NO_RUN;
-    auto operator<=>(const RunKey&) const = default;
-};
-
-/// A read's strand log-odds at one site, and the run they come from.
-struct ReadStrand {
-    /// The log-odds, leaving the site's own contribution out.
-    double log_odds = 0.0;
-    /// The run they come from, with `NO_RUN` for none.
-    RunKey run;
-};
-
-/// Return a read's strand log-odds at a site of run `site_run`, leaving out the site's own
-/// contribution, `own_log_odds`, which `read` holds if `has_own`.
-///
-/// Only the panel relates one run's strands to another's, so the parts of a read's log-odds from
-/// different runs do not add up. A read whose other sites lie in two runs keeps the part from
-/// `site_run` if it is one of them, and otherwise the larger part. A read whose sites, this one
-/// included, lie in more than two runs has no strand.
-ReadStrand read_strand(const ReadLambda& read, size_t site_run, bool has_own, double own_log_odds);
-
-/// Return log-odds `y` of a read's strand in its own run's frame, as seen from a run that the
-/// panel orients against its own as reads would with probability `agreement`, at least 1/2.
-///
-/// They shrink towards 0 as `agreement` falls to 1/2, where they are exactly 0.
-double reoriented_log_odds(double y, double agreement);
-
-/**
- * A table of each run's correlation with the run before it, which gives how likely read phasing
- * orients one run against another as reads would.
- *
- * Reads fix the orientation of a run's sites against each other. Read phasing orients each run
- * against the one before it rightly with a probability p, and gives the run's correlation as
- * 2p - 1 (see `PhaseSite::run_correlation`). The table treats the errors at different breaks as
- * independent, so between two runs the correlations multiply. They are not independent where one
- * site the panel orders is the nearest to two breaks: its flip then counts twice, which understates
- * the agreement.
- */
-class RunCorrelationTable {
-public:
-    /// Orient no run against another.
-    RunCorrelationTable() = default;
-
-    /// Take the correlation of each run of `sites`.
-    explicit RunCorrelationTable(const vector<PhaseSite>& sites);
-
-    /// Return the probability that read phasing orients run `b` against run `a` as reads would:
-    /// (1 + the product of the correlations of the runs after the earlier one, up to the later)
-    /// / 2. It is 1/2 for runs of different phase sets, and where either is in no run.
-    double agreement(const RunKey& a, const RunKey& b) const;
-
-private:
-    /// The correlation of each run with the run before it.
-    map<RunKey, double> correlation;
-};
-
-/// Return whether a read's strand can be used at a site of phase set `phase_set`.
-///
-/// It can when the read was found in one phase set, and that is `phase_set`. At a site with no
-/// phase set (`NO_PHASE_SET`), any read found in one phase set is usable. An unusable read is given
-/// the site's own weights, as if it spanned no other site.
-bool read_strand_usable(const ReadLambda& read, size_t phase_set);
-
-/// The settings of re-genotyping from the phase.
-struct RegenotypeParams {
-    /// The temper tau, or a negative value to fit it (see `fit_calibration`).
-    ///
-    /// Reads are not independent, so the summed strand log-odds overstate how sure the strand is,
-    /// and tau scales them down. At 0 the likelihoods do not change.
-    double temper = -1.0;
-    /// The ceiling c on a read's strand probability, in (0, 1].
-    ///
-    /// `P(on strand 0) = c * sigmoid(tau * Lambda) + (1 - c) / 2`. A value below 1 keeps either
-    /// strand's probability further from 1, and 1 turns the ceiling off.
-    double ceiling = 1.0;
-    /// Whether to correct nested chains at ploidy 1 (see `haploid_inclusion_correction`).
-    ///
-    /// The chain has one strand, so the mixture correction does nothing there.
-    bool haploid_include = true;
-    /// The number of bins for the calibration fit, over |Lambda|.
-    size_t fit_bins = 12;
-    /// The fewest observations the fit needs, and the fewest per bin.
-    ///
-    /// Each bin holds the larger of this and a `fit_bins`-th of the observations, except the last,
-    /// which holds the remainder.
-    size_t fit_min_per_bin = 200;
-};
-
-/**
- * A StrandCalibration is the fitted curve that turns a read's summed strand log-odds into the
- * log-odds it is believed at.
- *
- * The curve is `logit(c * sigmoid(tau * Lambda) + (1 - c) / 2)`, for temper tau and ceiling c.
- * Reads are not independent, so the summed strand log-odds overstate how sure the strand is. The
- * temper scales them down, and the ceiling keeps either strand's probability away from 1.
- */
-struct StrandCalibration {
-    /// The temper tau. At 0 every read's log-odds are 0, so the strand of no read is known.
-    double temper = 0.0;
-    /// The ceiling c on a read's strand probability, in (0, 1]. At 1 there is no ceiling.
-    double ceiling = 1.0;
-
-    /// Return the log-odds a read with summed strand log-odds `lambda` is believed at.
-    ///
-    /// This is exactly 0 at temper 0, for every ceiling. The probability is kept away from 0 and 1,
-    /// where the logit is infinite.
-    double log_odds(double lambda) const;
-};
-
-/// A report of what re-genotyping did.
-struct RegenotypeCounters {
-    /// Reads with a Lambda.
-    size_t reads_with_lambda = 0;
-    /// Reads seen in more than one phase set.
-    size_t reads_multi_phase_set = 0;
-    /// Reads seen at only one site, which the correction does nothing for.
-    size_t reads_singleton = 0;
-    /// Sites with reads and genotype likelihoods.
-    size_t sites_considered = 0;
-    /// Sites whose likelihoods were corrected.
-    size_t sites_corrected = 0;
-    /// Sites whose corrected argmax names a different unordered genotype than the direct pass's.
-    size_t sites_would_move = 0;
-    /// Of those, the moves from a homozygous to a heterozygous genotype.
-    size_t moved_hom_to_het = 0;
-    /// Of those, the moves from a heterozygous to a homozygous genotype.
-    size_t moved_het_to_hom = 0;
-    /// Of those, the moves from one heterozygous genotype to another.
-    size_t moved_het_to_het = 0;
-    /// Sites where the reads prefer the reversed order at the called genotype, so they disagree
-    /// with the chain about this site's phase. Counted only at the called pair, since at a site
-    /// with several alleles most candidate pairs are carried by no haplotype.
-    size_t order_reversed = 0;
-    /// Corrected sites whose reads were scored in more than one group, because some of their
-    /// strands come from a run other than the frame group's (see `phase_aware_correction`).
-    size_t sites_split_runs = 0;
-    /// Nested chains at ploidy 1 whose reads were scored in more than one group, because some of
-    /// their strands come from a run other than the frame group's (see
-    /// `haploid_inclusion_correction`).
-    size_t haploid_split_runs = 0;
-    /// The calibration the round used, which `fit_calibration` fills when it fits one.
-    StrandCalibration calibration;
-    /// Nested chains at ploidy 1 where some read's strand log-odds are nonzero.
-    size_t haploid_sites = 0;
-    /// Of those, the chains whose best genotype the correction changed.
-    size_t haploid_would_move = 0;
-    /// The mean |Lambda| of each bin of the calibration fit.
-    vector<double> fit_abs_lambda;
-    /// The agreement with the phase chain the fit predicts for each bin.
-    vector<double> fit_predicted;
-    /// The agreement with the phase chain observed in each bin.
-    vector<double> fit_observed;
-    /// The number of observations in each bin.
-    vector<size_t> fit_count;
-};
-
-/// Add one thread's counters into another's.
-///
-/// The fit's results are filled once, before the threads start, so they are not added.
-void merge_counters(const RegenotypeCounters& from, RegenotypeCounters& into);
-
-/// Return one site's contribution to a read's strand log-odds, from its `q0` and `c` (see
-/// `PhaseSite`).
-///
-/// A probably mismapped read contributes little.
-double site_read_log_odds(double q0, double c);
-
-/// Accumulate each read's Lambda over every site, into `out`.
-///
-/// `flipped` holds the record keys of the sites read phasing flipped, whose contributions enter
-/// with the opposite sign. Each site contributes once per read key, so paired mates count once.
-void accumulate_lambda(const vector<PhaseSite>& sites, const unordered_set<size_t>& flipped,
-                       LambdaTable& out, RegenotypeCounters& counters);
-
-/// Fit the temper from the run's own data, against the ceiling in `params`.
-///
-/// Reads are grouped into bins by |Lambda|, and in each bin we measure how often the strand that
-/// Lambda points to agrees with the one the read's own allele points to. The temper is chosen so
-/// that the predicted agreement matches. The phase chain was built from these same reads, so the
-/// fit is somewhat optimistic.
-///
-/// With too few observations, the temper is 0 and the ceiling 1.
-///
-/// The fitted calibration is returned and also stored in `counters.calibration`, next to the
-/// calibration table of the fit.
-StrandCalibration fit_calibration(const vector<PhaseSite>& sites,
-                                  const unordered_set<size_t>& flipped, const LambdaTable& lambda,
-                                  const RegenotypeParams& params, RegenotypeCounters& counters);
 
 /**
  * What one round of re-genotyping knows about the strand each read came from, which every site it
@@ -360,9 +119,129 @@ bool phase_aware_correction(const PhaseReadEvidence& evidence, const StrandModel
                             const unordered_map<uint64_t, double>& own,
                             map<vector<int>, double>& gl, RegenotypeCounters& counters);
 
-/// Fill `out` with a site's contribution to each read's Lambda, for subtracting from each read's
-/// total. Negate the contribution if `flipped`, which says that read phasing flipped the site.
-void site_own_log_odds(const PhaseSite& site, bool flipped, unordered_map<uint64_t, double>& out);
+namespace multipass {
+
+using namespace std;
+
+/**
+ * A rescorer that corrects each staged site's genotype likelihoods with the phase of its reads.
+ *
+ * Read phasing gives each read a strand log-odds. The rescorer rewrites each site's likelihoods
+ * from them (see `phase_aware_correction`), so that the linkage pass can choose the genotypes again.
+ */
+class GenotypeRescorer {
+public:
+    /**
+     * Turn re-genotyping on or off, and set its parameters.
+     *
+     * @param passes The most linkage passes. With 1, the correction is computed and reported
+     * but not applied.
+     */
+    void configure(bool enable, const RegenotypeParams& settings, size_t passes);
+
+    /// Set where to find the genotyper, which recomputes GQ. Call this before `rescore()`.
+    void set_site_reader(SiteReader site_reader);
+
+    /// Return whether re-genotyping is on.
+    bool enabled() const { return on; }
+    /// Return the most linkage passes.
+    size_t passes() const { return max_passes; }
+    /// Return the parameters of re-genotyping.
+    const RegenotypeParams& params() const { return regenotype_params; }
+
+    /// Return the counters of the last `rescore()`, which hold the calibration it used.
+    const RegenotypeCounters& last_counters() const { return counters; }
+
+    /**
+     * Correct every staged site's genotype likelihoods with the phase of its reads, and report
+     * the correction.
+     *
+     * With more than one pass, the corrected likelihoods replace each site's own. Each round
+     * corrects the direct pass's likelihoods, and recomputes GQ where the best genotype changed.
+     * The answer at the other ploidy is corrected the same way. With one pass, the correction is
+     * thrown away.
+     *
+     * Re-genotyping that is off, or an empty `phases`, makes no correction.
+     *
+     * @param phases The phase, as read phasing last left it.
+     * @param strands The read evidence and strand swaps of read phasing.
+     * @param fit The temper, its ceiling and its calibration table, fitted on the first round
+     *     and reused by the later ones.
+     * @param phase_set_id Returns the run-wide ID of a phase set of a contig.
+     * @param show_calibration Whether to report the calibration table of the temper fit.
+     * @return Whether any site's corrected best genotype differs from its called one.
+     */
+    bool rescore(StagedSiteTable& staged, const PhaseTable& phases, const ReadStrandTable& strands,
+                 TemperFit& fit,
+                 const function<size_t(const string& contig, size_t phase_set)>& phase_set_id,
+                 bool show_calibration);
+
+private:
+    /// Return the calibration for this round, from the parameters, the earlier fit, or a new fit.
+    ///
+    /// The calibration is also stored in `counters`.
+    StrandCalibration choose_calibration(const vector<PhaseSite>& phase_sites,
+                                         const unordered_set<size_t>& phase_flips,
+                                         const LambdaTable& lambda);
+
+    /// Write what the last `rescore()` did, under `calibration`, to standard error.
+    void report(const StrandCalibration& calibration, bool show_calibration) const;
+
+    /// Whether re-genotyping is on.
+    bool on = false;
+    /// The parameters of re-genotyping.
+    RegenotypeParams regenotype_params;
+    /// The most linkage passes.
+    size_t max_passes = 2;
+    /// Finds the genotyper that recomputes GQ.
+    SiteReader reader;
+    /// What the last `rescore()` did.
+    RegenotypeCounters counters;
+};
+
+/**
+ * A log of the states that the re-genotyping rounds reach, for spotting convergence or a cycle.
+ *
+ * A state is the genotype chosen at every staged site. Rounds can cycle without converging,
+ * because dropping and reinstating a subtree is a discrete change and the phase between sites
+ * changes with the genotypes, so no single score has to improve each round.
+ */
+class RoundHistory {
+public:
+    /// Each staged site's chosen pair and ploidy, `{trav_first, trav_second, ploidy}`, keyed by
+    /// record key. A site the model chose nothing for is left out.
+    using State = unordered_map<size_t, std::array<int, 3>>;
+
+    /// Return the state `linker` has chosen for `sites`, which is empty without a linkage model.
+    static State state(StagedSiteTable& sites, const GenotypeLinker& linker);
+
+    /// Count the sites whose chosen pair or ploidy differs between `before` and `after`.
+    ///
+    /// A site chosen in only one of the two states counts as changed.
+    static size_t changed(const State& before, const State& after);
+
+    /// Remember `state` as the next round's.
+    void remember(const State& state);
+
+    /// Return the first remembered round that reached `state`, counting from 1, or 0 if none did.
+    size_t first_round_with(const State& state) const;
+
+    /// Return how many rounds are remembered.
+    size_t rounds() const { return remembered.size(); }
+
+private:
+    /// A state as its (record key, choice) entries sorted by record key, so that equal states
+    /// compare equal entry by entry and take less memory than a hash map.
+    using SortedState = vector<pair<size_t, std::array<int, 3>>>;
+
+    /// Return `state` as a `SortedState`.
+    static SortedState sorted(const State& state);
+
+    /// Each remembered round's state, in order.
+    vector<SortedState> remembered;
+};
+
+}
 
 }
 

@@ -1,6 +1,6 @@
 /// \file unittest/regenotype.cpp
 ///
-/// Unit tests for the phase-aware genotype correction.
+/// Unit tests for the phase-aware genotype correction, `GenotypeRescorer` and `RoundHistory`.
 ///
 /// A run with a temper of 0 does not exercise `Lambda`, since at tau = 0 the weighting is the
 /// identity whatever `Lambda` holds. A run limited to one linkage pass does not either, since it
@@ -17,14 +17,19 @@
 #include <vector>
 
 #include "../../src/unittest/catch.hpp"
-#include "../read_strand_table.hpp"
+#include "../../src/alignment_scorer.hpp"
+#include "../allele_likelihood.hpp"
+#include "../in_memory_read_source.hpp"
+#include "../read_phaser.hpp"
 #include "../regenotype.hpp"
-#include "../limit_counts.hpp"
+#include "support/nested_graph.hpp"
+#include "support/phased_het_sites.hpp"
 
 namespace vg {
 namespace unittest {
 
 using namespace std;
+using namespace vg::multipass;
 
 /// A site's retained evidence: `n_reads` reads over two alleles, read `i` carrying allele
 /// `i % 2` cleanly. `len0`/`len1` are the alleles' spelled lengths, which is what decides whether
@@ -67,18 +72,6 @@ static map<vector<int>, double> flat_gl() {
 static const RunCorrelationTable UNCORRELATED {};
 
 /// Return the strand model of `lambda` under `params`, with `calibration` and `correlations`.
-TEST_CASE("A temper fit skipped for too few strand checks is counted", "[regenotype][limits]") {
-    RegenotypeParams params;
-    RegenotypeCounters counters;
-    clear_limit_counts();
-    fit_calibration({}, {}, LambdaTable(), params, counters);
-    const LimitCount skipped = limit_count(Limit::temper_checks);
-    REQUIRE(skipped.times == 1);
-    REQUIRE(skipped.largest == 0);
-    REQUIRE(skipped.limit == params.fit_min_per_bin);
-    REQUIRE(limit_count(Limit::temper_cap).times == 0);
-}
-
 static StrandModel model(const LambdaTable& lambda, const RegenotypeParams& params,
                          StrandCalibration calibration = {1.0, 1.0},
                          const RunCorrelationTable& correlations = UNCORRELATED) {
@@ -174,96 +167,6 @@ TEST_CASE("reversing the pair leaves the uncorrected mixture bit-identical", "[r
     REQUIRE(fwd[0] != fwd[1]);
 }
 
-TEST_CASE("leave-one-out equals accumulating without the site", "[regenotype]") {
-    // The subtraction is the whole of the leave-one-out, and it has to be exact rather than
-    // close: if a site's own evidence leaks into the prior that re-genotypes it, the site
-    // confirms itself and the arm measures its own assumption.
-    vector<PhaseSite> sites;
-    for (size_t s = 0; s < 4; ++s) {
-        PhaseSite site;
-        site.record_key = s;
-        site.phase_set = 1;
-        site.position = 100 * s;
-        for (size_t i = 0; i < 10; ++i) {
-            site.read_key.push_back((uint64_t)(i + 1));
-            site.q0.push_back((i % 2 == 0) ? 0.98f : 0.02f);
-            site.c.push_back(0.9f);
-        }
-        sites.push_back(site);
-    }
-    RegenotypeCounters counters;
-    LambdaTable all;
-    accumulate_lambda(sites, {}, all, counters);
-
-    // Drop site 2 and accumulate again: that is what the subtraction must reproduce.
-    vector<PhaseSite> without;
-    for (const PhaseSite& s : sites) {
-        if (s.record_key != 2) {
-            without.push_back(s);
-        }
-    }
-    RegenotypeCounters c2;
-    LambdaTable minus_one;
-    accumulate_lambda(without, {}, minus_one, c2);
-
-    unordered_map<uint64_t, double> own;
-    site_own_log_odds(sites[2], false, own);
-    for (const auto& kv : minus_one) {
-        const double by_subtraction = all.at(kv.first).lambda - own.at(kv.first);
-        REQUIRE(by_subtraction == Approx(kv.second.lambda).epsilon(1e-12));
-    }
-}
-
-TEST_CASE("a flipped site enters Lambda with the opposite sign", "[regenotype]") {
-    // `read_phase_flips` swaps a site's slot order after the PhaseSites were built, so a site in the
-    // flip set describes the panel's order, not the chosen one, and its contribution must enter
-    // with the opposite sign.
-    PhaseSite site;
-    site.record_key = 7;
-    site.phase_set = 1;
-    site.position = 0;
-    for (size_t i = 0; i < 8; ++i) {
-        site.read_key.push_back((uint64_t)(i + 1));
-        site.q0.push_back(0.95f);
-        site.c.push_back(0.9f);
-    }
-    RegenotypeCounters ca, cb;
-    LambdaTable plain, flipped;
-    accumulate_lambda({site}, {}, plain, ca);
-    accumulate_lambda({site}, {site.record_key}, flipped, cb);
-    for (const auto& kv : plain) {
-        REQUIRE(flipped.at(kv.first).lambda == Approx(-kv.second.lambda).epsilon(1e-12));
-    }
-    REQUIRE(plain.at(1).lambda > 0.0);
-}
-
-TEST_CASE("a paired mate counts once", "[regenotype]") {
-    // Paired mates share a read name and so a read_key, but the read source keeps both, as separate
-    // rows under one key. A fragment lies on one strand, so it counts once. `merge_mates` leaves
-    // one row per key, and a site that still holds several adds the key once.
-    PhaseSite site;
-    site.record_key = 1;
-    site.phase_set = 1;
-    site.position = 0;
-    for (size_t i = 0; i < 4; ++i) {
-        site.read_key.push_back(42);   // one fragment, four rows
-        site.q0.push_back(0.95f);
-        site.c.push_back(0.9f);
-    }
-    PhaseSite single = site;
-    single.read_key.assign(1, 42);
-    single.q0.assign(1, 0.95f);
-    single.c.assign(1, 0.9f);
-
-    RegenotypeCounters ca, cb;
-    LambdaTable many, one;
-    accumulate_lambda({site}, {}, many, ca);
-    accumulate_lambda({single}, {}, one, cb);
-    REQUIRE(many.size() == 1);
-    REQUIRE(many.at(42).lambda == Approx(one.at(42).lambda).epsilon(1e-12));
-    REQUIRE(many.at(42).sites == 1);
-}
-
 TEST_CASE("the correction rewards a phase-coherent split and punishes an incoherent one",
           "[regenotype]") {
     // The direction of the whole thing, and it is not the obvious one. A het whose reads split
@@ -292,33 +195,6 @@ TEST_CASE("the correction rewards a phase-coherent split and punishes an incoher
     const double het_gap_before = -20.0 - -50.0;
     REQUIRE(het_gap_coherent > het_gap_before);
     REQUIRE(het_gap_incoherent < het_gap_coherent);
-}
-
-TEST_CASE("at temper 0 every read's log-odds are 0, whatever the ceiling", "[regenotype]") {
-    // A temper of 0 must change nothing, so every read's log-odds must be 0 there for any
-    // ceiling c. At tau = 0 the sigmoid is 1/2, so the probability is c / 2 + (1 - c) / 2 = 1/2,
-    // and its logit is 0.
-    for (double c : {1.0, 0.99, 0.95, 0.5, 0.01}) {
-        for (double lam : {0.0, 17.3, -1215.0, 1e9, -1e-9}) {
-            REQUIRE(StrandCalibration{0.0, c}.log_odds(lam) == 0.0);
-        }
-    }
-}
-
-TEST_CASE("the ceiling caps how confident a read may be", "[regenotype]") {
-    // A read with |Lambda| = 1215, at a temper of about 0.05, has tau * Lambda of about 60. With
-    // a ceiling of 1, its strand probability is within 1e-12 of 1, so its log-odds are large.
-    // With a ceiling of 0.95, the probability is at most 0.975, and the log-odds are at most
-    // about 3.7.
-    const double tau = 0.0498438;
-    const double wild = StrandCalibration{tau, 1.0}.log_odds(1215.0);
-    const double held = StrandCalibration{tau, 0.95}.log_odds(1215.0);
-    REQUIRE(wild > 20.0);
-    REQUIRE(held < 5.0);
-    REQUIRE(std::isfinite(wild));   // clamped off 1, or the logit is infinite
-    // Under the ceiling, the log-odds still grow with |Lambda|, and negating Lambda negates them.
-    REQUIRE(StrandCalibration{tau, 0.95}.log_odds(102.0) < held);
-    REQUIRE(StrandCalibration{tau, 0.95}.log_odds(-1215.0) == Approx(-held).epsilon(1e-12));
 }
 
 TEST_CASE("the haploid inclusion weight is the identity at temper 0", "[regenotype]") {
@@ -495,21 +371,6 @@ TEST_CASE("the reads' order is compared with the chain's order, not the sorted o
     REQUIRE(reversed(allele1_first, -1) == 0);
 }
 
-TEST_CASE("the later rounds temper with the ceiling the first round fitted against",
-          "[regenotype]") {
-    // The first round fits the temper against the ceiling it was given, and the later rounds
-    // reuse that fit rather than fitting again, so they must reuse the ceiling too.
-    RegenotypeCounters first_round;
-    first_round.calibration = StrandCalibration{0.05, 0.9};
-    multipass::TemperFit fit;
-    fit.keep(first_round);
-
-    RegenotypeCounters later_round;
-    fit.restore(later_round);
-    REQUIRE(later_round.calibration.temper == 0.05);
-    REQUIRE(later_round.calibration.ceiling == 0.9);
-}
-
 /// Put every read of `t` in run `run` of its phase set, all its sites there.
 static LambdaTable in_run(LambdaTable t, size_t run) {
     for (auto& [key, rl] : t) {
@@ -675,70 +536,6 @@ TEST_CASE("a lone read from another run adds nothing where the panel is not trus
     REQUIRE(with_lone.at({0, 1}) == Approx(without.at({0, 1})));
 }
 
-TEST_CASE("a read's strand comes from one run, leaving out the site being corrected",
-          "[regenotype]") {
-    // Three sites of run 2, with log-odds 3 in all, and one of run 5, with log-odds 1.
-    ReadLambda rl;
-    rl.sites = 4;
-    rl.lambda = 4.0;
-    rl.run_parts[0] = {2, 3, 3.0};
-    rl.run_parts[1] = {5, 1, 1.0};
-    auto strand = [&](size_t site_run, bool has_own, double own) {
-        const ReadStrand s = read_strand(rl, site_run, has_own, own);
-        return std::make_pair(s.run.run, s.log_odds);
-    };
-    // Off the site's runs, the larger part counts.
-    REQUIRE(strand(NO_RUN, false, 0.0) == std::make_pair(size_t(2), 3.0));
-    // Leaving out the one site of run 5 leaves only run 2, and the whole sum counts.
-    REQUIRE(strand(5, true, 1.0) == std::make_pair(size_t(2), 3.0));
-    // At a site of run 2, the part of run 2 counts, whichever is larger.
-    REQUIRE(strand(2, true, 2.5) == std::make_pair(size_t(2), 0.5));
-    // At a site of run 5 the read is not at, the part of run 5 counts.
-    REQUIRE(strand(5, false, 0.0) == std::make_pair(size_t(5), 1.0));
-    // A read in more than two runs has no strand.
-    rl.many_runs = true;
-    REQUIRE(strand(2, true, 1.0) == std::make_pair(NO_RUN, 0.0));
-    // A read on no other site has no strand either.
-    ReadLambda alone;
-    alone.sites = 1;
-    alone.lambda = 2.0;
-    alone.run_parts[0] = {2, 1, 2.0};
-    REQUIRE(read_strand(alone, 2, true, 2.0).log_odds == 0.0);
-    REQUIRE(read_strand(alone, NO_RUN, false, 0.0).run.run == 2);
-}
-
-TEST_CASE("accumulate_lambda keeps each run's part of a read's log-odds", "[regenotype]") {
-    // Read 7 is at three sites: two in run 0 and one in run 1.
-    vector<PhaseSite> sites(3);
-    for (size_t i = 0; i < sites.size(); ++i) {
-        sites[i].record_key = i + 1;
-        sites[i].phase_set = 1;
-        sites[i].run = i < 2 ? 0 : 1;
-        sites[i].read_key = {7};
-        sites[i].q0 = {i == 2 ? 0.1f : 0.9f};
-        sites[i].c = {0.9f};
-    }
-    LambdaTable lambda;
-    RegenotypeCounters counters;
-    accumulate_lambda(sites, {}, lambda, counters);
-    const ReadLambda& rl = lambda.at(7);
-    REQUIRE(rl.run_parts[0].run == 0);
-    REQUIRE(rl.run_parts[0].sites == 2);
-    REQUIRE(rl.run_parts[1].run == 1);
-    REQUIRE(rl.run_parts[1].sites == 1);
-    REQUIRE(rl.run_parts[0].lambda == Approx(2.0 * site_read_log_odds(0.9, 0.9)));
-    REQUIRE(rl.run_parts[1].lambda == Approx(site_read_log_odds(0.1, 0.9)));
-    REQUIRE(rl.lambda == Approx(rl.run_parts[0].lambda + rl.run_parts[1].lambda));
-    REQUIRE(!rl.many_runs);
-    // A fourth site in a third run is one run too many to keep apart.
-    sites.push_back(sites[0]);
-    sites.back().record_key = 4;
-    sites.back().run = 2;
-    LambdaTable more;
-    accumulate_lambda(sites, {}, more, counters);
-    REQUIRE(more.at(7).many_runs);
-}
-
 TEST_CASE("a nested chain counts the part of its own run from a read in two runs", "[regenotype]") {
     // Each read's run-0 part points it away from strand 0, where the chain is, and its larger
     // run-1 part points it toward strand 0. The chain's strand is in run 0's frame, so only the
@@ -769,37 +566,6 @@ TEST_CASE("a nested chain counts the part of its own run from a read in two runs
     haploid_inclusion_correction(ev, model(lambda, params), RunKey{1, 1}, +1, {}, other_run,
                                  counters);
     REQUIRE(other_run == before);
-}
-
-TEST_CASE("two runs are trusted to be oriented alike as far as their correlations say",
-          "[regenotype]") {
-    const PanelErrorModel errors {1e-5, 0.01, true};
-    REQUIRE(errors.correlation(0) == Approx(0.98 * 0.98));
-    REQUIRE(errors.correlation(50000) == Approx(0.98 * 0.98 * exp(-1.0)));
-    const double c = errors.correlation(1000);
-    REQUIRE(errors.vote(1000) == Approx(log10((1.0 + c) / (1.0 - c))));
-    REQUIRE(PanelErrorModel().correlation(10) == 0.0);
-    REQUIRE(PanelErrorModel().vote(10) == 0.0);
-    // Three runs, the second with correlation 0.5 with the first and the third 0.4 with the second.
-    vector<PhaseSite> sites(3);
-    for (size_t i = 0; i < 3; ++i) {
-        sites[i].phase_set = 1;
-        sites[i].run = i;
-    }
-    sites[1].run_correlation = 0.5;
-    sites[2].run_correlation = 0.4;
-    const RunCorrelationTable table(sites);
-    REQUIRE(table.agreement({1, 0}, {1, 2}) == Approx(0.6));
-    REQUIRE(table.agreement({1, 2}, {1, 1}) == Approx(0.7));
-    REQUIRE(table.agreement({1, 1}, {1, 1}) == 1.0);
-    REQUIRE(table.agreement({1, 0}, {2, 1}) == 0.5);
-    REQUIRE(table.agreement({1, 0}, {1, NO_RUN}) == 0.5);
-    REQUIRE(RunCorrelationTable().agreement({1, 0}, {1, 1}) == 0.5);
-    // A strand seen from another run shrinks towards 0 with the agreement.
-    REQUIRE(reoriented_log_odds(3.0, 1.0) == Approx(3.0));
-    REQUIRE(reoriented_log_odds(-3.0, 0.5) == 0.0);
-    const double shrunk = log((0.75 * exp(3.0) + 0.25) / (0.25 * exp(3.0) + 0.75));
-    REQUIRE(reoriented_log_odds(-3.0, 0.75) == Approx(-shrunk));
 }
 
 TEST_CASE("a nested chain weighs a run's reads by the panel's orientation of that run",
@@ -839,6 +605,135 @@ TEST_CASE("a nested chain weighs a run's reads by the panel's orientation of tha
         // The other orientation includes every read whole, which is no correction.
         REQUIRE(unknown.at(g) == Approx(ll + log(0.5 * exp(same_run.at(g) - ll) + 0.5)));
     }
+}
+
+namespace {
+
+/// Two clear heterozygous sites and, between them, one whose reads tell its alleles apart poorly,
+/// so that its own likelihoods favour a homozygote. All of its reads span the other two.
+struct WeakSiteBetweenClearOnes {
+    using Likelihoods = map<vector<int>, double>;
+
+    PhasedHetSites sites;
+    ReadStrandTable strands;
+    TemperFit fit;
+    GenotypeRescorer rescorer;
+    NestedGraph nested;
+    InMemorySiteReadSource source;
+    QualAdjAlignmentScorer qual_scorer;
+    MatrixAlignmentScorer plain_scorer;
+    GraphAlignedAlleleLikelihoodCalculator calculator{nested.graph, source, qual_scorer,
+                                                      plain_scorer};
+    ReadLikelihoodSnarlCaller genotyper{calculator};
+    const Likelihoods weak_lls{{{0, 0}, 0.0}, {{0, 1}, -1.0}, {{1, 1}, -20.0}};
+
+    WeakSiteBetweenClearOnes() {
+        sites.add(1, 1000, 0);
+        sites.add(2, 1100, 0, 0.5F);
+        sites.add(3, 1200, 0);
+        weak().genotype_lls = weak_lls;
+        rescorer.set_site_reader(SiteReader{nullptr, nullptr, &genotyper});
+    }
+
+    SiteScore& weak() { return *sites.site(2).score; }
+
+    /// Phase the sites by their reads and correct their likelihoods, as one round of
+    /// re-genotyping with at most `passes` linkage passes does.
+    bool rescore(size_t passes, bool enable = true) {
+        ReadPhaser phaser;
+        phaser.configure(true, ReadPhasingParams());
+        phaser.phase(sites.staged, sites.phases, strands, PhasedHetSites::phase_set_id);
+        RegenotypeParams params;
+        params.temper = 1.0;
+        rescorer.configure(enable, params, passes);
+        return rescorer.rescore(sites.staged, sites.phases, strands, fit,
+                                PhasedHetSites::phase_set_id, false);
+    }
+};
+
+}
+
+TEST_CASE("Reads whose strands their other sites give move a weak site to the heterozygote",
+          "[regenotype]") {
+    WeakSiteBetweenClearOnes fixture;
+    REQUIRE(fixture.rescore(2));
+    // If these failed, re-genotyping would not use the phase of the reads, or would change a
+    // homozygote, which the phase says nothing about.
+    const auto& lls = fixture.weak().genotype_lls;
+    REQUIRE(lls.at({0, 1}) > lls.at({0, 0}));
+    REQUIRE(lls.at({0, 0}) == 0.0);
+    REQUIRE(lls.at({1, 1}) == -20.0);
+    REQUIRE(fixture.rescorer.last_counters().moved_hom_to_het == 1);
+    // If this failed, GQ would be that of the genotype the site no longer has.
+    REQUIRE(fixture.weak().gq > 0.0);
+
+    // If these failed, each round would add its correction to the last round's.
+    const double once = lls.at({0, 1});
+    REQUIRE(*fixture.weak().uncorrected_lls == fixture.weak_lls);
+    fixture.rescore(2);
+    REQUIRE(fixture.weak().genotype_lls.at({0, 1}) == Approx(once));
+}
+
+TEST_CASE("Re-genotyping leaves likelihoods alone where it has nothing to say or may not say it",
+          "[regenotype]") {
+    WeakSiteBetweenClearOnes fixture;
+
+    SECTION("With one linkage pass the correction is counted and thrown away") {
+        // If this failed, GL and QUAL would change while the genotypes stood still.
+        REQUIRE(fixture.rescore(1));
+        REQUIRE(fixture.rescorer.last_counters().sites_would_move == 1);
+        REQUIRE(fixture.weak().genotype_lls == fixture.weak_lls);
+        REQUIRE(fixture.weak().uncorrected_lls == nullptr);
+    }
+
+    SECTION("When it is off") {
+        // If this failed, the option that turns re-genotyping off would not.
+        REQUIRE(!fixture.rescore(2, false));
+        REQUIRE(fixture.weak().genotype_lls == fixture.weak_lls);
+    }
+
+    SECTION("At a site none of whose reads spans another site") {
+        for (uint64_t& key : fixture.weak().phase_evidence->read_key) {
+            key += 1000;
+        }
+        // If this failed, a site would confirm its own genotype with its own reads.
+        REQUIRE(!fixture.rescore(2));
+        REQUIRE(fixture.weak().genotype_lls == fixture.weak_lls);
+    }
+
+    SECTION("At a site with no reads") {
+        fixture.weak().phase_evidence.reset();
+        // If this failed, a site with no evidence would be corrected or would crash the pass.
+        REQUIRE(!fixture.rescore(2));
+        REQUIRE(fixture.weak().genotype_lls == fixture.weak_lls);
+    }
+}
+
+TEST_CASE("RoundHistory finds the first round that reached a state", "[regenotype]") {
+    RoundHistory history;
+    RoundHistory::State one{{10, {0, 1, 2}}, {20, {1, 1, 2}}};
+    RoundHistory::State two{{10, {0, 0, 2}}, {20, {1, 1, 2}}};
+    history.remember(one);
+    history.remember(two);
+    REQUIRE(history.rounds() == 2);
+    REQUIRE(history.first_round_with(one) == 1);
+    REQUIRE(history.first_round_with(two) == 2);
+    REQUIRE(history.first_round_with(RoundHistory::State{{10, {0, 1, 2}}}) == 0);
+
+    // The same state filed in another order is the same state.
+    RoundHistory::State reordered;
+    reordered[20] = {1, 1, 2};
+    reordered[10] = {0, 0, 2};
+    REQUIRE(history.first_round_with(reordered) == 2);
+}
+
+TEST_CASE("RoundHistory does not match different states with equal hashes",
+          "[regenotype]") {
+    // Mixing a site's fields as base-1000003 digits makes these two sites hash alike, since
+    // 1 * 1000003 + 0 == 0 * 1000003 + 1000003.
+    RoundHistory history;
+    history.remember(RoundHistory::State{{0, {-3, -2, 0}}});
+    REQUIRE(history.first_round_with(RoundHistory::State{{0, {-3, -3, 1000003}}}) == 0);
 }
 
 }

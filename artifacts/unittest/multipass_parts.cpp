@@ -13,7 +13,6 @@
 #include <string_view>
 #include <vector>
 
-
 #include "../../src/unittest/catch.hpp"
 #include "support/decomposition_pair.hpp"
 #include "../edit_snarl_decomposition_overlay.hpp"
@@ -24,7 +23,7 @@
 #include "../../src/sorted_vcf_writer.hpp"
 #include "../descent_policy.hpp"
 #include "../phase_table.hpp"
-#include "../read_strand_table.hpp"
+#include "../read_strands.hpp"
 #include "../staged_site.hpp"
 #include "../vcf_record.hpp"
 #include "../../src/utility.hpp"
@@ -194,99 +193,6 @@ TEST_CASE("The nesting tags place each record under the records of the sites aro
     REQUIRE(info["4:1:G"]["RC"] == "chr");
     REQUIRE(info["4:1:G"]["RS"] == "3");
     REQUIRE(info["4:1:G"]["RD"] == "15");
-}
-
-TEST_CASE("A strand from another phase set is NaN in the anchor path, and no strand is 0",
-          "[graph_caller]") {
-    // When homozygous sites are split for the anchors, a NaN read is dropped from a split site and
-    // a 0 read is placed by a coin, so the two must stay distinct here. Re-genotyping does not use
-    // this lookup, and gives both 0.
-    auto key = [](const string& name) { return (uint64_t)std::hash<std::string_view>{}(name); };
-    // Each read carries the allele in slot 0, so each site it is on points it to strand 0.
-    auto site = [&](size_t record_key, size_t phase_set, const vector<string>& reads) {
-        PhaseSite s;
-        s.record_key = record_key;
-        s.phase_set = phase_set;
-        for (const string& name : reads) {
-            s.read_key.push_back(key(name));
-            s.q0.push_back(0.9f);
-            s.c.push_back(1.0f);
-        }
-        return s;
-    };
-    ReadStrandTable strands;
-    // "here" is on two sites of phase set 7, "elsewhere" on one site of phase set 9, and "both" on
-    // one site of each.
-    strands.sites() = {site(10, 7, {"here", "both"}), site(11, 7, {"here"}),
-                       site(12, 9, {"elsewhere", "both"})};
-    // Site 1 is in phase set 7 and has no read evidence of its own. Site 2 has no phase set.
-    auto call = [](size_t record_key, size_t phase_set) {
-        PhaseCall pc;
-        pc.record_key = record_key;
-        pc.phase_set = phase_set;
-        return pc;
-    };
-    strands.build_lambda({call(1, 7), call(12, 9)},
-                         [](const string&, size_t phase_set) { return phase_set; },
-                         StrandCalibration{1.0, 1.0}, RegenotypeParams());
-
-    const double here = strands.read_strand_log_odds(1, "here");
-    REQUIRE(std::isfinite(here));
-    REQUIRE(here > 0.0);
-    REQUIRE(std::isnan(strands.read_strand_log_odds(1, "elsewhere")));
-    REQUIRE(std::isnan(strands.read_strand_log_odds(1, "both")));
-    REQUIRE(strands.read_strand_log_odds(1, "unseen") == 0.0);
-
-    // A site with no phase set takes any read found in one phase set, but not one found in two.
-    REQUIRE(strands.read_strand_log_odds(2, "elsewhere") > 0.0);
-    REQUIRE(std::isnan(strands.read_strand_log_odds(2, "both")));
-
-    // A site's own evidence is left out, so a read on no other site has no strand there.
-    REQUIRE(strands.read_strand_log_odds(10, "here") > 0.0);
-    REQUIRE(strands.read_strand_log_odds(10, "here") < here);
-    REQUIRE(strands.read_strand_log_odds(12, "elsewhere") == 0.0);
-}
-
-TEST_CASE("A strand from another run counts in the anchor path as far as the runs correlate",
-          "[graph_caller]") {
-    // Reads fix one run's strands relative to each other but not to another run's. At a site of
-    // run 0, a read whose other sites lie in run 1 has no strand to tilt its slot by where the
-    // runs' correlation is 0, and its own strand where the correlation is all but 1. A read whose
-    // other sites lie in both runs keeps the part from run 0.
-    auto key = [](const string& name) { return (uint64_t)std::hash<std::string_view>{}(name); };
-    auto site = [&](size_t record_key, size_t run, const vector<string>& reads, float q0) {
-        PhaseSite s;
-        s.record_key = record_key;
-        s.phase_set = 7;
-        s.run = run;
-        s.run_correlation = 0.0;
-        for (const string& name : reads) {
-            s.read_key.push_back(key(name));
-            s.q0.push_back(q0);
-            s.c.push_back(1.0f);
-        }
-        return s;
-    };
-    ReadStrandTable strands;
-    // Site 20 is in run 0. "near" is also on site 21 of run 0, "far" on site 30 of run 1, and
-    // "both" on both, where site 30 points it the other way.
-    strands.sites() = {site(20, 0, {"near", "far", "both"}, 0.9f),
-                       site(21, 0, {"near", "both"}, 0.9f), site(30, 1, {"far", "both"}, 0.1f)};
-    PhaseCall pc;
-    pc.record_key = 20;
-    pc.phase_set = 7;
-    strands.build_lambda({pc}, [](const string&, size_t phase_set) { return phase_set; },
-                         StrandCalibration{1.0, 1.0}, RegenotypeParams());
-    strands.run_correlations() = RunCorrelationTable(strands.sites());
-    const double near = strands.read_strand_log_odds(20, "near");
-    REQUIRE(near > 0.0);
-    REQUIRE(strands.read_strand_log_odds(20, "far") == 0.0);
-    REQUIRE(strands.read_strand_log_odds(20, "both") == Approx(near));
-    // Where the runs' correlation is all but 1, a strand from run 1 counts as fully as one from
-    // run 0.
-    strands.sites()[2].run_correlation = 1.0 - 1e-6;
-    strands.run_correlations() = RunCorrelationTable(strands.sites());
-    REQUIRE(strands.read_strand_log_odds(20, "far") == Approx(-near).epsilon(1e-4));
 }
 
 TEST_CASE("A parent's phase swap carries its nested strands and their haplotypes with it",

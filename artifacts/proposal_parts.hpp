@@ -10,7 +10,7 @@
 #include "genotype_linker.hpp"
 #include "phase_table.hpp"
 #include "read_likelihood_caller.hpp"
-#include "read_strand_table.hpp"
+#include "read_strands.hpp"
 #include "site_read_source.hpp"
 #include "staged_site.hpp"
 #include "tree_genotyper.hpp"

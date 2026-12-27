@@ -5,7 +5,7 @@
 #include "allele_realign.hpp"
 #include "external_program.hpp"
 #include "output_file.hpp"
-#include "read_strand_table.hpp"
+#include "read_strands.hpp"
 #include "repeat_content.hpp"
 #include "region_marks.hpp"
 #include "site_read_source.hpp"

@@ -24,7 +24,7 @@
 #include "phase_table.hpp"
 #include "read_consensus.hpp"
 #include "read_likelihood_caller.hpp"
-#include "read_strand_table.hpp"
+#include "read_strands.hpp"
 #include "staged_site.hpp"
 #include "tree_genotyper.hpp"
 

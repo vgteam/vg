@@ -12,7 +12,7 @@
 #include "allele_splicer.hpp"
 #include "edit_snarl_decomposition_overlay.hpp"
 #include "graph_out.hpp"
-#include "read_strand_table.hpp"
+#include "read_strands.hpp"
 #include "reference_path_table.hpp"
 #include "staged_site.hpp"
 #include "../src/handle.hpp"

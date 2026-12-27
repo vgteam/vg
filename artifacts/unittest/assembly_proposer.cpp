@@ -14,7 +14,7 @@
 #include "../phase_table.hpp"
 #include "../site_run.hpp"
 #include "../read_phaser.hpp"
-#include "../regenotype.hpp"
+#include "../read_strands.hpp"
 #include "support/staged_nested_sites.hpp"
 
 #include <sys/stat.h>

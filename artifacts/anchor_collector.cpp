@@ -1,5 +1,5 @@
 #include "anchor_collector.hpp"
-#include "read_strand_table.hpp"
+#include "read_strands.hpp"
 #include "../src/utility.hpp"
 
 #include <algorithm>

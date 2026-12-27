@@ -1,14 +1,14 @@
 #include "regenotype.hpp"
-#include "limit_counts.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
+#include <unordered_map>
 
 #include <omp.h>
 
-#include "parallel_sort.hpp"
-
+#include "read_likelihood_caller.hpp"
 
 namespace vg {
 
@@ -65,348 +65,6 @@ static inline void tilted_weights(double w0, double w1, const ReadTilt& t, doubl
         s0 = w0 * t.factor;
         s1 = w1;
     }
-}
-
-/// Return whether strand log-odds `x` say anything about a read's strand.
-static inline bool has_strand(double x) {
-    return fabs(x) > 1e-9;
-}
-
-/// Return the logistic function of `x`, computed so that it does not overflow.
-///
-/// At |x| in the hundreds, `exp(-x)` is infinite for negative x.
-static inline double stable_sigmoid(double x) {
-    return x >= 0.0 ? 1.0 / (1.0 + exp(-x)) : exp(x) / (1.0 + exp(x));
-}
-
-void merge_counters(const RegenotypeCounters& from, RegenotypeCounters& into) {
-    into.reads_with_lambda += from.reads_with_lambda;
-    into.reads_multi_phase_set += from.reads_multi_phase_set;
-    into.reads_singleton += from.reads_singleton;
-    into.sites_considered += from.sites_considered;
-    into.sites_corrected += from.sites_corrected;
-    into.sites_would_move += from.sites_would_move;
-    into.moved_hom_to_het += from.moved_hom_to_het;
-    into.moved_het_to_hom += from.moved_het_to_hom;
-    into.moved_het_to_het += from.moved_het_to_het;
-    into.order_reversed += from.order_reversed;
-    into.sites_split_runs += from.sites_split_runs;
-    into.haploid_split_runs += from.haploid_split_runs;
-    into.haploid_sites += from.haploid_sites;
-    into.haploid_would_move += from.haploid_would_move;
-    // `calibration` and the calibration table describe the one fit done before the parallel
-    // region, so they are not added up.
-}
-
-double StrandCalibration::log_odds(double lambda) const {
-    const double x = temper * lambda;
-    if (!(x != 0.0)) {
-        // Return exactly 0 at tau = 0, whatever the sign of Lambda (including -0.0).
-        return 0.0;
-    }
-    double c = ceiling;
-    if (c >= 1.0) {
-        c = 1.0;
-    } else if (c <= 0.0) {
-        c = 0.0;
-    }
-    const double sig = stable_sigmoid(x);
-    double p = c * sig + 0.5 * (1.0 - c);
-    // Keep `p` away from 0 and 1. With c == 1 and tau * Lambda around 60, `p` rounds to 1 and the
-    // logit would be infinite.
-    const double eps = 1e-12;
-    p = min(1.0 - eps, max(eps, p));
-    return log(p / (1.0 - p));
-}
-
-double site_read_log_odds(double q0, double c) {
-    // The read reports the true slot with probability c and a coin flip otherwise, so neither side
-    // reaches 0 while c < 1, and a mismapped read contributes little.
-    const double half = 0.5 * (1.0 - c);
-    const double a = c * q0 + half;
-    const double b = c * (1.0 - q0) + half;
-    if (!(a > 0.0) || !(b > 0.0)) {
-        return 0.0;
-    }
-    return log(a / b);
-}
-
-void site_own_log_odds(const PhaseSite& site, bool flipped, unordered_map<uint64_t, double>& out) {
-    out.clear();
-    if (!site.gives_strands) {
-        return;
-    }
-    out.reserve(site.read_key.size() * 2);
-    const double sign = flipped ? -1.0 : 1.0;
-    for (size_t i = 0; i < site.read_key.size(); ++i) {
-        const double l = sign * site_read_log_odds((double)site.q0[i], (double)site.c[i]);
-        // The site's rows hold one per read key (see `merge_mates`). If a key were repeated, we
-        // would keep its first row, which is also the one `accumulate_lambda` adds, so the
-        // subtraction would still cancel.
-        out.emplace(site.read_key[i], l);
-    }
-}
-
-void accumulate_lambda(const vector<PhaseSite>& sites, const unordered_set<size_t>& flipped,
-                       LambdaTable& out, RegenotypeCounters& counters) {
-    unordered_map<uint64_t, double> own;
-    for (const PhaseSite& site : sites) {
-        site_own_log_odds(site, flipped.contains(site.record_key), own);
-        for (const auto& [read, log_odds] : own) {
-            ReadLambda& rl = out[read];
-            if (rl.sites == 0) {
-                rl.phase_set = site.phase_set;
-            } else if (rl.phase_set != site.phase_set) {
-                // Two phase sets label their strands independently, so there is no sum to take.
-                rl.multi_phase_set = true;
-            }
-            rl.lambda += log_odds;
-            ++rl.sites;
-            if (site.run == NO_RUN || rl.many_runs) {
-                continue;
-            }
-            const auto part = std::ranges::find_if(rl.run_parts, [&site](const auto& p) {
-                return p.run == NO_RUN || p.run == site.run;
-            });
-            if (part == rl.run_parts.end()) {
-                rl.many_runs = true;
-                continue;
-            }
-            part->run = site.run;
-            ++part->sites;
-            part->lambda += log_odds;
-        }
-    }
-    for (const auto& [read, rl] : out) {
-        ++counters.reads_with_lambda;
-        counters.reads_multi_phase_set += rl.multi_phase_set ? 1 : 0;
-        counters.reads_singleton += rl.sites <= 1 ? 1 : 0;
-    }
-}
-
-namespace {
-
-/// One read at one site, where the read's other sites give it a strand and its allele here can
-/// check that strand.
-struct StrandCheck {
-    /// |Lambda| without this site, which predicts the strand.
-    double abs_loo;
-    /// Whether the allele here points to the strand Lambda points to.
-    bool agree;
-};
-
-/// Return every strand check from `sites`, sorted by `abs_loo` and then `agree`.
-///
-/// A whole genome has over 10^8 of them, so they are collected and sorted on several threads.
-/// Sorting on every field makes the result independent of the order they were collected in.
-vector<StrandCheck> collect_strand_checks(const vector<PhaseSite>& sites,
-                                          const unordered_set<size_t>& flipped,
-                                          const LambdaTable& lambda) {
-    vector<vector<StrandCheck>> collected(max(1, omp_get_max_threads()));
-#pragma omp parallel
-    {
-        vector<StrandCheck>& mine = collected[omp_get_thread_num()];
-        unordered_map<uint64_t, double> own;
-#pragma omp for schedule(dynamic, 1024)
-        for (const PhaseSite& site : sites) {
-            site_own_log_odds(site, flipped.contains(site.record_key), own);
-            for (const auto& [read, own_log_odds] : own) {
-                auto found = lambda.find(read);
-                if (found == lambda.end() || !read_strand_usable(found->second, site.phase_set)) {
-                    continue;
-                }
-                const double loo = found->second.lambda - own_log_odds;
-                if (!has_strand(loo) || !has_strand(own_log_odds)) {
-                    continue;
-                }
-                mine.push_back({fabs(loo), (loo > 0.0) == (own_log_odds > 0.0)});
-            }
-        }
-    }
-    size_t total = 0;
-    for (const vector<StrandCheck>& part : collected) {
-        total += part.size();
-    }
-    vector<StrandCheck> checks;
-    checks.reserve(total);
-    for (vector<StrandCheck>& part : collected) {
-        checks.insert(checks.end(), part.begin(), part.end());
-        vector<StrandCheck>().swap(part);
-    }
-    parallel_sort(checks.begin(), checks.end(), [](const StrandCheck& a, const StrandCheck& b) {
-        if (a.abs_loo != b.abs_loo) {
-            return a.abs_loo < b.abs_loo;
-        }
-        return (int)a.agree < (int)b.agree;
-    });
-    return checks;
-}
-
-/// A range of |Lambda| in the calibration table.
-struct CalibrationBin {
-    /// Mean |Lambda| of the bin's strand checks.
-    double mean_abs;
-    /// The fraction of the bin's strand checks that agree.
-    double observed;
-    /// The number of strand checks in the bin.
-    size_t n;
-};
-
-/// Group sorted strand checks into bins of equal count, so a long tail does not get one bin to
-/// itself.
-vector<CalibrationBin> bin_strand_checks(const vector<StrandCheck>& checks,
-                                         const RegenotypeParams& params) {
-    const size_t n_bins = max<size_t>(1, params.fit_bins);
-    const size_t per_bin = max<size_t>(params.fit_min_per_bin, checks.size() / n_bins);
-    vector<CalibrationBin> bins;
-    for (size_t start = 0; start < checks.size(); start += per_bin) {
-        const size_t stop = min(checks.size(), start + per_bin);
-        double sum = 0.0;
-        size_t agree = 0;
-        for (size_t i = start; i < stop; ++i) {
-            sum += checks[i].abs_loo;
-            agree += checks[i].agree ? 1 : 0;
-        }
-        const size_t n = stop - start;
-        bins.emplace_back(sum / (double)n, (double)agree / (double)n, n);
-    }
-    return bins;
-}
-
-/// Return the agreement a bin's mean |Lambda| predicts at temper `tau` and ceiling `ceil`.
-double predicted_agreement(const CalibrationBin& bin, double tau, double ceil) {
-    const double sig = stable_sigmoid(tau * bin.mean_abs);
-    return ceil * sig + 0.5 * (1.0 - ceil);
-}
-
-/// Return the squared difference between predicted and observed agreement, weighted by bin size
-/// and summed over the bins.
-double calibration_cost(const vector<CalibrationBin>& bins, double tau, double ceil) {
-    double acc = 0.0;
-    for (const CalibrationBin& b : bins) {
-        const double d = predicted_agreement(b, tau, ceil) - b.observed;
-        acc += (double)b.n * d * d;
-    }
-    return acc;
-}
-
-}
-
-StrandCalibration fit_calibration(const vector<PhaseSite>& sites,
-                                  const unordered_set<size_t>& flipped, const LambdaTable& lambda,
-                                  const RegenotypeParams& params, RegenotypeCounters& counters) {
-    const vector<StrandCheck> checks = collect_strand_checks(sites, flipped, lambda);
-    if (checks.size() < params.fit_min_per_bin) {
-        count_limit(Limit::temper_checks, 0, checks.size(), params.fit_min_per_bin);
-        counters.calibration = StrandCalibration{0.0, 1.0};
-        return counters.calibration;
-    }
-    const vector<CalibrationBin> bins = bin_strand_checks(checks, params);
-    // Search a grid over the temper alone, in steps of 0.01. `RegenotypeParams::ceiling` sets the
-    // ceiling.
-    const double best_ceiling = min(1.0, params.ceiling);
-    double best = 0.0;
-    double best_cost = calibration_cost(bins, 0.0, best_ceiling);
-    int best_step = 0;
-    for (int i = 1; i <= 200; ++i) {
-        const double tau = i * 0.01;
-        if (calibration_cost(bins, tau, best_ceiling) < best_cost) {
-            best_cost = calibration_cost(bins, tau, best_ceiling);
-            best = tau;
-            best_step = i;
-        }
-    }
-    if (best_step == 200) {
-        // The temper is at the top of the grid searched, in hundredths.
-        count_limit(Limit::temper_cap, 0, 200, 200);
-    }
-    counters.fit_abs_lambda.clear();
-    counters.fit_observed.clear();
-    counters.fit_predicted.clear();
-    counters.fit_count.clear();
-    for (const CalibrationBin& b : bins) {
-        counters.fit_abs_lambda.push_back(b.mean_abs);
-        counters.fit_observed.push_back(b.observed);
-        counters.fit_predicted.push_back(predicted_agreement(b, best, best_ceiling));
-        counters.fit_count.push_back(b.n);
-    }
-    counters.calibration = StrandCalibration{best, best_ceiling};
-    return counters.calibration;
-}
-
-RunCorrelationTable::RunCorrelationTable(const vector<PhaseSite>& sites) {
-    for (const PhaseSite& site : sites) {
-        if (site.run != NO_RUN) {
-            correlation.try_emplace(RunKey {site.phase_set, site.run}, site.run_correlation);
-        }
-    }
-}
-
-double RunCorrelationTable::agreement(const RunKey& a, const RunKey& b) const {
-    if (a.phase_set != b.phase_set || a.run == NO_RUN || b.run == NO_RUN) {
-        // Nothing orients a run against a run of another phase set, or a site in no run.
-        return 0.5;
-    }
-    double product = 1.0;
-    const size_t last = max(a.run, b.run);
-    for (size_t run = min(a.run, b.run) + 1; run <= last; ++run) {
-        const auto found = correlation.find(RunKey {a.phase_set, run});
-        product *= found == correlation.end() ? 0.0 : found->second;
-        if (product <= 1e-12) {
-            // Every correlation is in [0, 1], so the product can only shrink, and stopping here
-            // moves the agreement by at most 5e-13.
-            break;
-        }
-    }
-    return (1.0 + product) / 2.0;
-}
-
-ReadStrand read_strand(const ReadLambda& read, size_t site_run, bool has_own, double own_log_odds) {
-    ReadStrand strand;
-    strand.run.phase_set = read.phase_set;
-    if (read.many_runs) {
-        // The read's sites lie in more than two runs, and `run_parts` holds only two of them, so it
-        // has no strand.
-        return strand;
-    }
-    const size_t own_run = has_own ? site_run : NO_RUN;
-    size_t kept = 0;
-    for (const ReadLambda::RunPart& part : read.run_parts) {
-        const bool own_here = own_run != NO_RUN && part.run == own_run;
-        if (part.sites - (own_here ? 1 : 0) == 0) {
-            continue;
-        }
-        ++kept;
-        const double log_odds = part.lambda - (own_here ? own_log_odds : 0.0);
-        const size_t kept_run = strand.run.run;
-        if (kept_run == NO_RUN || part.run == site_run
-            || (kept_run != site_run && fabs(log_odds) > fabs(strand.log_odds))) {
-            strand.log_odds = log_odds;
-            strand.run.run = part.run;
-        }
-    }
-    if (kept < 2) {
-        // The read's other sites lie in one run, or none, so its whole sum is in one frame.
-        strand.log_odds = read.lambda - (has_own ? own_log_odds : 0.0);
-    }
-    return strand;
-}
-
-double reoriented_log_odds(double y, double agreement) {
-    // logit(p sigma(y) + (1 - p) sigma(-y)), written with e^-|y| so that it cannot overflow, and so
-    // that at p = 1/2 the two sides are the same arithmetic and the result is exactly 0.
-    const double z = exp(-fabs(y));
-    const double toward = agreement + (1.0 - agreement) * z;
-    const double away = (1.0 - agreement) + agreement * z;
-    const double shrunk = log(toward / away);
-    return y >= 0.0 ? shrunk : -shrunk;
-}
-
-bool read_strand_usable(const ReadLambda& read, size_t phase_set) {
-    if (read.multi_phase_set) {
-        return false;
-    }
-    return phase_set == NO_PHASE_SET || read.phase_set == phase_set;
 }
 
 namespace {
@@ -771,6 +429,387 @@ bool phase_aware_correction(const PhaseReadEvidence& ev, const StrandModel& stra
     ++counters.sites_would_move;
     count_move(*before, *after, counters);
     return true;
+}
+
+namespace multipass {
+
+namespace {
+
+/// What the phase says about one staged site, for correcting its likelihoods.
+struct SitePhase {
+    /// The run-wide ID of the phase set of the site, or `NO_PHASE_SET`.
+    ///
+    /// A read's strand is usable only at sites of the phase set it was found in.
+    size_t phase_set = NO_PHASE_SET;
+    /// The run of read phasing (see `PhaseSite::run`) that the site's order is in, or, for a nested
+    /// chain at ploidy 1, that its strand is named in, or `NO_RUN`.
+    size_t run = NO_RUN;
+    /// The traversal on strand 0 at a diploid site, or -1 where the phase gives no order.
+    int strand0_allele = -1;
+    /// For a nested chain at ploidy 1, +1 if it is on strand 0 of its phase set and -1 if it is on
+    /// strand 1. 0 for other sites, which take the diploid correction.
+    int haploid_strand = 0;
+    /// The read evidence read phasing used at the site, or null if it used none, as at a
+    /// homozygote.
+    const PhaseSite* phase_site = nullptr;
+};
+
+/**
+ * Collect what the phase says about each site, keyed by record key.
+ *
+ * Where a site has several phase calls, the last one is its phase, as in `PhaseTable::index()`.
+ * A nested chain's `nested_strand` is in the frame of its phase set, because read phasing swapped
+ * it along with its parent's pair.
+ *
+ * @param haploid_include Whether to give nested ploidy-1 chains their strand, so that they take
+ * the haploid correction.
+ */
+unordered_map<size_t, SitePhase> collect_site_phases(
+    const vector<PhaseCall>& calls, const vector<PhaseSite>& phase_sites,
+    const function<size_t(const string& contig, size_t phase_set)>& phase_set_id,
+    bool haploid_include) {
+    unordered_map<size_t, SitePhase> phases;
+    phases.reserve(calls.size() * 2);
+    for (const PhaseCall& pc : calls) {
+        SitePhase& phase = phases[pc.record_key];
+        phase.phase_set = phase_set_id(pc.contig, pc.phase_set);
+        phase.strand0_allele = pc.ploidy == 2 ? pc.trav_first : -1;
+        if (haploid_include && pc.ploidy == 1 && pc.nested_strand >= 0) {
+            phase.haploid_strand = pc.nested_strand == 0 ? 1 : -1;
+        }
+    }
+    for (const PhaseSite& ps : phase_sites) {
+        phases[ps.record_key].phase_site = &ps;
+        phases[ps.record_key].run = ps.run;
+    }
+    return phases;
+}
+
+/**
+ * Give each nested chain at ploidy 1 in `phases` the run its strand is named in.
+ *
+ * Its strand is one of its parent's two, so it is named in the run of the parent's order. A
+ * parent at ploidy 1 has the strand of its own parent, so we go up through such parents to the
+ * first site that is not one, and take its run, which is `NO_RUN` if it has no read evidence.
+ */
+void set_haploid_runs(unordered_map<size_t, SitePhase>& phases, StagedSiteTable& staged) {
+    unordered_map<size_t, size_t> parent_of;
+    staged.for_each([&parent_of](const StagedSite& rec) {
+        if (rec.placement.level > 0) {
+            parent_of[rec.record_key] = rec.placement.parent_record_key;
+        }
+    });
+    // The run of the first site enclosing `key` that is not a haploid chain, which names the
+    // chain's strand.
+    auto enclosing_run = [&parent_of, &phases](size_t key) {
+        for (auto parent = parent_of.find(key); parent != parent_of.end();
+             parent = parent_of.find(parent->second)) {
+            const auto above = phases.find(parent->second);
+            if (above == phases.end()) {
+                return NO_RUN;
+            }
+            if (above->second.haploid_strand == 0) {
+                return above->second.run;
+            }
+        }
+        return NO_RUN;
+    };
+    for (auto& [key, phase] : phases) {
+        if (phase.haploid_strand != 0) {
+            phase.run = enclosing_run(key);
+        }
+    }
+}
+
+/**
+ * Put the direct pass's likelihoods back into `score` before it is corrected again.
+ *
+ * Each round corrects the direct pass's likelihoods, not the previous round's. The first round
+ * saves them in `uncorrected_lls`, and later rounds restore them. GQ is restored with them, so
+ * that a GQ recomputed in an earlier round does not outlive the correction it came from.
+ */
+void restore_direct_pass(SiteScore& score, const ReadLikelihoodSnarlCaller& genotyper) {
+    if (score.uncorrected_lls == nullptr) {
+        score.uncorrected_lls.reset(new map<vector<int>, double>(score.genotype_lls));
+    } else {
+        score.genotype_lls = *score.uncorrected_lls;
+        genotyper.recompute_gq(score);
+    }
+}
+
+/// The inputs of one round of correction, shared by every site.
+struct CorrectionRound {
+    /// What the round knows about each read's strand.
+    const StrandModel& strands;
+    /// What the phase says about each site.
+    const unordered_map<size_t, SitePhase>& site_phases;
+    /// The record keys of the sites whose strands read phasing swapped.
+    const unordered_set<size_t>& phase_flips;
+    /// The genotyper that recomputes GQ.
+    const ReadLikelihoodSnarlCaller& genotyper;
+    /// Whether the corrected likelihoods replace each site's own.
+    ///
+    /// When false, they are computed and counted, and then thrown away. `genotype_lls` is what
+    /// GL and QUAL are written from, so correcting it in place would change them while the
+    /// genotypes stood still.
+    bool keep;
+};
+
+/**
+ * A worker that corrects sites' genotype likelihoods for one round, on one thread.
+ *
+ * It tallies the sites it corrects in its own counters, and the sites whose best genotype
+ * changed, for merging once every worker is done.
+ */
+class SiteCorrector {
+public:
+    explicit SiteCorrector(const CorrectionRound& round) : round(round) {}
+
+    /// Correct one staged site's likelihoods from its reads' strands, and tally the result.
+    void correct(StagedSite& rec);
+
+    /// The counters of the corrections made.
+    RegenotypeCounters counters;
+    /// The number of sites whose best genotype the correction changed.
+    size_t moved = 0;
+
+private:
+    /// Correct the likelihoods at the other ploidy too, since the linkage pass can move a chain
+    /// from ploidy 1 to 2.
+    ///
+    /// It takes the diploid correction, which is zero at ploidy 1. Its counts are not kept.
+    void correct_other_ploidy(SiteScore& alt, const PhaseReadEvidence& evidence,
+                              const SitePhase& phase);
+
+    const CorrectionRound& round;
+    /// The contribution of the current site to each read's log-odds.
+    unordered_map<uint64_t, double> own;
+};
+
+void SiteCorrector::correct(StagedSite& rec) {
+    SiteScore* score = rec.score.get();
+    if (score == nullptr) {
+        return;
+    }
+    // `converted` must outlive `pe`.
+    PhaseReadEvidence converted;
+    const PhaseReadEvidence* pe = score->read_phasing_evidence(converted);
+    if (pe == nullptr) {
+        return;
+    }
+    SitePhase phase;
+    if (const auto found = round.site_phases.find(rec.record_key);
+        found != round.site_phases.end()) {
+        phase = found->second;
+    }
+    // Subtract the site's own term from its reads' log-odds, so that the site does not confirm
+    // its own genotype. A site with no `PhaseSite` added nothing to the log-odds.
+    own.clear();
+    if (phase.phase_site != nullptr) {
+        site_own_log_odds(*phase.phase_site, round.phase_flips.contains(rec.record_key), own);
+    }
+
+    map<vector<int>, double> scratch;
+    if (round.keep) {
+        restore_direct_pass(*score, round.genotyper);
+    } else {
+        scratch = score->genotype_lls;
+    }
+    map<vector<int>, double>& target = round.keep ? score->genotype_lls : scratch;
+    const bool site_moved =
+        phase.haploid_strand != 0
+            ? haploid_inclusion_correction(*pe, round.strands, RunKey {phase.phase_set, phase.run},
+                                           phase.haploid_strand, own, target, counters)
+            : phase_aware_correction(*pe, round.strands, RunKey {phase.phase_set, phase.run},
+                                     phase.strand0_allele, own, target, counters);
+    if (round.keep && site_moved) {
+        // Recompute GQ from the corrected likelihoods. GQI and GQN stay, because the achievable
+        // gap of GQN assumes the site's own mixture weights, not per-read ones.
+        round.genotyper.recompute_gq(*score);
+    }
+    if (round.keep && score->alt_ploidy_info != nullptr) {
+        correct_other_ploidy(*score->alt_ploidy_info, *pe, phase);
+    }
+    if (site_moved) {
+        ++moved;
+    }
+}
+
+void SiteCorrector::correct_other_ploidy(SiteScore& alt, const PhaseReadEvidence& evidence,
+                                         const SitePhase& phase) {
+    restore_direct_pass(alt, round.genotyper);
+    RegenotypeCounters ignored;
+    if (phase_aware_correction(evidence, round.strands, RunKey {phase.phase_set, phase.run},
+                               phase.strand0_allele, own, alt.genotype_lls, ignored)) {
+        round.genotyper.recompute_gq(alt);
+    }
+}
+
+}
+
+void GenotypeRescorer::configure(bool enable, const RegenotypeParams& settings, size_t passes) {
+    on = enable;
+    regenotype_params = settings;
+    max_passes = passes;
+}
+
+void GenotypeRescorer::set_site_reader(SiteReader site_reader) {
+    reader = std::move(site_reader);
+}
+
+StrandCalibration GenotypeRescorer::choose_calibration(const vector<PhaseSite>& phase_sites,
+                                                       const unordered_set<size_t>& phase_flips,
+                                                       const LambdaTable& lambda) {
+    const StrandCalibration given {
+        regenotype_params.temper,
+        regenotype_params.ceiling < 0.0 ? 1.0 : regenotype_params.ceiling};
+    if (given.temper < 0.0) {
+        // A negative temper asks for a fit. Fit on the first round only, because fitting again
+        // each round would feed each round's genotypes into the next fit.
+        if (counters.calibration.temper > 0.0) {
+            return counters.calibration;
+        }
+        return fit_calibration(phase_sites, phase_flips, lambda, regenotype_params, counters);
+    }
+    counters.calibration = given;
+    return given;
+}
+
+bool GenotypeRescorer::rescore(
+    StagedSiteTable& staged, const PhaseTable& phases, const ReadStrandTable& strands,
+    TemperFit& fit, const function<size_t(const string& contig, size_t phase_set)>& phase_set_id,
+    bool show_calibration) {
+    const vector<PhaseCall>& calls = phases.calls();
+    if (!on || calls.empty()) {
+        return false;
+    }
+    const vector<PhaseSite>& phase_sites = strands.sites();
+    const unordered_set<size_t>& phase_flips = strands.flips();
+    // Reset the counters before `accumulate_lambda` counts reads into them, so that the report
+    // describes this round. Bring back the calibration fitted on the first round.
+    counters = RegenotypeCounters();
+    fit.restore(counters);
+
+    LambdaTable lambda;
+    accumulate_lambda(phase_sites, phase_flips, lambda, counters);
+
+    unordered_map<size_t, SitePhase> site_phases = collect_site_phases(
+        calls, phase_sites, phase_set_id, regenotype_params.haploid_include);
+    set_haploid_runs(site_phases, staged);
+
+    const StrandCalibration calibration = choose_calibration(phase_sites, phase_flips, lambda);
+    fit.keep(counters);
+
+    size_t moved = 0;
+    const StrandModel model {lambda, calibration, strands.run_correlations(),
+                             regenotype_params};
+    const CorrectionRound round {model, site_phases, phase_flips, *reader.genotyper,
+                                 max_passes >= 2};
+    // Stride the records across one worker per queue, and merge the workers in queue order.
+    const vector<StagedSite*> all_records = staged.in_order();
+    const size_t n_queues = max<size_t>(1, staged.queue_count());
+    vector<SiteCorrector> workers(n_queues, SiteCorrector(round));
+#pragma omp parallel for schedule(dynamic, 1)
+    for (size_t qi = 0; qi < n_queues; ++qi) {
+        for (size_t ri = qi; ri < all_records.size(); ri += n_queues) {
+            workers[qi].correct(*all_records[ri]);
+        }
+    }
+    for (SiteCorrector& worker : workers) {
+        merge_counters(worker.counters, counters);
+        moved += worker.moved;
+    }
+
+    report(calibration, show_calibration);
+    return moved > 0;
+}
+
+void GenotypeRescorer::report(const StrandCalibration& calibration, bool show_calibration) const {
+    const RegenotypeCounters& c = counters;
+    cerr << "[vg call] re-genotyping: temper " << calibration.temper << ", ceiling "
+         << calibration.ceiling << ", "
+         << c.reads_with_lambda
+         << " reads carry a strand log-odds (" << c.reads_singleton
+         << " span one site, so are inert; " << c.reads_multi_phase_set << " span two blocks), "
+         << c.sites_corrected << " of " << c.sites_considered << " sites corrected, "
+         << c.sites_would_move << " would move (" << c.moved_hom_to_het << " hom->het, "
+         << c.moved_het_to_hom << " het->hom, " << c.moved_het_to_het << " het->het), "
+         << c.order_reversed << " where the reads prefer the other order, "
+         << c.sites_split_runs << " whose reads were scored in more than one group by run" << endl;
+    if (regenotype_params.haploid_include) {
+        cerr << "[vg call] re-genotyping: " << c.haploid_sites
+             << " nested haploid chains weighted by whether the reads belong to their strand, "
+             << c.haploid_would_move << " would move, " << c.haploid_split_runs
+             << " whose reads were scored in more than one group by run" << endl;
+    }
+    if (show_calibration && !c.fit_count.empty()) {
+        cerr << "[vg call] re-genotyping calibration, |Lambda| / observed / predicted / n:";
+        for (size_t i = 0; i < c.fit_count.size(); ++i) {
+            cerr << "  " << c.fit_abs_lambda[i] << " " << c.fit_observed[i] << " "
+                 << c.fit_predicted[i] << " " << c.fit_count[i];
+        }
+        cerr << endl;
+    }
+}
+
+RoundHistory::State RoundHistory::state(StagedSiteTable& sites, const GenotypeLinker& linker) {
+    State out;
+    if (!linker.enabled()) {
+        return out;
+    }
+    // Look up the choices on several threads, then file them.
+    const vector<StagedSite*> records = sites.in_order();
+    vector<size_t> keys(records.size());
+    for (size_t i = 0; i < records.size(); ++i) {
+        keys[i] = records[i]->record_key;
+    }
+    vector<array<int, 3>> chosen;
+    vector<char> found;
+    linker.chosen_traversals_for(keys, chosen, found);
+    for (size_t i = 0; i < keys.size(); ++i) {
+        if (found[i]) {
+            out[keys[i]] = chosen[i];
+        }
+    }
+    return out;
+}
+
+RoundHistory::SortedState RoundHistory::sorted(const State& state) {
+    SortedState out(state.begin(), state.end());
+    std::ranges::sort(out, {}, &SortedState::value_type::first);
+    return out;
+}
+
+size_t RoundHistory::changed(const State& before, const State& after) {
+    size_t moved = 0;
+    for (const auto& [key, choice] : after) {
+        auto found = before.find(key);
+        if (found == before.end() || found->second != choice) {
+            ++moved;
+        }
+    }
+    for (const auto& [key, choice] : before) {
+        if (!after.contains(key)) {
+            ++moved;
+        }
+    }
+    return moved;
+}
+
+void RoundHistory::remember(const State& state) {
+    remembered.push_back(sorted(state));
+}
+
+size_t RoundHistory::first_round_with(const State& state) const {
+    const SortedState wanted = sorted(state);
+    for (size_t i = 0; i < remembered.size(); ++i) {
+        if (remembered[i] == wanted) {
+            return i + 1;
+        }
+    }
+    return 0;
+}
+
 }
 
 }
