@@ -26,7 +26,6 @@ MultiPassCaller::MultiPassCaller(const PathPositionHandleGraph& graph,
     sites(decomposition, graph),
     walker(sites, graph),
     output(output),
-    site_emitter(*this, output),
     sample_name(sample_name),
     ref_paths(std::move(ref_paths)),
     genotype_snarls(genotype_snarls),
@@ -43,6 +42,21 @@ MultiPassCaller::MultiPassCaller(const PathPositionHandleGraph& graph,
         .output = output,
     }),
     assembly_marks(graph, sites, splicer),
+    site_emitter({
+        .graph = graph,
+        .sites = sites,
+        .genotyper = genotyper,
+        .splicer = splicer,
+        .linker = linker,
+        .phase_table = phase_table,
+        .read_strands = read_strands,
+        .rendered_sites = rendered_sites,
+        .flat_records = flat_records,
+        .block_records = block_records,
+        .assembly_marks = assembly_marks,
+        .sample_name = this->sample_name,
+        .output = output,
+    }),
     candidates(graph, traversal_finder, this->ref_paths, allele_length_range),
     record_renderer(phase_table, read_strands, linker, anchor_collector, fill_anchors)
 {
@@ -159,11 +173,7 @@ void MultiPassCaller::call(GraphCaller::RecurseType recurse_type,
     // The reports, and the mosaic, need to know which sites have a line, so they come last.
     finalise_linkage_outputs();
     off_panel.report(tree_genotyper.edit_nodes_after_pass());
-    if (phase_declined.load() > 0 || quality_declined.load() > 0) {
-        cerr << "[vg call] linkage: " << phase_declined.load()
-             << " phases refused by the record they were rendered onto, and "
-             << quality_declined.load() << " quality rewrites refused" << endl;
-    }
+    site_emitter.report_declined();
     write_no_panel_blocks();
     assembly_marks.write(settings.marks_path, no_panel, assembly.counts().unused);
     block_records.report();
@@ -269,184 +279,6 @@ void MultiPassCaller::report_descent_instrumentation() const {
              << descent_counters.no_ref_recorded.load() << " recorded into the linkage layer with no line;"
              << " copies 0/1/2 = " << descent_counters.no_ref_copies[0].load() << "/"
              << descent_counters.no_ref_copies[1].load() << "/" << descent_counters.no_ref_copies[2].load() << endl;
-    }
-}
-
-MultiPassCaller::StagedSiteEmitter::StagedSiteEmitter(MultiPassCaller& caller,
-                                                      SortedVCFWriter& output) :
-    SiteEmitter(output), caller(caller) {
-    // Nothing to do
-}
-
-bool MultiPassCaller::StagedSiteEmitter::same_as_reference(const CalledSite& site, int trav) {
-    return caller.settings.nested_calling
-           && caller.is_symbolically_reference(caller.rendered_site(site), trav,
-                                               site.ref_trav_idx);
-}
-
-int64_t MultiPassCaller::StagedSiteEmitter::phase(const CalledSite& site,
-                                                  const vector<int>& genotype,
-                                                  const map<int, int>& trav_to_allele,
-                                                  string& gt) {
-    return caller.phase_record_genotype(caller.rendered_site(site).record_key, genotype,
-                                        trav_to_allele, gt);
-}
-
-int MultiPassCaller::StagedSiteEmitter::write_blocks(const PathPositionHandleGraph& graph,
-                                                     const CalledSite& site,
-                                                     const SiteRecord& record) {
-    const StagedSite& staged = caller.rendered_site(site);
-    if (staged.flat) {
-        // The flat records stand in for the site's record.
-        caller.block_records.write_flat(
-            graph, *staged.flat, output.sample_name(), output.translation(), record, gl_layout,
-            [this, &staged](vcflib::Variant& line, size_t cut) {
-                caller.finish_moved_record(line);
-                // The records at one POS are ordered by the run's ID and their index among the
-                // run's records, whichever sites own them.
-                const string order = staged.flat->run->id + "_" + std::to_string(cut);
-                const bool added = output.add_variant(line, cut, false, &order);
-                if (!added) {
-                    // The writer refuses a line longer than it holds.
-                    stringstream text;
-                    text << line;
-                    count_limit(Limit::vcf_line, 0, text.str().size(),
-                                (size_t)SortedVCFWriter::max_vcf_line_length);
-                    cerr << "Warning [vg call]: Skipping variant at " << line.sequenceName << ":"
-                         << line.position << " with ID=" << line.id
-                         << " because its line length of " << text.str().length()
-                         << " exceeds vg's limit of " << SortedVCFWriter::max_vcf_line_length
-                         << endl;
-                }
-                return added;
-            },
-            caller.assembly_marks.fill_of_run(*staged.flat->run));
-    }
-    if (caller.settings.flatten_records && caller.flat_records.withholds_lines(staged)) {
-        // Under flat records a site whose lines are kept out has a line where its record has an
-        // ALT, which is where some strand differs from the reference. A record with no ALT goes
-        // to the writer hidden, as the site record of any other site does, so that the records
-        // nested in it can name it.
-        return record.variant.alt.empty() ? -1 : 1;
-    }
-    return -1;
-}
-
-bool MultiPassCaller::StagedSiteEmitter::withholds_record(const CalledSite& site) {
-    return caller.flat_records.withholds_lines(caller.rendered_site(site));
-}
-
-void MultiPassCaller::StagedSiteEmitter::finish_record(const CalledSite& site, SiteRecord& record) {
-    caller.finish_moved_record(record.variant);
-    caller.assembly_marks.add_fill_field(caller.rendered_site(site), record);
-}
-
-void MultiPassCaller::StagedSiteEmitter::on_site_done(const CalledSite& site, bool has_line) {
-    // The linkage model gets the site whether or not it has a line. A parent written as the
-    // reference still has two alleles, which differ only inside its children, and the children
-    // need them to know which strand carries the chain. In VCF allele numbering such a parent is
-    // 0/0; only in traversal space is it heterozygous.
-    if (!caller.linker.enabled()) {
-        return;
-    }
-    // The site was recorded when it was genotyped. What remains is whether a line was written.
-    if (has_line) {
-        caller.linker.collector()->mark_emitted(caller.rendered_site(site).record_key);
-    }
-}
-
-const StagedSite& MultiPassCaller::rendered_site(const CalledSite& site) const {
-    return *rendered_sites.at(record_key_of(*site.id));
-}
-
-RecordRenderer::WrittenAlleles MultiPassCaller::write_site(StagedSite& site,
-                                                           const vector<int>& genotype) {
-    // A parent spells its children's chosen alleles.
-    if (AlleleSplicer::SplicedAlleles spliced; splicer.splice(site, spliced)) {
-        site.spliced = std::move(spliced);
-    }
-    // The alleles the record spells, and their step sequences.
-    const vector<Traversal>& spelled = site.spliced ? site.spliced->travs : site.alleles.walks;
-    AlleleSequences own_steps;
-    if (!site.spliced) {
-        own_steps = site.alleles.all_step_sequences(graph);
-    }
-    const AlleleSequences& steps = site.spliced ? site.spliced->sequences : own_steps;
-    // Whether the called genotype has an allele built from the reads, or assembled from the reads
-    // of a strand: here, or, for a site written as flat records, at a site nested in it.
-    bool consensus_called = false;
-    bool assembled_called = false;
-    auto note = [&](const StagedSite& at, const vector<int>& called) {
-        for (const int allele : called) {
-            consensus_called = consensus_called || at.is_consensus_allele(allele);
-            assembled_called = assembled_called || at.is_assembled_allele(allele);
-        }
-    };
-    note(site, genotype);
-    if (site.flat) {
-        splicer.for_each_under(site.record_key, [&](const StagedSite& at) {
-            note(at, linker.chosen_genotype(at));
-        });
-    }
-    consensus_called = consensus_called && read_consensus.enabled();
-    assembled_called = assembled_called && assembly.enabled();
-    RecordRenderer::WrittenAlleles written;
-    const SiteEmitter::Outcome outcome = site_emitter.emit(
-        graph,
-        CalledSite{
-            .start = sites.get_site_start(site.net),
-            .end = sites.get_site_end(site.net),
-            .ref_path_name = site.reference.path_name,
-            .ref_offset = site.reference.offset,
-            .genotype = genotype,
-            .ref_trav_idx = site.alleles.ref_allele,
-            .traversal_count = site.alleles.walks.size(),
-            .ploidy = site.ploidy,
-            .id = &site.id,
-        },
-        [&](size_t allele) {
-            return make_pair(allele_sequence(graph, spelled[allele], own_sequences(&steps, allele)),
-                             visits_of(graph, site.alleles.walks[allele]));
-        },
-        // A written allele's scored allele is its traversal, since the site's walks are the ones
-        // it was scored with, in order. Two alleles can share a walk when one has step sequences,
-        // so they are told apart by index rather than by walk.
-        [&](const vector<int>& allele_traversals, const vector<int>& vcf_genotype,
-            vcflib::Variant& record) {
-            written = {allele_traversals, vcf_genotype};
-            snarl_caller.write_vcf_fields(allele_traversals, vcf_genotype, *site.score, sample_name,
-                                          record);
-            if (sites.is_edit(site.net)) {
-                record.infoFlags["OP"] = true;
-            }
-            if (consensus_called) {
-                record.infoFlags["CR"] = true;
-            }
-            if (assembled_called) {
-                record.infoFlags["AS"] = true;
-            }
-        });
-    site.spliced.reset();
-    site.flat.reset();
-    return outcome == SiteEmitter::Outcome::Written ? written : RecordRenderer::WrittenAlleles();
-}
-
-void MultiPassCaller::finish_moved_record(vcflib::Variant& record) {
-    if (!linker.enabled()) {
-        return;
-    }
-    // The record already carries the chosen genotype, since it was built from it.
-    const auto& quality = linker.collector()->moved_quality();
-    if (quality.empty()) {
-        return;
-    }
-    // Keyed by the site's record key: the hash of the record's ID, or of the site's ID for a block
-    // record.
-    auto found = quality.find(record_key_of(block_site_name(record.id)));
-    if (found != quality.end()
-        && !ReadLikelihoodSnarlCaller::rewrite_quality_for_chosen_genotype(
-               record, sample_name, found->second, settings.linkage_min_confidence)) {
-        ++quality_declined;
     }
 }
 
@@ -786,7 +618,7 @@ void MultiPassCaller::render_retained_records() {
     }
     record_renderer.render(
         staged_sites,
-        [&](StagedSite& site, const vector<int>& genotype) { return write_site(site, genotype); },
+        [&](StagedSite& site, const vector<int>& genotype) { return site_emitter.write_site(site, genotype); },
         settings.show_progress,
         [&]() {
             splicer.index(staged_sites, settings.emit_phasing);
@@ -1138,7 +970,7 @@ void MultiPassCaller::finalise_linkage_outputs() {
         }
         // The mosaic also covers the genotyped sites with no record, since a strand's
         // haplotype can take another allele than the called one there too.
-        mosaic_writer.unphased_records() = std::move(unphased_records);
+        mosaic_writer.unphased_records() = site_emitter.take_unphased_records();
         mosaic_writer.write(written, panel_lookup, sample_name, phase_table.calls(), graph);
         if (graph_out.enabled()) {
             write_graph_out();
@@ -1215,23 +1047,6 @@ void MultiPassCaller::write_graph_out() {
     rebuilt_reads.clear();
 }
 
-bool MultiPassCaller::is_symbolically_reference(const StagedSite& site, int trav_idx,
-                                                int ref_trav_idx) const {
-    // Only with nested calling.
-    if (!settings.nested_calling || ref_trav_idx < 0 || trav_idx < 0 ||
-        ref_trav_idx >= (int)site.alleles.walks.size()
-        || trav_idx >= (int)site.alleles.walks.size()) {
-        return false;
-    }
-    // An allele that changes the sequences of its walk spells something the walk does not, so
-    // sharing the reference's route does not make it the reference.
-    if (!site.alleles.spelled_by_walk(trav_idx) || !site.alleles.spelled_by_walk(ref_trav_idx)) {
-        return false;
-    }
-    return symbolically_equal(graph, site.alleles.walks[trav_idx], site.alleles.walks[ref_trav_idx],
-                              site.children);
-}
-
 void MultiPassCaller::configure(const Settings& new_settings) {
     if (configured) {
         throw std::logic_error("MultiPassCaller::configure called twice");
@@ -1261,6 +1076,15 @@ void MultiPassCaller::configure(const Settings& new_settings) {
         graph_out = settings.graph_out;
         graph_out.check = settings.check_output;
     }
+    site_emitter.configure({
+        .nested_calling = settings.nested_calling,
+        .flatten_records = settings.flatten_records,
+        .emit_phasing = settings.emit_phasing,
+        .keep_unphased = graph_out.enabled(),
+        .consensus_alleles = read_consensus.enabled(),
+        .assembled_alleles = assembly.enabled(),
+        .min_confidence = settings.linkage_min_confidence,
+    });
     if (!settings.anchors_path.empty()) {
         anchor_collector.configure(settings.anchors_path, settings.anchor_params,
                                    settings.anchors_graph_name, settings.anchors_reads_source,
@@ -1319,36 +1143,6 @@ void MultiPassCaller::write_no_panel_blocks() {
             begin = end;
         }
     }
-}
-
-int64_t MultiPassCaller::phase_record_genotype(size_t record_key,
-                                               const vector<int>& site_genotype,
-                                               const map<int, int>& trav_to_allele,
-                                               string& gt) const {
-    if (!settings.emit_phasing || !phase_table.has_rendered()) {
-        return -1;
-    }
-    const LinkageCollector::PhaseCall* found = phase_table.rendered(record_key);
-    if (found == nullptr) {
-        return -1;
-    }
-    const LinkageCollector::PhaseCall& phase = *found;
-    // The output graph's paths break where a record has no phase.
-    auto unphased = [&]() {
-        if (graph_out.enabled()) {
-            std::lock_guard<std::mutex> lock(unphased_mutex);
-            unphased_records.insert(record_key);
-        }
-        return -1;
-    };
-    if (!orders_strands(phase, read_strands, splicer)) {
-        return unphased();
-    }
-    if (!phased_gt(phase, site_genotype, trav_to_allele, gt)) {
-        ++phase_declined;
-        return unphased();
-    }
-    return (int64_t)phase.phase_set;
 }
 
 }

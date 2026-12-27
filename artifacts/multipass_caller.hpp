@@ -50,8 +50,8 @@
 #include "round_history.hpp"
 #include "site_walker.hpp"
 #include "staged_site.hpp"
+#include "staged_site_emitter.hpp"
 #include "tree_genotyper.hpp"
-#include "../src/site_emitter.hpp"
 #include "../src/sorted_vcf_writer.hpp"
 
 namespace vg::multipass {
@@ -277,40 +277,6 @@ private:
     void set_linkage(LinkageCollector* collector, const gbwt::GBWT* gbwt,
                      const vector<size_t>* sequence_to_haplotype);
 
-    /**
-     * The writer of the record of a staged site.
-     *
-     * It finds the staged site of each called site by its ID, among the sites the render is
-     * writing. It does symbolic collapsing with nested calling, phasing from the linkage model,
-     * block records, the quality fields of a genotype the linkage model moved, and telling the
-     * linkage model the site's allele numbering. Each does nothing when its part is turned off.
-     */
-    class StagedSiteEmitter : public SiteEmitter {
-    public:
-        /// Make an emitter for the sites of `caller`, writing into `output`. Both must outlive it.
-        StagedSiteEmitter(MultiPassCaller& caller, SortedVCFWriter& output);
-
-    protected:
-        bool same_as_reference(const CalledSite& site, int trav) override;
-        int64_t phase(const CalledSite& site, const vector<int>& genotype,
-                      const map<int, int>& trav_to_allele, string& gt) override;
-        bool withholds_record(const CalledSite& site) override;
-        int write_blocks(const PathPositionHandleGraph& graph, const CalledSite& site,
-                         const SiteRecord& record) override;
-        void finish_record(const CalledSite& site, SiteRecord& record) override;
-        void on_site_done(const CalledSite& site, bool has_line) override;
-
-    private:
-        MultiPassCaller& caller;
-    };
-
-    /// Get the staged site that the render is writing as `site`.
-    const StagedSite& rendered_site(const CalledSite& site) const;
-
-    /// Write the records of a staged site at `genotype`, during the render, and return how they
-    /// numbered its alleles, or nothing where the site got no line.
-    RecordRenderer::WrittenAlleles write_site(StagedSite& site, const vector<int>& genotype);
-
     /// Index the selected gRef fragments, for the routes of flat records (see
     /// `BlockRecordWriter::route_flat`).
     void index_route_fragments();
@@ -322,30 +288,10 @@ private:
     /// again if it gave any site an allele.
     void add_read_consensus_alleles();
 
-    /// Give `record` the quality fields of its chosen genotype, if the linkage model moved its
-    /// site's genotype (see ReadLikelihoodSnarlCaller::rewrite_quality_for_chosen_genotype).
-    void finish_moved_record(vcflib::Variant& record);
-
     /// Write the mosaic and report the phasing, once every record exists.
     ///
     /// Both need to know which sites have a VCF line.
     void finalise_linkage_outputs();
-
-    /// Return true if walk `trav_idx` of `site` takes the same route through the site as the
-    /// reference walk and differs only inside child chains.
-    ///
-    /// Return false when nested calling is off.
-    bool is_symbolically_reference(const StagedSite& site, int trav_idx, int ref_trav_idx) const;
-
-    /**
-     * Phase a record's genotype from the linkage model's phase call for the site.
-     *
-     * Replace `gt` with the phased genotype, and return the phase set to write as PS, or -1 for
-     * none. The phased genotype must be a permutation of the record's own, so that phasing cannot
-     * change a genotype. A call that is not is counted as declined, and leaves `gt` unchanged.
-     */
-    int64_t phase_record_genotype(size_t record_key, const vector<int>& site_genotype,
-                                  const map<int, int>& trav_to_allele, string& gt) const;
 
     /// The ID of each (contig, phase set) pair, by the pair.
     ///
@@ -435,9 +381,6 @@ private:
     /// Where the records go.
     SortedVCFWriter& output;
 
-    /// Writes the record of each staged site into `output`.
-    StagedSiteEmitter site_emitter;
-
     /// The staged sites the render writes, by record key, while it runs.
     unordered_map<size_t, StagedSite*> rendered_sites;
 
@@ -477,16 +420,6 @@ private:
     /// The linkage model, and the linkage pass that chooses genotypes with it.
     GenotypeLinker linker;
 
-    /// The number of records whose genotype the linkage model changed but which have no FORMAT
-    /// fields for the sample.
-    ///
-    /// They keep the per-site GQ.
-    std::atomic<size_t> quality_declined{0};
-
-    /// The number of phases refused while rendering because the record's genotype was not a
-    /// permutation of the phased pair.
-    mutable std::atomic<size_t> phase_declined{0};
-
     /// What the caller does, as `configure` was given it, but that `emit_phasing` is on where a mosaic
     /// is written and off without a linkage model.
     Settings settings;
@@ -497,14 +430,12 @@ private:
     /// Writes the mosaic file, if one was asked for.
     MosaicWriter mosaic_writer;
     /// The output graph and GAF, the reads aligned to each strand's rebuilt allele at a top-level
-    /// site, kept before the sites are freed, and the records written with no phase.
+    /// site, kept before the sites are freed.
     GraphOutParams graph_out;
     vector<RebuiltSiteReads> rebuilt_reads;
     /// With `--check-output`, what each strand spells across each top-level site, for the
     /// check of the called paths (see `check_graph_out`).
     vector<StrandAcross> strands_across;
-    mutable std::mutex unphased_mutex;
-    mutable unordered_set<size_t> unphased_records;
     /// Write the output graph and GAF from the mosaic's called paths.
     void write_graph_out();
     /// Writes the flat records (see `Settings::flatten_records`), and counts them for the report.
@@ -515,6 +446,8 @@ private:
     FlatRecordPlanner flat_records;
     /// The marks of the sites with assembled alleles.
     AssemblyMarks assembly_marks;
+    /// Writes the record of each staged site into `output`.
+    StagedSiteEmitter site_emitter;
 
     /// Read phasing, if it is on.
     ReadPhaser read_phaser;
