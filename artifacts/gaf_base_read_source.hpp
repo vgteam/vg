@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "gaf_base_process.hpp"
 #include "windowed_read_source.hpp"
 
 namespace vg {
@@ -140,74 +141,27 @@ protected:
 
 private:
 
-    /// A running `gaf-base batch`, and the ends of the pipes vg talks to it through.
-    struct Process {
-        pid_t pid = 0;
-        /// Which process this is, counting from 0 in the order they were started.
-        size_t number = 0;
-        /// Where queries are written: a socket that is the process's stdin.
-        ///
-        /// A socket rather than a pipe, so that writing to a process that has died is an error
-        /// rather than a SIGPIPE, which would end vg without a word.
-        int query_fd = -1;
-        /// Where answers are read from: a pipe that is the process's stdout.
-        int answer_fd = -1;
-        /// The file the process's stderr goes to.
-        string err_path;
-        /// Whether `err_path` is kept when the process stops (see `progress_dir`).
-        bool keep_err = false;
-        /// Answer bytes read and not yet handed out, in `buffer[begin, end)`.
-        vector<char> buffer;
-        size_t begin = 0;
-        size_t end = 0;
-        /// How far from `begin` the buffer is known to hold no newline.
-        size_t scanned = 0;
-    };
-
     /// One thread's processes, started at the thread's first fetch.
     ///
     /// A fetch hands reads to its caller as they arrive, so the caller could start another fetch
     /// on the thread before the first is answered in full. Each fetch in progress on the thread
     /// uses a process of its own, so that their queries do not interleave. Usually there is one.
     struct ThreadState {
-        vector<unique_ptr<Process>> processes;
+        vector<unique_ptr<GafBaseProcess>> processes;
         /// How many fetches are in progress on the thread.
         size_t depth = 0;
     };
-
-    /// Start a `gaf-base batch` on the database. Throws if it cannot be started.
-    unique_ptr<Process> start_process() const;
 
     /// Ask the process for the alignments with a node from `first` to `last`, and hand each line of
     /// the answer to `visit`, without its newline.
     ///
     /// A line is valid only during its visit. Adds the time spent waiting for the answer to
     /// `wait_time_us`. Throws if the process fails.
-    void query(Process& process, nid_t first, nid_t last, uint64_t& wait_time_us,
+    void query(GafBaseProcess& process, nid_t first, nid_t last, uint64_t& wait_time_us,
                const function<void(const char*, size_t)>& visit) const;
-
-    /// Read the next line of an answer into `line` and `length`, without its newline, and return
-    /// false at end of file. Adds the time spent waiting for it to `wait_time_us`.
-    bool read_line(Process& process, const char*& line, size_t& length,
-                   uint64_t& wait_time_us) const;
-
-    /// Stop a process, adding its CPU time and peak memory to the totals. Return what went wrong,
-    /// or "" if it ended cleanly.
-    string stop_process(Process& process) const;
-
-    /// Return what the process wrote to stderr, to quote in an error.
-    static string process_errors(const Process& process);
 
     const HandleGraph& graph;
     string gaf_base_filename;
-    /// The gaf-base executable, as a path or a name to look up on PATH.
-    string binary;
-    /// Extra arguments for every process.
-    vector<string> batch_arguments;
-    /// The directory each process's stderr is kept in, with its progress lines
-    /// (--gaf-base-progress-dir), or empty, when stderr goes to a temporary file.
-    string progress_dir;
-
     /// Whether the database is handed to gaf-base as a SQLite immutable URI.
     ///
     /// SQLite takes a POSIX advisory lock on the database file around every read transaction, and
@@ -217,8 +171,8 @@ private:
     /// replaced. vg only reads the database, so by default it hands it over as an immutable URI,
     /// which takes no locks. --gaf-base-locking passes the plain path instead.
     bool immutable = true;
-    /// The database argument gaf-base is given: the plain path, or `file:<path>?immutable=1`.
-    string database_argument;
+    /// How each process is started.
+    GafBaseCommand command;
     /// Return `file:<absolute path>?immutable=1` for a SQLite database, or the path unchanged for
     /// any other file.
     static string immutable_uri(const string& path);

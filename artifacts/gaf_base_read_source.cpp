@@ -27,18 +27,8 @@
 #include <utility>
 #include <vector>
 
-#include <fcntl.h>
-#include <spawn.h>
-#include <sys/socket.h>
 #include <sys/time.h>
-#include <sys/wait.h>
 #include <unistd.h>
-
-/// The environment to hand a spawned gaf-base.
-///
-/// It is declared rather than included because the header that provides it differs between
-/// platforms.
-extern char** environ;
 
 namespace vg {
 
@@ -111,42 +101,6 @@ bool line_may_touch(const char* line, size_t length, const vector<pair<nid_t, ni
     return may_touch;
 }
 
-/// Write all of `text` to a socket, and return false, with errno set, if that fails.
-///
-/// A socket whose other end has closed fails the write rather than raising SIGPIPE.
-bool send_all(int fd, const string& text) {
-#ifdef MSG_NOSIGNAL
-    const int flags = MSG_NOSIGNAL;
-#else
-    // The socket was set up with SO_NOSIGPIPE instead.
-    const int flags = 0;
-#endif
-    size_t sent = 0;
-    while (sent < text.size()) {
-        ssize_t n = send(fd, text.data() + sent, text.size() - sent, flags);
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            return false;
-        }
-        sent += (size_t)n;
-    }
-    return true;
-}
-
-/// Guards the making of the descriptors for a gaf-base process until the process has started.
-///
-/// They are made close-on-exec in a separate step, which is not atomic everywhere, so no other
-/// process may start in between and inherit them. A process that inherited the end of another's
-/// query socket would keep that process from ever seeing the end of its input.
-std::mutex spawn_mutex;
-
-/// Make a descriptor close in any process started from now on.
-void close_on_exec(int fd) {
-    fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC);
-}
-
 /// Count a fetch as in progress on its thread for as long as this exists (see
 /// GafBaseSiteReadSource::ThreadState).
 struct FetchDepth {
@@ -170,15 +124,10 @@ GafBaseSiteReadSource::GafBaseSiteReadSource(const HandleGraph& graph,
     : WindowedSiteReadSource(filter, window_size, cache_entries),
       graph(graph),
       gaf_base_filename(gaf_base_filename),
-      binary(binary),
-      batch_arguments(batch_arguments),
-      progress_dir(progress_dir),
       immutable(!locking),
-      database_argument(gaf_base_filename) {
-
-    if (immutable) {
-        database_argument = immutable_uri(gaf_base_filename);
-    }
+      command{.binary = binary, .arguments = batch_arguments,
+              .database = locking ? gaf_base_filename : immutable_uri(gaf_base_filename),
+              .progress_dir = progress_dir} {
 
     if (!query_log_path.empty()) {
         query_log = fopen(query_log_path.c_str(), "w");
@@ -229,190 +178,18 @@ string GafBaseSiteReadSource::immutable_uri(const string& path) {
     return "file:" + absolute + "?immutable=1";
 }
 
-unique_ptr<GafBaseSiteReadSource::Process> GafBaseSiteReadSource::start_process() const {
-    auto process = make_unique<Process>();
-    process->number = processes++;
-    if (!progress_dir.empty()) {
-        process->err_path = progress_dir + "/gaf-base." + to_string(process->number) + ".log";
-        process->keep_err = true;
-    } else {
-        // temp_file::create holds a lock, so threads can create files at the same time.
-        process->err_path = temp_file::create("vg-gafbase-err-");
-    }
-
-    // Ask for each line's position in the database, which keys the reads.
-    vector<string> args{binary, "batch", "--ids"};
-    if (!progress_dir.empty()) {
-        args.emplace_back("--progress");
-    }
-    args.insert(args.end(), batch_arguments.begin(), batch_arguments.end());
-    args.push_back(database_argument);
-    vector<char*> argv;
-    argv.reserve(args.size() + 1);
-    for (string& arg : args) {
-        argv.push_back(arg.data());
-    }
-    argv.push_back(nullptr);
-
-    int query_sockets[2] = {-1, -1};
-    int answer_pipe[2] = {-1, -1};
-    pid_t pid = 0;
-    int spawn_err = 0;
-    {
-        std::scoped_lock guard(spawn_mutex);
-        if (socketpair(AF_UNIX, SOCK_STREAM, 0, query_sockets) != 0) {
-            throw runtime_error("cannot make a socket for gaf-base: " + string(strerror(errno)));
-        }
-        if (pipe(answer_pipe) != 0) {
-            int err = errno;
-            close(query_sockets[0]);
-            close(query_sockets[1]);
-            throw runtime_error("cannot make a pipe for gaf-base: " + string(strerror(err)));
-        }
-        for (int fd : {query_sockets[0], query_sockets[1], answer_pipe[0], answer_pipe[1]}) {
-            close_on_exec(fd);
-        }
-
-        // Use posix_spawn rather than fork and exec. fork() in a process whose threads are
-        // allocating makes libc hold a lock around malloc, stalling the other threads. posix_spawn
-        // does not copy the address space, so there is no such lock, and no stdio buffers need
-        // flushing. dup2 gives the process its ends without the close-on-exec flag.
-        posix_spawn_file_actions_t actions;
-        if (posix_spawn_file_actions_init(&actions) != 0) {
-            spawn_err = errno;
-        } else {
-            posix_spawn_file_actions_adddup2(&actions, query_sockets[1], STDIN_FILENO);
-            posix_spawn_file_actions_adddup2(&actions, answer_pipe[1], STDOUT_FILENO);
-            // Capture stderr so a failure can say why, rather than just reporting a code.
-            posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, process->err_path.c_str(),
-                                             O_WRONLY | O_CREAT | O_TRUNC, 0600);
-            spawn_err = posix_spawnp(&pid, binary.c_str(), &actions, nullptr, argv.data(), environ);
-            posix_spawn_file_actions_destroy(&actions);
-        }
-    }
-    // The process has its own copies of its ends.
-    close(query_sockets[1]);
-    close(answer_pipe[1]);
-    if (spawn_err != 0) {
-        close(query_sockets[0]);
-        close(answer_pipe[0]);
-        if (!process->keep_err) {
-            temp_file::remove(process->err_path);
-        }
-        if (spawn_err == ENOENT) {
-            throw runtime_error("could not execute '" + binary + "'. Install gbz-base "
-                                "(https://github.com/jltsiren/gbz-base), which provides gaf-base, "
-                                "and put gaf-base on your PATH, or pass --gaf-base-binary with its "
-                                "location.");
-        }
-        throw runtime_error("posix_spawnp() failed for " + binary + ": " + strerror(spawn_err));
-    }
-#ifdef SO_NOSIGPIPE
-    // Where send() has no MSG_NOSIGNAL, the socket itself is set not to raise SIGPIPE.
-    int on = 1;
-    setsockopt(query_sockets[0], SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
-#endif
-#ifdef F_SETPIPE_SZ
-    // A bigger pipe lets the process run further ahead of the parsing. Failing to grow it is fine.
-    fcntl(answer_pipe[0], F_SETPIPE_SZ, 1 << 20);
-#endif
-    process->pid = pid;
-    process->query_fd = query_sockets[0];
-    process->answer_fd = answer_pipe[0];
-    process->buffer.resize(1 << 20);
-    return process;
-}
-
-string GafBaseSiteReadSource::process_errors(const Process& process) {
-    string message;
-    {
-        ifstream err_in(process.err_path);
-        stringstream buffer;
-        buffer << err_in.rdbuf();
-        message = buffer.str();
-    }
-    // Keep the end, which says what failed, and drop the trailing newline.
-    constexpr size_t MOST = 2000;
-    if (message.size() > MOST) {
-        message = "..." + message.substr(message.size() - MOST);
-    }
-    while (!message.empty() && (message.back() == '\n' || message.back() == '\r')) {
-        message.pop_back();
-    }
-    return message;
-}
-
-string GafBaseSiteReadSource::stop_process(Process& process) const {
-    // The peak memory of gaf-base, read while the process is still there. wait4's ru_maxrss would
-    // count vg's memory too: posix_spawn runs the new process in vg's address space until it
-    // starts gaf-base, and the kernel keeps the larger peak. VmHWM belongs to gaf-base's own
-    // address space. Where there is no /proc, it stays 0.
-    size_t peak = 0;
-    {
-        ifstream status("/proc/" + to_string(process.pid) + "/status");
-        for (string line; getline(status, line);) {
-            if (line.rfind("VmHWM:", 0) == 0) {
-                istringstream fields(line.substr(6));
-                size_t kib = 0;
-                fields >> kib;
-                peak = kib * 1024;
-                break;
-            }
-        }
-    }
-
-    // The end of its input ends gaf-base batch, as an empty query would.
-    close(process.query_fd);
-    process.query_fd = -1;
-    // Read what it still writes, so it is not left blocked on a full pipe.
-    while (true) {
-        ssize_t got = read(process.answer_fd, process.buffer.data(), process.buffer.size());
-        if (got > 0 || (got < 0 && errno == EINTR)) {
-            continue;
-        }
-        break;
-    }
-    close(process.answer_fd);
-    process.answer_fd = -1;
-
-    int child_stat = 0;
-    // wait4 rather than waitpid, since it also reports the process's CPU time.
-    struct rusage usage;
-    memset(&usage, 0, sizeof(usage));
-    while (wait4(process.pid, &child_stat, 0, &usage) == -1) {
-        if (errno != EINTR) {
-            return "wait4() failed for " + binary + ": " + strerror(errno);
-        }
-    }
-    auto tv_micros = [](const struct timeval& tv) {
-        return (uint64_t)tv.tv_sec * 1000000 + (uint64_t)tv.tv_usec;
-    };
-    {
-        std::scoped_lock guard(stopped_mutex);
-        child_user_us += tv_micros(usage.ru_utime);
-        child_system_us += tv_micros(usage.ru_stime);
-        child_max_rss = max(child_max_rss, peak);
-        child_rss_sum += peak;
-    }
-
-    string problem;
-    if (!WIFEXITED(child_stat) || WEXITSTATUS(child_stat) != 0) {
-        string errors = process_errors(process);
-        problem = binary + " batch process " + to_string(process.number) + " ended with " +
-                  (WIFEXITED(child_stat) ? "exit code " + to_string(WEXITSTATUS(child_stat))
-                                         : "signal " + to_string(WTERMSIG(child_stat))) +
-                  (errors.empty() ? "" : ": " + errors);
-    }
-    if (!process.keep_err) {
-        temp_file::remove(process.err_path);
-    }
-    return problem;
-}
-
 void GafBaseSiteReadSource::stop_processes() {
     threads.for_each([&](ThreadState& state) {
-        for (unique_ptr<Process>& process : state.processes) {
-            string problem = stop_process(*process);
+        for (unique_ptr<GafBaseProcess>& process : state.processes) {
+            GafBaseProcess::Usage usage;
+            string problem = process->stop(usage);
+            {
+                std::scoped_lock guard(stopped_mutex);
+                child_user_us += usage.user_us;
+                child_system_us += usage.system_us;
+                child_max_rss = max(child_max_rss, usage.peak_rss);
+                child_rss_sum += usage.peak_rss;
+            }
             if (!problem.empty()) {
                 // The reads it returned were all used, so this is worth a word but not a failure.
                 cerr << "warning[vg::GafBaseSiteReadSource] " << problem << endl;
@@ -422,81 +199,16 @@ void GafBaseSiteReadSource::stop_processes() {
     });
 }
 
-bool GafBaseSiteReadSource::read_line(Process& process, const char*& line, size_t& length,
-                                      uint64_t& wait_time_us) const {
-    while (true) {
-        char* data = process.buffer.data();
-        const auto* newline = (const char*)memchr(data + process.begin + process.scanned, '\n',
-                                                  process.end - process.begin - process.scanned);
-        if (newline != nullptr) {
-            line = data + process.begin;
-            length = (size_t)(newline - line);
-            process.begin += length + 1;
-            process.scanned = 0;
-            return true;
-        }
-        process.scanned = process.end - process.begin;
-        // Move the unfinished line to the front, and make room if it fills the buffer.
-        if (process.begin > 0) {
-            memmove(data, data + process.begin, process.end - process.begin);
-            process.end -= process.begin;
-            process.begin = 0;
-        }
-        if (process.end == process.buffer.size()) {
-            process.buffer.resize(process.buffer.size() * 2);
-            data = process.buffer.data();
-        }
-        auto wait_start = std::chrono::steady_clock::now();
-        ssize_t got = read(process.answer_fd, data + process.end, process.buffer.size() - process.end);
-        wait_time_us += micros_since(wait_start);
-        if (got < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            throw runtime_error("cannot read the answer of " + binary + ": " + strerror(errno));
-        }
-        if (got == 0) {
-            return false;
-        }
-        process.end += (size_t)got;
-    }
-}
-
-void GafBaseSiteReadSource::query(Process& process, nid_t first, nid_t last, uint64_t& wait_time_us,
+void GafBaseSiteReadSource::query(GafBaseProcess& process, nid_t first, nid_t last,
+                                  uint64_t& wait_time_us,
                                   const function<void(const char*, size_t)>& visit) const {
     auto started = std::chrono::steady_clock::now();
     // gaf-base reads node IDs as unsigned, and IDs start from 1.
     first = max<nid_t>(0, first);
     last = max<nid_t>(0, last);
-    const string request = to_string(first) + "\t" + to_string(last) + "\n";
-    const string where = "node IDs " + to_string(first) + "-" + to_string(last);
-    if (!send_all(process.query_fd, request)) {
-        string errors = process_errors(process);
-        throw runtime_error(binary + " batch stopped before a query for " + where + " (" +
-                            strerror(errno) + ")" + (errors.empty() ? "" : ": " + errors));
-    }
+    const GafBaseProcess::Answer answer = process.query(first, last, visit);
     queries += quiet_fetch() ? 0 : 1;
-
-    size_t lines = 0;
-    size_t bytes = 0;
-    uint64_t waited = 0;
-    const char* line = nullptr;
-    size_t length = 0;
-    while (true) {
-        if (!read_line(process, line, length, waited)) {
-            string errors = process_errors(process);
-            throw runtime_error(binary + " batch stopped in its answer for " + where +
-                                (errors.empty() ? "" : ": " + errors));
-        }
-        if (length == 0) {
-            // An empty line ends the answer.
-            break;
-        }
-        ++lines;
-        bytes += length + 1;
-        visit(line, length);
-    }
-    wait_time_us += waited;
+    wait_time_us += answer.waited_us;
 
     if (query_log != nullptr && !below_floor_fetch) {
         double total_s = micros_since(started) / 1e6;
@@ -505,7 +217,8 @@ void GafBaseSiteReadSource::query(Process& process, nid_t first, nid_t last, uin
         double started_epoch = now.tv_sec + now.tv_usec / 1e6 - total_s;
         std::scoped_lock lock(query_log_mutex);
         fprintf(query_log, "%.6f\t%zu\t%lld\t%lld\t%zu\t%zu\t%.6f\t%.6f\n", started_epoch,
-                process.number, (long long)first, (long long)last, lines, bytes, waited / 1e6, total_s);
+                process.number(), (long long)first, (long long)last, answer.lines, answer.bytes,
+                answer.waited_us / 1e6, total_s);
     }
 }
 
@@ -524,9 +237,9 @@ size_t GafBaseSiteReadSource::fetch_span_keyed(
     try {
         ThreadState& state = threads.mine();
         if (state.depth == state.processes.size()) {
-            state.processes.push_back(start_process());
+            state.processes.push_back(make_unique<GafBaseProcess>(command, processes++));
         }
-        Process& process = *state.processes[state.depth];
+        GafBaseProcess& process = *state.processes[state.depth];
         FetchDepth in_fetch(state.depth);
 
         // Merge the ranges, to test records against by binary search, since a site can name tens
@@ -640,19 +353,19 @@ void GafBaseSiteReadSource::check_setup() const {
 
     ThreadState& state = threads.mine();
     if (state.processes.empty()) {
-        state.processes.push_back(start_process());
+        state.processes.push_back(make_unique<GafBaseProcess>(command, processes++));
     }
-    Process& process = *state.processes.front();
+    GafBaseProcess& process = *state.processes.front();
     uint64_t waited = 0;
     try {
         query(process, probe, probe, waited, [](const char*, size_t) {
             // Only whether the query runs matters.
         });
     } catch (const std::exception& e) {
-        string errors = process_errors(process);
+        const string errors = process.errors();
         if (errors.find("unrecognized subcommand") != string::npos
             || errors.find("--ids") != string::npos) {
-            throw runtime_error(binary + " is too old: vg needs `gaf-base batch --ids`, in gbz-base "
+            throw runtime_error(command.binary + " is too old: vg needs `gaf-base batch --ids`, in gbz-base "
                                 "from October 2026 (https://github.com/jltsiren/gbz-base). It said: " +
                                 errors);
         }
