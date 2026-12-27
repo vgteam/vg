@@ -148,7 +148,7 @@ vector<pair<uint32_t, uint32_t>> chained_matches(const string& first, const stri
 
 /// The anchors of an alignment, as their starts in the two strings and their lengths. Each starts
 /// past the end of the one before in both strings.
-struct Anchor {
+struct WalkAnchor {
     size_t first;
     size_t second;
     size_t length;
@@ -157,16 +157,16 @@ struct Anchor {
 /// Return the anchors of `first` and `second` made of the chained matches of the k-mers of
 /// `pass`. Matches that touch or overlap on one diagonal are one anchor, and a match that
 /// overlaps the anchor before it on another diagonal is cut to start past it.
-static vector<Anchor> find_anchors(const string& first, const string& second,
+static vector<WalkAnchor> find_anchors(const string& first, const string& second,
                                    const AnchorPass& pass) {
     const size_t k = pass.kmer;
-    vector<Anchor> anchors;
+    vector<WalkAnchor> anchors;
     for (const auto& [i, j] : chained_matches(first, second, pass)) {
         if (anchors.empty()) {
-            anchors.push_back(Anchor{i, j, k});
+            anchors.push_back(WalkAnchor{i, j, k});
             continue;
         }
-        Anchor& last = anchors.back();
+        WalkAnchor& last = anchors.back();
         const size_t last_first = last.first + last.length;
         const size_t last_second = last.second + last.length;
         const bool same_diagonal =
@@ -178,7 +178,7 @@ static vector<Anchor> find_anchors(const string& first, const string& second,
         const size_t overlap = std::max({last_first > i ? last_first - i : 0,
                                          last_second > j ? last_second - j : 0});
         if (overlap < k) {
-            anchors.push_back(Anchor{i + overlap, j + overlap, k - overlap});
+            anchors.push_back(WalkAnchor{i + overlap, j + overlap, k - overlap});
         }
     }
     return anchors;
@@ -256,7 +256,7 @@ static bool add_at_one_end(const string& first, const string& second,
 static void add_anchored(const string& first, const string& second, size_t pass, bool tried,
                          vector<AlignmentRun>& runs) {
     const StringAlignerParams& aligner = placement_aligner;
-    const vector<Anchor> anchors = find_anchors(first, second, placement_passes[pass]);
+    const vector<WalkAnchor> anchors = find_anchors(first, second, placement_passes[pass]);
     if (anchors.empty()) {
         if (!tried && add_aligned(first, second, aligner, runs)) {
             return;
@@ -290,7 +290,7 @@ static void add_anchored(const string& first, const string& second, size_t pass,
     stretches.reserve(anchors.size() + 1);
     size_t i = 0;
     size_t j = 0;
-    for (const Anchor& anchor : anchors) {
+    for (const WalkAnchor& anchor : anchors) {
         stretches.push_back(Stretch{i, anchor.first, j, anchor.second});
         i = anchor.first + anchor.length;
         j = anchor.second + anchor.length;
