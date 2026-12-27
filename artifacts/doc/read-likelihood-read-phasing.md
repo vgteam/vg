@@ -2,21 +2,23 @@
 
 `vg call --read-likelihood` phases each linkage chain from the panel, as the linkage model's Viterbi
 path (see [Phasing from the panel](read-likelihood-linkage-model.md#phasing-from-the-panel)). Two
-optional steps then use the reads' evidence again, with statistics of their own rather than the
-linkage model's:
+optional steps, which every `--preset` turns on, then use the reads' evidence again, with statistics
+of their own rather than the linkage model's:
 
 - **Read phasing** (`--read-phasing`) re-decides the phases from reads that span several sites.
 - **Re-genotyping** (`--regenotype`) uses the phase to correct each site's likelihoods, so that
   the next linkage pass chooses the genotypes from the corrected likelihoods.
 
 Both work from the evidence that direct genotyping keeps for each read of a site: its mismapping
-probability $e_r$ and its relative likelihood $p_{ra}$ under each candidate allele $a$ (see
-[Direct genotype](read-likelihood-genotyping.md#direct-genotype)). Read phasing ends every round,
-and re-genotyping starts every round after the first (see
-[Passes and rounds](read-likelihood-genotyping.md#passes-and-rounds)). The caller as a whole, and
-the terms used here, such as phaseable site, phase set, strand and nested haploid chain, are
-described in [read-likelihood-genotyping.md](read-likelihood-genotyping.md); how the options turn
-these steps on is under [Phasing](read-likelihood-genotyping.md#phasing) there.
+probability $e_r$ and its relative likelihood $p_{ra}$ under each candidate allele $a$ (see [The
+direct call](read-likelihood-genotyping.md#the-direct-call)). Read phasing ends every round, and
+re-genotyping starts every round after the first (see [Passes and
+rounds](read-likelihood-genotyping.md#passes-and-rounds)). The caller as a whole, and the terms used
+here, such as phaseable site, phase set, strand and nested haploid chain, are described in
+[read-likelihood-genotyping.md](read-likelihood-genotyping.md); how the options turn these steps on
+is under [Phasing](read-likelihood-genotyping.md#phasing) there. The code is in `read_phasing.hpp`
+and `read_phaser.hpp` (read phasing), `read_strands.hpp` (each read's strand) and `regenotype.hpp`
+(the correction).
 
 ## Read phasing
 
@@ -31,10 +33,10 @@ parent's chosen genotype (see [Transitions](read-likelihood-linkage-model.md#tra
 ### What each read says
 
 Take a read $r$ of a phaseable site $s$, and let $a_0$ and $a_1$ be the site's alleles on strand 0
-and strand 1 in its current phase. For $k \in \lbrace 0, 1 \rbrace$, let $x_{rsk} = (1 - e_r)
-v_{a_k} p_{r a_k}$, where $e_r$ is the read's mismapping probability and $p_{r a_k}$ its relative
-likelihood under $a_k$ at $s$ (see [Direct
-genotype](read-likelihood-genotyping.md#direct-genotype)). The **allele-length weights** are
+and strand 1 in its current phase. For $k \in \lbrace 0, 1 \rbrace$, let
+$x_{rsk} = (1 - e_r) v_{a_k} p_{r a_k}$, where $e_r$ is the read's mismapping probability and
+$p_{r a_k}$ its relative likelihood under $a_k$ at $s$ (see [The direct
+call](read-likelihood-genotyping.md#the-direct-call)). The **allele-length weights** are
 
 $$
 v_{a_k} = \frac{\lvert a_k \rvert + \bar L - 1}{\left(\lvert a_0 \rvert + \bar L - 1\right) +
@@ -94,6 +96,14 @@ $-10 \log_{10}\left(\epsilon_{\min} / (\epsilon_{\min} + (1 - \epsilon_{\min})/2
 higher confidence. Under read phasing, vg rejects a `--phase-min-q` above the ceiling, since sites
 whose alleles are of similar length could not reach it.
 
+Two kinds of site do not follow this rule. A site with an [assembled
+allele](read-likelihood-genotyping.md#allele-assembly---assemble-alleles) counts as reliable
+whatever its reliability: it can be far longer than a read, so that most of its reads lie where its
+alleles are equal, while those at its two ends link it to its neighbours. And a site does not **give
+strands** when its chosen genotype is not the best one under the direct pass's likelihoods alone.
+Such a site is ordered by the reads like any other, but does not join the phase chain, and tells
+nothing about the strands of its reads at other sites.
+
 ### Deciding the phases
 
 To **flip** a site is to reverse its phase. For each site, read phasing decides whether to flip it
@@ -101,14 +111,14 @@ against the phase the panel gave. It phases the reliable sites first, each relat
 before it, and then phases every other site on its own. A wrong link between reliable sites flips
 every site after it, while a wrong decision for another site flips only that site.
 
-Each phase set goes through four stages:
+Each phase set goes through five stages:
 
-1. **Phase chain.** The reliable sites of the phase set, in order of position, form its **phase
-   chain**, and each is linked to the next. The phase chain breaks wherever no read links two
-   neighbouring sites or the size of their link is below `--phase-break` $\log_{10}$ units, and the
-   breaks divide it into **pieces**. The first site of each piece keeps its phase. Each later site
-   of the piece is flipped relative to the site before it when their link, taken in the panel's
-   phases, is negative.
+1. **Phase chain.** The reliable sites of the phase set that give strands, in order of position,
+   form its **phase chain**, and each is linked to the next. The phase chain breaks wherever no read
+   links two neighbouring sites or the size of their link is below `--phase-break` $\log_{10}$
+   units, and the breaks divide it into **pieces**. The first site of each piece keeps its phase.
+   Each later site of the piece is flipped relative to the site before it when their link, taken in
+   the panel's phases, is negative.
 2. **Relink.** At each break, read phasing decides from the links across it whether to flip the
    later piece. Take the last `--phase-relink` sites of the piece before the break and the first
    `--phase-relink` sites of the piece after it, or all of a piece's sites if it has fewer. Sum the
@@ -126,18 +136,18 @@ Each phase set goes through four stages:
    keeps the phases stages 1 and 2 gave it.
 3. **Coherence.** This stage removes phase-chain sites whose reads disagree with the rest of the
    phase chain. Take a read that spans two or more phase-chain sites, and one of those sites, $s$.
-   The read's other phase-chain sites $t$ vote for the strand it came from. Strand 0 scores $\sum_t
-   \log_{10}(c_{rt} q_{rt} + (1 - c_{rt})/2)$, strand 1 scores $\sum_t \log_{10}(c_{rt}(1 - q_{rt})
-   + (1 - c_{rt})/2)$, and the higher score wins. The read **agrees** at $s$ if $q_{rs}$ lies on the
-   winning strand's side of $1/2$. Every $q$ here is taken in the current phase. A site's
-   **coherence** is the fraction of its reads that agree, counting only reads that span another
-   phase-chain site. A site with at least a fixed number of counted reads (see [Fixed
-   constants](read-likelihood-genotyping.md#fixed-constants)) and a coherence below
-   `--phase-coherence` is removed from the phase chain. If any site is removed, stages 1 and 2 run
-   again on the sites left, starting again from the panel's phases, and then this stage runs again.
-   This stops when the stage removes no site, or after it has removed sites `--phase-coh-rounds`
-   times (once if that is 0). The stage runs only on a phase chain of at least 3 sites, and removes
-   sites only when at least 2 would be left. `--phase-coherence 0` skips this stage.
+   The read's other phase-chain sites $t$ vote for the strand it came from. Strand 0 scores
+   $\sum_t \log_{10}(c_{rt} q_{rt} + (1 - c_{rt})/2)$, strand 1 scores
+   $\sum_t \log_{10}(c_{rt}(1 - q_{rt}) + (1 - c_{rt})/2)$, and the higher score wins. The read
+   **agrees** at $s$ if $q_{rs}$ lies on the winning strand's side of $1/2$. Every $q$ here is taken
+   in the current phase. A site's **coherence** is the fraction of its reads that agree, counting
+   only reads that span another phase-chain site. A site with at least a fixed number of counted
+   reads (in `read_phase_flips`) and a coherence below `--phase-coherence` is removed from the phase
+   chain. If any site is removed, stages 1 and 2 run again on the sites left, starting again from
+   the panel's phases, and then this stage runs again. This stops when the stage removes no site, or
+   after it has removed sites `--phase-coh-rounds` times (once if that is 0). The stage runs only on
+   a phase chain of at least 3 sites, and removes sites only when at least 2 would be left.
+   `--phase-coherence 0` skips this stage.
 4. **Hang.** Each phaseable site $t$ of the phase set that is not in the phase chain, because it
    is unreliable or stage 3 removed it, is then phased on its own. Its nearest phase-chain sites
    are used, up to $\lfloor H/2 \rfloor + 1$ on each side, where $H$ is `--phase-hang`. The reads
@@ -166,6 +176,10 @@ Each phase set goes through four stages:
    keeping its phase if not. Its vote is the panel's vote at the distance between the two sites (see
    [The panel's errors](#the-panels-errors)), or, with nothing fitted, `--phase-prior`. The site
    takes the phase with the larger total vote, and a tie keeps the panel's phase.
+
+5. **Order by reads alone.** Some sites are ordered neither by the panel nor, in stage 4, by a read
+   that links them to the phase chain. These are ordered by the reads that link them to the nearest
+   ordered sites, or to each other.
 
 When read phasing flips a site, its alleles change strands, and so does every nested haploid chain
 that takes its strand from them, directly or through another nested haploid chain. A diploid
@@ -212,13 +226,12 @@ $$
 
 which falls to $1/2$ with distance, and its phase of the two counts as a vote of
 $\log_{10}(p / (1 - p))$ in the units of a link. $\lambda$ and $f$ are fitted before any phase set
-is phased, from the pieces of stage 1 over all phase sets: within a piece the reads fix the
-relative phase of every two sites, so each pair of the piece's sites that the panel phases, with no
-such site between them, shows whether the panel phases them as the reads do. The rates are those
-that maximise the likelihood of the pairs under $p$, from a fixed grid (see [Fixed
-constants](read-likelihood-genotyping.md#fixed-constants)). With too few pairs, nothing is fitted:
-only reads decide a break, so each stretch is a run, and stage 4 weighs the panel's phase by
-`--phase-prior`.
+is phased, from the pieces of stage 1 over all phase sets: within a piece the reads fix the relative
+phase of every two sites, so each pair of the piece's sites that the panel phases, with no such site
+between them, shows whether the panel phases them as the reads do. The rates are those that maximise
+the likelihood of the pairs under $p$, from a fixed grid. With too few pairs (`PANEL_FIT_MIN_PAIRS`
+in `read_phasing.cpp`), nothing is fitted: only reads decide a break, so each stretch is a run, and
+stage 4 weighs the panel's phase by `--phase-prior`.
 
 ## Re-genotyping from the phase
 
@@ -234,9 +247,9 @@ function, and $\mathrm{logit}$ is its inverse.
 ### Strand log-odds
 
 A read's **strand log-odds** at site $s$, $\Lambda_{rs}$, measures how strongly its other sites
-place it on strand 0. Each other phaseable site $t$ at which $r$ is used adds one term: the
-natural-log odds that the read came from strand 0, with $q_{rt}$ taken in the phase read phasing
-chose, from the mate the site keeps.
+place it on strand 0. Each other phaseable site $t$ that gives strands, and at which $r$ is used,
+adds one term: the natural-log odds that the read came from strand 0, with $q_{rt}$ taken in the
+phase read phasing chose, from the mate the site keeps.
 
 $$
 \Lambda_{rs} = \sum_{t \neq s} \ln \frac{c_{rt} q_{rt} + (1 - c_{rt})/2}{c_{rt}(1 - q_{rt}) + (1 - c_{rt})/2}
@@ -276,13 +289,13 @@ $\Lambda'_{rs}$ to strand 0 when it is positive, $q_{rs}$ to strand 0 when it is
 each to strand 1 otherwise. The observation records whether they point to the same strand. The
 observations are sorted by $\vert \Lambda'_{rs} \vert$ and grouped into bins. Every bin but the last
 holds the larger of a fixed number and a fixed fraction of the observations, and the last holds the
-remainder (see [Fixed constants](read-likelihood-genotyping.md#fixed-constants)). For each bin, the
-tempered probability of the strand, $C \sigma(\tau \vert \Lambda' \vert) + (1 - C)/2$ at the bin's
-mean $\vert \Lambda' \vert$, predicts its rate of agreement. $\tau$ is chosen from a fixed grid,
-with $C$ held at its given value, to minimise the squared difference between the predicted and
-observed rates, with each bin weighted by its size. The fit treats the strand that $q_{rs}$ points
-to as true, so errors in $q_{rs}$ lower the fitted $\tau$. With too few observations, $\tau$ is 0
-and re-genotyping leaves the likelihoods as they were.
+remainder (`RegenotypeParams::fit_min_per_bin` and `fit_bins`). For each bin, the tempered
+probability of the strand, $C \sigma(\tau \vert \Lambda' \vert) + (1 - C)/2$ at the bin's mean
+$\vert \Lambda' \vert$, predicts its rate of agreement. $\tau$ is chosen from a fixed grid, with $C$
+held at its given value, to minimise the squared difference between the predicted and observed
+rates, with each bin weighted by its size. The fit treats the strand that $q_{rs}$ points to as
+true, so errors in $q_{rs}$ lower the fitted $\tau$. With too few observations, $\tau$ is 0 and
+re-genotyping leaves the likelihoods as they were.
 
 ### Likelihood correction
 
