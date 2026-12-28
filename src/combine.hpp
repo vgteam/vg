@@ -224,12 +224,11 @@ protected:
     static std::optional<pos_t> overlap_end_position(const PathHandleGraph& graph, const path_handle_t& path,
                                                      size_t overlap);
 
-    /// Remove each path's steps in its overlap at either end, and return the IDs of the nodes those steps visited.
+    /// Remove each path's steps in its overlap at the front and back ends, and return the nodes they visited.
     static std::set<handlegraph::nid_t> pop_overlap(Chunk& chunk, std::map<path_handle_t, int64_t>& front,
                                                     const std::map<path_handle_t, int64_t>& back = {});
 
-    /// Destroy each of `nodes` that no path visits any more.
-    /// A node that no path ever visited has no coordinates, so it cannot be told to lie in the overlap and is kept.
+    /// Destroy the nodes in `nodes` that no path visits.
     static void destroy_unvisited(Chunk& chunk, const std::set<handlegraph::nid_t>& nodes);
 
     /// Return whether the seam can be joined by fusing its two seam nodes without changing any path's sequence or dropping an edge.
