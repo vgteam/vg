@@ -12,6 +12,7 @@
  * Piece: one path stored in one graph, holding part or all of a path.
  * Base path: the whole contig a reference path is a piece of.
  * Chunk: an input graph, plus where its one reference path lies on the base path.
+ * Anchor: a DNA segment shared by all haplotypes in the graph, where neighbouring chunks are cut apart.
  * Seam: where two neighbouring chunks are joined, after their overlap is trimmed off.
  * Seam nodes: at a seam, the last node of each path's piece in the left chunk, and its first node in the right chunk after trimming.
  * Run: pieces of one path that follow each other with no gap between them; each run is merged into one path.
@@ -19,14 +20,17 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "handle.hpp"
 #include "log.hpp"
+#include "types.hpp"
 
 namespace vg {
 
@@ -73,6 +77,12 @@ public:
     using CombineError::CombineError;
 };
 
+/// The anchors given for a haplotype do not fit a chunk, or a haplotype has none given.
+class AnchorError : public CombineError {
+public:
+    using CombineError::CombineError;
+};
+
 /// Combine chunked graphs into a whole graph.
 class GraphCombiner {
 public:
@@ -89,6 +99,22 @@ public:
     /// @param log_context Prefix for progress messages.
     GraphCombiner(SeamPolicy seam_policy, bool fuse, bool phase_block_is_offset,
                   const std::string& log_context);
+
+    /// The position of an anchor in one haplotype, in the haplotype's own coordinates.
+    struct Anchor {
+        std::string contig;            ///< The contig, matched against a path's locus.
+        handlegraph::offset_t start;   ///< 0-based start.
+        handlegraph::offset_t end;     ///< End, exclusive.
+    };
+
+    /// Each haplotype's anchors in file order, by "sample.haplotype", or just "sample" for a path with no haplotype number.
+    using AnchorTable = std::map<std::string, std::vector<Anchor>>;
+
+    /// Set the list of anchors for each haplotype, where its paths are cut before trimming overlap.
+    void set_anchors(AnchorTable anchors);
+
+    /// Set lenient mode: paths need not all cross a seam at the same node.
+    void set_lenient(bool lenient);
 
     /// Combine the input graphs into one, which is empty if there are none, or throw a
     /// CombineError if they cannot be combined.
@@ -160,28 +186,58 @@ protected:
     /// Group each base path's chunks together and sort them by start position.
     void sort_by_base_path_offset(std::vector<Chunk>& chunks);
 
+    /// Trim the sequence outside the anchors off both ends of the haplotype and reference paths.
+    void clip_to_anchors(Chunk& chunk, bool is_first, bool is_last) const;
+
+    /// Calculate the sequence length outside the anchors at the front and back of each haplotype and reference path.
+    std::pair<std::map<path_handle_t, int64_t>, std::map<path_handle_t, int64_t>>
+    calculate_anchor_clips(const Chunk& chunk, bool is_first, bool is_last) const;
+
+    /// The locations to divide each node at.
+    using NodeCuts = std::map<handlegraph::nid_t, std::set<size_t>>;
+
+    /// Find where to divide nodes so that each path can be cut at its given offsets between nodes, not inside one.
+    static NodeCuts find_cuts(const PathHandleGraph& graph,
+                              const std::vector<std::pair<path_handle_t, size_t>>& path_offsets);
+
+    /// Divide each node at all of its cuts.
+    static void divide_nodes(MutableHandleGraph& graph, const NodeCuts& cuts);
+
     /// Calculate the overlap of each path that crosses the seam.
     std::map<path_handle_t, int64_t> path_overlaps(const Chunk& chunk, const std::map<PathKey, path_handle_t>& left_pieces) const;
 
-    /// Cut each path's overlap off the front of the chunk.
-    static void trim_overlap(Chunk& chunk, std::map<path_handle_t, int64_t>& overlaps);
+    /// Trim the steps and nodes in the overlap at the front and back of each path, without changing the path's coordinates.
+    /// Every path in `back` must also be in `front`. A path left with nothing is destroyed and removed from `front`.
+    static void trim_overlap(Chunk& chunk, std::map<path_handle_t, int64_t>& front,
+                             const std::map<path_handle_t, int64_t>& back = {});
 
-    /// Divide nodes where each path's overlap ends.
-    static void cut_at_overlap_ends(Chunk& chunk, const std::map<path_handle_t, int64_t>& overlaps);
+    /// Divide nodes where each path's overlap at its start ends, and where its overlap at its end begins.
+    static void cut_at_overlap_ends(Chunk& chunk, const std::map<path_handle_t, int64_t>& front,
+                                    const std::map<path_handle_t, int64_t>& back = {});
 
-    /// Remove each path's steps in its overlap, and return the IDs of the nodes those steps visited.
-    static std::set<handlegraph::nid_t> pop_overlap_steps(Chunk& chunk, std::map<path_handle_t, int64_t>& overlaps);
+    /// Unless lenient, check that all paths cross the seam between this chunk and the previous one at the same node.
+    void check_strict_seam(const Chunk& chunk, const std::map<PathKey, path_handle_t>& left_pieces,
+                           const std::string& left_name,
+                           const std::map<path_handle_t, int64_t>& overlaps) const;
 
-    /// Destroy each of `nodes` that no path visits any more.
-    /// A node that no path ever visited has no coordinates, so it cannot be told to lie in the overlap and is kept.
+    /// For the last base of a path's overlap, find its position in the graph.
+    static std::optional<pos_t> overlap_end_position(const PathHandleGraph& graph, const path_handle_t& path,
+                                                     size_t overlap);
+
+    /// Remove each path's steps in its overlap at the front and back ends, and return the nodes they visited.
+    static std::set<handlegraph::nid_t> pop_overlap_steps(Chunk& chunk, std::map<path_handle_t, int64_t>& front,
+                                                          const std::map<path_handle_t, int64_t>& back = {});
+
+    /// Destroy the nodes in `nodes` that no path visits.
     static void destroy_unvisited_nodes(Chunk& chunk, const std::set<handlegraph::nid_t>& nodes);
 
     /// Return whether the seam can be joined by fusing its two seam nodes without changing any path's sequence or dropping an edge.
     bool decide_fusing(const Chunk& chunk, const std::map<PathKey, path_handle_t>& left_pieces,
                        const std::vector<path_handle_t>& crossing_paths) const;
 
-    /// Shift the start offset of each path, and return the paths' new handles.
-    std::vector<path_handle_t> shift_starts(Chunk& chunk, const std::map<path_handle_t, int64_t>& shifts) const;
+    /// Shift each path's start forward by `front` bp and its end back by `back` bp, and return the paths' new handles.
+    std::vector<path_handle_t> shift_coordinates(Chunk& chunk, const std::map<path_handle_t, int64_t>& front,
+                                                 const std::map<path_handle_t, int64_t>& back = {}) const;
 
     /// Return where a piece ends on its path.
     handlegraph::offset_t piece_end_offset(const PathHandleGraph& graph, const path_handle_t& path) const;
@@ -222,6 +278,8 @@ protected:
     bool fuse;                   ///< Whether to fuse the seam nodes.
     bool phase_block_is_offset;  ///< Whether a path's phase block is read as its start offset.
     Logger logger;               ///< Reports progress.
+    bool lenient = false;        ///< Skip the strict seam checks.
+    std::optional<AnchorTable> anchors;  ///< Where to cut each haplotype before trimming overlap; empty when not cutting at anchors.
 
     std::unique_ptr<MutablePathDeletableHandleGraph> dest;  ///< The graph combined so far.
     int64_t max_node_id = 0;     ///< Largest node ID used in the graph combined so far.
