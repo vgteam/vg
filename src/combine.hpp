@@ -225,11 +225,11 @@ protected:
                                                      size_t overlap);
 
     /// Remove each path's steps in its overlap at the front and back ends, and return the nodes they visited.
-    static std::set<handlegraph::nid_t> pop_overlap(Chunk& chunk, std::map<path_handle_t, int64_t>& front,
-                                                    const std::map<path_handle_t, int64_t>& back = {});
+    static std::set<handlegraph::nid_t> pop_overlap_steps(Chunk& chunk, std::map<path_handle_t, int64_t>& front,
+                                                          const std::map<path_handle_t, int64_t>& back = {});
 
     /// Destroy the nodes in `nodes` that no path visits.
-    static void destroy_unvisited(Chunk& chunk, const std::set<handlegraph::nid_t>& nodes);
+    static void destroy_unvisited_nodes(Chunk& chunk, const std::set<handlegraph::nid_t>& nodes);
 
     /// Return whether the seam can be joined by fusing its two seam nodes without changing any path's sequence or dropping an edge.
     bool decide_fusing(const Chunk& chunk, const std::map<PathKey, path_handle_t>& left_pieces,

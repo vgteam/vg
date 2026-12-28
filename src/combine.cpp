@@ -647,7 +647,7 @@ void GraphCombiner::trim_overlap(Chunk& chunk, map<path_handle_t, int64_t>& fron
     // Divide nodes where each path's overlap ends, so each overlap covers whole nodes.
     cut_at_overlap_ends(chunk, front, back);
     // Remove each path's steps in its overlap, then destroy the nodes that no path visits any more.
-    destroy_unvisited(chunk, pop_overlap(chunk, front, back));
+    destroy_unvisited_nodes(chunk, pop_overlap_steps(chunk, front, back));
 }
 
 void GraphCombiner::check_strict_seam(const Chunk& chunk, const map<PathKey, path_handle_t>& left_pieces,
@@ -798,8 +798,8 @@ void GraphCombiner::cut_at_overlap_ends(Chunk& chunk, const map<path_handle_t, i
     divide_nodes(*chunk.graph, find_cuts(*chunk.graph, path_offsets));
 }
 
-set<nid_t> GraphCombiner::pop_overlap(Chunk& chunk, map<path_handle_t, int64_t>& front,
-                                      const map<path_handle_t, int64_t>& back) {
+set<nid_t> GraphCombiner::pop_overlap_steps(Chunk& chunk, map<path_handle_t, int64_t>& front,
+                                            const map<path_handle_t, int64_t>& back) {
     MutablePathDeletableHandleGraph* graph = chunk.graph.get();
     set<nid_t> popped;
     for (auto it = front.begin(); it != front.end(); ) {
@@ -851,7 +851,7 @@ set<nid_t> GraphCombiner::pop_overlap(Chunk& chunk, map<path_handle_t, int64_t>&
     return popped;
 }
 
-void GraphCombiner::destroy_unvisited(Chunk& chunk, const set<nid_t>& nodes) {
+void GraphCombiner::destroy_unvisited_nodes(Chunk& chunk, const set<nid_t>& nodes) {
     MutablePathDeletableHandleGraph* graph = chunk.graph.get();
     for (nid_t id : nodes) {
         handle_t h = graph->get_handle(id);
