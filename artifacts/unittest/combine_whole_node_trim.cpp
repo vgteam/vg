@@ -40,7 +40,7 @@ public:
     std::vector<path_handle_t> trim_then_shift(Chunk& chunk, const std::map<PathKey, path_handle_t>& left) {
         std::map<path_handle_t, int64_t> overlaps = path_overlaps(chunk, left);
         trim_overlap(chunk, overlaps);
-        return shift_starts(chunk, overlaps);
+        return shift_coordinates(chunk, overlaps);
     }
 };
 
@@ -148,7 +148,7 @@ std::map<WholeNodeTrimCombiner::PathKey, path_handle_t> left_ends(WholeNodeTrimC
     return left;
 }
 
-TEST_CASE("trim_overlap and shift_starts, removing a first node that is all overlap, start each path on its own next node", "[combine]") {
+TEST_CASE("trim_overlap and shift_coordinates, removing a first node that is all overlap, start each path on its own next node", "[combine]") {
     WholeNodeTrimCombiner combiner(false);
     WholeNodeTrimCombiner::Chunk chunk = make_chunk("bubble.pg");
     handle_t n1 = chunk.graph->create_handle("AAAA");
@@ -173,7 +173,7 @@ TEST_CASE("trim_overlap and shift_starts, removing a first node that is all over
     REQUIRE(spell_path(*chunk.graph, "HG002#1#chr1#0[104-110]") == "TTTTTT");
 }
 
-TEST_CASE("trim_overlap and shift_starts drop a path that lies entirely in its overlap", "[combine]") {
+TEST_CASE("trim_overlap and shift_coordinates drop a path that lies entirely in its overlap", "[combine]") {
     WholeNodeTrimCombiner combiner(false);
     WholeNodeTrimCombiner::Chunk chunk = make_chunk("drop.pg");
     handle_t n1 = chunk.graph->create_handle("AAAA");
@@ -189,7 +189,7 @@ TEST_CASE("trim_overlap and shift_starts drop a path that lies entirely in its o
     REQUIRE(sorted_names(*chunk.graph, crossing) == vector<string>{"GRCh38#0#chr1[104-107]"});
 }
 
-TEST_CASE("trim_overlap and shift_starts reject a reference path that lies entirely in the overlap", "[combine]") {
+TEST_CASE("trim_overlap and shift_coordinates reject a reference path that lies entirely in the overlap", "[combine]") {
     WholeNodeTrimCombiner combiner(false);
     WholeNodeTrimCombiner::Chunk chunk = make_chunk("nested.pg");
     handle_t n1 = chunk.graph->create_handle("AAAA");

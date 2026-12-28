@@ -53,8 +53,8 @@ void help_combine(char** argv) {
          << "  -b, --bedfile FILE    requires --seam trim. FILE has two tab-separated columns:" << endl
          << "                        sample.haplotype and a BED file of that haplotype's" << endl
          << "                        anchors, in its own coordinates. Before trimming, each" << endl
-         << "                        chunk's paths lose their start anchor and everything" << endl
-         << "                        before it, and everything after their end anchor." << endl
+         << "                        chunk's paths lose everything before their start anchor" << endl
+         << "                        and everything after their end anchor." << endl
          << "                        Reference and haplotype paths must all be listed." << endl
          << "  -P, --phase-block-is-offset" << endl
          << "                        treat a path's phase block as a start coordinate, so" << endl

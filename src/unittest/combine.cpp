@@ -49,7 +49,7 @@ public:
     std::vector<path_handle_t> trim_then_shift(Chunk& chunk, const std::map<PathKey, path_handle_t>& left) {
         std::map<path_handle_t, int64_t> overlaps = path_overlaps(chunk, left);
         trim_overlap(chunk, overlaps);
-        return shift_starts(chunk, overlaps);
+        return shift_coordinates(chunk, overlaps);
     }
 };
 
@@ -544,7 +544,7 @@ TEST_CASE("validate_chunks rejects a path running against the reference path", "
                         Catch::Contains("runs against the reference path"));
 }
 
-TEST_CASE("trim_overlap and shift_starts with no overlap and no fusing leave the chunk unchanged", "[combine]") {
+TEST_CASE("trim_overlap and shift_coordinates with no overlap and no fusing leave the chunk unchanged", "[combine]") {
     TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
     TestGraphCombiner::Chunk chunk = make_chunk("clean.pg");
     handle_t n1 = chunk.graph->create_handle("AAAA");
@@ -561,7 +561,7 @@ TEST_CASE("trim_overlap and shift_starts with no overlap and no fusing leave the
     REQUIRE(sorted_path_names(*chunk.graph) == vector<string>{"GRCh38#0#chr1[100-107]"});
 }
 
-TEST_CASE("trim_overlap and shift_starts split the first node at the overlap and shift coordinates", "[combine]") {
+TEST_CASE("trim_overlap and shift_coordinates split the first node at the overlap and shift coordinates", "[combine]") {
     TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
     TestGraphCombiner::Chunk chunk = make_chunk("overlap.pg");
     handle_t n1 = chunk.graph->create_handle("AAAACC");
@@ -583,7 +583,7 @@ TEST_CASE("trim_overlap and shift_starts split the first node at the overlap and
     REQUIRE(spell_path(*chunk.graph, "HG002#1#chr1#0[104-109]") == "CCGGG");
 }
 
-TEST_CASE("trim_overlap and shift_starts shift the phase block instead of a subrange when phase blocks are offsets", "[combine]") {
+TEST_CASE("trim_overlap and shift_coordinates shift the phase block instead of a subrange when phase blocks are offsets", "[combine]") {
     TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, true);
     TestGraphCombiner::Chunk chunk = make_chunk("pblock.pg");
     handle_t n1 = chunk.graph->create_handle("AAAACC");
@@ -595,7 +595,7 @@ TEST_CASE("trim_overlap and shift_starts shift the phase block instead of a subr
     REQUIRE(sorted_path_names(*chunk.graph) == vector<string>{"HG002#1#chr1#104"});
 }
 
-TEST_CASE("trim_overlap and shift_starts add a subrange starting at the trimmed length to a path with no subrange", "[combine]") {
+TEST_CASE("trim_overlap and shift_coordinates add a subrange starting at the trimmed length to a path with no subrange", "[combine]") {
     TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
     TestGraphCombiner::Chunk chunk = make_chunk("bare.pg");
     handle_t n1 = chunk.graph->create_handle("AAAACC");
@@ -608,7 +608,7 @@ TEST_CASE("trim_overlap and shift_starts add a subrange starting at the trimmed 
     REQUIRE(sorted_path_names(*chunk.graph) == vector<string>{"scaffold[4]"});
 }
 
-TEST_CASE("trim_overlap and shift_starts keep each path on its own alleles through a bubble", "[combine]") {
+TEST_CASE("trim_overlap and shift_coordinates keep each path on its own alleles through a bubble", "[combine]") {
     TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
     TestGraphCombiner::Chunk chunk = make_chunk("bubble.pg");
     handle_t n1 = chunk.graph->create_handle("AAAACC");
@@ -629,7 +629,7 @@ TEST_CASE("trim_overlap and shift_starts keep each path on its own alleles throu
     REQUIRE(spell_path(*chunk.graph, "HG002#1#chr1#0[104-112]") == "CCTTTTTT");
 }
 
-TEST_CASE("trim_overlap and shift_starts do not trim or shift a path with no piece in the left chunk", "[combine]") {
+TEST_CASE("trim_overlap and shift_coordinates do not trim or shift a path with no piece in the left chunk", "[combine]") {
     TestGraphCombiner combiner(SeamPolicy::COORD_TRIM, false, false);
     TestGraphCombiner::Chunk chunk = make_chunk("partial.pg");
     handle_t n1 = chunk.graph->create_handle("AAAACC");
