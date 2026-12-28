@@ -170,11 +170,11 @@ protected:
     static void cut_at_overlap_ends(Chunk& chunk, const std::map<path_handle_t, int64_t>& overlaps);
 
     /// Remove each path's steps in its overlap, and return the IDs of the nodes those steps visited.
-    static std::set<handlegraph::nid_t> pop_overlap(Chunk& chunk, std::map<path_handle_t, int64_t>& overlaps);
+    static std::set<handlegraph::nid_t> pop_overlap_steps(Chunk& chunk, std::map<path_handle_t, int64_t>& overlaps);
 
     /// Destroy each of `nodes` that no path visits any more.
     /// A node that no path ever visited has no coordinates, so it cannot be told to lie in the overlap and is kept.
-    static void destroy_unvisited(Chunk& chunk, const std::set<handlegraph::nid_t>& nodes);
+    static void destroy_unvisited_nodes(Chunk& chunk, const std::set<handlegraph::nid_t>& nodes);
 
     /// Return whether the seam can be joined by fusing its two seam nodes without changing any path's sequence or dropping an edge.
     bool decide_fusing(const Chunk& chunk, const std::map<PathKey, path_handle_t>& left_pieces,
