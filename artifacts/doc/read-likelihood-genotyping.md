@@ -56,7 +56,8 @@ Sites can lie inside alleles of other sites. These **nested** sites are genotype
 add is written in the records of the site around them.
 
 Two optional steps build alleles that the panel lacks from the reads: `--read-consensus`, for short
-runs of sites, and `--assemble-alleles`, for large insertions and deletions.
+runs of sites, which `--preset ont` turns on, and `--assemble-alleles`, for large insertions and
+deletions.
 
 ### What it writes
 
@@ -214,7 +215,7 @@ is the reference allele or one of the three steps below makes it a candidate:
 | Step | Finds | On by default |
 |---|---|---|
 | [Off-panel detection](#off-panel-detection) | SNVs and short indels | yes |
-| [Read consensus](#read-consensus---read-consensus) | the sequence of a short stretch of sites | no |
+| [Read consensus](#read-consensus---read-consensus) | the sequence of a short stretch of sites | with `--preset ont` |
 | [Allele assembly](#allele-assembly---assemble-alleles) | large insertions and deletions | no |
 
 `--max-snarl-edges` limits the size of a site, counted in edges with those of its nested sites. vg
@@ -265,7 +266,8 @@ starts with `op`.
 
 A longer sequence that no walk spells, for instance in a tandem repeat, is not one small change.
 `--read-consensus` builds the consensus of the reads that span a site, and offers it as an allele.
-It needs `--phased`. It runs once, in round 1 after read phasing.
+It needs `--phased`. It runs once, in round 1 after read phasing. `--preset ont` turns it on where
+the genotypes are phased, and `--no-read-consensus` turns it off.
 
 Three terms are used here. A read **spans** a site when it covers it from bound to bound. A strand's
 **called sequence** is its allele at the site, with the alleles chosen for the sites nested in it

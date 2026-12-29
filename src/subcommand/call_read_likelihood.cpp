@@ -196,15 +196,18 @@ static void resolve_phasing_settings(CallOptions& opts, const gbwt::GBWT* gbwt_i
             logger.error() << model_error << endl;
         }
     }
-    if (opts.read_consensus.enabled) {
-        settings.read_consensus = opts.read_consensus;
-    }
     if (opts.read_consensus.enabled && !opts.phased_output) {
         // The step compares the reads of a strand with what the phase puts on it.
-        logger.error() << "--read-consensus needs the phase the linkage model gives each "
-                       << "site (--phased), which needs haplotype enumeration (-z or -g)"
-                       << endl;
+        if (opts.is_explicit("read-consensus")) {
+            logger.error() << "--read-consensus needs the phase the linkage model gives each "
+                           << "site (--phased), which needs haplotype enumeration (-z or -g)"
+                           << endl;
+        }
+        // A preset's read consensus goes with the phase it needs.
+        opts.read_consensus.enabled = false;
     }
+    // Copied whether on or off, since the switch may just have been turned off.
+    settings.read_consensus = opts.read_consensus;
     if (opts.assembly.enabled && !opts.phased_output) {
         // Each strand's reads are assembled, and the phase says which strand is which.
         logger.error() << "--assemble-alleles needs the phase the linkage model gives each "
@@ -291,15 +294,16 @@ static void set_up_linkage(ReadLikelihoodCaller& rl, CallOptions& opts,
 void resolve_read_likelihood_settings(ReadLikelihoodCaller& rl, CallOptions& opts,
                                       const gbwt::GBWT* gbwt_index, const string& graph_filename,
                                       const Logger& logger) {
-    if (opts.read_consensus.enabled && opts.show_progress) {
-        const bool plegma = opts.read_consensus.consensus.method == ConsensusMethod::plegma;
-        logger.info() << "Read consensus method: " << (plegma ? "plegma" : "vote") << endl;
-    }
     // Only a run with --read-likelihood has a MultiPassCaller.
     resolve_call_settings(opts, opts.read_likelihood ? &rl.settings : nullptr);
     if (!opts.gaf_output) {
         resolve_phasing_settings(opts, gbwt_index, rl.settings, logger);
         set_up_linkage(rl, opts, gbwt_index, graph_filename, logger);
+    }
+    // Reported once it is settled, since a preset's read consensus is dropped without the phase.
+    if (opts.read_consensus.enabled && opts.show_progress) {
+        const bool plegma = opts.read_consensus.consensus.method == ConsensusMethod::plegma;
+        logger.info() << "Read consensus method: " << (plegma ? "plegma" : "vote") << endl;
     }
     // Nested calling and flat records are decided, so the caller takes them once.
     rl.settings.nested_calling = opts.nested_calling;

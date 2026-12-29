@@ -12,7 +12,7 @@ PATH=../bin:$PATH # for vg
 
 # Never index a FORMAT sub-field by position; find it by name in column 9 first.
 
-plan tests 393
+plan tests 400
 
 ## Read-level genotyping (--read-likelihood)
 # Uses the same HGSVC fixture: the GAM is already present, so no new test data.
@@ -1640,6 +1640,27 @@ is $(grep -c "re-genotyping" rl_rg_preoff.err) "0" "--no-regenotype turns it bac
 vg call x.gbz --read-likelihood --phased --gam sim.gam --preset ont --no-read-phasing -t 1 \
     >/dev/null 2>rl_rg_nph.err
 is "$?" "0" "--preset ont --no-read-phasing declines re-genotyping instead of failing"
+
+# --preset ont turns read consensus on, and the other presets do not. --no-read-consensus turns it
+# back off. Where the genotypes are not phased, the preset leaves it off instead of failing.
+rc_on() { vg call x.gbz --read-likelihood --gam sim.gam -t 1 --progress "$@" 2>&1 >/dev/null \
+              | grep -c "Read consensus method"; }
+is "$(rc_on --preset ont)" "1" "--preset ont turns read consensus on"
+is "$(rc_on --preset ont --no-read-consensus)" "0" "--no-read-consensus turns it back off"
+is "$(rc_on --preset hifi)$(rc_on --preset illumina)$(rc_on)" "000" \
+   "read consensus stays off with the other presets and with none"
+vg call x.gbz --read-likelihood --gam sim.gam --preset ont --no-phased -t 1 >/dev/null 2>rl_rc_nph.err
+is "$?" "0" "--preset ont --no-phased leaves read consensus off instead of failing"
+is "$(rc_on --preset ont --no-phased)" "0" "and does not report it as on"
+vg call x.gbz --read-likelihood --gam sim.gam --preset ont -t 1 2>/dev/null | grep -v "^#" > rl_rc_pre.vcf
+vg call x.gbz --read-likelihood --gam sim.gam --preset ont --read-consensus -t 1 2>/dev/null \
+    | grep -v "^#" > rl_rc_long.vcf
+diff rl_rc_pre.vcf rl_rc_long.vcf > /dev/null
+is "$?" "0" "--preset ont calls what --preset ont --read-consensus calls"
+is $(vg call --help 2>&1 | grep -A12 -- "--preset NAME" | tr -s ' \n' ' ' \
+     | grep -c -- "ont: --read-phasing --regenotype --gap-open 1 --gap-extend 1 --mismap-min 0.05 --read-min-mapq 5 --insertion-nats 0.9 --hp-prior 20 --off-panel-indels 7,0.25,5 --read-consensus hifi:") "1" \
+   "the --preset help lists the ont settings"
+rm -f rl_rc_nph.err rl_rc_pre.vcf rl_rc_long.vcf
 
 # --preset hifi is the ont settings with three changed. It must apply exactly the settings its help
 # line lists, so its calls are the calls those settings make when given one by one.

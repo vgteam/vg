@@ -533,7 +533,11 @@ static const vector<ReadLikelihoodOption>& read_likelihood_options() {
          "snarls of a chain, the consensus of the reads of\n"
          "a called haplotype that span it, where they gain\n"
          "by it over what is called on it, and genotype\n"
-         "the snarls again; needs --phased"},
+         "the snarls again; needs --phased",
+         {{"ont", nullptr, 14}}},
+        {"no-read-consensus", Tier::calling, READ_CONSENSUS_HELP, &READ_LIKELIHOOD,
+         flag(FIELD(read_consensus.enabled), false),
+         "do not add read consensus alleles (default)"},
         {"consensus-method=NAME", Tier::calling, READ_CONSENSUS_HELP, &READ_CONSENSUS,
          consensus_method_value(),
          "build a consensus as NAME does: vote, the vote of\n"
@@ -1041,9 +1045,9 @@ bool apply_read_likelihood_option(CallOptions& opts, int number, const char* arg
     return true;
 }
 
-/// Apply the --preset, if any, to the options the command line did not give. An unknown preset is a
-/// user error, which exits.
-static void apply_preset(CallOptions& opts, const Logger& logger) {
+/// Apply the --preset, if any, to the options the command line did not give: to the option `only`,
+/// or to all of them where it is empty. An unknown preset is a user error, which exits.
+static void apply_preset(CallOptions& opts, const Logger& logger, const string& only = "") {
     if (opts.preset.empty()) {
         return;
     }
@@ -1052,6 +1056,9 @@ static void apply_preset(CallOptions& opts, const Logger& logger) {
                        << join_with_commas(PRESETS) << endl;
     }
     for (const ReadLikelihoodOption& row : read_likelihood_options()) {
+        if (!only.empty() && row.name() != only) {
+            continue;
+        }
         for (const PresetValue& setting : row.presets) {
             if (setting.preset == opts.preset && !opts.is_explicit(row.name())
                 && (setting.applies == nullptr || setting.applies(opts))) {
@@ -1067,6 +1074,8 @@ void settle_read_likelihood_options(CallOptions& opts, const Logger& logger) {
     if (!opts.reads.gam.empty() || !opts.reads.gaf.empty() || !opts.reads.gaf_base.empty()) {
         opts.read_likelihood = true;
     }
+    // A preset can turn read consensus on, and the defaults below follow from whether it is on.
+    apply_preset(opts, logger, "read-consensus");
     // Plegma builds the read consensus where vg has it, with defaults of its own.
     if (opts.read_consensus.enabled) {
         if (!opts.is_explicit("consensus-method") && have_plegma()) {
