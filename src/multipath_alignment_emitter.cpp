@@ -281,6 +281,7 @@ void MultipathAlignmentEmitter::emit_singles_internal(const string& name, vector
                     // The multiplexer wants our data.
                     // Flush and create a breakpoint.
                     aln_emitters[thread_number]->flush();
+                    multiplexer.register_breakpoint(thread_number);
                 }
             }
             else {
