@@ -22,6 +22,43 @@ namespace vg {
 namespace unittest {
 using namespace std;
 
+TEST_CASE("alignment_to_bam stores a CIGAR with exactly 65535 operations normally", "[alignment][bam][longcigar]") {
+
+    // Build a CIGAR with 65535 operations: 1M 1I 1M 1I ... ending in 1M
+    // (32767 pairs of M and I, plus one final M)
+    vector<pair<int, char>> cigar;
+    for (size_t i = 0; i < 32767; i++) {
+        append_cigar_operation(1, 'M', cigar);
+        append_cigar_operation(1, 'I', cigar);
+    }
+    append_cigar_operation(1, 'M', cigar);
+    REQUIRE(cigar.size() == 65535);
+
+    // Every M and I uses one read base, so the read needs 65535 bases
+    Alignment aln;
+    aln.set_name("max_cigar_read");
+    aln.set_sequence(string(65535, 'A'));
+
+    // Header with one reference, chr1
+    SequenceDictionary dictionary;
+    SequenceDictionaryEntry entry;
+    entry.path_name = "chr1";
+    entry.base_path_name = "chr1";
+    entry.path_length = 100000;
+    entry.base_path_length = 100000;
+    dictionary.push_back(entry);
+    map<string, string> rg_sample;
+    string header_string;
+    bam_hdr_t* header = hts_string_header(header_string, dictionary, rg_sample);
+
+    // The call being tested
+    bam1_t* b = alignment_to_bam(header, aln, "chr1", 0, false, cigar);
+    REQUIRE(b != nullptr);
+
+    // All 65535 operations fit in the normal CIGAR field
+    REQUIRE(b->core.n_cigar == 65535);
+}
+
 TEST_CASE("Default alignment simplification removes deletions on the edges of Mappings", "[alignment]") {
 
     string alignment_string = R"(
