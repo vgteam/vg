@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 14
+plan tests 18
 
 
 # Indexing a single graph
@@ -36,6 +36,15 @@ is $(md5sum x.mi | cut -f 1 -d\ ) 97d6424471bf6aff43ec6ed43add762e "construction
 vg minimizer --no-dist -t 1 -k 7 -w 3 -o x.mi x.gbz
 is $? 0 "minimizer parameters"
 is $(md5sum x.mi | cut -f 1 -d\ ) 2cf6a0fdf9d4fe6ee9b42ae2f093971b "setting -k -w works correctly"
+
+# Weighted minimizers with both kmer counting algorithms
+# With the default threshold, this graph has no frequent kmers
+vg minimizer --no-dist -t 1 -k 7 -w 3 -W --threshold 2 --fast-counting -o x.mi x.gbz
+is $? 0 "weighted minimizers"
+is $(md5sum x.mi | cut -f 1 -d\ ) 69c344b336db759cceab4d898463246b "construction is deterministic"
+vg minimizer --no-dist -t 1 -k 7 -w 3 -W --threshold 2 --save-memory -o x.mi x.gbz
+is $? 0 "space-efficient kmer counting"
+is $(md5sum x.mi | cut -f 1 -d\ ) 69c344b336db759cceab4d898463246b "both kmer counting algorithms build the same index"
 
 # Store zipcode payload in the index
 # Construction will not be deterministic because the snarls are not deterministic

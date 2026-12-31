@@ -376,7 +376,7 @@ size_t trailing_zeros(size_t value) {
     return result;
 }
 
-size_t estimate_hash_table_size(const gbwtgraph::GBZ& gbz, bool progress) {
+size_t estimate_hash_table_size(const gbwtgraph::GBZ& gbz, bool space_efficient, bool progress) {
     if (progress) {
         std::cerr << "Estimating genome size" << std::endl;
     }
@@ -445,9 +445,11 @@ size_t estimate_hash_table_size(const gbwtgraph::GBZ& gbz, bool progress) {
         }
     }
 
-    // Genome size / 2 should be a reasonably tight upper bound for the number of kmers
-    // with any specific base in the middle position.
-    size_t hash_table_size = gbwtgraph::KmerIndex<gbwtgraph::Key64>::minimum_size(genome_size / 2);
+    // Genome size should be a reasonable guess for the number of kmers. If there are more,
+    // the hash table will grow. The space-efficient algorithm counts the kmers with one
+    // specific base in the middle position at a time, and genome size / 2 should be enough.
+    size_t expected_kmers = (space_efficient ? genome_size / 2 : genome_size);
+    size_t hash_table_size = gbwtgraph::KmerIndex<gbwtgraph::Key64>::minimum_size(expected_kmers);
     if (progress) {
         std::cerr << "Estimated hash table size: 2^" << trailing_zeros(hash_table_size) << std::endl; 
     }
@@ -472,7 +474,7 @@ std::vector<key_type> find_frequent_kmers(const gbwtgraph::GBZ& gbz, const Minim
     }
     size_t hash_table_size = 0;
     if (params.hash_table_width == 0) {
-        hash_table_size = estimate_hash_table_size(gbz, params.progress);
+        hash_table_size = estimate_hash_table_size(gbz, params.space_efficient_counting, params.progress);
     } else {
         hash_table_size = size_t(1) << params.hash_table_width;
     }
