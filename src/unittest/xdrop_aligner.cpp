@@ -140,7 +140,7 @@ TEST_CASE("XdropAligner can compute an alignment with a MEM in the middle", "[xd
     REQUIRE(aln.path().mapping(2).position().node_id() == n3->id());
 }
 
-TEST_CASE("XdropAligner still incorrectly applies the full length bonus at only one end with a MEM", "[xdrop][alignment][mapping]") {
+TEST_CASE("XdropAligner applies the full length bonus at both ends with a MEM", "[xdrop][alignment][mapping]") {
     
     VG graph;
     
@@ -173,11 +173,11 @@ TEST_CASE("XdropAligner still incorrectly applies the full length bonus at only 
     aligner.align_xdrop(aln, graph, fake_mems, false, max_gap_length);
     
     // Make sure we got the right score
-    size_t expected_score = read.size() + 10 * 1;
+    size_t expected_score = read.size() + 10 * 2;
     REQUIRE(aln.score() == expected_score);
 }
 
-TEST_CASE("XdropAligner still incorrectly applies the full length bonus at only one end with no MEM", "[xdrop][alignment][mapping]") {
+TEST_CASE("XdropAligner applies the full length bonus at both ends with no MEM", "[xdrop][alignment][mapping]") {
     
     VG graph;
     
@@ -204,8 +204,39 @@ TEST_CASE("XdropAligner still incorrectly applies the full length bonus at only 
     uint16_t max_gap_length =  40;
     aligner.align_xdrop(aln, graph, no_mems, false, max_gap_length);
     
-    size_t expected_score = read.size() + 10 * 1;
+    size_t expected_score = read.size() + 10 * 2;
     REQUIRE(aln.score() == expected_score);
+}
+
+TEST_CASE("XdropAligner does not apply the head full length bonus when the head end is softclipped in the downward pass",
+          "[xdrop][alignment][mapping]") {
+
+    bdsg::HashGraph graph;
+    graph.create_handle("AAAAAAAAAAAAAAA");
+
+    TestAligner aligner_source;
+    aligner_source.set_alignment_scores(1, 4, 6, 1, 10);
+    const Aligner& aligner = *aligner_source.get_regular_aligner();
+
+    // The upward pass reaches the head end with two mismatches (-8 + 10 > 0),
+    // while the downward pass prefers a 2 bp insertion (-7) over two mismatches (-8).
+    {
+        Alignment aln;
+        aln.set_sequence("TTAAAAAAAAAAAAA");
+        aligner.align_xdrop(aln, graph, vector<MaximalExactMatch>(), true, 40);
+        REQUIRE(softclip_start(aln) == 2);
+        REQUIRE(softclip_end(aln) == 0);
+        REQUIRE(aln.score() == 13 * 1 - 6 - 1 + 10);
+    }
+
+    {
+        Alignment aln;
+        aln.set_sequence("AAAAAAAAAAAAATT");
+        aligner.align_xdrop(aln, graph, vector<MaximalExactMatch>(), false, 40);
+        REQUIRE(softclip_start(aln) == 0);
+        REQUIRE(softclip_end(aln) == 2);
+        REQUIRE(aln.score() == 13 * 1 - 6 - 1 + 10);
+    }
 }
 
 TEST_CASE("XdropAligner can be induced to pin with MEMs", "[xdrop][alignment][mapping]") {
@@ -864,6 +895,40 @@ TEST_CASE("QualAdjXdropAligner uses quality adjusted full length bonuses",
         
     REQUIRE(aln1.score() == 1);
     REQUIRE(aln2.score() == 1);
+}
+
+TEST_CASE("QualAdjXdropAligner uses the quality adjusted full length bonus of each end without pinning",
+          "[xdrop][alignment][mapping]") {
+
+    bdsg::HashGraph graph;
+
+    graph.create_handle("ATTTGGTACC");
+
+    TestAligner aligner_source;
+    aligner_source.set_alignment_scores(1, 4, 6, 1, 5);
+    const QualAdjAligner& aligner = *aligner_source.get_qual_adj_aligner();
+
+    for (bool reverse_complemented : {false, true}) {
+        Alignment aln;
+        aln.set_sequence("TTGGTA");
+        aln.set_quality("HHHHHH");
+        alignment_quality_char_to_short(aln);
+        aligner.align_xdrop(aln, graph, vector<MaximalExactMatch>(), reverse_complemented, 40);
+        REQUIRE(aln.score() == 6 * 1 + 5 + 5);
+
+        // the low quality end gets neither a match score nor a bonus
+        aln.clear_path();
+        aln.set_quality("HHHHH#");
+        alignment_quality_char_to_short(aln);
+        aligner.align_xdrop(aln, graph, vector<MaximalExactMatch>(), reverse_complemented, 40);
+        REQUIRE(aln.score() == 5 * 1 + 5);
+
+        aln.clear_path();
+        aln.set_quality("#HHHHH");
+        alignment_quality_char_to_short(aln);
+        aligner.align_xdrop(aln, graph, vector<MaximalExactMatch>(), reverse_complemented, 40);
+        REQUIRE(aln.score() == 5 * 1 + 5);
+    }
 }
 
 TEST_CASE("QualAdjXdropAligner doesn't crash when a traceback goes through an X-dropped vector",

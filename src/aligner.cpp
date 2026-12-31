@@ -844,12 +844,11 @@ void Aligner::align_xdrop(Alignment& alignment, const HandleGraph& g, const vect
     // for every alignment, which meshes poorly with its stack implementation. We achieve
     // thread-safety by having one per thread, which makes this method const-ish.
     XdropAligner& xdrop = const_cast<XdropAligner&>(xdrops[omp_get_thread_num()]);
-    xdrop.align(alignment, g, order, mems, reverse_complemented, scorer->full_length_bonus, max_gap_length);
+    xdrop.align(alignment, g, order, mems, reverse_complemented, scorer->full_length_bonus,
+                scorer->full_length_bonus, max_gap_length);
     if (!alignment.has_path() && mems.empty()) {
         // dozeu couldn't find an alignment, probably because it's seeding heuristic failed
         // we'll just fall back on GSSW
-        // TODO: This is a bit inconsistent. GSSW gives a full-length bonus at both ends, while
-        // dozeu only gives it once.
         align(alignment, g, order);
     }
 }
@@ -1333,15 +1332,12 @@ void QualAdjAligner::align_xdrop(Alignment& alignment, const HandleGraph& g, con
     // thread-safety by having one per thread, which makes this method const-ish.
     QualAdjXdropAligner& xdrop = const_cast<QualAdjXdropAligner&>(xdrops[omp_get_thread_num()]);
     
-    // get the quality adjusted bonus
-    int8_t bonus = scorer->score_full_length_bonus(reverse_complemented, alignment);
-    
-    xdrop.align(alignment, g, order, mems, reverse_complemented, bonus, max_gap_length);
+    xdrop.align(alignment, g, order, mems, reverse_complemented,
+                scorer->score_full_length_bonus(true, alignment),
+                scorer->score_full_length_bonus(false, alignment), max_gap_length);
     if (!alignment.has_path() && mems.empty()) {
         // dozeu couldn't find an alignment, probably because it's seeding heuristic failed
         // we'll just fall back on GSSW
-        // TODO: This is a bit inconsistent. GSSW gives a full-length bonus at both ends, while
-        // dozeu only gives it once.
         align(alignment, g, true);
     }
 }
