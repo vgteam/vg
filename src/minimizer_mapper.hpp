@@ -274,6 +274,10 @@ class MinimizerMapper : public AlignerClient {
     /// How many bases should we look back in the graph when chaining, per base of read length?
     static constexpr double default_max_graph_lookback_bases_per_base = 0.3;
     double max_graph_lookback_bases_per_base = default_max_graph_lookback_bases_per_base;
+    /// When chaining, stop looking for a seed's predecessors (nearest first in the
+    /// graph) after this many in a row give no smaller indel. 0 = no cap.
+    static constexpr size_t default_max_chain_predecessors = 0;
+    size_t max_chain_predecessors = default_max_chain_predecessors;
     /// How many bases should we look back in the read when chaining?
     static constexpr size_t default_max_read_lookback_bases = std::numeric_limits<size_t>::max();
     size_t max_read_lookback_bases = default_max_read_lookback_bases;
