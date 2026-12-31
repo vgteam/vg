@@ -5,7 +5,7 @@ BASH_TAP_ROOT=../deps/bash-tap
 
 PATH=../bin:$PATH # for vg
 
-plan tests 14
+plan tests 16
 
 
 # Indexing a single graph
@@ -58,3 +58,12 @@ is $? "1" "construction with mandatory path information fails on a path cover GB
 is $(grep 'path cover' error.txt | wc -l) "1" "error message references path cover as the problem"
 
 rm -f x.vg x.dist x.mi x.zipcodes x.gbz x_cover.gbz error.txt
+
+# Exercise the distance index directly so the minimizer sees an oversized snarl (#4724).
+vg gbwt -G graphs/chain-clip.gfa --gbz-format -g oversized.gbz
+vg index -t 1 --snarl-limit 2 -j oversized.dist oversized.gbz 2> oversized.log
+is "$(grep -c 'hub labeling for oversized snarls' oversized.log)" 1 "distance index uses hub labeling for an oversized snarl"
+vg minimizer -t 1 -d oversized.dist -z oversized.zipcodes -o oversized.mi oversized.gbz
+is $? 0 "minimizer builds zipcode payloads for an oversized snarl"
+
+rm -f oversized.gbz oversized.dist oversized.log oversized.mi oversized.zipcodes
